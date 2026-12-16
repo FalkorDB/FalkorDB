@@ -20,7 +20,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -28,6 +28,7 @@ use parking_lot::{RwLock, RwLockReadGuard, RwLockUpgradableReadGuard};
 use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
 
+use super::lock_free_head::{Growth, Lists, LockFreeHead};
 use super::backends::{PH_LOCK_WAIT, PH_LOOKUP, PH_POST_INSERT, PH_TERMS_INC, PH_WORDS_IN_ORDER, prof_since};
 use super::term_table::{HashedTerms, NO_TERM, hashed_terms, term_hash};
 use super::{Doc, Term};
@@ -93,6 +94,32 @@ pub static P32_BREAK: AtomicU8 = AtomicU8::new(0);
 fn word_maps_broken(fault: u8) -> bool {
     P32_BREAK.load(Ordering::Relaxed) == fault
 }
+
+/// P34: 0, a lock, as in P30; 1 and 2, no lock, with [`Lists::Arrays`] or [`Lists::Chunks`].
+static WITHOUT_LOCKS: AtomicU8 = AtomicU8::new(0);
+/// P34: the places of a new head's word table, when there is no lock.
+static TABLE_PLACES: AtomicUsize = AtomicUsize::new(64);
+/// P34: writes that were not published are marked dead, as in P30, and not taken back.
+static KEEP_ABANDONED: AtomicBool = AtomicBool::new(false);
+
+/// The heads made from now on.
+pub fn spike_set_without_locks(
+    lists: Option<Lists>,
+    table_places: usize,
+    keep_abandoned: bool,
+) {
+    let mode = match lists {
+        None => 0,
+        Some(Lists::Arrays) => 1,
+        Some(Lists::Chunks) => 2,
+    };
+    WITHOUT_LOCKS.store(mode, Ordering::Relaxed);
+    TABLE_PLACES.store(table_places, Ordering::Relaxed);
+    KEEP_ABANDONED.store(keep_abandoned, Ordering::Relaxed);
+}
+
+/// P34: slots of unpublished writes that were taken back.
+pub static TAKEN_BACK_SLOTS: AtomicU64 = AtomicU64::new(0);
 
 /// P32: durations counted in buckets an eighth of a power of two wide, by many threads at once.
 pub struct Durations {
@@ -241,11 +268,18 @@ pub struct SharedHead {
     documents: Documents,
     handed_out: AtomicU64,
     index: RwLock<Index>,
+    /// P34: instead of all the others.
+    without_locks: Option<LockFreeHead>,
 }
 
 impl Default for SharedHead {
     fn default() -> Self {
-        Self::with_maps(WordMaps::ALL[WORD_MAPS.load(Ordering::Relaxed) as usize])
+        let places = TABLE_PLACES.load(Ordering::Relaxed);
+        match WITHOUT_LOCKS.load(Ordering::Relaxed) {
+            0 => Self::with_maps(WordMaps::ALL[WORD_MAPS.load(Ordering::Relaxed) as usize]),
+            1 => Self::without_locks(Lists::Arrays, places),
+            _ => Self::without_locks(Lists::Chunks, places),
+        }
     }
 }
 
@@ -256,24 +290,65 @@ impl SharedHead {
             documents: Documents::default(),
             handed_out: AtomicU64::new(0),
             index: RwLock::default(),
+            without_locks: None,
         }
+    }
+
+    /// P34.
+    pub fn without_locks(
+        lists: Lists,
+        table_places: usize,
+    ) -> Self {
+        Self {
+            without_locks: Some(LockFreeHead::new(lists, table_places)),
+            ..Self::with_maps(WordMaps::HashAndStarts)
+        }
+    }
+
+    /// P34: what growing cost so far, when there is no lock.
+    pub fn growth(&self) -> Option<Growth> {
+        self.without_locks.as_ref().map(LockFreeHead::growth)
+    }
+
+    /// P34: take back the documents past `bound`, the newest published version's. False when they
+    /// have to be marked dead instead.
+    pub fn take_back(
+        &self,
+        bound: u64,
+    ) -> bool {
+        let Some(head) = self.without_locks.as_ref().filter(|_| !KEEP_ABANDONED.load(Ordering::Relaxed)) else {
+            return false;
+        };
+        // SAFETY: `bound` is the newest published version's, and the writes past it were given up.
+        let taken_back = unsafe { head.truncate(bound) };
+        TAKEN_BACK_SLOTS.fetch_add(taken_back, Ordering::Relaxed);
+        true
     }
 
     /// How many different words the head holds.
     pub fn word_count(&self) -> usize {
+        if let Some(head) = &self.without_locks {
+            return head.word_count();
+        }
         self.index.read().slots.len()
     }
 
     /// How many slots were handed out, to any write.
     pub fn handed_out(&self) -> u64 {
+        if let Some(head) = &self.without_locks {
+            return head.handed_out();
+        }
         self.handed_out.load(Ordering::Acquire)
     }
 
     pub fn document(
         &self,
         slot: u64,
-    ) -> Option<&Arc<Doc>> {
-        self.documents.get(slot)
+    ) -> Option<Arc<Doc>> {
+        if let Some(head) = &self.without_locks {
+            return head.document(slot);
+        }
+        self.documents.get(slot).cloned()
     }
 
     /// Add `document` under the next slot. Only the one writer there is at a time calls this.
@@ -282,6 +357,9 @@ impl SharedHead {
         document: Arc<Doc>,
         clock: &mut Instant,
     ) -> u64 {
+        if let Some(head) = &self.without_locks {
+            return head.append(document, clock);
+        }
         let slot = self.handed_out.fetch_add(1, Ordering::AcqRel);
         let narrow = u32::try_from(slot).expect("fewer than 2^32 documents in a head");
         let mut ids = Vec::with_capacity(document.terms.len());
@@ -361,25 +439,26 @@ impl SharedHead {
         }
     }
 
-    /// Call `read` with the slots below `bound` of the documents holding `term`, with the head
-    /// locked for reading.
+    /// Call `read` with the slots below `bound` of the documents holding `term`, in runs, with the
+    /// head locked for reading if it has a lock.
     pub fn read_slots<T>(
         &self,
         term: &str,
         bound: u64,
-        read: impl FnOnce(&[u32]) -> T,
+        read: impl FnOnce(&[&[u32]]) -> T,
     ) -> T {
+        if let Some(head) = &self.without_locks {
+            // SAFETY: every caller passes the bound of the version it reads.
+            return unsafe { head.read_slots(term, bound, read) };
+        }
         let (index, locked) = self.read_index();
         let id = if self.maps.hashed() {
             index.terms.find(term_hash(term), term)
         } else {
             index.sorted.get(term).copied().unwrap_or(NO_TERM)
         };
-        let result = read(if id == NO_TERM {
-            &[]
-        } else {
-            Self::below(&index.slots[id as usize], bound)
-        });
+        let found = if id == NO_TERM { &[] } else { Self::below(&index.slots[id as usize], bound) };
+        let result = read(&[found]);
         if let Some(locked) = locked {
             drop(index);
             LOCK_TIMES.word_holds.note(locked);
@@ -399,19 +478,24 @@ impl SharedHead {
     }
 
     /// Call `visit` with each term starting with `prefix` that a document below `bound` holds,
-    /// and its slots below `bound`, with the head locked for reading. Only the ordered map gives
+    /// and its slots below `bound`, in runs, with the head locked for reading if it has a lock. Only the ordered map gives
     /// the terms in order.
     pub fn for_each_with_prefix(
         &self,
         prefix: &str,
         bound: u64,
-        mut visit: impl FnMut(&str, &[u32]),
+        mut visit: impl FnMut(&str, &[&[u32]]),
     ) {
+        if let Some(head) = &self.without_locks {
+            // SAFETY: as in `read_slots`.
+            unsafe { head.for_each_with_prefix(prefix, bound, visit) };
+            return;
+        }
         let (index, locked) = self.read_index();
         let mut visit_id = |term: &str, id: usize| {
             let slots = Self::below(&index.slots[id], bound);
             if !slots.is_empty() {
-                visit(term, slots);
+                visit(term, &[slots]);
             }
         };
         if self.maps.ordered() {
@@ -523,7 +607,12 @@ mod tests {
             let letters = random(5) + u64::from(start.is_empty());
             (0..letters).fold(start.to_owned(), |word, _| word + ["a", "b", "c", "\u{f6}"][random(4) as usize])
         };
-        let heads = WordMaps::ALL.map(SharedHead::with_maps);
+        // P34: the last two have no lock.
+        let heads: Vec<(String, SharedHead)> = WordMaps::ALL
+            .iter()
+            .map(|&maps| (format!("{maps:?}"), SharedHead::with_maps(maps)))
+            .chain([Lists::Arrays, Lists::Chunks].map(|lists| (format!("{lists:?}"), SharedHead::without_locks(lists, 8))))
+            .collect();
         let mut model: BTreeMap<String, Vec<u32>> = BTreeMap::new();
         let (mut words_compared, mut prefixes_compared) = (0u64, 0u64);
         for slot in 0..600u32 {
@@ -543,7 +632,7 @@ mod tests {
                 terms: words.iter().map(term).collect(),
                 ..Doc::default()
             });
-            for head in &heads {
+            for (_, head) in &heads {
                 assert_eq!(head.append(document.clone(), &mut Instant::now()), u64::from(slot));
             }
             if ![0, 1, 7, 100, 599].contains(&slot) {
@@ -557,7 +646,7 @@ mod tests {
             }
             prefixes.sort_unstable();
             prefixes.dedup();
-            for (head, maps) in heads.iter().zip(WordMaps::ALL) {
+            for (maps, head) in &heads {
                 assert_eq!(head.word_count(), model.len());
                 for bound in [0, u64::from(slot) / 2, u64::from(slot) + 1] {
                     let below = |slots: &Vec<u32>| -> Vec<u32> {
@@ -565,8 +654,8 @@ mod tests {
                     };
                     for word in &prefixes {
                         let expected = model.get(word).map(below).unwrap_or_default();
-                        let found = head.read_slots(word, bound, <[u32]>::to_vec);
-                        assert_eq!(found, expected, "{maps:?}: the word {word:?} below {bound}");
+                        let found = head.read_slots(word, bound, |runs| runs.concat());
+                        assert_eq!(found, expected, "{maps}: the word {word:?} below {bound}");
                         words_compared += 1;
                         let expected: Vec<(String, Vec<u32>)> = model
                             .range(word.clone()..)
@@ -575,9 +664,9 @@ mod tests {
                             .filter(|(_, slots)| !slots.is_empty())
                             .collect();
                         let mut found = Vec::new();
-                        head.for_each_with_prefix(word, bound, |held, slots| found.push((held.to_owned(), slots.to_vec())));
+                        head.for_each_with_prefix(word, bound, |held, slots| found.push((held.to_owned(), slots.concat())));
                         found.sort_unstable();
-                        assert!(found == expected, "{maps:?}: the prefix {word:?} below {bound}");
+                        assert!(found == expected, "{maps}: the prefix {word:?} below {bound}");
                         prefixes_compared += 1;
                     }
                 }

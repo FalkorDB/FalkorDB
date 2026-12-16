@@ -23,7 +23,8 @@ use arc_swap::ArcSwap;
 use arcstr::ArcStr;
 
 use super::analysis::{FastAnalysis, Fault, WordCache};
-use super::shared_head::WordMaps;
+use super::lock_free_head::{Growth, Lists};
+use super::shared_head::{SharedHead, WordMaps};
 use super::backends::{Hybrid, PH_LENGTHS, PHASES, PROF, prof_since};
 use super::counting::{live, uncounted};
 use super::maintenance::{
@@ -3239,6 +3240,72 @@ fn p32_reads(
     super::shared_head::TIME_LOCKS.store(false, Ordering::Relaxed);
 }
 
+/// P34: the queries of a single word and of a prefix on an index whose head is nearly full, then
+/// readers of one kind each, or of all, alongside a writer.
+fn p34_reads(
+    run: &Run<'_>,
+    workload: &mut Workload<'_>,
+    queries: &[QuerySpec],
+    segments: &SegmentSide,
+) {
+    run.side.rest();
+    while segments.store.snapshot().head.tokens < SEAL_TOKENS * 9 / 10 {
+        run.side.commit(&workload.changes(Kind::Create, 1));
+    }
+    run.side.rest();
+    let version = segments.store.snapshot();
+    let shared = version.head.shared.as_ref().expect("P34 is about the shared head");
+    println!("P34 head: {} tokens of {SEAL_TOKENS}, {} different words, {:?}; {}", version.head.tokens, shared.word_count(), shared.growth(), run.side.state());
+    // The head alone, through the same calls a query makes, for keys of the queries.
+    let keys = keys_of(queries);
+    let prefixes: Vec<&str> = queries.iter().filter_map(|query| if let Query::Prefix(prefix) = &query.segment { Some(prefix.as_str()) } else { None }).collect();
+    let bound = version.head.slots;
+    let timed = |read: &mut dyn FnMut() -> usize| -> u64 {
+        let clock = Instant::now();
+        std::hint::black_box(read());
+        clock.elapsed().as_nanos() as u64
+    };
+    let (mut words_took, mut prefixes_took) = (Vec::new(), Vec::new());
+    for _ in 0..50 {
+        words_took.extend(keys.iter().map(|key| timed(&mut || shared.read_slots(key, bound, |runs| runs.concat().len()))));
+        for prefix in &prefixes {
+            prefixes_took.push(timed(&mut || {
+                let mut held = 0;
+                shared.for_each_with_prefix(prefix, bound, |_, runs| held += runs.iter().map(|run| run.len()).sum::<usize>());
+                held
+            }));
+        }
+    }
+    println!("P34ALONE a word's postings copied out of the head, us {}", summary(&mut words_took));
+    println!("P34ALONE a prefix of the queries in the head, us {}", summary(&mut prefixes_took));
+    drop(version);
+    let chosen: Vec<QuerySpec> = query_subset(queries, &["term-common", "term-rare", "prefix", "and3"]);
+    run.query_phase(&chosen, "p34-nearly-full-head", 20, 1, None);
+    let all: Vec<usize> = (0..P14_SHAPES.len()).collect();
+    for (name, shapes) in [("single words", &[0usize][..]), ("prefixes", &[4]), ("all", &all)] {
+        let jobs: Vec<(usize, &QuerySpec)> =
+            shapes.iter().flat_map(|&shape| queries.iter().filter(move |query| P14_SHAPES[shape].1.contains(&query.shape)).map(move |query| (shape, query))).collect();
+        for (readers, rate) in [(4, 1_000), (4, 0), (0, 0)] {
+            if readers == 0 && shapes.len() > 1 {
+                continue;
+            }
+            run.side.rest();
+            let mut interval = run.p14_interval(workload, &jobs, readers, Some(rate), 5.0);
+            println!(
+                "P34MIXED readers={readers} of {name} writes={}: {} writes, writer apply us {}",
+                if rate == 0 { "full speed".to_owned() } else { format!("{rate}/s") },
+                interval.commits.len(),
+                summary(&mut interval.commits),
+            );
+            for &shape in shapes {
+                if !interval.queries[shape].is_empty() {
+                    println!("P34MIXED    {name}: {} us {}", P14_SHAPES[shape].0, summary(&mut interval.queries[shape]));
+                }
+            }
+        }
+    }
+}
+
 fn query_subset(
     queries: &[QuerySpec],
     shapes: &[&str],
@@ -3246,12 +3313,34 @@ fn query_subset(
     queries.iter().filter(|query| shapes.contains(&query.shape)).cloned().collect()
 }
 
-/// P32: heads alone, filled to 95% of a seal from consecutive texts, each arrangement of the
-/// word maps in turn: the time of an append, the memory of the maps and postings, and reads of
-/// single words and prefixes taken from later texts.
+/// P32: heads alone, each arrangement of the word maps ([`compare_heads`]).
 #[test]
 #[ignore = "spike P32: needs FTB_CORPUS"]
 fn ftp32_heads() {
+    compare_heads("P32HEADS", &WordMaps::ALL.map(|maps| (format!("{maps:?}"), move || SharedHead::with_maps(maps))));
+}
+
+/// P34: heads alone, P32's with its lock and those without one ([`compare_heads`]).
+#[test]
+#[ignore = "spike P34: needs FTB_CORPUS"]
+fn ftp34_heads() {
+    let forms = [(None, 0), (Some(Lists::Arrays), 64), (Some(Lists::Chunks), 64), (Some(Lists::Arrays), 32_768), (Some(Lists::Chunks), 32_768)];
+    compare_heads(
+        "P34HEADS",
+        &forms.map(|(lists, places)| {
+            let name = lists.map_or_else(|| "lock".to_owned(), |lists| format!("{lists:?} {places}"));
+            (name, move || lists.map_or_else(|| SharedHead::with_maps(WordMaps::HashAndStarts), |lists| SharedHead::without_locks(lists, places)))
+        }),
+    );
+}
+
+/// Heads alone, filled to 95% of a seal from consecutive texts, each of `forms` in turn: the time
+/// of an append, the memory of the words and postings, and reads of single words and prefixes
+/// taken from later texts.
+fn compare_heads(
+    label: &str,
+    forms: &[(String, impl Fn() -> SharedHead)],
+) {
     let heads = env_u64("FTP_HEADS", 24) as usize;
     let rounds = env_u64("FTP_ROUNDS", 3) as usize;
     let lines = load_lines(heads * 2_500 + 5_000);
@@ -3281,15 +3370,16 @@ fn ftp32_heads() {
     let mut appends: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
     let mut reads: BTreeMap<(usize, usize), Vec<u64>> = BTreeMap::new();
     let mut together: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
-    let mut bytes = [0isize; 4];
+    let mut bytes = vec![0isize; forms.len()];
+    let mut growths: BTreeMap<usize, Vec<Growth>> = BTreeMap::new();
     let (mut documents, mut distinct) = (0, 0);
     let mut answers: BTreeMap<usize, u64> = BTreeMap::new();
     for round in 0..rounds {
         for (head_number, content) in contents.iter().enumerate() {
-            for step in 0..4 {
-                let at = (step + round + head_number) % 4;
+            for step in 0..forms.len() {
+                let at = (step + round + head_number) % forms.len();
                 let before = live();
-                let head = super::shared_head::SharedHead::with_maps(WordMaps::ALL[at]);
+                let head = (forms[at].1)();
                 for document in content {
                     let document = document.clone();
                     let clock = Instant::now();
@@ -3298,6 +3388,7 @@ fn ftp32_heads() {
                 }
                 if round == 0 {
                     bytes[at] += live() - before;
+                    growths.entry(at).or_default().extend(head.growth());
                     if at == 0 {
                         documents += content.len();
                         distinct += head.word_count();
@@ -3307,43 +3398,59 @@ fn ftp32_heads() {
                 let mut answer = 0u64;
                 for word in &words {
                     let clock = Instant::now();
-                    let held = head.read_slots(word, bound, <[u32]>::len);
+                    let held = head.read_slots(word, bound, |runs| runs.iter().map(|run| run.len()).sum::<usize>());
                     reads.entry((at, 0)).or_default().push(clock.elapsed().as_nanos() as u64);
                     answer += held as u64;
                 }
                 let clock = Instant::now();
                 for word in words.iter().rev() {
-                    std::hint::black_box(head.read_slots(word, bound, <[u32]>::len));
+                    std::hint::black_box(head.read_slots(word, bound, |runs| runs.iter().map(|run| run.len()).sum::<usize>()));
                 }
                 together.entry(at).or_default().push(clock.elapsed().as_nanos() as u64 / words.len() as u64);
                 for (letters, prefixes) in &prefixes {
                     for prefix in prefixes {
                         let mut held = 0;
                         let clock = Instant::now();
-                        head.for_each_with_prefix(prefix, bound, |_, slots| held += slots.len());
+                        head.for_each_with_prefix(prefix, bound, |_, runs| held += runs.iter().map(|run| run.len()).sum::<usize>());
                         reads.entry((at, *letters)).or_default().push(clock.elapsed().as_nanos() as u64);
                         answer = answer.wrapping_mul(31) + held as u64;
                     }
                 }
                 let first = *answers.entry(head_number).or_insert(answer);
-                assert_eq!(answer, first, "{:?} reads other postings", WordMaps::ALL[at]);
+                assert_eq!(answer, first, "{} reads other postings", forms[at].0);
             }
         }
     }
-    println!("P32HEADS {heads} heads of {} documents and {} different words on average, {rounds} rounds", documents / heads, distinct / heads);
-    for (at, maps) in WordMaps::ALL.into_iter().enumerate() {
-        println!("P32HEADS {maps:?}: append us {}", summary(appends.get_mut(&at).unwrap()));
+    println!("{label} {heads} heads of {} documents and {} different words on average, {rounds} rounds", documents / heads, distinct / heads);
+    for (at, (form, _)) in forms.iter().enumerate() {
+        println!("{label} {form}: append us {}", summary(appends.get_mut(&at).unwrap()));
         println!(
-            "P32HEADS {maps:?}: {:.0} KB a head, {:.1} B a document of the head, {:.1} B a different word",
+            "{label} {form}: {:.0} KB a head, {:.1} B a document of the head, {:.1} B a different word",
             bytes[at] as f64 / heads as f64 / 1e3,
             bytes[at] as f64 / documents as f64,
             bytes[at] as f64 / distinct as f64
         );
         let warm = together.get_mut(&at).unwrap();
         warm.sort_unstable();
-        println!("P32HEADS {maps:?}: a word, all of them timed together: {} ns at the median head", percentile(warm, 0.5));
+        println!("{label} {form}: a word, all of them timed together: {} ns at the median head", percentile(warm, 0.5));
         for (kind, name) in [(0, "a word"), (1, "a prefix of 1 letter"), (2, "a prefix of 2 letters"), (4, "a prefix of 4 letters")] {
-            println!("P32HEADS {maps:?}: {name}, us {}", summary(reads.get_mut(&(at, kind)).unwrap()));
+            println!("{label} {form}: {name}, us {}", summary(reads.get_mut(&(at, kind)).unwrap()));
+        }
+        let long = appends.get_mut(&at).unwrap();
+        long.sort_unstable();
+        println!("{label} {form}: append p99.9 {:.1} us", percentile(long, 0.999) as f64 / 1e3);
+        if let Some(growths) = growths.get(&at).filter(|growths| !growths.is_empty()) {
+            let mean = |of: fn(&Growth) -> u64| growths.iter().map(of).sum::<u64>() as f64 / growths.len() as f64;
+            println!(
+                "{label} {form}: a head replaced {:.1} tables (at most {}) keeping {:.1} KB, {:.0} lists keeping {:.1} KB, {:.1} arrays of first bytes keeping {:.1} KB",
+                mean(|growth| growth.tables_replaced),
+                growths.iter().map(|growth| growth.tables_replaced).max().unwrap_or(0),
+                mean(|growth| growth.table_bytes_kept) / 1e3,
+                mean(|growth| growth.lists_replaced),
+                mean(|growth| growth.list_bytes_kept) / 1e3,
+                mean(|growth| growth.starts_replaced),
+                mean(|growth| growth.start_bytes_kept) / 1e3
+            );
         }
     }
     p13_switches_off();
@@ -5022,6 +5129,9 @@ fn ftp5_measure() {
         if env_u64("FTP_P24_READS", 0) == 1 {
             p24_reads(&run, &mut workload, &queries, rounds, segments.as_ref());
         }
+        if env_u64("FTP_P34", 0) == 1 {
+            p34_reads(&run, &mut workload, &queries, segments.as_ref().expect("P34 is about the segments' head"));
+        }
         if env_u64("FTP_P32", 0) == 1 {
             p32_reads(&run, &mut workload, &queries, segments.as_ref().expect("P32 is about the segments' head"));
         }
@@ -5600,6 +5710,13 @@ fn p13_switches() {
     super::shared_head::P30_BREAK.store(env_u64("FTP_P30_BREAK", 0) as u8, Ordering::Relaxed);
     // P32: 0 both maps, 1 the ordered one, 2 the hash table, 3 that and the words' first bytes.
     super::shared_head::spike_set_word_maps(WordMaps::ALL[env_u64("FTP_WORD_MAPS", 0) as usize]);
+    // P34: 0 a lock, 1 none and lists in arrays, 2 none and lists in chunks.
+    super::shared_head::spike_set_without_locks(
+        [None, Some(Lists::Arrays), Some(Lists::Chunks)][env_u64("FTP_WITHOUT_LOCKS", 0) as usize],
+        env_u64("FTP_TABLE_PLACES", 64) as usize,
+        env_u64("FTP_KEEP_ABANDONED", 0) == 1,
+    );
+    super::lock_free_head::P34_BREAK.store(env_u64("FTP_P34_BREAK", 0) as u8, Ordering::Relaxed);
     super::shared_head::P32_BREAK.store(env_u64("FTP_P32_BREAK", 0) as u8, Ordering::Relaxed);
     ABORT_EVERY.store(env_u64("FTP_ABORT_EVERY", 0), Ordering::Relaxed);
     assert!(switches == 0 || shared || super::spike_df_array(), "the P29 switches need FTP_DF_ARRAY=1");
@@ -5731,8 +5848,9 @@ fn p13_switches_off() {
     super::term_table::P29_BREAK.store(0, Ordering::Relaxed);
     if super::shared_head::spike_shared_head() {
         println!(
-            "P30 shared head: {} slots of unpublished writes marked dead; {} writes aborted on purpose",
+            "P30 shared head: {} slots of unpublished writes marked dead, {} taken back; {} writes aborted on purpose",
             super::shared_head::ABANDONED_SLOTS.swap(0, Ordering::Relaxed),
+            super::shared_head::TAKEN_BACK_SLOTS.swap(0, Ordering::Relaxed),
             ABORTED.swap(0, Ordering::Relaxed)
         );
     }
@@ -5748,6 +5866,8 @@ fn p13_switches_off() {
     super::shared_head::P30_BREAK.store(0, Ordering::Relaxed);
     super::shared_head::spike_set_word_maps(WordMaps::Both);
     super::shared_head::P32_BREAK.store(0, Ordering::Relaxed);
+    super::shared_head::spike_set_without_locks(None, 64, false);
+    super::lock_free_head::P34_BREAK.store(0, Ordering::Relaxed);
     ABORT_EVERY.store(0, Ordering::Relaxed);
     super::P24_BREAK.store(0, Ordering::Relaxed);
 }

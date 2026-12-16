@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 
 use super::settling::{self, Settled, Settling, spike_settle_counts};
+use super::lock_free_head::SteadyChunks;
 use super::shared_head::{self, KeyPlace, KeyPlaces, SharedHead, spike_shared_head};
 use super::term_table::{self, NO_TERM, HEAD_BY_ID, IdTrie, LIGHT_PRIVATE_HEADS};
 use super::backends::{PH_LOOKUP, 
@@ -101,37 +102,29 @@ fn bump_delta(
 /// table and reads only the slots below its own count. Chunk `i` holds `1024 << i` rows, so a
 /// row never moves.
 pub struct HeadRows {
-    chunks: [std::sync::OnceLock<Box<[AtomicU64]>>; 22],
+    /// Two words a row.
+    words: SteadyChunks<AtomicU64>,
 }
 
 impl Default for HeadRows {
     fn default() -> Self {
-        Self {
-            chunks: [const { std::sync::OnceLock::new() }; 22],
-        }
+        Self { words: SteadyChunks::new(2 * Self::FIRST) }
     }
 }
 
 impl HeadRows {
-    const FIRST: u64 = 1024;
-
-    fn place(slot: u64) -> (usize, usize) {
-        let chunk = (slot / Self::FIRST + 1).ilog2();
-        (chunk as usize, (slot - Self::FIRST * ((1 << chunk) - 1)) as usize)
-    }
+    const FIRST: usize = 1024;
 
     pub fn set(
         &self,
         slot: u64,
         row: Row,
     ) {
-        let (chunk, at) = Self::place(slot);
-        let words = self.chunks[chunk].get_or_init(|| {
-            (0..2 * (Self::FIRST << chunk)).map(|_| AtomicU64::new(0)).collect()
-        });
-        words[2 * at].store(row.entity, Ordering::Relaxed);
-        words[2 * at + 1]
-            .store((u64::from(row.maximum_frequency) << 32) | u64::from(row.tokens), Ordering::Relaxed);
+        let first = self.words.get_or_allocate(2 * slot as usize);
+        // SAFETY: chunks live as long as the table, start as zeros and hold whole rows.
+        let (entity, rest) = unsafe { (first.as_ref(), first.add(1).as_ref()) };
+        entity.store(row.entity, Ordering::Relaxed);
+        rest.store((u64::from(row.maximum_frequency) << 32) | u64::from(row.tokens), Ordering::Relaxed);
     }
 
     #[inline]
@@ -139,18 +132,19 @@ impl HeadRows {
         &self,
         slot: u64,
     ) -> Row {
-        let (chunk, at) = Self::place(slot);
-        let words = self.chunks[chunk].get().expect("slot below the head's count");
-        let packed = words[2 * at + 1].load(Ordering::Relaxed);
+        let first = self.words.get(2 * slot as usize).expect("slot below the head's count");
+        // SAFETY: as in `set`.
+        let (entity, rest) = unsafe { (first.as_ref(), first.add(1).as_ref()) };
+        let packed = rest.load(Ordering::Relaxed);
         Row {
-            entity: words[2 * at].load(Ordering::Relaxed),
+            entity: entity.load(Ordering::Relaxed),
             maximum_frequency: (packed >> 32) as u32,
             tokens: packed as u32,
         }
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.chunks.iter().filter_map(|chunk| chunk.get()).map(|words| words.len() * 8).sum()
+        self.words.heap_bytes()
     }
 }
 
@@ -412,13 +406,14 @@ impl<B: Backend> Head<B> {
     /// P30: call `visit` with those of `slots` this version has a document in.
     fn alive(
         &self,
-        slots: &[u32],
+        slots: &[&[u32]],
         mut visit: impl FnMut(u64),
     ) {
+        let slots = slots.iter().copied().flatten();
         if self.dead.len() == 0 {
-            slots.iter().for_each(|&slot| visit(u64::from(slot)));
+            slots.for_each(|&slot| visit(u64::from(slot)));
         } else {
-            slots.iter().map(|&slot| u64::from(slot)).filter(|&slot| !self.dead.contains(slot)).for_each(visit);
+            slots.map(|&slot| u64::from(slot)).filter(|&slot| !self.dead.contains(slot)).for_each(visit);
         }
     }
 
@@ -428,7 +423,7 @@ impl<B: Backend> Head<B> {
         slot: u64,
     ) -> Option<Arc<Doc>> {
         match &self.shared {
-            Some(shared) => shared.document(slot).filter(|_| !self.dead.contains(slot)).cloned(),
+            Some(shared) => shared.document(slot).filter(|_| !self.dead.contains(slot)),
             None => self.forward.get(slot),
         }
     }
@@ -438,7 +433,7 @@ impl<B: Backend> Head<B> {
         match &self.shared {
             Some(shared) => (0..self.slots)
                 .filter(|&slot| !self.dead.contains(slot))
-                .map(|slot| (slot, shared.document(slot).expect("a slot below the bound is set").clone()))
+                .map(|slot| (slot, shared.document(slot).expect("a slot below the bound is set")))
                 .collect(),
             None => self.forward.sorted(),
         }
@@ -1141,7 +1136,8 @@ impl<B: Backend> Version<B> {
         assert_eq!(spike_private_heads(), 0, "P30 has no private heads");
         let mut clock = Instant::now();
         // The slots of writes that were not published hold none of this version's documents.
-        let handed_out = self.head.shared.as_ref().expect("checked by the caller").handed_out();
+        let shared = self.head.shared.as_ref().expect("checked by the caller");
+        let handed_out = if shared.take_back(self.head.slots) { self.head.slots } else { shared.handed_out() };
         while self.head.slots < handed_out {
             let slot = self.head.slots;
             if !shared_head::broken(2) {

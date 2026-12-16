@@ -20,6 +20,7 @@ pub mod query;
 pub mod reader;
 pub mod segment;
 pub mod settling;
+pub mod lock_free_head;
 pub mod shared_head;
 pub mod term_table;
 #[cfg(test)]
