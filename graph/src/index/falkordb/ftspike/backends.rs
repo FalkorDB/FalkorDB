@@ -423,7 +423,7 @@ impl DocsOps for CowDocs {
 
 /// Spike profiling: ns spent in [term lookups, term remove_batch, term insert_batch, postings
 /// batch], then the P4 phases of `Version::apply` (see `PHASES`).
-pub static PROF: [std::sync::atomic::AtomicU64; 17] = [const { std::sync::atomic::AtomicU64::new(0) }; 17];
+pub static PROF: [std::sync::atomic::AtomicU64; 19] = [const { std::sync::atomic::AtomicU64::new(0) }; 19];
 
 /// P4 phases of one `Version::apply`, indices into `PROF`.
 pub const PH_TERMS_DEC: usize = 4; // old document's terms: segment term-list walk + df - 1
@@ -443,7 +443,13 @@ pub const PH_RETIRE: usize = 14;
 pub const PH_LENGTHS: usize = 15;
 /// P29: the dictionary, term text to id, for the new document (with the array's switch on).
 pub const PH_LOOKUP: usize = 16;
-pub const PHASES: [(&str, usize); 13] = [
+/// P32, the shared head: making its lock exclusive, and the new words' inserts into its ordered
+/// map. [`PH_TERMS_INC`] is then their inserts into the hash table, with a posting list each.
+pub const PH_LOCK_WAIT: usize = 17;
+pub const PH_WORDS_IN_ORDER: usize = 18;
+pub const PHASES: [(&str, usize); 15] = [
+    ("lock-wait", PH_LOCK_WAIT),
+    ("words-in-order", PH_WORDS_IN_ORDER),
     ("lookup", PH_LOOKUP),
     ("staged-tuples", PH_STAGED),
     ("fork", PH_FORK),
