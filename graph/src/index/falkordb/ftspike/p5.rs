@@ -119,11 +119,7 @@ fn doc_of(
     for (term, positions) in by_term {
         let freq = positions.len() as u32;
         doc.max_freq = doc.max_freq.max(freq);
-        doc.terms.push(DocTerm {
-            term: ArcStr::from(term),
-            freq,
-            positions: positions.into_boxed_slice(),
-        });
+        doc.terms.push(DocTerm::new(ArcStr::from(term), freq, positions.into_boxed_slice()));
     }
     Some(Arc::new(doc))
 }
@@ -206,11 +202,7 @@ fn analyse_once(
     for (term, positions) in by_term {
         let freq = positions.len() as u32;
         doc.max_freq = doc.max_freq.max(freq);
-        doc.terms.push(DocTerm {
-            term: ArcStr::from(term),
-            freq,
-            positions: positions.into_boxed_slice(),
-        });
+        doc.terms.push(DocTerm::new(ArcStr::from(term), freq, positions.into_boxed_slice()));
     }
     if ONE_ANALYSIS_BREAK.load(Ordering::Relaxed) {
         terms.tokens = tokens[..tokens.len() - 1].to_vec();
@@ -259,11 +251,7 @@ fn doc_without_positions(
     let empty: Box<[u32]> = Box::new([]);
     for (term, freq) in by_term {
         doc.max_freq = doc.max_freq.max(freq);
-        doc.terms.push(DocTerm {
-            term: ArcStr::from(term),
-            freq,
-            positions: empty.clone(),
-        });
+        doc.terms.push(DocTerm::new(ArcStr::from(term), freq, empty.clone()));
     }
     Some(Arc::new(doc))
 }
@@ -1172,13 +1160,18 @@ impl Side for SegmentSide {
 
     fn rest(&self) {
         loop {
+            self.store.settle_debt();
+            // The version is read once no job is out: a merge that commits after the version was
+            // read would leave its counts for another fold unseen.
+            let idle = self.store.in_flight() == 0;
             let version = self.store.snapshot();
-            if frozen_of(&version) == 0
+            if idle
+                && frozen_of(&version) == 0
                 && version.pending.is_empty()
                 && version.df_debt.is_empty()
+                && select(&self.policy, &candidates_of(&version)).is_none()
                 && self.store.in_flight() == 0
-                && select(&self.policy, &candidates_of(&self.store.snapshot())).is_none()
-                && self.store.in_flight() == 0
+                && Arc::ptr_eq(&version, &self.store.snapshot())
             {
                 super::reclaim_settle();
                 return;
@@ -1370,7 +1363,7 @@ impl KeptTerms {
             positions.sort_unstable();
             let freq = positions.len() as u32;
             doc.max_freq = doc.max_freq.max(freq);
-            doc.terms.push(DocTerm { term, freq, positions: positions.into_boxed_slice() });
+            doc.terms.push(DocTerm::new(term, freq, positions.into_boxed_slice()));
         }
         let mut tuples = EncodedTuples::default();
         tree.push_encoded_terms(&terms, entity, &mut tuples);
@@ -4793,6 +4786,11 @@ fn p19_suffix() -> String {
     if super::spike_flat_entity_map() {
         suffix += "-flat-entity-map";
     }
+    for (name, switch) in P29_SWITCHES {
+        if super::term_table::writer_switch(switch) {
+            suffix += &name.trim_start_matches("FTP").to_lowercase().replace('_', "-");
+        }
+    }
     suffix
 }
 
@@ -4831,6 +4829,15 @@ fn p19_report(
     }
 }
 
+/// P29: each switch with its variable.
+const P29_SWITCHES: [(&str, u8); 5] = [
+    ("FTP_CARRY_HASH", super::term_table::CARRY_HASH),
+    ("FTP_LOOK_UP_TOGETHER", super::term_table::LOOK_UP_TOGETHER),
+    ("FTP_HEAD_BY_ID", super::term_table::HEAD_BY_ID),
+    ("FTP_SMALL_NODE_COUNTS", super::term_table::SMALL_NODE_COUNTS),
+    ("FTP_LIGHT_PRIVATE_HEADS", super::term_table::LIGHT_PRIVATE_HEADS),
+];
+
 fn p13_switches() {
     super::spike_set_reclaim(env_u64("FTP_RECLAIM", 0) as u8);
     super::RECLAIM_BATCH.store(env_u64("FTP_RECLAIM_BATCH", 8) as usize, Ordering::Relaxed);
@@ -4856,9 +4863,20 @@ fn p13_switches() {
     // P24: deferred deletes, 1 exact or 2 stale; built on private heads and the array.
     let deferred = env_u64("FTP_DEFERRED_DELETES", 0) as u8;
     assert!(
-        deferred == 0 || (env_u64("FTP_PRIVATE_HEADS", 0) > 0 && super::spike_df_array()),
-        "FTP_DEFERRED_DELETES needs FTP_PRIVATE_HEADS and FTP_DF_ARRAY=1"
+        deferred == 0
+            || ((env_u64("FTP_PRIVATE_HEADS", 0) > 0 || deferred == super::DEFERRED_STALE) && super::spike_df_array()),
+        "FTP_DEFERRED_DELETES needs FTP_DF_ARRAY=1, and FTP_PRIVATE_HEADS for the exact mode"
     );
+    // P29: the writer's cheaper parts.
+    let mut switches = 0;
+    for (name, switch) in P29_SWITCHES {
+        if env_u64(name, 0) == 1 {
+            switches |= switch;
+        }
+    }
+    assert!(switches == 0 || super::spike_df_array(), "the P29 switches need FTP_DF_ARRAY=1");
+    super::term_table::spike_set_writer_switches(switches);
+    super::term_table::P29_BREAK.store(env_u64("FTP_P29_BREAK", 0) as u8, Ordering::Relaxed);
     super::spike_set_deferred_deletes(deferred);
     super::P24_BREAK.store(env_u64("FTP_P24_BREAK", 0) as u8, Ordering::Relaxed);
 }
@@ -4974,6 +4992,8 @@ fn p13_switches_off() {
     ONE_ANALYSIS_VERIFY.store(false, Ordering::Relaxed);
     ONE_ANALYSIS_BREAK.store(false, Ordering::Relaxed);
     super::spike_set_deferred_deletes(0);
+    super::term_table::spike_set_writer_switches(0);
+    super::term_table::P29_BREAK.store(0, Ordering::Relaxed);
     super::P24_BREAK.store(0, Ordering::Relaxed);
 }
 

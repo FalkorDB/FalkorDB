@@ -14,7 +14,7 @@
 //! match the tree side's.
 
 use super::DeleteSet;
-use super::backends::{Backend, FwdOps, PostOps, TermsOps};
+use super::backends::{Backend, FwdOps, TermsOps};
 use super::maintenance::{ContainerData, Head, Version};
 use super::segment::Segment;
 
@@ -56,7 +56,7 @@ impl<B: Backend> Place<'_, B> {
             }),
             Self::Head(head, _) => {
                 let mut ids = Vec::new();
-                head.postings.ids(key, &mut ids);
+                head.posting_ids(key, &mut ids);
                 for id in ids {
                     let frequency = if scored {
                         let document = head.forward.get(id).expect("head posting has a record");

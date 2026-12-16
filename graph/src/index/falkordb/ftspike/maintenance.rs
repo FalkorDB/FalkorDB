@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 
-use super::backends::{
+use super::term_table::{self, HEAD_BY_ID, IdTrie, LIGHT_PRIVATE_HEADS};
+use super::backends::{PH_LOOKUP, 
     Backend, DocsOps, FwdOps, PH_DELETE, PH_DOCS, PH_FORWARD, PH_POST_INSERT, PH_POST_REMOVE,
     PH_FORK, PH_PUBLISH, PH_RETIRE, PH_TERMS_DEC, PH_TERMS_INC, PostOps, TermsOps, prof_since,
 };
@@ -368,11 +369,93 @@ pub struct Head<B: Backend> {
     /// out; `forward` and `postings` are then keyed by slot.
     pub rows: Arc<HeadRows>,
     pub slots: u64,
+    /// P29, [`HEAD_BY_ID`]: the postings by term id, as the dictionary here names them;
+    /// `postings` stays empty.
+    pub by_id: IdTrie<imbl::OrdSet<u64>, 8>,
+    pub dictionary: Option<Arc<TermDictionary>>,
+    /// P29, [`LIGHT_PRIVATE_HEADS`]: only `forward` is kept.
+    pub light: bool,
 }
 
 impl<B: Backend> Head<B> {
+    /// The slots of the documents holding `term`, ascending, appended to `out`.
+    pub fn posting_ids(
+        &self,
+        term: &str,
+        out: &mut Vec<u64>,
+    ) {
+        if self.light {
+            self.forward.for_each(|slot, document| {
+                if document.terms.binary_search_by(|held| held.term.as_str().cmp(term)).is_ok() {
+                    out.push(slot);
+                }
+            });
+        } else if let Some(dictionary) = &self.dictionary {
+            if let Some(id) = dictionary.id(term) {
+                out.extend(self.by_id.get(id as usize).iter().copied());
+            }
+        } else {
+            self.postings.ids(term, out);
+        }
+    }
+
+    /// How many of a light head's documents hold `term`.
+    pub fn light_holding(
+        &self,
+        term: &str,
+    ) -> i64 {
+        if !self.light {
+            return 0;
+        }
+        let mut slots = Vec::new();
+        self.posting_ids(term, &mut slots);
+        slots.len() as i64 - i64::from(term_table::broken(6) && !slots.is_empty())
+    }
+
+    /// Add `slot` to the postings of `document`'s terms, whose ids are `ids` when they are known.
+    fn add_postings(
+        &mut self,
+        slot: u64,
+        document: &Doc,
+        ids: &[u32],
+    ) {
+        if self.dictionary.is_some() {
+            assert_eq!(ids.len(), document.terms.len(), "an id per term");
+            for &id in ids {
+                self.by_id.get_mut(id as usize).insert(slot);
+            }
+        } else {
+            for term in &document.terms {
+                self.postings.insert(&term.term, slot);
+            }
+        }
+    }
+
+    fn remove_postings(
+        &mut self,
+        slot: u64,
+        document: &Doc,
+        ids: &[u32],
+    ) {
+        if self.dictionary.is_some() {
+            assert_eq!(ids.len(), document.terms.len(), "an id per term");
+            for &id in ids {
+                if !term_table::broken(3) {
+                    self.by_id.get_mut(id as usize).remove(&slot).expect("posting held");
+                }
+            }
+        } else {
+            for term in &document.terms {
+                self.postings.remove(&term.term, slot);
+            }
+        }
+    }
+
     pub fn new(id: ContainerId) -> Self {
         Self {
+            by_id: IdTrie::default(),
+            dictionary: None,
+            light: false,
             id,
             forward: Default::default(),
             postings: Default::default(),
@@ -511,11 +594,17 @@ fn fold_private<B: Backend>(
 ) {
     // P24: stale frequencies count a deleted document of the head until it leaves the head, here.
     let stale = spike_deferred_deletes() == DEFERRED_STALE;
+    // P29: the term ids of the document at hand, when the head or a light private head needs them.
+    let by_id = head.dictionary.is_some();
+    let light = private.head.light;
+    let mut ids = Vec::new();
     for slot in private.dead.added_since(&DeleteSet::default()) {
         let old = head.forward.get(slot).expect("a killed slot of the head is in the head once folded");
-        for term in &old.terms {
-            head.postings.remove(&term.term, slot);
+        ids.clear();
+        if let (Some((_, dictionary)), true) = (&df, by_id) {
+            dictionary.ids_of(&old, &mut ids);
         }
+        head.remove_postings(slot, &old, &ids);
         head.forward.remove(slot);
         if stale {
             take_off(head, &mut df, |f| old.terms.iter().for_each(|term| f(&term.term)));
@@ -529,9 +618,16 @@ fn fold_private<B: Backend>(
         take_off(head, &mut df, |f| deferred.for_each_term(f));
     }
     for (slot, document) in private.head.forward.sorted() {
-        for term in &document.terms {
-            head.postings.insert(&term.term, slot);
+        ids.clear();
+        if let Some((array, dictionary)) = &mut df {
+            if by_id || light {
+                dictionary.ids_of(&document, &mut ids);
+            }
+            if light {
+                ids.iter().for_each(|&id| array.bump(id, 1));
+            }
         }
+        head.add_postings(slot, &document, &ids);
         head.forward.insert(slot, document);
     }
     // P19: into the array, by term id.
@@ -618,7 +714,14 @@ pub struct Version<B: Backend> {
     /// deleted documents it dropped, oldest first. Only the folder changes the array, so a merge
     /// leaves its decrements here for the next fold.
     pub df_debt: Arc<Vec<Arc<Vec<(u32, u32)>>>>,
+    /// P29, stale frequencies without private heads: how much of the oldest of `df_debt` the
+    /// writer has taken off already.
+    pub df_debt_taken: usize,
 }
+
+/// P29: how many of the counts merges left a writer's commit takes off the frequencies, per
+/// document it writes: a few times what one deleted document can add.
+const DEBT_PER_DOCUMENT: usize = 256;
 
 /// What an off-lock job produced, as a change any version descended from the job's snapshot
 /// can take.
@@ -846,7 +949,14 @@ impl<B: Backend> Version<B> {
         // P19: the term ids of the old and the new version, changed in the array once both are known.
         let df_array = df_array_on();
         let (mut old_ids, mut new_ids) = (Vec::new(), Vec::new());
+        // P29: a document of a frozen head or a segment keeps its counts until a merge drops it;
+        // what merges left is taken off here, a bounded part per document.
+        let stale = df_array && spike_deferred_deletes() == DEFERRED_STALE;
         let mut clock = Instant::now();
+        if stale && !self.df_debt.is_empty() {
+            self.take_off_debt(DEBT_PER_DOCUMENT);
+            prof_since(PH_TERMS_DEC, &mut clock);
+        }
         let packed = self.document_table.get(entity).map(|packed| {
             let (packed, steps) = self.resolve_entry_counting(packed);
             if steps > 0 {
@@ -862,13 +972,13 @@ impl<B: Backend> Version<B> {
             if home == self.head.id {
                 let old = self.head.forward.get(slot).expect("head document has a forward record");
                 prof_since(PH_FORWARD, &mut clock);
-                for term in &old.terms {
-                    self.head.postings.remove(&term.term, slot);
-                }
-                prof_since(PH_POST_REMOVE, &mut clock);
                 if df_array {
-                    old_ids.extend(old.terms.iter().map(|term| self.dictionary.id(&term.term).expect("a held term has an id")));
-                } else {
+                    self.dictionary.ids_of(&old, &mut old_ids);
+                }
+                prof_since(PH_TERMS_DEC, &mut clock);
+                self.head.remove_postings(slot, &old, &old_ids);
+                prof_since(PH_POST_REMOVE, &mut clock);
+                if !df_array {
                     for term in &old.terms {
                         bump_delta(&mut self.head.df_delta, &term.term, -1);
                     }
@@ -886,12 +996,16 @@ impl<B: Backend> Version<B> {
                 match &container.data {
                     ContainerData::Frozen(head) if df_array => {
                         let old = head.forward.get(slot).expect("frozen document has a record");
-                        old_ids.extend(old.terms.iter().map(|term| self.dictionary.id(&term.term).expect("a held term has an id")));
+                        if !stale {
+                            self.dictionary.ids_of(&old, &mut old_ids);
+                        }
                         tokens = old.tokens;
                     }
                     ContainerData::Sealed(segment) if df_array => {
                         let dictionary = &self.dictionary;
-                        segment.for_each_doc_term(slot, |term| old_ids.push(dictionary.id(term).expect("a held term has an id")));
+                        if !stale {
+                            segment.for_each_doc_term(slot, |term| old_ids.push(dictionary.id(term).expect("a held term has an id")));
+                        }
                         tokens = segment.rows()[slot as usize].tokens;
                     }
                     ContainerData::Frozen(head) => {
@@ -921,13 +1035,13 @@ impl<B: Backend> Version<B> {
         if let Some(document) = new {
             let slot = self.head.slots;
             self.head.slots += 1;
-            for term in &document.terms {
-                self.head.postings.insert(&term.term, slot);
-            }
-            prof_since(PH_POST_INSERT, &mut clock);
             if df_array {
-                new_ids.extend(document.terms.iter().map(|term| self.dictionary.id_or_insert(&term.term)));
-            } else {
+                self.dictionary.ids_of(&document, &mut new_ids);
+            }
+            prof_since(PH_LOOKUP, &mut clock);
+            self.head.add_postings(slot, &document, &new_ids);
+            prof_since(PH_POST_INSERT, &mut clock);
+            if !df_array {
                 for term in &document.terms {
                     bump_delta(&mut self.head.df_delta, &term.term, 1);
                 }
@@ -959,6 +1073,30 @@ impl<B: Backend> Version<B> {
         }
     }
 
+    /// P29: take up to `most` of the counts merges left off the frequencies, oldest first.
+    fn take_off_debt(
+        &mut self,
+        most: usize,
+    ) {
+        let mut left = most;
+        while let Some(debt) = self.df_debt.first().cloned()
+            && left > 0
+        {
+            let end = debt.len().min(self.df_debt_taken + left);
+            left -= end - self.df_debt_taken;
+            if !term_table::broken(5) {
+                for &(id, count) in &debt[self.df_debt_taken..end] {
+                    self.df.bump(id, -i64::from(count));
+                }
+            }
+            self.df_debt_taken = end;
+            if end == debt.len() {
+                Arc::make_mut(&mut self.df_debt).remove(0);
+                self.df_debt_taken = 0;
+            }
+        }
+    }
+
     /// SPIKE P16: `apply_slots` into the commit's private head. The head's maps are not
     /// touched: only its counters (slots, tokens, documents) and its shared rows. The writer
     /// never freezes the head here; the folder does, once every private head is folded.
@@ -971,6 +1109,7 @@ impl<B: Backend> Version<B> {
         let mut building = self.building.take().unwrap_or_else(|| PrivateHead {
             head: Head {
                 rows: self.head.rows.clone(),
+                light: term_table::writer_switch(LIGHT_PRIVATE_HEADS),
                 ..Head::new(self.head.id)
             },
             dead: DeleteSet::default(),
@@ -987,9 +1126,11 @@ impl<B: Backend> Version<B> {
             if home == self.head.id {
                 if let Some(old) = building.head.forward.get(slot) {
                     // Written earlier in this commit: undone in place.
-                    for term in &old.terms {
-                        building.head.postings.remove(&term.term, slot);
-                        bump_delta(&mut building.head.df_delta, &term.term, -1);
+                    if !building.head.light {
+                        for term in &old.terms {
+                            building.head.postings.remove(&term.term, slot);
+                            bump_delta(&mut building.head.df_delta, &term.term, -1);
+                        }
                     }
                     building.head.forward.remove(slot);
                     tokens = old.tokens;
@@ -1060,12 +1201,14 @@ impl<B: Backend> Version<B> {
         if let Some(document) = new {
             let slot = self.head.slots;
             self.head.slots += 1;
-            for term in &document.terms {
-                building.head.postings.insert(&term.term, slot);
-            }
-            prof_since(PH_POST_INSERT, &mut clock);
-            for term in &document.terms {
-                bump_delta(&mut building.head.df_delta, &term.term, 1);
+            if !building.head.light {
+                for term in &document.terms {
+                    building.head.postings.insert(&term.term, slot);
+                }
+                prof_since(PH_POST_INSERT, &mut clock);
+                for term in &document.terms {
+                    bump_delta(&mut building.head.df_delta, &term.term, 1);
+                }
             }
             prof_since(PH_TERMS_INC, &mut clock);
             self.document_table.set(entity, (u64::from(self.head.id) << 32) | slot);
@@ -1252,6 +1395,7 @@ impl<B: Backend> Version<B> {
         }
         let next = Head::new(container_ids.fetch_add(1, Ordering::Relaxed));
         let frozen = std::mem::replace(&mut self.head, next);
+        self.head.dictionary.clone_from(&frozen.dictionary);
         let container = Container {
             id: frozen.id,
             live_documents: frozen.documents as u64,
@@ -1440,7 +1584,7 @@ impl<B: Backend> Version<B> {
             // P19: the array, plus what the private heads not yet folded changed.
             let mut held = self.dictionary.id(term).map_or(0, |id| self.df.get(id)) as i64;
             for private in self.pending.iter() {
-                held += private.head.df_delta.get(term).copied().unwrap_or(0);
+                held += private.head.df_delta.get(term).copied().unwrap_or(0) + private.head.light_holding(term);
                 // P24, exact: the documents this private head deferred are not counted any more.
                 held -= i64::from(private.deferred_holding(term));
             }
@@ -1457,7 +1601,7 @@ impl<B: Backend> Version<B> {
             }
         }
         for private in self.pending.iter() {
-            held += private.head.df_delta.get(term).copied().unwrap_or(0);
+            held += private.head.df_delta.get(term).copied().unwrap_or(0) + private.head.light_holding(term);
         }
         held.max(0) as u64
     }
@@ -1495,6 +1639,13 @@ impl<B: Backend> Version<B> {
         for private in self.pending.iter() {
             take(&private.head.df_delta);
         }
+        for private in self.pending.iter().filter(|private| private.head.light) {
+            private.head.forward.for_each(|_, document| {
+                let from = document.terms.partition_point(|held| held.term.as_str() < prefix);
+                let with_prefix = document.terms[from..].iter().take_while(|held| held.term.starts_with(prefix));
+                terms.extend(with_prefix.map(|held| held.term.to_string()));
+            });
+        }
         terms
     }
 
@@ -1505,7 +1656,7 @@ impl<B: Backend> Version<B> {
         out: &mut Vec<Posting>,
     ) {
         let mut ids = Vec::new();
-        head.postings.ids(term, &mut ids);
+        head.posting_ids(term, &mut ids);
         for id in ids {
             if deleted.is_some_and(|deleted| deleted.contains(id)) {
                 continue;
@@ -1608,7 +1759,7 @@ impl<B: Backend> Version<B> {
             match &container.data {
                 ContainerData::Frozen(head) => {
                     ids.clear();
-                    head.postings.ids(term, &mut ids);
+                    head.posting_ids(term, &mut ids);
                     count += ids.iter().filter(|id| !container.deleted.contains(**id)).count() as u64;
                 }
                 ContainerData::Sealed(segment) => segment.for_each_posting(term, |id, _, _| {
@@ -1619,7 +1770,7 @@ impl<B: Backend> Version<B> {
             }
         }
         ids.clear();
-        self.head.postings.ids(term, &mut ids);
+        self.head.posting_ids(term, &mut ids);
         count + ids.len() as u64
     }
 
@@ -1989,6 +2140,7 @@ impl<B: Backend> Store<B> {
             df: DfArray::default(),
             dictionary: Arc::default(),
             df_debt: Arc::default(),
+            df_debt_taken: 0,
         };
         if df_array_on() {
             for (_, document) in documents {
@@ -2040,6 +2192,10 @@ impl<B: Backend> Store<B> {
             });
         }
         version.head = Head::new(container_ids.fetch_add(1, Ordering::Relaxed));
+        if term_table::writer_switch(HEAD_BY_ID) {
+            assert!(df_array_on(), "P29: the head's postings by term id need the array's dictionary");
+            version.head.dictionary = Some(version.dictionary.clone());
+        }
         Self {
             published: ArcSwap::from_pointee(version),
             commit: Mutex::new(CommitState {
@@ -2337,6 +2493,7 @@ impl<B: Backend> Store<B> {
         // The writers' counters are the current ones; the maps are the folded ones.
         next.head.forward = head.forward;
         next.head.postings = head.postings;
+        next.head.by_id = head.by_id;
         next.head.df_delta = head.df_delta;
         if array {
             // Only the folder changes the array while private heads are on.
@@ -2372,6 +2529,18 @@ impl<B: Backend> Store<B> {
         counters.longest_fold.fetch_max(took, Ordering::Relaxed);
         counters.longest_fold_hold.fetch_max(held, Ordering::Relaxed);
         Some(taken.len())
+    }
+
+    /// P29: take everything merges left off the frequencies, in a commit of its own (a writer does
+    /// a part of it per document). Whether there was anything.
+    pub fn settle_debt(&self) -> bool {
+        if spike_private_heads() > 0 || self.snapshot().df_debt.is_empty() {
+            return false;
+        }
+        let mut transaction = self.begin();
+        transaction.version.take_off_debt(usize::MAX);
+        self.commit(transaction);
+        true
     }
 
     /// A seal job for a frozen head no job holds yet.

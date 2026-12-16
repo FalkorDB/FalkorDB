@@ -17,7 +17,7 @@ use arcstr::ArcStr;
 
 use super::{DeleteSet, Lengths, spike_df_array, spike_slots};
 use crate::index::falkordb::text::spike_length_in_posting;
-use super::backends::{Backend, FwdOps, PostOps, TermsOps};
+use super::backends::{Backend, FwdOps, TermsOps};
 use super::maintenance::{ContainerData, Head, Version};
 use super::query::Query;
 use super::segment::{Segment, SegmentCursor};
@@ -482,7 +482,7 @@ impl<B: Backend> Place for HeadPlace<'_, B> {
         key: &str,
     ) -> Option<HeadCursor<'_, B>> {
         let mut ids = Vec::new();
-        self.head.postings.ids(key, &mut ids);
+        self.head.posting_ids(key, &mut ids);
         (!ids.is_empty()).then(|| HeadCursor {
             head: self.head,
             key: key.to_owned(),

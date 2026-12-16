@@ -16,6 +16,7 @@ use std::sync::Arc;
 use arcstr::ArcStr;
 use rustc_hash::FxBuildHasher;
 
+use super::term_table::term_hash;
 use super::{Doc, DocTerm, Term};
 use crate::index::falkordb::text::STEM;
 use crate::index::falkordb::text::analyzer::Analyzer;
@@ -36,6 +37,9 @@ pub enum Fault {
 pub struct WordTerms {
     pub word: Term,
     pub stem: Option<Term>,
+    /// P29: the [`term_hash`] of each.
+    pub word_hash: u32,
+    pub stem_hash: u32,
 }
 
 impl WordTerms {
@@ -43,14 +47,17 @@ impl WordTerms {
         analyzer: &Analyzer,
         word: &str,
     ) -> Self {
+        let stem: Option<Term> = analyzer.indexed_stem(word).map(|stem| {
+            let mut key = String::with_capacity(STEM.len_utf8() + stem.len());
+            key.push(STEM);
+            key.push_str(&stem);
+            ArcStr::from(key)
+        });
         Self {
             word: ArcStr::from(word),
-            stem: analyzer.indexed_stem(word).map(|stem| {
-                let mut key = String::with_capacity(STEM.len_utf8() + stem.len());
-                key.push(STEM);
-                key.push_str(&stem);
-                ArcStr::from(key)
-            }),
+            word_hash: term_hash(word),
+            stem_hash: stem.as_deref().map_or(0, term_hash),
+            stem,
         }
     }
 }
@@ -117,17 +124,19 @@ struct Occurrence {
     term: Term,
     /// From 1.
     position: u32,
+    hash: u32,
 }
 
 impl Occurrence {
     fn new(
         term: Term,
+        hash: u32,
         position: u32,
     ) -> Self {
         let mut first = [0u8; 8];
         let length = term.len().min(8);
         first[..length].copy_from_slice(&term.as_bytes()[..length]);
-        Self { prefix: u64::from_be_bytes(first), term, position }
+        Self { prefix: u64::from_be_bytes(first), term, position, hash }
     }
 
     fn compare_term(
@@ -181,9 +190,9 @@ impl FastAnalysis {
         analyzer.for_each_token(text, token, |word| {
             tokens += 1;
             let terms = words.terms(analyzer, word);
-            occurrences.push(Occurrence::new(terms.word, tokens));
+            occurrences.push(Occurrence::new(terms.word, terms.word_hash, tokens));
             if let Some(stem) = terms.stem {
-                occurrences.push(Occurrence::new(stem, tokens));
+                occurrences.push(Occurrence::new(stem, terms.stem_hash, tokens));
             }
         });
         if tokens == 0 {
@@ -211,6 +220,7 @@ impl FastAnalysis {
             document.terms.push(DocTerm {
                 term: first.term.clone(),
                 freq: frequency,
+                hash: first.hash,
                 positions: run.iter().map(|occurrence| occurrence.position).collect(),
             });
         }

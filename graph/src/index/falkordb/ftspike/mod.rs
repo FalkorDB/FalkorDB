@@ -19,6 +19,7 @@ pub mod buffered;
 pub mod query;
 pub mod reader;
 pub mod segment;
+pub mod term_table;
 #[cfg(test)]
 mod counting;
 #[cfg(test)]
@@ -47,7 +48,19 @@ pub struct Doc {
 pub struct DocTerm {
     pub term: Term,
     pub freq: u32,
+    /// P29: [`term_table::term_hash`] of the term.
+    pub hash: u32,
     pub positions: Box<[u32]>,
+}
+
+impl DocTerm {
+    pub fn new(
+        term: Term,
+        freq: u32,
+        positions: Box<[u32]>,
+    ) -> Self {
+        Self { hash: term_table::term_hash(&term), term, freq, positions }
+    }
 }
 
 /// SPIKE P19: per-term document frequency in an array indexed by a dense term id
@@ -124,17 +137,71 @@ pub fn spike_flat_entity_map() -> bool {
 /// valid in any version, and a version that predates a term reads past the end of its
 /// [`DfArray`] (frequency 0). The sorted set answers prefix queries with a superset (terms no
 /// live document holds any more are listed too, and weigh to nothing).
-#[derive(Default)]
 pub struct TermDictionary {
+    /// P29: with [`term_table::CARRY_HASH`] or [`term_table::LOOK_UP_TOGETHER`], the ids are here
+    /// and `ids` stays empty.
+    hashed: Option<parking_lot::RwLock<term_table::HashedTerms>>,
     ids: parking_lot::RwLock<std::collections::HashMap<Term, u32, rustc_hash::FxBuildHasher>>,
     sorted: parking_lot::RwLock<std::collections::BTreeSet<Term>>,
 }
 
+impl Default for TermDictionary {
+    fn default() -> Self {
+        let hashed = term_table::writer_switch(term_table::CARRY_HASH | term_table::LOOK_UP_TOGETHER);
+        Self { hashed: hashed.then(Default::default), ids: Default::default(), sorted: Default::default() }
+    }
+}
+
 impl TermDictionary {
+    /// P29: the id of each of `document`'s terms, in its order, appended to `ids`. A term not
+    /// seen before gets the next id.
+    pub fn ids_of(
+        &self,
+        document: &Doc,
+        ids: &mut Vec<u32>,
+    ) {
+        let Some(hashed) = &self.hashed else {
+            ids.extend(document.terms.iter().map(|term| self.id_or_insert(&term.term)));
+            return;
+        };
+        let start = ids.len();
+        let mut missing = false;
+        {
+            let table = hashed.read();
+            if term_table::writer_switch(term_table::LOOK_UP_TOGETHER) {
+                table.find_all(term_table::hashed_terms(document), ids);
+            } else {
+                ids.extend(term_table::hashed_terms(document).map(|(hash, term)| table.find(hash, term)));
+            }
+            missing |= ids[start..].contains(&term_table::NO_TERM);
+        }
+        if missing {
+            let mut table = hashed.write();
+            let mut sorted = self.sorted.write();
+            for (id, (term, (hash, _))) in
+                ids[start..].iter_mut().zip(document.terms.iter().zip(term_table::hashed_terms(document)))
+            {
+                // A document's terms are distinct, and only the writer (or the folder in its
+                // place) adds terms; looked up again all the same.
+                if *id == term_table::NO_TERM {
+                    *id = table.find(hash, &term.term);
+                    if *id == term_table::NO_TERM {
+                        *id = table.insert(hash, term.term.clone());
+                        sorted.insert(term.term.clone());
+                    }
+                }
+            }
+        }
+    }
+
     pub fn id(
         &self,
         term: &str,
     ) -> Option<u32> {
+        if let Some(hashed) = &self.hashed {
+            let id = hashed.read().find(term_table::term_hash(term), term);
+            return (id != term_table::NO_TERM).then_some(id);
+        }
         self.ids.read().get(term).copied()
     }
 
@@ -144,6 +211,17 @@ impl TermDictionary {
         term: &str,
     ) -> u32 {
         if let Some(id) = self.id(term) {
+            return id;
+        }
+        if let Some(hashed) = &self.hashed {
+            let hash = term_table::term_hash(term);
+            let mut table = hashed.write();
+            let mut id = table.find(hash, term);
+            if id == term_table::NO_TERM {
+                let term = Term::from(term);
+                id = table.insert(hash, term.clone());
+                self.sorted.write().insert(term);
+            }
             return id;
         }
         let mut ids = self.ids.write();
@@ -171,13 +249,17 @@ impl TermDictionary {
     }
 
     pub fn len(&self) -> usize {
-        self.ids.read().len()
+        self.hashed.as_ref().map_or_else(|| self.ids.read().len(), |hashed| hashed.read().terms.len())
     }
 
     /// An estimate: the hash map's slots (16 B key, 4 B id, 1 B control) and the set's entries
     /// (16 B in a node, about 2/3 full); the terms' text is shared and counted once (24 B header
     /// and the bytes).
     pub fn heap_bytes(&self) -> usize {
+        if let Some(hashed) = &self.hashed {
+            let table = hashed.read();
+            return table.heap_bytes() + table.terms.len() * 24;
+        }
         let ids = self.ids.read();
         let text: usize = ids.keys().map(|term| term.len() + 24).sum();
         ids.capacity() * 21 + ids.len() * 24 + text
@@ -190,6 +272,8 @@ impl TermDictionary {
 #[derive(Clone, Default)]
 pub struct DfArray {
     pub counts: imbl::Vector<u32>,
+    /// P29, [`term_table::SMALL_NODE_COUNTS`]: the counts are here and `counts` stays empty.
+    pub small: term_table::IdTrie<u32, 32>,
 }
 
 impl DfArray {
@@ -197,6 +281,9 @@ impl DfArray {
         &self,
         id: u32,
     ) -> u64 {
+        if term_table::writer_switch(term_table::SMALL_NODE_COUNTS) {
+            return u64::from(*self.small.get(id as usize));
+        }
         self.counts.get(id as usize).map_or(0, |&count| u64::from(count))
     }
 
@@ -206,6 +293,14 @@ impl DfArray {
         by: i64,
     ) {
         let at = id as usize;
+        if term_table::writer_switch(term_table::SMALL_NODE_COUNTS) {
+            let count = self.small.get_mut(at);
+            *count = u32::try_from(i64::from(*count) + by).expect("a document frequency stays at 0 or above");
+            if term_table::broken(4) {
+                *count = (*count).min(5);
+            }
+            return;
+        }
         if at >= self.counts.len() {
             let missing = at + 1 - self.counts.len();
             self.counts.extend(std::iter::repeat_n(0, missing));
@@ -251,7 +346,7 @@ impl DfArray {
 
     /// An estimate: the leaves (64 entries of 4 B) and one 8 B pointer per leaf above them.
     pub fn heap_bytes(&self) -> usize {
-        self.counts.len() * 4 + self.counts.len().div_ceil(64) * 8
+        self.counts.len() * 4 + self.counts.len().div_ceil(64) * 8 + self.small.heap_bytes()
     }
 }
 

@@ -82,6 +82,10 @@ pub trait FwdOps: Clone + Default + Send + Sync {
         id: u64,
     );
     fn sorted(&self) -> Vec<(u64, Arc<Doc>)>;
+    fn for_each(
+        &self,
+        f: impl FnMut(u64, &Arc<Doc>),
+    );
 }
 
 /// The head's postings: the set of `(term, id)`.
@@ -260,6 +264,13 @@ impl FwdOps for imbl::OrdMap<u64, Arc<Doc>> {
     fn sorted(&self) -> Vec<(u64, Arc<Doc>)> {
         self.iter().map(|(k, v)| (*k, v.clone())).collect()
     }
+
+    fn for_each(
+        &self,
+        mut f: impl FnMut(u64, &Arc<Doc>),
+    ) {
+        self.iter().for_each(|(k, v)| f(*k, v));
+    }
 }
 
 impl PostOps for imbl::OrdMap<Term, imbl::OrdSet<u64>> {
@@ -412,7 +423,7 @@ impl DocsOps for CowDocs {
 
 /// Spike profiling: ns spent in [term lookups, term remove_batch, term insert_batch, postings
 /// batch], then the P4 phases of `Version::apply` (see `PHASES`).
-pub static PROF: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+pub static PROF: [std::sync::atomic::AtomicU64; 17] = [const { std::sync::atomic::AtomicU64::new(0) }; 17];
 
 /// P4 phases of one `Version::apply`, indices into `PROF`.
 pub const PH_TERMS_DEC: usize = 4; // old document's terms: segment term-list walk + df - 1
@@ -430,7 +441,10 @@ pub const PH_PUBLISH: usize = 13;
 pub const PH_RETIRE: usize = 14;
 /// P9: the trees' document lengths (BM25), set by the writer.
 pub const PH_LENGTHS: usize = 15;
-pub const PHASES: [(&str, usize); 12] = [
+/// P29: the dictionary, term text to id, for the new document (with the array's switch on).
+pub const PH_LOOKUP: usize = 16;
+pub const PHASES: [(&str, usize); 13] = [
+    ("lookup", PH_LOOKUP),
     ("staged-tuples", PH_STAGED),
     ("fork", PH_FORK),
     ("publish", PH_PUBLISH),
