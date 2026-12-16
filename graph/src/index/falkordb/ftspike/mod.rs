@@ -16,6 +16,7 @@ pub mod analysis;
 pub mod backends;
 pub mod maintenance;
 pub mod buffered;
+pub mod dictionary;
 pub mod query;
 pub mod reader;
 pub mod segment;

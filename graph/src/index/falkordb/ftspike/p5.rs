@@ -23,6 +23,8 @@ use arc_swap::ArcSwap;
 use arcstr::ArcStr;
 
 use super::analysis::{FastAnalysis, Fault, WordCache};
+use super::dictionary;
+use super::segment::{Row, Segment};
 use super::backends::{Hybrid, PH_LENGTHS, PHASES, PROF, prof_since};
 use super::counting::{live, uncounted};
 use super::maintenance::{
@@ -37,7 +39,7 @@ use super::reader::{
     PRICE_NO_ENTITY, PRICE_NO_LENGTH, PRICE_NO_NORM, bm25_idf, bm25_term, spike_bm25, spike_set_bm25, spike_set_pricing, Want, search_segments, search_tree, search_tree_with, spike_set_merge_runs, top_by_score, tree_df,
 };
 use super::segment::{spike_blocked, spike_set_blocked};
-use super::{Doc, DocTerm, Lengths, spike_set_slots, spike_slots};
+use super::{DeleteSet, Doc, DocTerm, Lengths, spike_set_slots, spike_slots};
 use crate::index::falkordb::data_structures::cow_btree::{spike_fixed, spike_set_fixed};
 use crate::index::falkordb::text::analyzer::{Analyzer, IndexedTerms};
 use crate::index::falkordb::text::query::{Column, search as tree_search, spike_search_no_slop};
@@ -3187,6 +3189,402 @@ fn p31_tail(
     super::settling::spike_set_reserve_results(reserved);
 }
 
+/// P33: the dictionaries of the sealed segments: their size, how many leaves queries read, and the
+/// time of single lookups with everything in memory.
+fn p33_dictionary(
+    segments: &SegmentSide,
+    queries: &[QuerySpec],
+    lines: &[String],
+) {
+    segments.rest();
+    let version = segments.store.snapshot();
+    let sealed: Vec<Arc<Segment>> = version
+        .containers
+        .iter()
+        .filter_map(|container| match &container.data {
+            ContainerData::Sealed(segment) => Some(segment.clone()),
+            ContainerData::Frozen(_) => None,
+        })
+        .collect();
+    let live = version.live_documents.max(1) as f64;
+    drop(version);
+    let sizes: Vec<dictionary::Size> = sealed.iter().map(|segment| segment.dictionary_size()).collect();
+    let terms: usize = sealed.iter().map(|segment| segment.term_count()).sum();
+    let sum = |of: fn(&dictionary::Size) -> usize| sizes.iter().map(of).sum::<usize>() as f64;
+    println!(
+        "P33SIZE {} segments, {terms} terms, {:.3} a document; dictionary {:.1} B/doc in {} leaves, {:.1} used, {:.1} B a term; inner nodes {:.3} B/doc, {} of them, at most {} levels; by segment (terms, leaves, inner bytes): {:?}",
+        sealed.len(),
+        terms as f64 / live,
+        sum(|size| size.leaf_bytes) / live,
+        sum(|size| size.leaves),
+        sum(|size| size.used_bytes) / live,
+        sum(|size| size.leaf_bytes) / terms as f64,
+        sum(|size| size.inner_bytes) / live,
+        sum(|size| size.inner_nodes),
+        sizes.iter().map(|size| size.levels).max().unwrap_or(0),
+        sealed.iter().zip(&sizes).map(|(segment, size)| (segment.term_count(), size.leaves, size.inner_bytes)).collect::<Vec<_>>(),
+    );
+    if dictionary::spike_dictionary_leaf() > 0 {
+        dictionary::count_leaves(true);
+        dictionary::take_leaves_read();
+        for (mode, name) in [(Mode::Plain, "all hits"), (Mode::TopScore, "limit 10 by score"), (Mode::First, "first 10")] {
+            for shape in SHAPES {
+                let mut read: Vec<u64> = queries
+                    .iter()
+                    .filter(|query| query.shape == shape)
+                    .map(|query| {
+                        segments.search(query, mode);
+                        dictionary::take_leaves_read()
+                    })
+                    .collect();
+                read.sort_unstable();
+                println!(
+                    "P33LEAVES shape={shape} mode=\"{name}\" over {} segments: p50 {} max {} mean {:.1}",
+                    sealed.len(),
+                    percentile(&read, 0.5),
+                    read.last().unwrap_or(&0),
+                    read.iter().sum::<u64>() as f64 / read.len().max(1) as f64
+                );
+            }
+        }
+    }
+    // Words of random texts, as often as texts hold them; the same with a letter changed, which
+    // mostly no segment holds; the rarest kind, each word of the dictionary as likely.
+    let analyzer = &config().analyzer;
+    let mut rng = Rng(23);
+    let mut common: Vec<String> = Vec::new();
+    while common.len() < 4_000 {
+        let tokens = analyzer.tokens(&lines[rng.below(1_000_000.min(lines.len() as u64)) as usize]);
+        if !tokens.is_empty() {
+            common.push(tokens[rng.below(tokens.len() as u64) as usize].clone());
+        }
+    }
+    let absent: Vec<String> = common.iter().map(|word| format!("{}q{}", &word[..word.floor_char_boundary(word.len() / 2)], &word[word.floor_char_boundary(word.len() / 2)..])).collect();
+    let largest = sealed.iter().max_by_key(|segment| segment.term_count()).expect("a sealed segment");
+    let mut any: Vec<String> = Vec::new();
+    let mut text = Vec::new();
+    for _ in 0..4_000 {
+        let ordinal = rng.below(largest.term_count() as u64) as usize;
+        largest.term_text(ordinal, &mut text);
+        any.push(String::from_utf8(text.clone()).expect("terms are text"));
+    }
+    for round in 0..3 {
+        for (name, words) in [("words of texts", &common), ("absent words", &absent), ("any term", &any)] {
+            let mut each = Vec::with_capacity(words.len());
+            let mut found = 0u64;
+            let clock = Instant::now();
+            for word in words {
+                found += u64::from(std::hint::black_box(largest.find_entry(word)).is_some());
+            }
+            let together = clock.elapsed().as_nanos() as f64 / words.len() as f64;
+            for word in words.iter().rev() {
+                let clock = Instant::now();
+                std::hint::black_box(largest.find_entry(word));
+                each.push(clock.elapsed().as_nanos() as u64);
+            }
+            each.sort_unstable();
+            println!(
+                "P33FIND round={round} {name}, {found} of {} found, in the largest segment ({} terms): {together:.0} ns each timed together; one by one p50 {} p99 {} ns",
+                words.len(),
+                largest.term_count(),
+                percentile(&each, 0.5),
+                percentile(&each, 0.99),
+            );
+        }
+        let mut by_ordinal: Vec<usize> = (0..4_000).map(|_| rng.below(largest.term_count() as u64) as usize).collect();
+        let clock = Instant::now();
+        for &ordinal in &by_ordinal {
+            std::hint::black_box(largest.entry(ordinal));
+        }
+        println!("P33FIND round={round} an entry by its ordinal: {:.0} ns each timed together", clock.elapsed().as_nanos() as f64 / by_ordinal.len() as f64);
+        by_ordinal.clear();
+        for letters in [2usize, 4] {
+            let mut times = Vec::new();
+            let (mut seen, mut leaves) = (0u64, 0u64);
+            let prefixes: Vec<&str> = common.iter().filter(|word| word.len() > letters && word.is_ascii()).map(|word| &word[..letters]).take(200).collect();
+            for prefix in &prefixes {
+                dictionary::count_leaves(false);
+                let clock = Instant::now();
+                largest.for_each_term_with_prefix(prefix, |_, _, documents| seen += u64::from(std::hint::black_box(documents) > 0));
+                times.push(clock.elapsed().as_nanos() as u64);
+                dictionary::count_leaves(true);
+                largest.for_each_term_with_prefix(prefix, |_, _, _| {});
+                leaves += dictionary::take_leaves_read();
+            }
+            println!(
+                "P33PREFIX round={round} {letters} letters, {:.0} terms and {:.2} leaves each, largest segment, us: {}",
+                seen as f64 / prefixes.len() as f64,
+                leaves as f64 / prefixes.len() as f64,
+                summary(&mut times)
+            );
+        }
+        for distance in [1u8, 2] {
+            let mut times = Vec::new();
+            let (mut seen, mut leaves) = (0u64, 0u64);
+            let words: Vec<&String> = common.iter().filter(|word| word.len() >= 5 && word.is_ascii()).take(60).collect();
+            for word in &words {
+                dictionary::count_leaves(false);
+                let clock = Instant::now();
+                largest.for_each_term_within(word, distance, |_, entry| seen += u64::from(std::hint::black_box(entry.documents) > 0));
+                times.push(clock.elapsed().as_nanos() as u64);
+                dictionary::count_leaves(true);
+                largest.for_each_term_within(word, distance, |_, _| {});
+                leaves += dictionary::take_leaves_read();
+            }
+            println!(
+                "P33FUZZY round={round} distance {distance}, {:.1} terms and {:.1} leaves each, largest segment, us: {}",
+                seen as f64 / words.len() as f64,
+                leaves as f64 / words.len() as f64,
+                summary(&mut times)
+            );
+        }
+        dictionary::count_leaves(false);
+    }
+}
+
+/// P33: the forms a dictionary is written in: leaf size (0 for the arrays), terms from one whole
+/// term to the next, and whether a merge of arrays walks them side by side.
+const P33_FORMS: [(usize, usize, bool); 8] = [
+    (0, 16, false),
+    (0, 16, true),
+    (4_096, 16, false),
+    (16_384, 16, false),
+    (65_536, 16, false),
+    (4_096, 1, false),
+    (16_384, 1, false),
+    (65_536, 1, false),
+];
+
+fn p33_set((leaf, restart, cursors): (usize, usize, bool)) {
+    dictionary::spike_set_dictionary(leaf, restart);
+    dictionary::spike_set_merge_by_cursors(cursors);
+}
+
+/// The analysed texts `range` of `lines` as a segment of slots, in the form set.
+fn p33_seal(documents: &[Arc<Doc>]) -> Segment {
+    let rows = documents
+        .iter()
+        .enumerate()
+        .map(|(slot, document)| Row {
+            entity: slot as u64,
+            maximum_frequency: document.max_freq,
+            tokens: document.tokens,
+        })
+        .collect();
+    Segment::build_slots(rows, documents.iter().enumerate().map(|(slot, document)| (slot as u64, &**document)))
+}
+
+/// Edits from `left` to `right`, the slow way.
+fn p33_distance(
+    left: &str,
+    right: &str,
+) -> usize {
+    let right: Vec<char> = right.chars().collect();
+    let mut row: Vec<usize> = (0..=right.len()).collect();
+    for (i, left) in left.chars().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+        for (j, right) in right.iter().enumerate() {
+            let best = (diagonal + usize::from(left != *right)).min(row[j] + 1).min(row[j + 1] + 1);
+            diagonal = std::mem::replace(&mut row[j + 1], best);
+        }
+    }
+    row[right.len()]
+}
+
+/// P33: the dictionary in every form against a model made from the documents: exact, absent and
+/// prefix lookups, fuzzy ones at distances 1 and 2, every ordinal and every posting, in segments
+/// as sealed and after merges with deletes.
+#[test]
+#[ignore = "spike P33: needs FTB_CORPUS"]
+fn ftp33_dictionaries_agree() {
+    let each = env_u64("FTB_DOCS", 1_500) as usize;
+    let lines = load_lines(each * 6);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let mut documents: Vec<Arc<Doc>> = lines.iter().filter_map(|line| doc_of(analyzer, line)).collect();
+    // A term longer than the smallest leaf, and terms around it.
+    let long = "z".repeat(9_000);
+    let terms = [long[..4_000].to_owned(), long.clone(), format!("{long}a"), "\u{e9}t\u{e9}".to_owned()];
+    for (at, term) in terms.iter().enumerate() {
+        let mut document = (*documents[at]).clone();
+        document.terms.push(DocTerm::new(ArcStr::from(term.as_str()), 1, Box::new([1])));
+        document.terms.sort_unstable_by(|a, b| a.term.cmp(&b.term));
+        documents[at] = Arc::new(document);
+    }
+    p13_switches();
+    spike_set_blocked(true);
+    spike_set_slots(true);
+    let parts: Vec<&[Arc<Doc>]> = documents.chunks(each).filter(|part| !part.is_empty()).collect();
+    let deleted: Vec<DeleteSet> = parts
+        .iter()
+        .enumerate()
+        .map(|(part, documents)| {
+            let mut set = DeleteSet::default();
+            (0..documents.len() as u64).filter(|slot| (slot * 7 + part as u64) % 5 == 0).for_each(|slot| set.insert(slot));
+            set
+        })
+        .collect();
+    type Model = BTreeMap<String, Vec<(u64, u32)>>;
+    let model_of = |documents: &[Arc<Doc>]| -> Model {
+        let mut model = Model::new();
+        for (slot, document) in documents.iter().enumerate() {
+            for term in &document.terms {
+                model.entry(term.term.to_string()).or_default().push((slot as u64, term.freq));
+            }
+        }
+        model
+    };
+    let survivors = |parts: std::ops::Range<usize>| -> Vec<Arc<Doc>> {
+        parts
+            .flat_map(|part| {
+                let deleted = &deleted[part];
+                parts_of(&documents, each, part).iter().enumerate().filter(|(slot, _)| !deleted.contains(*slot as u64)).map(|(_, document)| document.clone())
+            })
+            .collect()
+    };
+    let half = parts.len() / 2;
+    let merged_models = [model_of(&survivors(0..half)), model_of(&survivors(half..parts.len())), model_of(&survivors(0..parts.len()))];
+    let sealed_model = model_of(parts[0]);
+    let (mut lookups, mut prefixes, mut fuzzy, mut postings) = (0u64, 0u64, 0u64, 0u64);
+    let mut compare = |segment: &Segment, model: &Model, name: &str| {
+        assert_eq!(segment.term_count(), model.len(), "{name}: terms");
+        let held: Vec<&String> = model.keys().collect();
+        let mut text = Vec::new();
+        for (ordinal, (term, expected)) in model.iter().enumerate() {
+            let entry = segment.find_entry(term).unwrap_or_else(|| panic!("{name}: {term:.20?} is not found"));
+            assert_eq!((entry.ordinal as usize, entry.documents as usize), (ordinal, expected.len()), "{name}: the entry of {term:.20?}");
+            assert_eq!(segment.entry(ordinal), entry, "{name}: the entry of ordinal {ordinal}");
+            segment.term_text(ordinal, &mut text);
+            assert!(text == term.as_bytes(), "{name}: the text of ordinal {ordinal}");
+            let mut cursor = segment.cursor_of(entry);
+            for &(slot, frequency) in expected {
+                assert_eq!((cursor.doc(), cursor.frequency()), (slot, frequency), "{name}: a posting of {term:.20?}");
+                cursor.next();
+                postings += 1;
+            }
+            assert_eq!(cursor.doc(), u64::MAX, "{name}: {term:.20?} has more postings");
+            for absent in [format!("{term}!"), term[..term.floor_char_boundary(term.len() - 1)].to_owned(), format!("{}~", &term[..term.floor_char_boundary(term.len() / 2)])] {
+                assert_eq!(segment.find_entry(&absent).is_some(), model.contains_key(&absent), "{name}: {absent:.20?}");
+                lookups += 1;
+            }
+            lookups += 1;
+        }
+        assert!(segment.terms_with_df().map(|(term, held)| (term.to_string(), held as usize)).eq(model.iter().map(|(term, held)| (term.clone(), held.len()))), "{name}: the walk over all terms");
+        let mut starts: Vec<String> = vec![String::new(), "~".to_owned(), "zzzz".to_owned(), "\u{10ffff}".to_owned()];
+        for term in held.iter().step_by(7) {
+            starts.extend([1, 2, 3, 5].map(|letters| term.chars().take(letters).collect()));
+        }
+        starts.sort_unstable();
+        starts.dedup();
+        for prefix in &starts {
+            let expected = model.range(prefix.clone()..).take_while(|(term, _)| term.starts_with(prefix.as_str())).map(|(term, held)| (term.clone(), held.len() as u32));
+            let mut found = Vec::new();
+            segment.for_each_term_with_prefix(prefix, |_, term, documents| found.push((term.to_owned(), documents)));
+            assert!(expected.eq(found.iter().cloned()), "{name}: the prefix {prefix:.20?}");
+            prefixes += 1;
+        }
+        for (at, target) in held.iter().filter(|term| (3..30).contains(&term.len())).step_by(model.len() / 25).enumerate() {
+            // Words as they are, and with a letter changed.
+            let target = if at % 2 == 0 { (*target).clone() } else { target.chars().skip(1).chain(['e']).collect() };
+            for distance in [1u8, 2] {
+                let expected = model.iter().filter(|(term, _)| p33_distance(&target, term) <= usize::from(distance)).map(|(term, held)| (term.clone(), held.len() as u32));
+                let mut found = Vec::new();
+                segment.for_each_term_within(&target, distance, |term, entry| found.push((String::from_utf8(term.to_vec()).unwrap(), entry.documents)));
+                assert!(expected.eq(found.iter().cloned()), "{name}: within {distance} of {target:?}");
+                fuzzy += 1;
+            }
+        }
+    };
+    for form in P33_FORMS {
+        p33_set(form);
+        let name = format!("leaves of {} B, whole every {}, arrays by cursors {}", form.0, form.1, form.2);
+        let sealed: Vec<Segment> = parts.iter().map(|part| p33_seal(part)).collect();
+        compare(&sealed[0], &sealed_model, &format!("{name}, sealed"));
+        let inputs: Vec<(&Segment, &DeleteSet)> = sealed.iter().zip(&deleted).collect();
+        let first = Segment::merge(&inputs[..half]).expect("documents survive");
+        let second = Segment::merge(&inputs[half..]).expect("documents survive");
+        compare(&first, &merged_models[0], &format!("{name}, merged"));
+        compare(&second, &merged_models[1], &format!("{name}, merged"));
+        let none = DeleteSet::default();
+        let all = Segment::merge(&[(&first, &none), (&second, &none)]).expect("documents survive");
+        compare(&all, &merged_models[2], &format!("{name}, merged twice"));
+        let size = all.dictionary_size();
+        println!("P33AGREE {name}: {} terms, {size:?}", all.term_count());
+    }
+    println!("P33AGREE {lookups} lookups, {prefixes} prefixes, {fuzzy} fuzzy lookups and {postings} postings equal the model");
+    spike_set_blocked(false);
+    spike_set_slots(false);
+    p13_switches_off();
+}
+
+fn parts_of(
+    documents: &[Arc<Doc>],
+    each: usize,
+    part: usize,
+) -> &[Arc<Doc>] {
+    &documents[part * each..((part + 1) * each).min(documents.len())]
+}
+
+/// P33: what a seal and a merge take in each form, on the same documents: 16 heads sealed, the
+/// four merges of four of them, the merge of those four, and one of four large segments.
+#[test]
+#[ignore = "spike P33: needs FTB_CORPUS"]
+fn ftp33_build_times() {
+    let rounds = env_u64("FTP_ROUNDS", 5) as usize;
+    let large = env_u64("FTP_LARGE", 60_000) as usize;
+    const HEAD: usize = 1_200;
+    let lines = load_lines(large * 4);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let documents: Vec<Arc<Doc>> = lines.iter().filter_map(|line| doc_of(analyzer, line)).collect();
+    p13_switches();
+    spike_set_blocked(true);
+    spike_set_slots(true);
+    let none = DeleteSet::default();
+    let merge = |inputs: &[Segment]| Segment::merge(&inputs.iter().map(|segment| (segment, &none)).collect::<Vec<_>>()).expect("documents");
+    let mut times: BTreeMap<(usize, usize), Vec<u64>> = BTreeMap::new();
+    for round in 0..rounds {
+        for step in 0..P33_FORMS.len() {
+            let form = (step + round) % P33_FORMS.len();
+            p33_set(P33_FORMS[form]);
+            let mut note = |what: usize, clock: Instant| times.entry((what, form)).or_default().push(clock.elapsed().as_nanos() as u64);
+            let sealed: Vec<Segment> = (0..16)
+                .map(|head| {
+                    let clock = Instant::now();
+                    let segment = p33_seal(parts_of(&documents, HEAD, head));
+                    note(0, clock);
+                    segment
+                })
+                .collect();
+            let merged: Vec<Segment> = sealed
+                .chunks(4)
+                .map(|inputs| {
+                    let clock = Instant::now();
+                    let segment = merge(inputs);
+                    note(1, clock);
+                    segment
+                })
+                .collect();
+            let clock = Instant::now();
+            drop(merge(&merged));
+            note(2, clock);
+            let inputs: Vec<Segment> = (0..4).map(|part| p33_seal(parts_of(&documents, large.min(documents.len() / 4), part))).collect();
+            let clock = Instant::now();
+            drop(merge(&inputs));
+            note(3, clock);
+        }
+    }
+    for (what, name) in ["seal of 1,200 documents", "merge into 4,800", "merge into 19,200", "merge into 240,000"].into_iter().enumerate() {
+        for (form, (leaf, restart, cursors)) in P33_FORMS.into_iter().enumerate() {
+            let mut samples = times.remove(&(what, form)).unwrap();
+            println!("P33BUILD {name}; leaves of {leaf} B, whole every {restart}, arrays by cursors {cursors}: us {} samples={}", summary(&mut samples), samples.len());
+        }
+    }
+    spike_set_blocked(false);
+    spike_set_slots(false);
+    p13_switches_off();
+}
+
 /// P31: the time one query takes to add up its keys' frequencies, by shape.
 fn p31_key_times(
     version: &Version<Hybrid>,
@@ -4832,6 +5230,10 @@ fn ftp5_measure() {
     }
     p19_sides(segments.as_ref(), buffered.as_ref());
     run.digests(&queries, "base");
+    if env_u64("FTP_P33", 0) == 1 {
+        p33_dictionary(segments.as_ref().expect("P33 is about the segments"), &queries, &lines);
+        run.query_phase(&queries, "p33", rounds, 1, None);
+    }
     if env_u64("FTP_P15", 0) == 1 {
         // P15: the single-document write phases only, each on a thread named after it so an
         // outside sampler can tell them apart; then the digests, which every side must share.
@@ -5307,6 +5709,9 @@ fn p19_suffix() -> String {
     if super::shared_head::spike_shared_head() {
         suffix += "-shared-head";
     }
+    if dictionary::spike_dictionary_leaf() > 0 {
+        suffix += &format!("-dictionary-leaves-{}-whole-every-{}", dictionary::spike_dictionary_leaf(), dictionary::spike_dictionary_restart());
+    }
     if super::settling::spike_settle_counts() {
         suffix += &format!("-settling-{}ms", super::settling::spike_settle_interval().as_millis());
     }
@@ -5432,6 +5837,10 @@ fn p13_switches() {
     super::settling::P31_BREAK.store(env_u64("FTP_P31_BREAK", 0) as u8, Ordering::Relaxed);
     super::settling::forget_newest();
     super::shared_head::P30_BREAK.store(env_u64("FTP_P30_BREAK", 0) as u8, Ordering::Relaxed);
+    // P33: the segments' dictionaries as B-trees with leaves of this many bytes.
+    dictionary::spike_set_dictionary(env_u64("FTP_DICTIONARY_LEAF", 0) as usize, env_u64("FTP_DICTIONARY_RESTART", 16) as usize);
+    dictionary::spike_set_merge_by_cursors(env_u64("FTP_MERGE_BY_CURSORS", 0) == 1);
+    dictionary::P33_BREAK.store(env_u64("FTP_P33_BREAK", 0) as u8, Ordering::Relaxed);
     ABORT_EVERY.store(env_u64("FTP_ABORT_EVERY", 0), Ordering::Relaxed);
     assert!(switches == 0 || shared || super::spike_df_array(), "the P29 switches need FTP_DF_ARRAY=1");
     super::term_table::spike_set_writer_switches(switches);
@@ -5577,6 +5986,9 @@ fn p13_switches_off() {
     super::settling::P31_BREAK.store(0, Ordering::Relaxed);
     super::shared_head::spike_set_shared_head(false);
     super::shared_head::P30_BREAK.store(0, Ordering::Relaxed);
+    dictionary::spike_set_dictionary(0, 16);
+    dictionary::spike_set_merge_by_cursors(false);
+    dictionary::P33_BREAK.store(0, Ordering::Relaxed);
     ABORT_EVERY.store(0, Ordering::Relaxed);
     super::P24_BREAK.store(0, Ordering::Relaxed);
 }

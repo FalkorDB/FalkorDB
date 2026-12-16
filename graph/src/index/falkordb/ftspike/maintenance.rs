@@ -1211,11 +1211,12 @@ impl<B: Backend> Version<B> {
             let mut ordinal = NO_TERM;
             match &container.data {
                 ContainerData::Sealed(segment) => {
-                    if let Some(found) = segment.find_term(key) {
-                        ordinal = found as u32;
+                    if let Some(entry) = segment.find_entry(key) {
+                        let found = entry.ordinal as usize;
+                        ordinal = entry.ordinal;
                         if !shared_head::broken(4) {
                             place.held += u64::from(
-                                segment.held_by(found) - settling::settled_count(container.id, container.settled.as_ref(), found),
+                                entry.documents - settling::settled_count(container.id, container.settled.as_ref(), found),
                             );
                         }
                     }
@@ -1277,13 +1278,12 @@ impl<B: Backend> Version<B> {
         for (at, container) in self.containers.iter().enumerate() {
             match &container.data {
                 ContainerData::Sealed(segment) => {
-                    segment.for_each_term_with_prefix(prefix, |ordinal, term| {
+                    segment.for_each_term_with_prefix(prefix, |ordinal, term, documents| {
                         let held = if shared_head::broken(4) {
                             0
                         } else {
                             u64::from(
-                                segment.held_by(ordinal)
-                                    - settling::settled_count(container.id, container.settled.as_ref(), ordinal),
+                                documents - settling::settled_count(container.id, container.settled.as_ref(), ordinal),
                             )
                         };
                         add(term, Some((at, ordinal)), held);

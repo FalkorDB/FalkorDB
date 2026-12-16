@@ -6,6 +6,10 @@ use std::collections::HashMap;
 
 use arcstr::ArcStr;
 
+use super::dictionary::{
+    Entry, LeafTree, Size, TreeCursor, TreeWriter, automaton, for_each_accepted, spike_dictionary_leaf, spike_dictionary_restart,
+    spike_merge_by_cursors,
+};
 use super::{DeleteSet, Doc, Term};
 use crate::index::falkordb::text::spike_positions;
 
@@ -17,6 +21,10 @@ fn positions_kept() -> bool {
 }
 
 pub struct Segment {
+    /// P33: the dictionary as a B-tree; the arrays by term are then empty.
+    tree: Option<LeafTree>,
+    /// Whether the blocked format has positions.
+    with_positions: bool,
     term_bytes: Box<[u8]>,
     term_off: Box<[u32]>, // len = terms + 1
     df: Box<[u32]>,
@@ -155,9 +163,10 @@ impl Building {
         }
     }
 
-    /// Close the term into the segment's arrays.
+    /// Close `term` into the segment's arrays.
     fn finish(
         &mut self,
+        term: &str,
         out: &mut Arrays,
     ) {
         if self.df as usize <= BLOCK {
@@ -169,6 +178,16 @@ impl Building {
                 positions_end: self.positions.len() as u32,
             });
         }
+        out.terms += 1;
+        if let Some(tree) = &mut out.tree {
+            tree.push(term.as_bytes(), self.df, self.bytes.len() as u32, self.positions.len() as u32);
+            out.postings.extend_from_slice(&self.bytes);
+            out.positions.extend_from_slice(&self.positions);
+            out.skip.extend_from_slice(&self.skips);
+            return;
+        }
+        out.term_bytes.extend_from_slice(term.as_bytes());
+        out.term_off.push(out.term_bytes.len() as u32);
         out.df.push(self.df);
         out.postings.extend_from_slice(&self.bytes);
         out.post_off.push(out.postings.len() as u64);
@@ -185,6 +204,10 @@ impl Building {
 
 /// The per-term arrays of a segment being written.
 struct Arrays {
+    terms: u32,
+    tree: Option<TreeWriter>,
+    term_bytes: Vec<u8>,
+    term_off: Vec<u32>,
     df: Vec<u32>,
     post_off: Vec<u64>,
     postings: Vec<u8>,
@@ -196,7 +219,28 @@ struct Arrays {
 
 impl Arrays {
     fn new() -> Self {
+        let leaf_bytes = spike_dictionary_leaf();
+        if leaf_bytes > 0 {
+            assert!(spike_blocked(), "the tree's entries are those of the blocked format");
+            return Self {
+                terms: 0,
+                tree: Some(TreeWriter::new(leaf_bytes, spike_dictionary_restart())),
+                term_bytes: Vec::new(),
+                term_off: Vec::new(),
+                df: Vec::new(),
+                post_off: Vec::new(),
+                postings: Vec::new(),
+                pos_off: Vec::new(),
+                positions: Vec::new(),
+                skip_off: Vec::new(),
+                skip: Vec::new(),
+            };
+        }
         Self {
+            terms: 0,
+            tree: None,
+            term_bytes: Vec::new(),
+            term_off: vec![0],
             df: Vec::new(),
             post_off: vec![0],
             postings: Vec::new(),
@@ -264,13 +308,9 @@ impl Segment {
         terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut ordinal: HashMap<Term, u32, ahash::RandomState> = HashMap::default();
         ordinal.reserve(terms.len());
-        let mut term_bytes = Vec::new();
-        let mut term_off = vec![0u32];
         let mut arrays = Arrays::new();
         for (i, (t, mut b)) in terms.into_iter().enumerate() {
-            term_bytes.extend_from_slice(t.as_bytes());
-            term_off.push(term_bytes.len() as u32);
-            b.finish(&mut arrays);
+            b.finish(&t, &mut arrays);
             ordinal.insert(t, i as u32);
         }
         let mut doc_off = vec![0u64];
@@ -285,8 +325,10 @@ impl Segment {
             doc_off.push(doc_terms.len() as u64);
         }
         Self {
-            term_bytes: term_bytes.into(),
-            term_off: term_off.into(),
+            tree: arrays.tree.map(TreeWriter::finish),
+            with_positions: positions_kept(),
+            term_bytes: arrays.term_bytes.into(),
+            term_off: arrays.term_off.into(),
             df: arrays.df.into(),
             post_off: arrays.post_off.into(),
             postings: arrays.postings.into(),
@@ -331,21 +373,19 @@ impl Segment {
         &self.rows
     }
 
-    /// `(id, frequency, encoded position deltas)` of every posting of term `ordinal`, ascending,
+    /// `(id, frequency, encoded position deltas)` of every posting of the term of `entry`, ascending,
     /// in either format.
     fn for_each_raw<'s>(
         &'s self,
-        ordinal: usize,
+        entry: Entry,
         mut visit: impl FnMut(u64, u32, &'s [u8]),
     ) {
-        let (mut at, end) = (
-            self.post_off[ordinal] as usize,
-            self.post_off[ordinal + 1] as usize,
-        );
-        let mut position_at = if self.blocked { self.pos_off.get(ordinal).copied().unwrap_or(0) as usize } else { 0 };
+        let mut at = entry.postings as usize;
+        let end = at + entry.postings_length as usize;
+        let mut position_at = entry.positions as usize;
         let mut id = 0u64;
         // P11: no positions at all, so no position bytes to step over.
-        let without = self.blocked && self.pos_off.is_empty();
+        let without = self.blocked && !self.with_positions;
         while at < end {
             id += get_varint(&self.postings, &mut at);
             let frequency = get_varint(&self.postings, &mut at) as u32;
@@ -370,7 +410,89 @@ impl Segment {
     }
 
     pub fn term_count(&self) -> usize {
-        self.df.len()
+        self.tree.as_ref().map_or(self.df.len(), LeafTree::term_count)
+    }
+
+    /// P33: the dictionary's entry of term `ordinal`.
+    pub fn entry(
+        &self,
+        ordinal: usize,
+    ) -> Entry {
+        if let Some(tree) = &self.tree {
+            return tree.entry(ordinal);
+        }
+        let (postings, skips) = (self.post_off[ordinal], self.skip_off[ordinal]);
+        let (positions, positions_end) =
+            if self.pos_off.is_empty() { (0, 0) } else { (self.pos_off[ordinal], self.pos_off[ordinal + 1]) };
+        Entry {
+            ordinal: ordinal as u32,
+            documents: self.df[ordinal],
+            postings,
+            postings_length: (self.post_off[ordinal + 1] - postings) as u32,
+            positions,
+            positions_length: (positions_end - positions) as u32,
+            skips,
+        }
+    }
+
+    /// P33: the text of term `ordinal`, into `text`.
+    pub fn term_text(
+        &self,
+        ordinal: usize,
+        text: &mut Vec<u8>,
+    ) {
+        if let Some(tree) = &self.tree {
+            return tree.term(ordinal, text);
+        }
+        text.clear();
+        text.extend_from_slice(self.term(ordinal).as_bytes());
+    }
+
+    /// P33: the dictionary's entry of `term`.
+    pub fn find_entry(
+        &self,
+        term: &str,
+    ) -> Option<Entry> {
+        match &self.tree {
+            Some(tree) => tree.find(term),
+            None => self.find_term(term).map(|ordinal| self.entry(ordinal)),
+        }
+    }
+
+    /// P33: the terms in order, from the first one not before `from`.
+    pub fn terms_from(
+        &self,
+        from: &str,
+    ) -> TermCursor<'_> {
+        let mut cursor = match &self.tree {
+            Some(tree) => TermCursor::Tree(tree.cursor()),
+            None => TermCursor::Arrays { segment: self, ordinal: 0 },
+        };
+        if !from.is_empty() {
+            cursor.seek(from.as_bytes());
+        }
+        cursor
+    }
+
+    /// P33: call `visit` with the text and entry of each term within `distance` (1 or 2) edits of
+    /// `target`, in order.
+    pub fn for_each_term_within(
+        &self,
+        target: &str,
+        distance: u8,
+        visit: impl FnMut(&[u8], Entry),
+    ) {
+        for_each_accepted(&automaton(target, distance), &mut self.terms_from(""), visit);
+    }
+
+    /// P33: what the dictionary takes: the arrays by term count as leaves.
+    pub fn dictionary_size(&self) -> Size {
+        self.tree.as_ref().map(LeafTree::size).unwrap_or_else(|| {
+            let bytes = self.term_bytes.len()
+                + (self.term_off.len() + self.df.len() + self.skip_off.len()) * 4
+                + (self.post_off.len() + self.pos_off.len()) * 8;
+            Size { leaf_bytes: bytes, used_bytes: bytes, ..Size::default() }
+        })
     }
 
     /// Documents held, or with slots the slots (a slot may hold no document).
@@ -382,6 +504,7 @@ impl Segment {
         &self,
         i: usize,
     ) -> &str {
+        assert!(self.tree.is_none(), "the tree's terms are not stored whole");
         let b = &self.term_bytes[self.term_off[i] as usize..self.term_off[i + 1] as usize];
         // Built from `str`s only.
         unsafe { std::str::from_utf8_unchecked(b) }
@@ -392,22 +515,33 @@ impl Segment {
         &self,
         ordinal: usize,
     ) -> u32 {
-        self.df[ordinal]
+        self.tree.as_ref().map_or_else(|| self.df[ordinal], |tree| tree.entry(ordinal).documents)
     }
 
-    /// P30: call `visit` with the ordinal and text of each term starting with `prefix`, in order.
+    /// P30: call `visit` with the ordinal, the text and the document frequency of each term
+    /// starting with `prefix`, in order.
     pub fn for_each_term_with_prefix(
         &self,
         prefix: &str,
-        mut visit: impl FnMut(usize, &str),
+        mut visit: impl FnMut(usize, &str, u32),
     ) {
+        if self.tree.is_some() {
+            let mut cursor = self.terms_from(prefix);
+            while let Some(term) = cursor.term().filter(|term| term.starts_with(prefix.as_bytes())) {
+                let entry = cursor.entry();
+                // Built from `str`s only.
+                visit(entry.ordinal as usize, unsafe { std::str::from_utf8_unchecked(term) }, entry.documents);
+                cursor.next();
+            }
+            return;
+        }
         let (mut low, mut high) = (0, self.term_count());
         while low < high {
             let middle = (low + high) / 2;
             if self.term(middle) < prefix { low = middle + 1 } else { high = middle }
         }
         while low < self.term_count() && self.term(low).starts_with(prefix) {
-            visit(low, self.term(low));
+            visit(low, self.term(low), self.df[low]);
             low += 1;
         }
     }
@@ -416,6 +550,9 @@ impl Segment {
         &self,
         term: &str,
     ) -> Option<usize> {
+        if let Some(tree) = &self.tree {
+            return tree.find(term).map(|entry| entry.ordinal as usize);
+        }
         let (mut lo, mut hi) = (0, self.term_count());
         while lo < hi {
             let mid = (lo + hi) / 2;
@@ -429,7 +566,15 @@ impl Segment {
     }
 
     pub fn terms_with_df(&self) -> impl Iterator<Item = (Term, u64)> + '_ {
-        (0..self.term_count()).map(|i| (ArcStr::from(self.term(i)), u64::from(self.df[i])))
+        let mut cursor = self.terms_from("");
+        std::iter::from_fn(move || {
+            let term = cursor.term()?;
+            // Built from `str`s only.
+            let term = ArcStr::from(unsafe { std::str::from_utf8_unchecked(term) });
+            let held = u64::from(cursor.entry().documents);
+            cursor.next();
+            Some((term, held))
+        })
     }
 
     /// The terms of document `id`, if this segment holds it.
@@ -438,6 +583,14 @@ impl Segment {
         id: u64,
         mut f: impl FnMut(&str),
     ) {
+        if let Some(tree) = &self.tree {
+            let mut text = Vec::new();
+            return self.for_each_document_ordinal(id, |ordinal| {
+                tree.term(ordinal, &mut text);
+                // Built from `str`s only.
+                f(unsafe { std::str::from_utf8_unchecked(&text) });
+            });
+        }
         self.for_each_document_ordinal(id, |ordinal| f(self.term(ordinal)));
     }
 
@@ -465,11 +618,12 @@ impl Segment {
         term: &str,
         mut f: impl FnMut(u64, u32, u32),
     ) {
-        let Some(i) = self.find_term(term) else {
+        let Some(entry) = self.find_entry(term) else {
             return;
         };
+        let i = entry.ordinal as usize;
         if self.blocked {
-            return self.for_each_raw(i, |id, freq, _| {
+            return self.for_each_raw(entry, |id, freq, _| {
                 let d = self.slot_of(id).expect("posting of a held doc");
                 f(id, freq, self.maximum_at(d));
             });
@@ -521,12 +675,13 @@ impl Segment {
         term: &str,
         mut visit: impl FnMut(u64, u32, u32, &[u32]),
     ) {
-        let Some(ordinal) = self.find_term(term) else {
+        let Some(entry) = self.find_entry(term) else {
             return;
         };
+        let ordinal = entry.ordinal as usize;
         if self.blocked {
             let mut positions = Vec::new();
-            return self.for_each_raw(ordinal, |id, frequency, bytes| {
+            return self.for_each_raw(entry, |id, frequency, bytes| {
                 positions.clear();
                 let (mut at, mut position) = (0, 0u32);
                 while at < bytes.len() {
@@ -601,62 +756,82 @@ impl Segment {
             }
         }
 
-        // The union of the dictionaries, in term order.
-        let mut union: std::collections::BTreeMap<&str, Vec<(usize, usize)>> =
-            std::collections::BTreeMap::new();
-        for (input, (segment, _)) in inputs.iter().enumerate() {
-            for ordinal in 0..segment.term_count() {
-                union.entry(segment.term(ordinal)).or_default().push((input, ordinal));
-            }
-        }
         let mut new_ordinal: Vec<Vec<u32>> = inputs
             .iter()
             .map(|(segment, _)| vec![DROPPED; segment.term_count()])
             .collect();
 
         let blocked = spike_blocked();
-        let mut term_bytes = Vec::new();
-        let mut term_off = vec![0u32];
         let mut arrays = Arrays::new();
         let mut building = Building::default();
         // (id, frequency, encoded position deltas)
         let mut entries: Vec<(u64, u32, &[u8])> = Vec::new();
-        for (term, sources) in &union {
+        let mut merge_term = |term: &str, sources: &[(usize, Entry)]| {
             entries.clear();
-            for &(input, ordinal) in sources {
+            for &(input, entry) in sources {
                 let (segment, deleted) = inputs[input];
                 if slots {
                     let new = &renumbering[input];
-                    segment.for_each_raw(ordinal, |id, frequency, position_bytes| {
+                    segment.for_each_raw(entry, |id, frequency, position_bytes| {
                         if new[id as usize] != DROPPED {
                             entries.push((u64::from(new[id as usize]), frequency, position_bytes));
                         }
                     });
                     continue;
                 }
-                segment.for_each_raw(ordinal, |id, frequency, position_bytes| {
+                segment.for_each_raw(entry, |id, frequency, position_bytes| {
                     if !deleted.contains(id) {
                         entries.push((id, frequency, position_bytes));
                     }
                 });
             }
             if entries.is_empty() {
-                continue;
+                return;
             }
             if !slots {
                 entries.sort_unstable_by_key(|entry| entry.0);
             }
-            let ordinal = arrays.df.len() as u32;
             for &(input, old) in sources {
-                new_ordinal[input][old] = ordinal;
+                new_ordinal[input][old.ordinal as usize] = arrays.terms;
             }
             building.clear();
             for &(id, frequency, position_bytes) in &entries {
                 building.push(blocked, id, frequency, position_bytes);
             }
-            building.finish(&mut arrays);
-            term_bytes.extend_from_slice(term.as_bytes());
-            term_off.push(term_bytes.len() as u32);
+            building.finish(term, &mut arrays);
+        };
+        if spike_merge_by_cursors() || inputs.iter().any(|(segment, _)| segment.tree.is_some()) {
+            // P33: the dictionaries side by side, the least term of all next.
+            let mut cursors: Vec<TermCursor<'_>> = inputs.iter().map(|(segment, _)| segment.terms_from("")).collect();
+            let mut term: Vec<u8> = Vec::new();
+            let mut sources: Vec<(usize, Entry)> = Vec::new();
+            while let Some(least) = cursors.iter().filter_map(TermCursor::term).min() {
+                term.clear();
+                term.extend_from_slice(least);
+                sources.clear();
+                for (input, cursor) in cursors.iter_mut().enumerate() {
+                    if cursor.term() == Some(&term[..]) {
+                        sources.push((input, cursor.entry()));
+                        cursor.next();
+                    }
+                }
+                // Built from `str`s only.
+                merge_term(unsafe { std::str::from_utf8_unchecked(&term) }, &sources);
+            }
+        } else {
+            // The union of the dictionaries, in term order.
+            let mut union: std::collections::BTreeMap<&str, Vec<(usize, usize)>> = std::collections::BTreeMap::new();
+            for (input, (segment, _)) in inputs.iter().enumerate() {
+                for ordinal in 0..segment.term_count() {
+                    union.entry(segment.term(ordinal)).or_default().push((input, ordinal));
+                }
+            }
+            let mut sources: Vec<(usize, Entry)> = Vec::new();
+            for (term, places) in &union {
+                sources.clear();
+                sources.extend(places.iter().map(|&(input, ordinal)| (input, inputs[input].0.entry(ordinal))));
+                merge_term(term, &sources);
+            }
         }
 
         let mut doc_ids = Vec::with_capacity(documents.len());
@@ -690,8 +865,10 @@ impl Segment {
             doc_off.push(doc_terms.len() as u64);
         }
         let merged = Self {
-            term_bytes: term_bytes.into(),
-            term_off: term_off.into(),
+            tree: arrays.tree.map(TreeWriter::finish),
+            with_positions: positions_kept(),
+            term_bytes: arrays.term_bytes.into(),
+            term_off: arrays.term_off.into(),
             df: arrays.df.into(),
             post_off: arrays.post_off.into(),
             postings: arrays.postings.into(),
@@ -788,7 +965,8 @@ impl Segment {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.term_bytes.len()
+        let tree = self.tree.as_ref().map_or(0, |tree| tree.size().leaf_bytes + tree.size().inner_bytes);
+        tree + self.term_bytes.len()
             + self.term_off.len() * 4
             + self.df.len() * 4
             + self.post_off.len() * 8
@@ -815,11 +993,59 @@ impl Segment {
     /// P8: the per-term arrays and their bytes.
     pub fn term_section(&self) -> [(&'static str, usize); 4] {
         [
-            ("dictionary", self.term_bytes.len() + self.term_off.len() * 4 + self.df.len() * 4 + self.post_off.len() * 8),
+            ("dictionary", self.tree.as_ref().map_or(0, |tree| tree.size().leaf_bytes + tree.size().inner_bytes) + self.term_bytes.len() + self.term_off.len() * 4 + self.df.len() * 4 + self.post_off.len() * 8),
             ("postings (documents, frequencies)", self.postings.len()),
             ("positions", self.positions.len() + self.pos_off.len() * 8),
             ("skip data", self.skip_off.len() * 4 + self.skip.len() * std::mem::size_of::<Skip>()),
         ]
+    }
+}
+
+/// P33: a segment's terms in order, whichever form its dictionary has.
+pub enum TermCursor<'s> {
+    Arrays { segment: &'s Segment, ordinal: usize },
+    Tree(TreeCursor<'s>),
+}
+
+impl TermCursor<'_> {
+    /// The current term, `None` past the last.
+    pub fn term(&self) -> Option<&[u8]> {
+        match self {
+            Self::Arrays { segment, ordinal } => (*ordinal < segment.term_count()).then(|| segment.term(*ordinal).as_bytes()),
+            Self::Tree(cursor) => cursor.term(),
+        }
+    }
+
+    pub fn entry(&self) -> Entry {
+        match self {
+            Self::Arrays { segment, ordinal } => segment.entry(*ordinal),
+            Self::Tree(cursor) => cursor.entry(),
+        }
+    }
+
+    pub fn next(&mut self) {
+        match self {
+            Self::Arrays { ordinal, .. } => *ordinal += 1,
+            Self::Tree(cursor) => cursor.next(),
+        }
+    }
+
+    /// Move to the first term not before `term`.
+    pub fn seek(
+        &mut self,
+        term: &[u8],
+    ) {
+        match self {
+            Self::Arrays { segment, ordinal } => {
+                let (mut low, mut high) = (0, segment.term_count());
+                while low < high {
+                    let middle = (low + high) / 2;
+                    if segment.term(middle).as_bytes() < term { low = middle + 1 } else { high = middle }
+                }
+                *ordinal = low;
+            }
+            Self::Tree(cursor) => cursor.seek(term),
+        }
     }
 }
 
@@ -875,7 +1101,7 @@ impl Segment {
         &self,
         term: &str,
     ) -> Option<SegmentCursor<'_>> {
-        Some(self.cursor_at(self.find_term(term)?))
+        Some(self.cursor_of(self.find_entry(term)?))
     }
 
     /// The cursor of term `ordinal`.
@@ -883,15 +1109,20 @@ impl Segment {
         &self,
         ordinal: usize,
     ) -> SegmentCursor<'_> {
+        self.cursor_of(self.entry(ordinal))
+    }
+
+    /// P33: the cursor of the term of `entry`.
+    pub fn cursor_of(
+        &self,
+        entry: Entry,
+    ) -> SegmentCursor<'_> {
         assert!(self.blocked, "a cursor reads the blocked format");
+        let (postings, positions, skips) = (entry.postings as usize, entry.positions as usize, entry.skips as usize);
         let mut cursor = SegmentCursor {
-            documents: &self.postings[self.post_off[ordinal] as usize..self.post_off[ordinal + 1] as usize],
-            positions: if self.pos_off.is_empty() {
-                &[]
-            } else {
-                &self.positions[self.pos_off[ordinal] as usize..self.pos_off[ordinal + 1] as usize]
-            },
-            skips: &self.skip[self.skip_off[ordinal] as usize..self.skip_off[ordinal + 1] as usize],
+            documents: &self.postings[postings..postings + entry.postings_length as usize],
+            positions: &self.positions[positions..positions + entry.positions_length as usize],
+            skips: &self.skip[skips..skips + entry.skip_count() as usize],
             block: 0,
             ids: [0; BLOCK],
             frequencies: [0; BLOCK],
