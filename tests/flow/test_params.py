@@ -25,9 +25,9 @@ class testParams(FlowTestsBase):
             self._assert_resultset_equals_expected(self.graph.query(query, {'param': param}), query_info)
 
     def test_separate_params_types_and_cache(self):
-        query = "RETURN $value, size($items), $options.enabled, $nothing IS NULL"
-        args = ("items", "[1, 'two']", "options", "{enabled: 7}", "nothing", "null")
-        first = self.env.cmd("GRAPH.QUERY", GRAPH_ID, query, "PARAMS", 4, "value", "42", *args)
+        query = "RETURN $value, head($items), $options.enabled, $nothing IS NULL"
+        args = ("items", "[+2, 'two']", "options", "{enabled: 7}", "nothing", "null")
+        first = self.env.cmd("GRAPH.QUERY", GRAPH_ID, query, "PARAMS", 4, "value", "+42", *args)
         second = self.env.cmd(
             "GRAPH.RO_QUERY", GRAPH_ID, query, "params", 4, "value", "'42'", *args, "TIMEOUT", 0
         )
@@ -66,6 +66,16 @@ class testParams(FlowTestsBase):
             with pytest.raises(redis.ResponseError, match=error):
                 self.env.cmd("GRAPH.QUERY", GRAPH_ID, text, "PARAMS", *args)
         assert self.graph.query("MATCH (n:ParamTest) RETURN count(n)").result_set == [[0]]
+
+    def test_separate_params_block_limits(self):
+        self.graph.query("RETURN 1")
+        for command in ("GRAPH.QUERY", "GRAPH.RO_QUERY"):
+            pairs = [part for i in range(1024) for part in (f"p{i}", "1")]
+            assert self.env.cmd(command, GRAPH_ID, "RETURN $p0", "PARAMS", 1024, *pairs)[1] == [[1]]
+            with pytest.raises(redis.ResponseError, match="at most 1024 pairs"):
+                self.env.cmd(command, GRAPH_ID, "RETURN $p0", "PARAMS", 1025)
+        with pytest.raises(redis.ResponseError, match="exceed 16 MiB"):
+            self.env.cmd("GRAPH.QUERY", GRAPH_ID, "RETURN 1", "PARAMS", 1, "p", "x" * (16 * 1024 * 1024))
 
     def test_valid_param(self):
         queries = [

@@ -385,7 +385,7 @@ impl<'a> Parser<'a> {
 
     /// Parses a standalone parameter value, without allowing a following clause or assignment.
     pub fn parse_parameter_literal(mut self) -> Result<Value, String> {
-        let value = self.parse_literal()?;
+        let value = self.parse_param_value()?;
         if !matches!(self.lexer.current()?, Token::EndOfFile) {
             return Err(String::from("Expected a single Cypher parameter literal"));
         }

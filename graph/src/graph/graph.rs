@@ -1459,7 +1459,7 @@ impl Graph {
     pub fn get_plan_with_parameters(
         &self,
         query: &str,
-        supplied_parameters: Option<&HashMap<String, Value>>,
+        supplied_parameters: Option<&HashMap<String, String>>,
     ) -> Result<Plan, String> {
         let mut parse_duration = Duration::ZERO;
         let mut plan_duration = Duration::ZERO;
@@ -1471,7 +1471,19 @@ impl Graph {
             ));
         }
         let (parameters, query_no_params) = parser.parse_parameters()?;
-        let parameters = supplied_parameters.cloned().unwrap_or(parameters);
+        let parameters = if let Some(supplied_parameters) = supplied_parameters {
+            supplied_parameters
+                .iter()
+                .map(|(name, literal)| {
+                    let value = Parser::new(literal)
+                        .parse_parameter_literal()
+                        .map_err(|_| String::from("Expected a single Cypher literal in PARAMS"))?;
+                    Ok::<_, String>((name.clone(), value))
+                })
+                .collect::<Result<_, _>>()?
+        } else {
+            parameters
+        };
         let params_offset = query.len() - query_no_params.len();
         let query = query_no_params;
 

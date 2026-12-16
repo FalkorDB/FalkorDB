@@ -133,6 +133,7 @@ redis-cli GRAPH.QUERY social \
 The inner quotes make `'roi'` a Cypher string; `21` is an integer. The server
 binds both values without concatenating them into the query. Existing `CYPHER`
 prefixes still work, but cannot be combined with `PARAMS` in the same request.
+`PARAMS` allows up to 1,024 pairs and 16 MiB of name and value bytes combined.
 Only send `PARAMS` to servers that support it; older versions may ignore unknown
 flags.
 

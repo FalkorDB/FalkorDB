@@ -30,12 +30,13 @@
 //! sent more would get an arity error from them.
 
 use crate::{config::TIMEOUT_MAX, reply::ReplyFormat};
-use graph::{parser::cypher::Parser, runtime::value::Value};
 use std::{collections::HashMap, sync::atomic::Ordering};
 use valkey_module::{ValkeyError, ValkeyString};
 
 /// C's `_validate_command_arity` upper bound for the query commands.
 const MAX_ARGS: usize = 8;
+const MAX_PARAM_PAIRS: usize = 1_024;
+const MAX_PARAM_BYTES: usize = 16 * 1024 * 1024;
 
 const TIMEOUT_ERR: &str = "Failed to parse query timeout value";
 const VERSION_ERR: &str = "Failed to parse graph version value";
@@ -52,7 +53,8 @@ pub struct QueryFlags {
     pub track_memory: bool,
     pub timeout: Option<i64>,
     pub version: Option<u64>,
-    pub parameters: Option<HashMap<String, Value>>,
+    // Keep literals encoded until the query runs under its allocation tracker.
+    pub parameters: Option<HashMap<String, String>>,
 }
 
 /// Checks the arity of a query command and parses its flags (`args[3..]`).
@@ -147,19 +149,27 @@ fn parse_flags(
 
 fn parse_parameters(
     rest: &mut std::slice::Iter<'_, ValkeyString>
-) -> Result<HashMap<String, Value>, ValkeyError> {
+) -> Result<HashMap<String, String>, ValkeyError> {
     let count = rest
         .next()
         .and_then(|arg| arg.parse_integer().ok())
         .and_then(|count| usize::try_from(count).ok())
-        .and_then(|count| count.checked_mul(2))
         .ok_or(ValkeyError::Str("Invalid PARAMS pair count"))?;
+    if count > MAX_PARAM_PAIRS {
+        return Err(ValkeyError::Str("PARAMS supports at most 1024 pairs"));
+    }
     let (pairs, trailing) = rest
         .as_slice()
-        .split_at_checked(count)
+        .split_at_checked(count * 2)
         .ok_or(ValkeyError::Str(
             "PARAMS pair count exceeds the supplied arguments",
         ))?;
+    let bytes = pairs.iter().fold(0_usize, |total, arg| {
+        total.saturating_add(arg.as_slice().len())
+    });
+    if bytes > MAX_PARAM_BYTES {
+        return Err(ValkeyError::Str("PARAMS names and values exceed 16 MiB"));
+    }
     let mut parameters = HashMap::new();
     for [name, value] in pairs.as_chunks::<2>().0 {
         let name = std::str::from_utf8(name.as_slice())
@@ -173,10 +183,10 @@ fn parse_parameters(
                 "PARAMS values must not contain a raw NUL byte",
             ));
         }
-        let value = Parser::new(value)
-            .parse_parameter_literal()
-            .map_err(|_| ValkeyError::Str("Expected a single Cypher literal in PARAMS"))?;
-        if parameters.insert(name.to_owned(), value).is_some() {
+        if parameters
+            .insert(name.to_owned(), value.to_owned())
+            .is_some()
+        {
             return Err(ValkeyError::Str("Duplicate parameter name in PARAMS"));
         }
     }
