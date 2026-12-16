@@ -482,6 +482,23 @@ theorem getPlan_then_hit (cache : List (String × Nat)) (q : String) (u : Nat) :
     (getPlan (getPlan cache q u u).2 q u u).1 = true := by
   unfold getPlan; by_cases h : (q, u) ∈ cache <;> simp [h]
 
+-- RUST graph/src/graph/graph.rs `Graph::get_plan_with_parameters` [PROVEN] Index.getPlanWithParameters_mixed, getPlanWithParameters_cache (prefix/parse results and planner abstract)
+/-- `q` is the stripped query; `valid` abstracts successful parsing of the
+selected parameter source. The option represents failure before cache access. -/
+def getPlanWithParameters (cache : List (String × Nat)) (q : String) (u u' : Nat)
+    (supplied hasPrefix valid : Bool) : Option (Bool × List (String × Nat)) :=
+  if supplied && hasPrefix || !valid then none else some (getPlan cache q u u')
+
+theorem getPlanWithParameters_mixed (cache : List (String × Nat)) (q : String)
+    (u u' : Nat) (valid : Bool) :
+    getPlanWithParameters cache q u u' true true valid = none := by
+  simp [getPlanWithParameters]
+
+theorem getPlanWithParameters_cache (cache : List (String × Nat)) (q : String)
+    (u u' : Nat) (supplied : Bool) :
+    getPlanWithParameters cache q u u' supplied false true = some (getPlan cache q u u') := by
+  simp [getPlanWithParameters]
+
 /-- `is_synced`: conjunction over every matrix and tensor. -/
 def isSynced (flags : List Bool) : Bool := flags.all id
 -- RUST graph/src/graph/graph.rs `Graph::is_synced` [PROVEN] Index.isSynced_iff
