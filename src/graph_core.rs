@@ -55,6 +55,7 @@ use graph::{
     },
     planner::IR,
     runtime::runtime::{QueryStatistics, Runtime},
+    runtime::value::Value,
     thread_id::is_main_thread,
     threadpool::{QueueSlot, spawn},
 };
@@ -273,6 +274,7 @@ pub fn rename_graph(
 pub struct WriteMessage {
     pub bc: BlockedClient,
     pub query: Arc<str>,
+    pub parameters: Option<HashMap<String, Value>>,
     pub format: ReplyFormat,
     pub cached: bool,
     pub key_name: Arc<str>,
@@ -642,6 +644,7 @@ pub fn execute_query(
     session: &QuerySession,
     ctx: &Context,
     query: &str,
+    supplied_parameters: Option<&HashMap<String, Value>>,
     format: ReplyFormat,
     write: bool,
     cmd: &str,
@@ -655,7 +658,11 @@ pub fn execute_query(
         parameters,
         params_offset,
         ..
-    } = session.with_graph(|tg| tg.graph.read().get_plan(query))?;
+    } = session.with_graph(|tg| {
+        tg.graph
+            .read()
+            .get_plan_with_parameters(query, supplied_parameters)
+    })?;
     // Single pass over the plan: index DDL (CREATE/DROP INDEX) and a Commit
     // node both mean this is a write. Writes escalate to writer mode lazily
     // during execution (see `crate::query_session`), so no further plan
@@ -797,6 +804,7 @@ pub fn execute_query_write(
     ctx: &Context,
     key_name: &Arc<str>,
     query: &str,
+    supplied_parameters: Option<&HashMap<String, Value>>,
     format: ReplyFormat,
     first_cached: bool,
     per_query_timeout: Option<i64>,
@@ -815,6 +823,7 @@ pub fn execute_query_write(
             ctx,
             key_name,
             query,
+            supplied_parameters,
             format,
             first_cached,
             per_query_timeout,
@@ -907,6 +916,7 @@ fn try_query_write(
     ctx: &Context,
     key_name: &Arc<str>,
     query: &str,
+    supplied_parameters: Option<&HashMap<String, Value>>,
     format: ReplyFormat,
     first_cached: bool,
     per_query_timeout: Option<i64>,
@@ -919,7 +929,11 @@ fn try_query_write(
         parameters,
         params_offset,
         ..
-    } = session.with_graph(|tg| tg.graph.read().get_plan(query))?;
+    } = session.with_graph(|tg| {
+        tg.graph
+            .read()
+            .get_plan_with_parameters(query, supplied_parameters)
+    })?;
     let cached = first_cached;
     debug_assert!(plan.iter().any(|n| matches!(
         n,
@@ -1168,6 +1182,7 @@ pub fn query_mut(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
     query: &str,
+    parameters: Option<HashMap<String, Value>>,
     format: ReplyFormat,
     write: bool,
     track_mem: bool,
@@ -1195,6 +1210,7 @@ pub fn query_mut(
             ctx,
             graph,
             query,
+            parameters.as_ref(),
             format,
             write,
             &key_name,
@@ -1264,6 +1280,7 @@ pub fn query_mut(
                 &session,
                 &ctx,
                 &query,
+                parameters.as_ref(),
                 format,
                 write,
                 cmd,
@@ -1299,6 +1316,7 @@ pub fn query_mut(
                         let msg = Box::new(WriteMessage {
                             bc,
                             query,
+                            parameters,
                             format,
                             cached: read_result.cached,
                             key_name,
@@ -1368,10 +1386,12 @@ pub fn query_mut(
 
 /// Execute a query synchronously on the calling thread.
 /// Used when inside MULTI/EXEC where blocking is not allowed.
+#[allow(clippy::too_many_arguments)]
 fn query_sync(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
     query: &str,
+    parameters: Option<&HashMap<String, Value>>,
     format: ReplyFormat,
     write: bool,
     key_name: &Arc<str>,
@@ -1408,6 +1428,7 @@ fn query_sync(
             &session,
             ctx,
             query,
+            parameters,
             format,
             write,
             cmd,
@@ -1432,6 +1453,7 @@ fn query_sync(
                     ctx,
                     key_name,
                     query,
+                    parameters,
                     format,
                     read_result.cached,
                     per_query_timeout,
@@ -1565,6 +1587,7 @@ pub fn profile_mut(
                     let msg = Box::new(WriteMessage {
                         bc,
                         query,
+                        parameters: None,
                         format: ReplyFormat::default(),
                         cached: false,
                         key_name,
@@ -1633,6 +1656,7 @@ fn profile_sync(
                 ctx,
                 key_name,
                 query,
+                None,
                 ReplyFormat::default(),
                 false,
                 per_query_timeout,
@@ -1869,6 +1893,7 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
         let WriteMessage {
             bc,
             query,
+            parameters,
             format,
             cached,
             key_name,
@@ -1913,6 +1938,7 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
             &ctx,
             &key_name,
             &query,
+            parameters.as_ref(),
             format,
             cached,
             per_query_timeout,

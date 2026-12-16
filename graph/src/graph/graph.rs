@@ -1453,16 +1453,27 @@ impl Graph {
         &self,
         query: &str,
     ) -> Result<Plan, String> {
+        self.get_plan_with_parameters(query, None)
+    }
+
+    pub fn get_plan_with_parameters(
+        &self,
+        query: &str,
+        supplied_parameters: Option<&HashMap<String, Value>>,
+    ) -> Result<Plan, String> {
         let mut parse_duration = Duration::ZERO;
         let mut plan_duration = Duration::ZERO;
 
         let mut parser = Parser::new(query);
+        if supplied_parameters.is_some() && parser.has_parameter_prefix() {
+            return Err(String::from(
+                "Cannot combine PARAMS with a CYPHER parameter prefix",
+            ));
+        }
         let (parameters, query_no_params) = parser.parse_parameters()?;
+        let parameters = supplied_parameters.cloned().unwrap_or(parameters);
         let params_offset = query.len() - query_no_params.len();
         let query = query_no_params;
-
-        // The optimizer wants the same values the runtime will see.
-        let param_values = parameters.clone();
 
         let current_udf_version = crate::runtime::functions::udf_version();
 
@@ -1473,7 +1484,7 @@ impl Graph {
             {
                 let plan = plan.clone();
                 drop(cache);
-                let optimize_plan = optimize(&plan.plan, self, &param_values);
+                let optimize_plan = optimize(&plan.plan, self, &parameters);
                 return Ok(Plan::new(
                     Arc::new(optimize_plan),
                     true,
@@ -1495,7 +1506,7 @@ impl Graph {
         let start = Instant::now();
         let plan = planner.plan(ir);
         let plan = planner.finish(plan);
-        let optimize_plan = optimize(&plan, self, &param_values);
+        let optimize_plan = optimize(&plan, self, &parameters);
         plan_duration = start.elapsed();
 
         // Only cache the plan if UDF version hasn't changed during planning.

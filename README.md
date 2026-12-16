@@ -120,6 +120,22 @@ $ redis-cli
 127.0.0.1:6379> GRAPH.QUERY social "CREATE (:person {name: 'roi', age: 33, gender: 'male', status: 'married'})"
 ```
 
+For parameterized queries, pass `PARAMS <pair-count> <name> <literal> ...`
+to `GRAPH.QUERY` or `GRAPH.RO_QUERY`. Each name and value is a separate Redis
+argument; each value must be one Cypher literal. For example, from a shell:
+
+```sh
+redis-cli GRAPH.QUERY social \
+  'MATCH (p:person {name: $name}) WHERE p.age >= $minAge RETURN p.name' \
+  PARAMS 2 name "'roi'" minAge 21
+```
+
+The inner quotes make `'roi'` a Cypher string; `21` is an integer. The server
+binds both values without concatenating them into the query. Existing `CYPHER`
+prefixes still work, but cannot be combined with `PARAMS` in the same request.
+Only send `PARAMS` to servers that support it; older versions may ignore unknown
+flags.
+
 ### With any other client
 
 You can interact with FalkorDB using your client's ability to send raw Redis commands.
