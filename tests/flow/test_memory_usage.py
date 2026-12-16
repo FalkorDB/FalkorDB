@@ -3,6 +3,7 @@ import itertools
 
 from common import *
 from index_utils import *
+from infra.clients import authenticate_socket
 
 GRAPH_ID = "memory_usage"
 
@@ -84,6 +85,7 @@ class testGraphMemoryUsage(FlowTestsBase):
         req = f"*{len(args)}\r\n" + "".join(f"${len(a)}\r\n{a}\r\n" for a in args)
         with socket.create_connection((kw.get("host", "localhost"), kw["port"]),
                                       timeout=SOCKET_TIMEOUT) as sock:
+            authenticate_socket(sock)
             sock.sendall(req.encode())
             buf = b""
             while b"\r\n" not in buf:

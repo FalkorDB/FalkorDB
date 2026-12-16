@@ -1,4 +1,5 @@
 from common import *
+from infra.clients import authenticate_socket
 import os
 import re
 import redis
@@ -37,6 +38,7 @@ def capture_restore_payload(conn, src, dst):
     kw = conn.connection_pool.connection_kwargs
     s = socket.create_connection((kw["host"], kw["port"]))
     try:
+        authenticate_socket(s)
         f = s.makefile("rb")
         s.sendall(b"*3\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n")
         _read_line(f)
@@ -462,6 +464,8 @@ class testRdbLoadRefusesCch():
     def setup_class(cls):
         if os.getenv("FALKORDB_TEST_IMAGE"):
             pytest.skip("reads files from the local filesystem, which a container does not share")
+        if os.getenv("FALKORDB_ENTERPRISE_TOPOLOGY"):
+            pytest.skip("starts a server of its own, and Enterprise's deployment is not one this process runs")
         cls.env, cls.db = Env()
         cls.conn = cls.env.getConnection()
 

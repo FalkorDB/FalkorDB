@@ -123,6 +123,26 @@ def _settings(client):
     }
 
 
+def _set(client, command, key, value):
+    """Set one setting back; a refusal leaves it as it is.
+
+    GRAPH.CONFIG GET reports a boolean as 0 or 1 but SET takes only yes or no,
+    so a refused 0 or 1 is tried once more in that spelling.
+    """
+    spellings = [value]
+    if value in (0, 1):
+        spellings.append("yes" if value else "no")
+    for spelling in spellings:
+        try:
+            client.execute_command(*command, key, spelling)
+            return
+        except redis.ResponseError:
+            # A setting the server only reads at start-up (or one that is not
+            # a boolean, for the second spelling): it cannot have been changed
+            # at run time, so there is nothing to put back.
+            continue
+
+
 def _restore(host, port):
     """Put the server's settings back to what they were at first attach.
 
@@ -138,10 +158,7 @@ def _restore(host, port):
                           ("server", ("CONFIG", "SET"))):
         for key, value in baseline[kind].items():
             if now[kind].get(key) != value:
-                try:
-                    client.execute_command(*command, key, value)
-                except redis.ResponseError:
-                    pass
+                _set(client, command, key, value)
 
 
 def shard_masters(cluster_nodes):
@@ -198,9 +215,14 @@ class EnterpriseBackend:
         else:
             self.host, self.port = nodes[0]
 
-        for host, port in (self.shards or [(self.host, self.port)]):
+        # Every server a test can reach, replicas too: a class may leave a
+        # replica writable. Only the ones tests write to are flushed; a replica
+        # empties itself from its primary.
+        for host, port in dict.fromkeys(
+                nodes + [(self.host, self.port)] + self.shards):
             _restore(host, port)
-            if flush:
+        if flush:
+            for host, port in (self.shards or [(self.host, self.port)]):
                 make_client(host, port).flushall()
         if module_args:
             apply_module_args_via_config_set(self.host, self.port, module_args)

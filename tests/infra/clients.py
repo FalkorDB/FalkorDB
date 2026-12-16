@@ -4,6 +4,8 @@ Every client handed to a test is built here, so the deadline and retry policy
 are stated in exactly one place.
 """
 
+import os
+
 import redis
 from falkordb import FalkorDB
 from redis.backoff import NoBackoff
@@ -52,6 +54,29 @@ def probe_client(host, port):
     """
     return redis.Redis(host=host, port=port, socket_connect_timeout=1,
                        retry=Retry(NoBackoff(), 0))
+
+
+def authenticate_socket(sock):
+    """Send AUTH on a raw socket, when the deployment under test has a password.
+
+    Tests that speak RESP over a socket of their own (the replication
+    handshake, a malformed command) are not covered by the default password
+    that tests/infra/enterprise.py gives redis-py connections. The reply is
+    read a byte at a time so nothing after it is consumed.
+    """
+    password = os.getenv("FALKORDB_ENTERPRISE_PASSWORD", "")
+    if not password:
+        return
+    sock.sendall(f"*2\r\n$4\r\nAUTH\r\n${len(password)}\r\n{password}\r\n"
+                 .encode())
+    reply = b""
+    while not reply.endswith(b"\r\n"):
+        byte = sock.recv(1)
+        if not byte:
+            raise ConnectionError(f"connection closed during AUTH: {reply!r}")
+        reply += byte
+    if not reply.startswith(b"+OK"):
+        raise ConnectionError(f"AUTH refused: {reply!r}")
 
 
 def no_retry_client(c):
