@@ -438,6 +438,16 @@ impl Segment {
         id: u64,
         mut f: impl FnMut(&str),
     ) {
+        self.for_each_document_ordinal(id, |ordinal| f(self.term(ordinal)));
+    }
+
+    /// The ordinals of the terms of document `id`, if this segment holds it: stored by document,
+    /// each as its distance from the one before.
+    pub fn for_each_document_ordinal(
+        &self,
+        id: u64,
+        mut visit: impl FnMut(usize),
+    ) {
         let Some(d) = self.slot_of(id) else {
             return;
         };
@@ -445,7 +455,7 @@ impl Segment {
         let mut o = 0u64;
         while at < end {
             o += get_varint(&self.doc_terms, &mut at);
-            f(self.term(o as usize));
+            visit(o as usize);
         }
     }
 
@@ -833,7 +843,19 @@ pub struct SegmentCursor<'s> {
     exhausted: bool,
 }
 
+impl SegmentCursor<'_> {
+    /// P31: how many bytes of postings the term has here, to put a query's keys in order.
+    pub fn posting_bytes(&self) -> u64 {
+        self.documents.len() as u64
+    }
+}
+
 impl Segment {
+    /// P31: what storing each document's terms takes.
+    pub fn document_terms_bytes(&self) -> usize {
+        self.doc_terms.len() + self.doc_off.len() * 8
+    }
+
     /// How many bytes the skip data and the offsets it needs take.
     pub fn skip_bytes(&self) -> usize {
         self.skip_off.len() * 4 + self.skip.len() * std::mem::size_of::<Skip>() + self.pos_off.len() * 8

@@ -914,13 +914,14 @@ impl SegmentSide {
                     };
                     let output_documents = segment.doc_count() as u64;
                     let output_bytes = segment.heap_bytes() as u64;
-                    let held = store.commit_maintenance(result);
+                    let (held, settling) = store.commit_seal(result);
                     events.lock().unwrap().push(Event {
                         reason: None,
                         output_documents,
                         output_bytes,
                         off_lock,
-                        rewrite: 0,
+                        // P31: the deletes settled with the seal, also off the lock.
+                        rewrite: settling.as_nanos() as u64,
                         held: held.as_nanos() as u64,
                     });
                 }
@@ -946,6 +947,24 @@ impl SegmentSide {
                         }
                     })
                     .expect("spawn the folder"),
+            );
+        }
+        if super::settling::spike_settle_counts() {
+            // P31: publishes the counts of deletes no seal has settled for the interval.
+            let (store, stop) = (store.clone(), stop.clone());
+            let look = (super::settling::spike_settle_interval() / 50)
+                .clamp(Duration::from_micros(500), Duration::from_millis(20));
+            threads.push(
+                std::thread::Builder::new()
+                    .name("ftspike-settle-timer".into())
+                    .spawn(move || {
+                        let mut waiting = super::settling::Waiting::default();
+                        while !stop.load(Ordering::Relaxed) {
+                            store.settle_when_due(&mut waiting);
+                            std::thread::sleep(look);
+                        }
+                    })
+                    .expect("spawn the timer"),
             );
         }
         let merge_commit_delay = Duration::from_micros(env_u64("FTP_MERGE_COMMIT_DELAY_MICROSECONDS", 0));
@@ -1039,6 +1058,30 @@ impl Drop for SegmentSide {
         for thread in self.threads.lock().unwrap().drain(..) {
             let _ = thread.join();
         }
+    }
+}
+
+impl SegmentSide {
+    /// [`Side::search`] in `version`, for checks that take several answers from one version.
+    fn search_version(
+        &self,
+        version: &Version<Hybrid>,
+        query: &QuerySpec,
+        mode: Mode,
+    ) -> Vec<u64> {
+        let scored = matches!(mode, Mode::Alternate | Mode::TopScore);
+        if !spike_blocked() {
+            // The P5 stub: no skipping and no early stop; a limit cuts the full result.
+            let hits = segment_search(version, &query.segment, scored, imbl_terms_with_prefix);
+            return match mode {
+                Mode::TopScore => ids(top_by_score(hits, LIMIT)),
+                Mode::First => ids(hits).into_iter().take(LIMIT).collect(),
+                _ => ids(hits),
+            };
+        }
+        let want = if mode == Mode::First { Want::First(LIMIT) } else { Want::All };
+        let hits = search_segments(version, &query.segment, scored, want, imbl_terms_with_prefix);
+        if mode == Mode::TopScore { ids(top_by_score(hits, LIMIT)) } else { ids(hits) }
     }
 }
 
@@ -1158,20 +1201,7 @@ impl Side for SegmentSide {
         query: &QuerySpec,
         mode: Mode,
     ) -> Vec<u64> {
-        let version = self.store.snapshot();
-        let scored = matches!(mode, Mode::Alternate | Mode::TopScore);
-        if !spike_blocked() {
-            // The P5 stub: no skipping and no early stop; a limit cuts the full result.
-            let hits = segment_search(&version, &query.segment, scored, imbl_terms_with_prefix);
-            return match mode {
-                Mode::TopScore => ids(top_by_score(hits, LIMIT)),
-                Mode::First => ids(hits).into_iter().take(LIMIT).collect(),
-                _ => ids(hits),
-            };
-        }
-        let want = if mode == Mode::First { Want::First(LIMIT) } else { Want::All };
-        let hits = search_segments(&version, &query.segment, scored, want, imbl_terms_with_prefix);
-        if mode == Mode::TopScore { ids(top_by_score(hits, LIMIT)) } else { ids(hits) }
+        self.search_version(&self.store.snapshot(), query, mode)
     }
 
     fn documents(&self) -> u64 {
@@ -1181,6 +1211,11 @@ impl Side for SegmentSide {
     fn rest(&self) {
         loop {
             self.store.settle_debt();
+            let settling = super::settling::spike_settle_counts();
+            if settling && self.store.in_flight() == 0 {
+                // At rest the counts are exact without waiting for the timer.
+                self.store.settle_now();
+            }
             // The version is read once no job is out: a merge that commits after the version was
             // read would leave its counts for another fold unseen.
             let idle = self.store.in_flight() == 0;
@@ -1189,6 +1224,7 @@ impl Side for SegmentSide {
                 && frozen_of(&version) == 0
                 && version.pending.is_empty()
                 && version.df_debt.is_empty()
+                && (!settling || version.unsettled() == 0 || super::settling::broken(1))
                 && select(&self.policy, &candidates_of(&version)).is_none()
                 && self.store.in_flight() == 0
                 && Arc::ptr_eq(&version, &self.store.snapshot())
@@ -2389,7 +2425,9 @@ fn ftp8_agree() {
         let place: HashMap<u64, usize> = order.iter().enumerate().map(|(at, entity)| (*entity, at)).collect();
         let tree_index = tree.published.load_full();
         // P30's frequencies count a segment's deleted documents; the tree's do not.
-        let exact = version.head.shared.is_some().then(|| with_exact_frequencies(&version, &queries));
+        // P31: settled, they are exact as stored, and the stored ones are compared.
+        let settled = super::settling::spike_settle_counts() && at_rest;
+        let exact = (version.head.shared.is_some() && !settled).then(|| with_exact_frequencies(&version, &queries));
         let (mut keys, mut scores) = (0u64, 0u64);
         let (mut held_expected, mut held_scores) = (Vec::new(), Vec::new());
         for query in &queries {
@@ -2398,7 +2436,7 @@ fn ftp8_agree() {
                 assert!(tree.search(query, mode) == expected, "{name}: tree {mode:?} differs from the scan");
             }
             for mode in [Mode::Plain, Mode::Alternate] {
-                let found = segments.search(query, mode);
+                let found = segments.search_version(&version, query, mode);
                 assert!(
                     found.windows(2).all(|pair| place[&pair[0]] < place[&pair[1]]),
                     "{name}: {mode:?} hits are not in document order on {:?}",
@@ -2419,12 +2457,13 @@ fn ftp8_agree() {
             ordered.sort_unstable_by_key(|entity| place[entity]);
             ordered.truncate(LIMIT);
             assert!(
-                segments.search(query, Mode::First) == ordered,
+                segments.search_version(&version, query, Mode::First) == ordered,
                 "{name}: first {LIMIT} in document order differ from the scan on {:?}",
                 query.model
             );
             // Every score against the tree's, by entity.
-            let mut ours = segments.search_scored(query);
+            // From the version itself: a settling may publish other frequencies at any time.
+            let mut ours = search_segments(&version, &query.segment, true, Want::All, imbl_terms_with_prefix);
             ours.sort_unstable_by_key(|hit| hit.0);
             let theirs = tree.search_scored(query);
             if !at_rest {
@@ -2451,7 +2490,7 @@ fn ftp8_agree() {
             }
             let top = top_by_score(ours, LIMIT);
             assert!(
-                segments.search(query, Mode::TopScore) == published_top.iter().map(|hit| hit.0).collect::<Vec<_>>(),
+                segments.search_version(&version, query, Mode::TopScore) == published_top.iter().map(|hit| hit.0).collect::<Vec<_>>(),
                 "{name}: limit by score is not the best of the scored hits"
             );
             let best = top_by_score(theirs, LIMIT);
@@ -2799,6 +2838,9 @@ fn ftp16_agree() {
             let (dead, held) = segment_version.dead_held();
             drift.dead_share_most = drift.dead_share_most.max(dead as f64 / held.max(1) as f64);
         }
+        if at_rest && super::settling::spike_settle_counts() && !super::settling::broken(1) {
+            assert_eq!(segment_version.unsettled(), 0, "at rest every delete is settled");
+        }
         for query in &queries {
             let expected = workload.scan(analyzer, &models, query);
             let theirs = tree.search_scored(query);
@@ -2920,6 +2962,257 @@ fn ftp16_agree() {
     spike_set_positions(0);
 }
 
+/// The keys of `queries`, each once; a prefix's terms are not among them.
+fn keys_of(queries: &[QuerySpec]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for query in queries {
+        match &query.segment {
+            Query::Term(list) => keys.extend(list.iter().cloned()),
+            Query::And(children) | Query::Or(children) => keys.extend(children.iter().flatten().cloned()),
+            Query::Phrase(tokens) => keys.extend(tokens.iter().cloned()),
+            Query::Prefix(_) => {}
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// P31: deletes after which nothing is written and no head seals: the timer alone makes the
+/// stored frequencies exact, once the deletes have waited for the interval.
+#[test]
+#[ignore = "spike P31: needs FTB_CORPUS"]
+fn ftp31_quiet_settling() {
+    let documents = env_u64("FTB_DOCS", 2_000) as usize;
+    let lines = load_lines(documents * 2);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let queries = query_set(analyzer, &lines[..documents], 6, 11);
+    p13_switches();
+    assert!(super::settling::spike_settle_counts(), "this test is about FTP_SETTLE_COUNTS=1");
+    let interval = super::settling::spike_settle_interval();
+    for set in [spike_set_fixed, spike_set_blocked, spike_set_delta_terms, spike_set_merge_runs, spike_set_slots] {
+        set(true);
+    }
+    let tree = TreeSide::with_positions(0);
+    let segments = SegmentSide::new(&[], 20_000, 20_000.0 / 55.0, 4, 2);
+    let mut workload = Workload::new(&lines, documents * 2, 7);
+    for _ in 0..documents / 100 {
+        let changes = workload.changes(Kind::Create, 100);
+        tree.commit(&changes);
+        segments.commit(&changes);
+    }
+    segments.rest();
+    let keys = keys_of(&queries);
+    let exact = |version: &Version<Hybrid>| {
+        let index = tree.published.load_full();
+        keys.iter().all(|key| version.document_frequency(key) == tree_df(&index, key))
+    };
+    assert!(exact(&segments.store.snapshot()), "exact before the deletes");
+    let seals = segments.store.metrics.seal_commits.load(Ordering::Relaxed);
+    let mut longest = Duration::ZERO;
+    for round in 0..3 {
+        let changes = workload.changes(Kind::Delete, 30);
+        tree.commit(&changes);
+        segments.commit(&changes);
+        let deleted = Instant::now();
+        if !interval.is_zero() {
+            assert!(!exact(&segments.store.snapshot()), "round {round}: counts exact before the interval");
+        }
+        while !exact(&segments.store.snapshot()) {
+            assert!(deleted.elapsed() < interval + Duration::from_secs(2), "round {round}: the counts did not settle");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        longest = longest.max(deleted.elapsed());
+        assert!(deleted.elapsed() >= interval.mul_f64(0.9), "round {round}: settled before the interval");
+    }
+    assert_eq!(segments.store.metrics.seal_commits.load(Ordering::Relaxed), seals, "nothing sealed");
+    println!("P31QUIET interval {interval:?}: the counts of 3 x 30 deletes were exact at most {longest:?} after the delete, with no seal");
+    drop(segments);
+    p13_switches_off();
+    for set in [spike_set_fixed, spike_set_blocked, spike_set_delta_terms, spike_set_merge_runs, spike_set_slots] {
+        set(false);
+    }
+}
+
+/// P31: how stale the frequencies get, and for how long, under one load after another. Each ends
+/// with a quiet wait for the timer.
+fn p31_load(
+    segments: &SegmentSide,
+    workload: &mut Workload<'_>,
+    queries: &[QuerySpec],
+) {
+    let name = segments.name();
+    let store = &segments.store;
+    let keys = keys_of(queries);
+    let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let settles = super::settling::spike_settle_counts();
+    // (label, kind, commits, commits a second: 0 for as fast as it goes)
+    let loads = [
+        ("1000 deletes, then quiet", Kind::Delete, 1_000usize, 0u64),
+        ("updates, 1,000 a second", Kind::Update, 12_000, 1_000),
+        ("updates, as fast as it goes", Kind::Update, 400_000, 0),
+        ("deletes, 100,000 a second", Kind::Delete, 300_000, 100_000),
+        ("deletes, as fast as it goes", Kind::Delete, 300_000, 0),
+    ];
+    for (label, kind, commits, rate) in loads {
+        segments.rest();
+        super::settling::COUNTERS.take();
+        store.settle_publishes.lock().unwrap().clear();
+        let seals = store.metrics.seal_commits.load(Ordering::Relaxed);
+        let done = AtomicBool::new(false);
+        let mut log: Vec<(u64, Instant)> = Vec::with_capacity(commits);
+        let mut latencies: Vec<u64> = Vec::with_capacity(commits);
+        let writing = Instant::now();
+        let mut wall = Duration::ZERO;
+        let (most_unsettled, worst, looks) = std::thread::scope(|scope| {
+            let (done, names) = (&done, &names);
+            let sampler = scope.spawn(move || {
+                let mut most_unsettled = 0u64;
+                let mut worst = (0u64, 0u64, "", 0f64);
+                let mut looks = 0;
+                let mut last = Instant::now();
+                while !done.load(Ordering::Relaxed) {
+                    let version = store.snapshot();
+                    most_unsettled = most_unsettled.max(version.unsettled());
+                    if last.elapsed() > Duration::from_millis(100) {
+                        looks += 1;
+                        for (key, excess) in names.iter().zip(version.dead_held_holding(names)) {
+                            let exact = version.document_frequency(key) - excess;
+                            if excess > worst.0 {
+                                (worst.0, worst.1, worst.2) = (excess, exact, *key);
+                            }
+                            worst.3 = worst.3.max(excess as f64 / exact.max(1) as f64);
+                        }
+                        last = Instant::now();
+                    }
+                    drop(version);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                (most_unsettled, worst, looks)
+            });
+            for at in 0..commits {
+                if rate > 0 {
+                    let due = Duration::from_secs_f64(at as f64 / rate as f64);
+                    while writing.elapsed() < due {
+                        std::hint::spin_loop();
+                    }
+                }
+                let changes = workload.changes(kind, 1);
+                latencies.push(segments.commit(&changes).apply.as_nanos() as u64);
+                log.push((store.snapshot().commit_sequence, Instant::now()));
+            }
+            wall = writing.elapsed();
+            let quiet = Instant::now();
+            while settles && store.snapshot().unsettled() > 0 {
+                assert!(quiet.elapsed() < Duration::from_secs(60), "the counts did not settle");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The publish is noted just after its version can be read.
+            std::thread::sleep(Duration::from_millis(5));
+            done.store(true, Ordering::Relaxed);
+            sampler.join().unwrap()
+        });
+        latencies.sort_unstable();
+        // From each commit to the first publish that covers it.
+        let publishes = store.settle_publishes.lock().unwrap().clone();
+        let mut lags: Vec<u64> = Vec::with_capacity(log.len());
+        let mut covering = publishes.iter().filter_map(|publish| Some((publish.through?, publish.at))).peekable();
+        for &(sequence, committed) in &log {
+            while covering.next_if(|(through, _)| *through < sequence).is_some() {}
+            if let Some((_, at)) = covering.peek() {
+                lags.push(at.saturating_duration_since(committed).as_nanos() as u64);
+            }
+        }
+        let uncovered = log.len() - lags.len();
+        lags.sort_unstable();
+        let milliseconds = |at: f64| if lags.is_empty() { f64::NAN } else { percentile(&lags, at) as f64 / 1e6 };
+        println!(
+            "P31LOAD side={name} load=\"{label}\": {commits} commits in {:.2} s, apply us p50 {:.1} p99 {:.1} max {:.1}; from a commit to exact counts ms p50 {:.1} p99 {:.1} longest {:.1} ({uncovered} never covered by a publish); most deletes unsettled {most_unsettled}; largest excess seen in {looks} looks {} over an exact {} ({:?}), largest relative {:.2}%; {} seals; {} publishes of counts alone",
+            wall.as_secs_f64(),
+            percentile(&latencies, 0.5) as f64 / 1e3,
+            percentile(&latencies, 0.99) as f64 / 1e3,
+            *latencies.last().unwrap() as f64 / 1e3,
+            milliseconds(0.5),
+            milliseconds(0.99),
+            milliseconds(1.0),
+            worst.0,
+            worst.1,
+            worst.2,
+            worst.3 * 100.0,
+            store.metrics.seal_commits.load(Ordering::Relaxed) - seals,
+            publishes.iter().filter(|publish| !publish.with_seal).count(),
+        );
+        println!("P31LOAD side={name} load=\"{label}\": {}", super::settling::COUNTERS.take());
+        println!("P31LOAD side={name} load=\"{label}\" at its end: {}", segments.state());
+        memory_report(segments, label);
+    }
+}
+
+/// P31: the term queries of P14 with the same segments and the same writes on every side, with
+/// and without room made for the hits at once. The layout is the same because every seal and
+/// merge is waited for while ingesting, and the writer commits a fixed number of updates.
+fn p31_tail(
+    run: &Run<'_>,
+    workload: &mut Workload<'_>,
+    queries: &[QuerySpec],
+) {
+    let name = run.side.name();
+    let reserved = super::settling::spike_reserve_results();
+    let terms: Vec<(usize, &QuerySpec)> = queries
+        .iter()
+        .filter(|query| P14_SHAPES[0].1.contains(&query.shape))
+        .map(|query| (0, query))
+        .collect();
+    println!("P31TAIL side={name} {}", run.side.state());
+    for (readers, rate) in [(1, None), (4, None), (4, Some(1_000u64))] {
+        for round in 0..3 {
+            for reserve in [false, true] {
+                super::settling::spike_set_reserve_results(reserve);
+                if rate.is_some() {
+                    run.side.rest();
+                }
+                let interval = run.p14_interval(workload, &terms, readers, rate, 4.0);
+                let mut samples = interval.queries[0].clone();
+                println!(
+                    "P31TAIL side={name} readers={readers} writes={} round={round} reserve={reserve}: term us {} samples={}",
+                    rate.unwrap_or(0),
+                    summary(&mut samples),
+                    samples.len(),
+                );
+            }
+        }
+        println!("P31TAIL side={name} {}", run.side.state());
+    }
+    super::settling::spike_set_reserve_results(reserved);
+}
+
+/// P31: the time one query takes to add up its keys' frequencies, by shape.
+fn p31_key_times(
+    version: &Version<Hybrid>,
+    queries: &[QuerySpec],
+) {
+    for shape in SHAPES {
+        let mut times: Vec<u64> = Vec::new();
+        for query in queries.iter().filter(|query| query.shape == shape) {
+            if matches!(query.segment, Query::Prefix(_)) {
+                continue;
+            }
+            let keys = keys_of(std::slice::from_ref(query));
+            for _ in 0..20 {
+                let clock = Instant::now();
+                for key in &keys {
+                    std::hint::black_box(version.document_frequency(key));
+                }
+                times.push(clock.elapsed().as_nanos() as u64);
+            }
+        }
+        if !times.is_empty() {
+            println!("P31KEYS shape={shape} adding up the keys' frequencies, us: {} samples={}", summary(&mut times), times.len());
+        }
+    }
+}
+
 /// P30: readers hold versions while the writer goes on appending to the head those versions read:
 /// every version's hits, and their scores to the last bit, stay what they were when it was
 /// published, and the hits are those of a scan of the texts it was made of. The writer mixes
@@ -2952,7 +3245,13 @@ fn ftp30_held_versions() {
     struct Held {
         version: Arc<Version<Hybrid>>,
         answers: Vec<Vec<(u64, u64)>>,
+        frequencies: Vec<u64>,
     }
+    // P31: the scores take the logarithm's floor, so the frequencies are compared themselves.
+    let keys = keys_of(&queries);
+    let frequencies = |version: &Arc<Version<Hybrid>>| -> Vec<u64> {
+        keys.iter().map(|key| version.document_frequency(key)).collect()
+    };
     let answers = |version: &Arc<Version<Hybrid>>| -> Vec<Vec<(u64, u64)>> {
         queries
             .iter()
@@ -2973,6 +3272,7 @@ fn ftp30_held_versions() {
         for _ in 0..readers {
             let (sender, receiver) = std::sync::mpsc::channel::<Held>();
             senders.push(sender);
+            let frequencies = &frequencies;
             let (answers, versions_read, reads, reads_overtaken, done) = (&answers, &versions_read, &reads, &reads_overtaken, &done);
             scope.spawn(move || {
                 let mut held: std::collections::VecDeque<Held> = std::collections::VecDeque::new();
@@ -2991,6 +3291,11 @@ fn ftp30_held_versions() {
                         assert!(
                             answers(&one.version) == one.answers,
                             "version {} answers differently after later writes",
+                            one.version.commit_sequence
+                        );
+                        assert!(
+                            frequencies(&one.version) == one.frequencies,
+                            "version {} has other frequencies after later writes",
                             one.version.commit_sequence
                         );
                         reads.fetch_add(1, Ordering::Relaxed);
@@ -3022,7 +3327,7 @@ fn ftp30_held_versions() {
                     let expected = workload.scan(analyzer, &models, query);
                     assert!(found.iter().map(|hit| hit.0).eq(expected.iter().copied()), "commit {commit}: hits differ from the scan on {:?}", query.model);
                 }
-                let _ = senders[commit / 5 % readers].send(Held { version, answers: found });
+                let _ = senders[commit / 5 % readers].send(Held { frequencies: frequencies(&version), version, answers: found });
             }
         }
     });
@@ -4158,9 +4463,10 @@ fn event_report(
         rewrite.sort_unstable();
         if *rewrite.last().unwrap() > 0 {
             println!(
-                "P10M side={} {label} {kind}: {} jobs, map rewrite off the lock (from the job's end to taking the lock for the commit) ms p50 {:.1} max {:.1}",
+                "P10M side={} {label} {kind}: {} jobs, {} off the lock (from the job's end to taking the lock for the commit) ms p50 {:.1} max {:.1}",
                 side.name(),
                 list.len(),
+                if kind == "seal" { "deletes settled" } else { "map rewrite" },
                 percentile(&rewrite, 0.5) as f64 / 1e6,
                 *rewrite.last().unwrap() as f64 / 1e6,
             );
@@ -4242,7 +4548,7 @@ fn memory_report(
         Some(part) => part.1 += bytes,
         None => parts.push((name.to_owned(), bytes)),
     };
-    let (mut held, mut deletes) = (0usize, 0usize);
+    let (mut held, mut deletes, mut document_terms) = (0usize, 0usize, 0usize);
     for container in version.containers.iter() {
         deletes += container.deleted.heap_bytes();
         if let ContainerData::Sealed(segment) = &container.data {
@@ -4256,6 +4562,14 @@ fn memory_report(
         }
     }
     add("delete sets", deletes);
+    let sealed = version.containers.iter().filter_map(|container| match &container.data {
+        ContainerData::Sealed(segment) => Some((segment, container)),
+        ContainerData::Frozen(_) => None,
+    });
+    for (segment, container) in sealed {
+        add("settled deletes", container.settled.as_ref().map_or(0, |settled| settled.heap_bytes()));
+        document_terms += segment.document_terms_bytes();
+    }
     add("entity map (document table)", version.document_table.heap_bytes());
     add("head's document table", version.head.rows.heap_bytes());
     let total: usize = parts.iter().map(|(_, bytes)| bytes).sum();
@@ -4265,10 +4579,11 @@ fn memory_report(
         .map(|(name, bytes)| format!("{name} {:.1}", *bytes as f64 / live))
         .collect();
     println!(
-        "P8MEM side={} {label}: {} live documents, {held} documents or slots held in sealed segments; B per live document, {:.1} in all (the head's maps and the term table are not in this list): {}",
+        "P8MEM side={} {label}: {} live documents, {held} documents or slots held in sealed segments; B per live document, {:.1} in all (the head's maps and the term table are not in this list; the terms by document, which settling reads, take {:.1}): {}",
         side.name(),
         version.live_documents,
         total as f64 / live,
+        document_terms as f64 / live,
         listed.join("; ")
     );
 }
@@ -4480,6 +4795,19 @@ fn ftp5_measure() {
     };
     // Reach the base documents: the tree in 5000-document commits (the engine's online build),
     // the segment store one document per commit with maintenance running (P4's ingest).
+    if env_u64("FTP_P31_TAIL", 0) == 1 {
+        for at in 0..documents {
+            side.commit(&workload.changes(Kind::Create, 1));
+            if at % 250 == 249 {
+                side.rest();
+            }
+        }
+        side.rest();
+        p31_tail(&run, &mut workload, &queries);
+        run.digests(&queries, "tail");
+        p13_switches_off();
+        return;
+    }
     if segment_side || buffered.is_some() {
         run.write_phase(&mut workload, "ingest-x1", Kind::Create, documents, 1);
     } else {
@@ -4536,6 +4864,13 @@ fn ftp5_measure() {
         p16_report(&side.name(), segments.is_some(), buffered.as_ref());
         slow_commit_report(&side.name());
         println!("P5 side={} done: {}", side.name(), side.state());
+        p13_switches_off();
+        return;
+    }
+    if env_u64("FTP_P31", 0) == 1 {
+        p31_load(segments.as_ref().expect("P31 is about the segments"), &mut workload, &queries);
+        event_report(segments.as_ref().unwrap(), "p31", seen);
+        run.digests(&queries, "p31");
         p13_switches_off();
         return;
     }
@@ -4972,6 +5307,15 @@ fn p19_suffix() -> String {
     if super::shared_head::spike_shared_head() {
         suffix += "-shared-head";
     }
+    if super::settling::spike_settle_counts() {
+        suffix += &format!("-settling-{}ms", super::settling::spike_settle_interval().as_millis());
+    }
+    if super::settling::spike_frequencies_when_needed() {
+        suffix += "-frequencies-when-needed";
+    }
+    if super::settling::spike_reserve_results() {
+        suffix += "-reserve-results";
+    }
     for (name, switch) in P29_SWITCHES {
         if super::term_table::writer_switch(switch) {
             suffix += &name.trim_start_matches("FTP").to_lowercase().replace('_', "-");
@@ -5078,6 +5422,15 @@ fn p13_switches() {
         "FTP_SHARED_HEAD goes with FTP_DEFERRED_DELETES=2, and without FTP_DF_ARRAY, FTP_PRIVATE_HEADS and the P29 switches other than FTP_CARRY_HASH"
     );
     super::shared_head::spike_set_shared_head(shared);
+    let settle = env_u64("FTP_SETTLE_COUNTS", 0) == 1;
+    assert!(!settle || shared, "FTP_SETTLE_COUNTS=1 goes with FTP_SHARED_HEAD=1");
+    super::settling::spike_set_settle_counts(settle);
+    super::settling::spike_set_settle_interval(Duration::from_millis(env_u64("FTP_SETTLE_INTERVAL_MILLISECONDS", 5_000)));
+    super::settling::spike_set_frequencies_when_needed(shared && env_u64("FTP_FREQUENCIES_WHEN_NEEDED", 0) == 1);
+    super::settling::spike_set_reserve_results(env_u64("FTP_RESERVE_RESULTS", 0) == 1);
+    super::settling::PUBLISH_DELAY_MICROSECONDS.store(env_u64("FTP_SETTLE_PUBLISH_DELAY_MICROSECONDS", 0), Ordering::Relaxed);
+    super::settling::P31_BREAK.store(env_u64("FTP_P31_BREAK", 0) as u8, Ordering::Relaxed);
+    super::settling::forget_newest();
     super::shared_head::P30_BREAK.store(env_u64("FTP_P30_BREAK", 0) as u8, Ordering::Relaxed);
     ABORT_EVERY.store(env_u64("FTP_ABORT_EVERY", 0), Ordering::Relaxed);
     assert!(switches == 0 || shared || super::spike_df_array(), "the P29 switches need FTP_DF_ARRAY=1");
@@ -5099,6 +5452,9 @@ fn p24_reads(
 ) {
     let side = run.side;
     side.rest();
+    if let Some(segments) = segments {
+        p31_key_times(&segments.store.snapshot(), queries);
+    }
     if let Some(segments) = segments.filter(|_| super::spike_deferred_deletes() == super::DEFERRED_STALE) {
         // The exact frequency of a key is the stale one less the deleted documents still held.
         let version = segments.store.snapshot();
@@ -5211,6 +5567,14 @@ fn p13_switches_off() {
             ABORTED.swap(0, Ordering::Relaxed)
         );
     }
+    if super::settling::spike_settle_counts() {
+        println!("P31 settling: {}", super::settling::COUNTERS.take());
+    }
+    super::settling::spike_set_settle_counts(false);
+    super::settling::spike_set_frequencies_when_needed(false);
+    super::settling::spike_set_reserve_results(false);
+    super::settling::PUBLISH_DELAY_MICROSECONDS.store(0, Ordering::Relaxed);
+    super::settling::P31_BREAK.store(0, Ordering::Relaxed);
     super::shared_head::spike_set_shared_head(false);
     super::shared_head::P30_BREAK.store(0, Ordering::Relaxed);
     ABORT_EVERY.store(0, Ordering::Relaxed);

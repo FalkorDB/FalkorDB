@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 
+use super::settling::{self, Settled, Settling, spike_settle_counts};
 use super::shared_head::{self, KeyPlace, KeyPlaces, SharedHead, spike_shared_head};
 use super::term_table::{self, NO_TERM, HEAD_BY_ID, IdTrie, LIGHT_PRIVATE_HEADS};
 use super::backends::{PH_LOOKUP, 
@@ -711,6 +712,8 @@ pub struct Container<B: Backend> {
     pub data: ContainerData<B>,
     pub deleted: DeleteSet,
     pub live_documents: u64,
+    /// P31: the deletes of a sealed segment its frequencies no longer count.
+    pub settled: Option<Arc<Settled>>,
 }
 
 /// One posting as a reader sees it.
@@ -780,7 +783,11 @@ pub enum MaintenanceResult<B: Backend> {
         /// P7: the term table with the head's changes folded in, and the `terms_sequence` of
         /// the table it was folded into.
         folded: Option<(B::Terms, u64)>,
+        /// P31: deletes to settle in the same publish.
+        settling: Option<Settling>,
     },
+    /// P31: deletes to settle, with nothing sealed.
+    Settled(Settling),
     Merged {
         /// Each input with its delete set as the job saw it.
         inputs: Vec<(ContainerId, DeleteSet)>,
@@ -1207,7 +1214,9 @@ impl<B: Backend> Version<B> {
                     if let Some(found) = segment.find_term(key) {
                         ordinal = found as u32;
                         if !shared_head::broken(4) {
-                            place.held += u64::from(segment.held_by(found));
+                            place.held += u64::from(
+                                segment.held_by(found) - settling::settled_count(container.id, container.settled.as_ref(), found),
+                            );
                         }
                     }
                 }
@@ -1269,7 +1278,14 @@ impl<B: Backend> Version<B> {
             match &container.data {
                 ContainerData::Sealed(segment) => {
                     segment.for_each_term_with_prefix(prefix, |ordinal, term| {
-                        let held = if shared_head::broken(4) { 0 } else { u64::from(segment.held_by(ordinal)) };
+                        let held = if shared_head::broken(4) {
+                            0
+                        } else {
+                            u64::from(
+                                segment.held_by(ordinal)
+                                    - settling::settled_count(container.id, container.settled.as_ref(), ordinal),
+                            )
+                        };
                         add(term, Some((at, ordinal)), held);
                     });
                 }
@@ -1620,6 +1636,7 @@ impl<B: Backend> Version<B> {
             live_documents: frozen.documents as u64,
             data: ContainerData::Frozen(Arc::new(frozen)),
             deleted: DeleteSet::default(),
+            settled: None,
         };
         let containers = Arc::make_mut(&mut self.containers);
         if spike_slots() {
@@ -1639,7 +1656,7 @@ impl<B: Backend> Version<B> {
         result: &MaintenanceResult<B>,
     ) {
         match result {
-            MaintenanceResult::Sealed { container, segment, folded } => {
+            MaintenanceResult::Sealed { container, segment, folded, settling } => {
                 let slot = self.container_slot(*container).expect("sealed container exists");
                 let entry = &mut Arc::make_mut(&mut self.containers)[slot];
                 let ContainerData::Frozen(head) = &entry.data else {
@@ -1660,6 +1677,12 @@ impl<B: Backend> Version<B> {
                 }
                 // Same id, same delete set: documents deleted since the freeze stay deleted.
                 entry.data = ContainerData::Sealed(segment.clone());
+                if let Some(settling) = settling {
+                    self.apply_settling(settling);
+                }
+            }
+            MaintenanceResult::Settled(settling) => {
+                self.apply_settling(settling);
             }
             MaintenanceResult::Merged {
                 inputs,
@@ -1728,6 +1751,9 @@ impl<B: Backend> Version<B> {
                             id: *output_id,
                             data: ContainerData::Sealed(segment.clone()),
                             live_documents: moved.len() as u64 - deleted_since.len(),
+                            settled: settling::broken(2).then(|| {
+                                Arc::new(Settled::without_counts(deleted_since.clone()))
+                            }),
                             deleted: deleted_since,
                         },
                     );
@@ -1781,6 +1807,7 @@ impl<B: Backend> Version<B> {
                         data: ContainerData::Sealed(segment.clone()),
                         deleted: deleted_since,
                         live_documents,
+                        settled: None,
                     };
                     let at = containers.partition_point(|existing| existing.id < container.id);
                     containers.insert(at, container);
@@ -1792,6 +1819,30 @@ impl<B: Backend> Version<B> {
             }
         }
         self.maintenance_sequence += 1;
+    }
+
+    /// P31: give each container its settled deletes. A container a merge took away is passed over:
+    /// its deletes are the output's, unsettled.
+    fn apply_settling(
+        &mut self,
+        settling: &Settling,
+    ) {
+        let containers = Arc::make_mut(&mut self.containers);
+        for (id, settled) in &settling.corrections {
+            if let Some(container) = containers.iter_mut().find(|container| container.id == *id) {
+                debug_assert!(container.deleted.is_superset_of(&settled.through), "settled before it was deleted");
+                container.settled = Some(settled.clone());
+            }
+        }
+    }
+
+    /// P31: deletes in sealed segments that the frequencies still count.
+    pub fn unsettled(&self) -> u64 {
+        self.containers
+            .iter()
+            .filter(|container| matches!(container.data, ContainerData::Sealed(_)))
+            .map(|container| settling::unsettled(&container.deleted, container.settled.as_ref()))
+            .sum()
     }
 
     /// Exact for this version: the table, plus what the head and the frozen heads changed.
@@ -1911,8 +1962,11 @@ impl<B: Backend> Version<B> {
                 counts[i] += 1;
             }
         };
+        let none = DeleteSet::default();
         for container in self.containers.iter() {
-            for slot in container.deleted.added_since(&DeleteSet::default()) {
+            // P31: the settled ones are not counted any more.
+            let settled = container.settled.as_ref().map_or(&none, |settled| &settled.through);
+            for slot in container.deleted.added_since(settled) {
                 match &container.data {
                     // P30: the frequency leaves these out already.
                     ContainerData::Frozen(head) if head.shared.is_some() => {}
@@ -2090,6 +2144,7 @@ impl<B: Backend> MaintenanceJob<B> {
                     container,
                     segment: Arc::new(segment),
                     folded,
+                    settling: None,
                 }
             }
             Self::Merge { inputs, output, dictionary } => {
@@ -2305,6 +2360,12 @@ pub struct Store<B: Backend> {
     folded: std::sync::Condvar,
     /// P16: one folder at a time.
     fold_lock: Mutex<()>,
+    /// P31: held from reading the version to settle to publishing the counts.
+    settle_lock: Mutex<()>,
+    /// P31: when the newest complete settling read its version.
+    last_settling: Mutex<Option<Instant>>,
+    /// P31, measurement only.
+    pub settle_publishes: Mutex<Vec<settling::Publish>>,
 }
 
 /// A writer's fork of the version that was published when it began.
@@ -2414,6 +2475,7 @@ impl<B: Backend> Store<B> {
                 data: ContainerData::Sealed(Arc::new(segment)),
                 deleted: DeleteSet::default(),
                 live_documents: documents.len() as u64,
+                settled: None,
             });
         }
         version.head = Head::new(container_ids.fetch_add(1, Ordering::Relaxed));
@@ -2440,6 +2502,9 @@ impl<B: Backend> Store<B> {
             timeline: Mutex::new(CommitTimeline::default()),
             folded: std::sync::Condvar::new(),
             fold_lock: Mutex::new(()),
+            settle_lock: Mutex::new(()),
+            last_settling: Mutex::new(None),
+            settle_publishes: Mutex::default(),
         }
     }
 
@@ -2469,6 +2534,9 @@ impl<B: Backend> Store<B> {
             timeline: Mutex::new(CommitTimeline::default()),
             folded: std::sync::Condvar::new(),
             fold_lock: Mutex::new(()),
+            settle_lock: Mutex::new(()),
+            last_settling: Mutex::new(None),
+            settle_publishes: Mutex::default(),
         }
     }
 
@@ -2768,6 +2836,123 @@ impl<B: Backend> Store<B> {
         true
     }
 
+    /// P31: the corrections the published version needs, with those of the head `sealing` is the
+    /// segment of. The caller holds the settle lock until they are published.
+    fn prepare_settling(
+        &self,
+        sealing: Option<(ContainerId, &Segment)>,
+    ) -> Settling {
+        let started = Instant::now();
+        let version = self.snapshot();
+        let corrections = version
+            .containers
+            .iter()
+            .filter_map(|container| {
+                let segment = match (&container.data, sealing) {
+                    (ContainerData::Sealed(segment), _) => &**segment,
+                    (ContainerData::Frozen(_), Some((id, segment))) if id == container.id => segment,
+                    _ => return None,
+                };
+                let settled = settling::settle(container.id, segment, &container.deleted, container.settled.as_ref())?;
+                Some((container.id, settled))
+            })
+            .collect();
+        let took = started.elapsed().as_nanos() as u64;
+        settling::COUNTERS.nanoseconds.fetch_add(took, Ordering::Relaxed);
+        settling::COUNTERS.longest_nanoseconds.fetch_max(took, Ordering::Relaxed);
+        Settling {
+            corrections,
+            commit_sequence: version.commit_sequence,
+            started,
+        }
+    }
+
+    /// P31: publish `result`, which settles deletes, and note what it settled. Whether every
+    /// container it corrects was still there.
+    fn commit_settling(
+        &self,
+        result: MaintenanceResult<B>,
+    ) -> (Duration, bool) {
+        let (MaintenanceResult::Sealed { settling: Some(settling), .. } | MaintenanceResult::Settled(settling)) = &result else {
+            unreachable!("a result that settles")
+        };
+        let with_seal = matches!(result, MaintenanceResult::Sealed { .. });
+        let (sequence, started) = (settling.commit_sequence, settling.started);
+        let delay = settling::PUBLISH_DELAY_MICROSECONDS.load(Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_micros(delay));
+        }
+        let state = self.commit.lock().unwrap();
+        let locked = Instant::now();
+        let published = self.published.load();
+        let gone = settling.corrections.iter().filter(|(id, _)| published.container_slot(*id).is_none()).count();
+        drop(published);
+        let held = self.commit_maintenance_locked(state, locked, result);
+        let complete = gone == 0;
+        let counters = &settling::COUNTERS;
+        counters.overtaken.fetch_add(gone as u64, Ordering::Relaxed);
+        if with_seal { &counters.with_seals } else { &counters.alone }.fetch_add(1, Ordering::Relaxed);
+        if complete {
+            *self.last_settling.lock().unwrap() = Some(started);
+        }
+        self.settle_publishes.lock().unwrap().push(settling::Publish {
+            at: Instant::now(),
+            through: complete.then_some(sequence),
+            with_seal,
+        });
+        (held, complete)
+    }
+
+    /// P31: settle every delete of the published version, without a seal. Whether there were any.
+    pub fn settle_now(&self) -> bool {
+        let _one = self.settle_lock.lock().unwrap();
+        let mut any = false;
+        loop {
+            let settling = self.prepare_settling(None);
+            if settling.corrections.is_empty() {
+                return any;
+            }
+            any = true;
+            if self.commit_settling(MaintenanceResult::Settled(settling)).1 {
+                return true;
+            }
+        }
+    }
+
+    /// P31: publish a sealed head's segment with the counts of every delete so far. How long the
+    /// commit lock was held, and how long working the counts out took.
+    pub fn commit_seal(
+        &self,
+        mut result: MaintenanceResult<B>,
+    ) -> (Duration, Duration) {
+        if !spike_settle_counts() {
+            return (self.commit_maintenance(result), Duration::ZERO);
+        }
+        let one = self.settle_lock.lock().unwrap();
+        let clock = Instant::now();
+        let MaintenanceResult::Sealed { container, segment, settling, .. } = &mut result else {
+            unreachable!("a seal's result")
+        };
+        *settling = Some(self.prepare_settling(Some((*container, &**segment))));
+        let took = clock.elapsed();
+        let (held, complete) = self.commit_settling(result);
+        drop(one);
+        if !complete {
+            self.settle_now();
+        }
+        (held, took)
+    }
+
+    /// P31: one look of the timer. Whether it published.
+    pub fn settle_when_due(
+        &self,
+        waiting: &mut settling::Waiting,
+    ) -> bool {
+        let last = *self.last_settling.lock().unwrap();
+        let due = waiting.due(self.snapshot().unsettled() > 0, last, settling::spike_settle_interval());
+        due && !settling::broken(4) && self.settle_now()
+    }
+
     /// A seal job for a frozen head no job holds yet.
     pub fn next_seal_job(&self) -> Option<MaintenanceJob<B>> {
         let mut state = self.commit.lock().unwrap();
@@ -2864,6 +3049,7 @@ impl<B: Backend> Store<B> {
                 state.in_flight.remove(container);
                 self.metrics.seal_commits.fetch_add(1, Ordering::Relaxed);
             }
+            MaintenanceResult::Settled(_) => {}
             MaintenanceResult::Merged { inputs, .. } => {
                 for (input, _) in inputs {
                     state.in_flight.remove(input);

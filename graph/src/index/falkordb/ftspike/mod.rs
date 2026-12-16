@@ -19,6 +19,7 @@ pub mod buffered;
 pub mod query;
 pub mod reader;
 pub mod segment;
+pub mod settling;
 pub mod shared_head;
 pub mod term_table;
 #[cfg(test)]

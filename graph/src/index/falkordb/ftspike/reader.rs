@@ -18,6 +18,7 @@ use arcstr::ArcStr;
 use super::{DeleteSet, Lengths, spike_df_array, spike_slots};
 use crate::index::falkordb::text::spike_length_in_posting;
 use super::backends::Backend;
+use super::settling::{spike_frequencies_when_needed, spike_reserve_results};
 use super::shared_head::KeyPlaces;
 use super::term_table::NO_TERM;
 use super::maintenance::{ContainerData, Head, Version};
@@ -230,6 +231,10 @@ pub trait Cursor {
     fn length_here(&self) -> Option<u32> {
         None
     }
+    /// P31: about how much the place holds of the key, in the place's own unit.
+    fn size(&self) -> u64 {
+        0
+    }
     /// Every posting from the current one on.
     fn drain(
         &mut self,
@@ -305,6 +310,10 @@ pub struct SegmentPlace<'v> {
 }
 
 impl Cursor for SegmentCursor<'_> {
+    fn size(&self) -> u64 {
+        self.posting_bytes()
+    }
+
     fn doc(&self) -> u64 {
         SegmentCursor::doc(self)
     }
@@ -438,6 +447,10 @@ pub struct HeadCursor<'v, B: Backend> {
 }
 
 impl<B: Backend> Cursor for HeadCursor<'_, B> {
+    fn size(&self) -> u64 {
+        self.ids.len() as u64
+    }
+
     fn doc(&self) -> u64 {
         self.ids.get(self.at).copied().unwrap_or(u64::MAX)
     }
@@ -1112,6 +1125,10 @@ pub fn evaluate<P: Place>(
                 }
                 nodes.push(UnionNode::new(cursors));
             }
+            // P31: the plan is in the query's order then; the rarest key leads, here as elsewhere.
+            if spike_frequencies_when_needed() && !scored {
+                nodes.sort_by_key(|node| node.cursors.iter().map(|(cursor, _)| cursor.size()).sum::<u64>());
+            }
             let mut doc = nodes[0].doc;
             'candidates: while doc != u64::MAX && out.len() - start < limit {
                 for other in 1..nodes.len() {
@@ -1143,6 +1160,10 @@ pub fn evaluate<P: Place>(
                     return;
                 };
                 cursors.push((cursor, *idf));
+            }
+            let mut order = std::borrow::Cow::Borrowed(order);
+            if spike_frequencies_when_needed() && !scored {
+                order.to_mut().sort_by_key(|&slot| cursors[slot].0.size());
             }
             let mut positions: Vec<Vec<u32>> = vec![Vec::new(); tokens.len()];
             let lead = order[0];
@@ -1230,11 +1251,13 @@ pub fn search_segments<B: Backend>(
     // P30: the frequencies are added up from the containers; what that finds is kept.
     let shared = version.head.shared.is_some();
     let places = KeyPlaces::default();
+    // P31: a frequency is for the scores, and to put keys in order, which each place can do.
+    let unneeded = shared && !scored && spike_frequencies_when_needed();
     let Some(plan) = plan(
         query,
         version.live_documents,
         version.total_tokens,
-        |key| if shared { places.frequency(key, || version.key_place(key)) } else { version.document_frequency(key) },
+        |key| if unneeded { 1 } else if shared { places.frequency(key, || version.key_place(key)) } else { version.document_frequency(key) },
         |prefix| {
             if shared {
                 return version.places_with_prefix(prefix, &places);
@@ -1253,7 +1276,17 @@ pub fn search_segments<B: Backend>(
         return Hits::new();
     };
     if spike_slots() {
-        return search_slots(version, &plan, scored, want, shared.then_some(&places));
+        let mut expected = 0;
+        if want == Want::All && spike_reserve_results() {
+            let frequencies = |keys: &mut dyn Iterator<Item = &String>| keys.map(|key| version.document_frequency(key)).sum::<u64>();
+            expected = match query {
+                Query::Term(keys) => frequencies(&mut keys.iter()),
+                Query::Or(children) => frequencies(&mut children.iter().flatten()),
+                _ => 0,
+            }
+            .min(version.live_documents);
+        }
+        return search_slots(version, &plan, scored, want, shared.then_some(&places), expected as usize);
     }
     assert!(version.pending.is_empty(), "P16 is built for documents addressed by slot");
     let mut out = Hits::new();
@@ -1315,6 +1348,7 @@ fn search_slots<B: Backend>(
     scored: bool,
     want: Want,
     places: Option<&KeyPlaces>,
+    expected: usize,
 ) -> Hits {
     let limit = match want {
         Want::All => usize::MAX,
@@ -1327,7 +1361,7 @@ fn search_slots<B: Backend>(
     // A union read to its end closes its own hits (norm and entity from one row).
     let closed = matches!(plan.plan, Plan::Union(_)) && want == Want::All;
     let entity = !pricing(PRICE_NO_ENTITY);
-    let mut out = Hits::new();
+    let mut out = Hits::with_capacity(expected);
     for (at, container) in version.containers.iter().enumerate() {
         if out.len() >= limit {
             return out;
