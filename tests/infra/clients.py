@@ -67,8 +67,9 @@ def authenticate_socket(sock):
     password = os.getenv("FALKORDB_ENTERPRISE_PASSWORD", "")
     if not password:
         return
-    sock.sendall(f"*2\r\n$4\r\nAUTH\r\n${len(password)}\r\n{password}\r\n"
-                 .encode())
+    # A RESP bulk string's length is in bytes, not characters.
+    secret = password.encode()
+    sock.sendall(b"*2\r\n$4\r\nAUTH\r\n$%d\r\n%s\r\n" % (len(secret), secret))
     reply = b""
     while not reply.endswith(b"\r\n"):
         byte = sock.recv(1)
