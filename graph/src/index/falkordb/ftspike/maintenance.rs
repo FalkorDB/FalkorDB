@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 
-use super::term_table::{self, HEAD_BY_ID, IdTrie, LIGHT_PRIVATE_HEADS};
+use super::shared_head::{self, KeyPlace, KeyPlaces, SharedHead, spike_shared_head};
+use super::term_table::{self, NO_TERM, HEAD_BY_ID, IdTrie, LIGHT_PRIVATE_HEADS};
 use super::backends::{PH_LOOKUP, 
     Backend, DocsOps, FwdOps, PH_DELETE, PH_DOCS, PH_FORWARD, PH_POST_INSERT, PH_POST_REMOVE,
     PH_FORK, PH_PUBLISH, PH_RETIRE, PH_TERMS_DEC, PH_TERMS_INC, PostOps, TermsOps, prof_since,
@@ -375,6 +376,12 @@ pub struct Head<B: Backend> {
     pub dictionary: Option<Arc<TermDictionary>>,
     /// P29, [`LIGHT_PRIVATE_HEADS`]: only `forward` is kept.
     pub light: bool,
+    /// P30 ([`super::shared_head`]): the documents and postings, shared with every version that
+    /// has this head. `slots` is then this version's bound, and `tokens` counts what was
+    /// appended, deleted or not, so that a head of documents written over and over still seals.
+    pub shared: Option<Arc<SharedHead>>,
+    /// P30: the slots below the bound that hold no document of this version.
+    pub dead: DeleteSet,
 }
 
 impl<B: Backend> Head<B> {
@@ -384,7 +391,9 @@ impl<B: Backend> Head<B> {
         term: &str,
         out: &mut Vec<u64>,
     ) {
-        if self.light {
+        if let Some(shared) = &self.shared {
+            shared.read_slots(term, self.slots, |slots| self.alive(slots, |slot| out.push(slot)));
+        } else if self.light {
             self.forward.for_each(|slot, document| {
                 if document.terms.binary_search_by(|held| held.term.as_str().cmp(term)).is_ok() {
                     out.push(slot);
@@ -396,6 +405,41 @@ impl<B: Backend> Head<B> {
             }
         } else {
             self.postings.ids(term, out);
+        }
+    }
+
+    /// P30: call `visit` with those of `slots` this version has a document in.
+    fn alive(
+        &self,
+        slots: &[u32],
+        mut visit: impl FnMut(u64),
+    ) {
+        if self.dead.len() == 0 {
+            slots.iter().for_each(|&slot| visit(u64::from(slot)));
+        } else {
+            slots.iter().map(|&slot| u64::from(slot)).filter(|&slot| !self.dead.contains(slot)).for_each(visit);
+        }
+    }
+
+    /// The document at `slot`.
+    pub fn document(
+        &self,
+        slot: u64,
+    ) -> Option<Arc<Doc>> {
+        match &self.shared {
+            Some(shared) => shared.document(slot).filter(|_| !self.dead.contains(slot)).cloned(),
+            None => self.forward.get(slot),
+        }
+    }
+
+    /// Every document of this version of the head with its slot, ascending.
+    pub fn documents_by_slot(&self) -> Vec<(u64, Arc<Doc>)> {
+        match &self.shared {
+            Some(shared) => (0..self.slots)
+                .filter(|&slot| !self.dead.contains(slot))
+                .map(|slot| (slot, shared.document(slot).expect("a slot below the bound is set").clone()))
+                .collect(),
+            None => self.forward.sorted(),
         }
     }
 
@@ -456,6 +500,8 @@ impl<B: Backend> Head<B> {
             by_id: IdTrie::default(),
             dictionary: None,
             light: false,
+            shared: spike_shared_head().then(Arc::default),
+            dead: DeleteSet::default(),
             id,
             forward: Default::default(),
             postings: Default::default(),
@@ -717,6 +763,8 @@ pub struct Version<B: Backend> {
     /// P29, stale frequencies without private heads: how much of the oldest of `df_debt` the
     /// writer has taken off already.
     pub df_debt_taken: usize,
+    /// P30, measurement only: per key, what to take off its frequency to make it exact.
+    pub excess: Option<Arc<std::collections::HashMap<String, u64>>>,
 }
 
 /// P29: how many of the counts merges left a writer's commit takes off the frequencies, per
@@ -943,6 +991,9 @@ impl<B: Backend> Version<B> {
         container_ids: &AtomicU32,
     ) {
         assert!(spike_delta_terms(), "with slots the frequency changes stay in the head");
+        if self.head.shared.is_some() {
+            return self.apply_shared(entity, new, container_ids);
+        }
         if spike_private_heads() > 0 {
             return self.apply_private(entity, new);
         }
@@ -1071,6 +1122,170 @@ impl<B: Backend> Version<B> {
         if self.head.tokens >= self.seal_tokens {
             self.freeze(container_ids);
         }
+    }
+
+    /// P30: `apply_slots` with a head the versions share.
+    fn apply_shared(
+        &mut self,
+        entity: u64,
+        new: Option<Arc<Doc>>,
+        container_ids: &AtomicU32,
+    ) {
+        assert_eq!(spike_private_heads(), 0, "P30 has no private heads");
+        let mut clock = Instant::now();
+        // The slots of writes that were not published hold none of this version's documents.
+        let handed_out = self.head.shared.as_ref().expect("checked by the caller").handed_out();
+        while self.head.slots < handed_out {
+            let slot = self.head.slots;
+            if !shared_head::broken(2) {
+                self.head.dead.insert(slot);
+            }
+            self.head.tokens += self.head.rows.get(slot).tokens as usize;
+            self.head.slots += 1;
+            shared_head::ABANDONED_SLOTS.fetch_add(1, Ordering::Relaxed);
+        }
+        prof_since(PH_DELETE, &mut clock);
+        let packed = self.document_table.get(entity).map(|packed| self.resolve_entry(packed));
+        prof_since(PH_DOCS, &mut clock);
+        if let Some(packed) = packed {
+            let (home, slot) = ((packed >> 32) as ContainerId, packed & 0xffff_ffff);
+            let tokens = if home == self.head.id {
+                if !shared_head::broken(3) {
+                    self.head.dead.insert(slot);
+                }
+                self.head.documents -= 1;
+                self.head.rows.get(slot).tokens
+            } else {
+                let at = self.container_slot(home).expect("the entity map names a container");
+                let container = &mut Arc::make_mut(&mut self.containers)[at];
+                container.deleted.insert(slot);
+                container.live_documents -= 1;
+                match &container.data {
+                    ContainerData::Frozen(head) => head.rows.get(slot).tokens,
+                    ContainerData::Sealed(segment) => segment.rows()[slot as usize].tokens,
+                }
+            };
+            self.live_documents -= 1;
+            self.total_tokens -= u64::from(tokens);
+            prof_since(PH_DELETE, &mut clock);
+            if new.is_none() {
+                self.document_table.remove(entity);
+            }
+            prof_since(PH_DOCS, &mut clock);
+        }
+        if let Some(document) = new {
+            let (maximum_frequency, tokens) = (document.max_freq, document.tokens);
+            let shared = self.head.shared.as_ref().expect("checked by the caller");
+            let slot = shared.append(document, &mut clock);
+            assert_eq!(slot, self.head.slots, "one writer at a time");
+            self.head.rows.set(slot, Row { entity, maximum_frequency, tokens });
+            self.head.slots += 1;
+            self.head.tokens += tokens as usize;
+            self.head.documents += 1;
+            self.live_documents += 1;
+            self.total_tokens += u64::from(tokens);
+            prof_since(PH_FORWARD, &mut clock);
+            self.document_table.set(entity, (u64::from(self.head.id) << 32) | slot);
+            prof_since(PH_DOCS, &mut clock);
+        }
+        if self.head.tokens >= self.seal_tokens {
+            self.freeze(container_ids);
+        }
+    }
+
+    /// P30: where `key` is in each container, and its document frequency: what the segments hold,
+    /// deleted documents included, and the live documents of the heads.
+    pub fn key_place(
+        &self,
+        key: &str,
+    ) -> KeyPlace {
+        let mut place = KeyPlace::default();
+        for container in self.containers.iter() {
+            let mut ordinal = NO_TERM;
+            match &container.data {
+                ContainerData::Sealed(segment) => {
+                    if let Some(found) = segment.find_term(key) {
+                        ordinal = found as u32;
+                        if !shared_head::broken(4) {
+                            place.held += u64::from(segment.held_by(found));
+                        }
+                    }
+                }
+                ContainerData::Frozen(head) => place.held += Self::held_by_head(head, Some(&container.deleted), key),
+            }
+            place.ordinals.push(ordinal);
+        }
+        place.held += Self::held_by_head(&self.head, None, key);
+        if let Some(excess) = &self.excess {
+            place.held -= excess.get(key).copied().unwrap_or(0);
+        }
+        place
+    }
+
+    fn held_by_head(
+        head: &Head<B>,
+        deleted: Option<&DeleteSet>,
+        key: &str,
+    ) -> u64 {
+        let mut held = 0;
+        let shared = head.shared.as_ref().expect("every head is a shared one");
+        shared.read_slots(key, head.slots, |slots| {
+            head.alive(slots, |slot| held += u64::from(!deleted.is_some_and(|deleted| deleted.contains(slot))));
+        });
+        held
+    }
+
+    /// P30: the terms starting with `prefix`, in order, each with its [`KeyPlace`] left in
+    /// `places`: one walk over each container's sorted terms.
+    pub fn places_with_prefix(
+        &self,
+        prefix: &str,
+        places: &KeyPlaces,
+    ) -> Vec<String> {
+        let mut found: std::collections::HashMap<String, KeyPlace, rustc_hash::FxBuildHasher> = Default::default();
+        let containers = self.containers.len();
+        let mut add = |term: &str, at: Option<(usize, usize)>, held: u64| {
+            let place = match found.get_mut(term) {
+                Some(place) => place,
+                None => found.entry(term.to_owned()).or_insert_with(|| KeyPlace {
+                    held: 0,
+                    ordinals: smallvec::smallvec![NO_TERM; containers],
+                }),
+            };
+            if let Some((container, ordinal)) = at {
+                place.ordinals[container] = ordinal as u32;
+            }
+            place.held += held;
+        };
+        let of_head = |head: &Head<B>, deleted: Option<&DeleteSet>, add: &mut dyn FnMut(&str, Option<(usize, usize)>, u64)| {
+            let shared = head.shared.as_ref().expect("every head is a shared one");
+            shared.for_each_with_prefix(prefix, head.slots, |term, slots| {
+                let mut held = 0;
+                head.alive(slots, |slot| held += u64::from(!deleted.is_some_and(|deleted| deleted.contains(slot))));
+                add(term, None, held);
+            });
+        };
+        for (at, container) in self.containers.iter().enumerate() {
+            match &container.data {
+                ContainerData::Sealed(segment) => {
+                    segment.for_each_term_with_prefix(prefix, |ordinal, term| {
+                        let held = if shared_head::broken(4) { 0 } else { u64::from(segment.held_by(ordinal)) };
+                        add(term, Some((at, ordinal)), held);
+                    });
+                }
+                ContainerData::Frozen(head) => of_head(head, Some(&container.deleted), &mut add),
+            }
+        }
+        of_head(&self.head, None, &mut add);
+        if let Some(excess) = &self.excess {
+            for (term, place) in &mut found {
+                place.held -= excess.get(term).copied().unwrap_or(0);
+            }
+        }
+        let mut terms: Vec<String> = found.keys().cloned().collect();
+        terms.sort_unstable();
+        places.insert_all(found);
+        terms
     }
 
     /// P29: take up to `most` of the counts merges left off the frequencies, oldest first.
@@ -1242,7 +1457,7 @@ impl<B: Backend> Version<B> {
     pub fn entities_in_document_order(&self) -> Vec<u64> {
         let mut out = Vec::with_capacity(self.live_documents as usize);
         let of_head = |head: &Head<B>, deleted: Option<&DeleteSet>, out: &mut Vec<u64>| {
-            for (slot, _) in head.forward.sorted() {
+            for (slot, _) in head.documents_by_slot() {
                 if !deleted.is_some_and(|deleted| deleted.contains(slot)) {
                     out.push(head.rows.get(slot).entity);
                 }
@@ -1264,7 +1479,7 @@ impl<B: Backend> Version<B> {
         let dead = self.pending_dead();
         let killed = |slot: u64| dead.iter().any(|set| set.contains(slot));
         for head in std::iter::once(&self.head).chain(self.pending.iter().map(|private| &private.head)) {
-            for (slot, _) in head.forward.sorted() {
+            for (slot, _) in head.documents_by_slot() {
                 if !killed(slot) {
                     out.push(self.head.rows.get(slot).entity);
                 }
@@ -1391,6 +1606,10 @@ impl<B: Backend> Version<B> {
         container_ids: &AtomicU32,
     ) {
         if self.head.documents == 0 {
+            if self.head.shared.is_some() && self.head.slots > 0 {
+                // P30: every document it was given is dead, and nothing names it any more.
+                self.head = Head::new(container_ids.fetch_add(1, Ordering::Relaxed));
+            }
             return;
         }
         let next = Head::new(container_ids.fetch_add(1, Ordering::Relaxed));
@@ -1580,6 +1799,9 @@ impl<B: Backend> Version<B> {
         &self,
         term: &str,
     ) -> u64 {
+        if self.head.shared.is_some() {
+            return self.key_place(term).held;
+        }
         if df_array_on() {
             // P19: the array, plus what the private heads not yet folded changed.
             let mut held = self.dictionary.id(term).map_or(0, |id| self.df.get(id)) as i64;
@@ -1661,7 +1883,7 @@ impl<B: Backend> Version<B> {
             if deleted.is_some_and(|deleted| deleted.contains(id)) {
                 continue;
             }
-            let document = head.forward.get(id).expect("head posting has a forward record");
+            let document = head.document(id).expect("head posting has a forward record");
             let at = document
                 .terms
                 .binary_search_by(|candidate| candidate.term.as_str().cmp(term))
@@ -1692,8 +1914,10 @@ impl<B: Backend> Version<B> {
         for container in self.containers.iter() {
             for slot in container.deleted.added_since(&DeleteSet::default()) {
                 match &container.data {
+                    // P30: the frequency leaves these out already.
+                    ContainerData::Frozen(head) if head.shared.is_some() => {}
                     ContainerData::Frozen(head) => {
-                        if let Some(document) = head.forward.get(slot) {
+                        if let Some(document) = head.document(slot) {
                             document.terms.iter().for_each(|term| count(&term.term));
                         }
                     }
@@ -1780,7 +2004,7 @@ impl<B: Backend> Version<B> {
         for container in self.containers.iter() {
             let ids: Vec<u64> = match &container.data {
                 ContainerData::Frozen(head) => {
-                    head.forward.sorted().into_iter().map(|(id, _)| id).collect()
+                    head.documents_by_slot().into_iter().map(|(id, _)| id).collect()
                 }
                 ContainerData::Sealed(segment) => segment.document_ids().to_vec(),
             };
@@ -1791,7 +2015,7 @@ impl<B: Backend> Version<B> {
         }
         out.push((
             self.head.id,
-            self.head.forward.sorted().into_iter().map(|(id, _)| id).collect(),
+            self.head.documents_by_slot().into_iter().map(|(id, _)| id).collect(),
         ));
         out
     }
@@ -1839,7 +2063,7 @@ impl<B: Backend> MaintenanceJob<B> {
         match self {
             Self::Seal { container, head, terms } => {
                 // Every document of the head as it froze; later deletes stay in the delete set.
-                let documents = head.forward.sorted();
+                let documents = head.documents_by_slot();
                 let segment = if spike_slots() {
                     // Slots stay as the head handed them out, so the entity map needs no change;
                     // a slot whose document left the head keeps an empty row until a merge.
@@ -2141,6 +2365,7 @@ impl<B: Backend> Store<B> {
             dictionary: Arc::default(),
             df_debt: Arc::default(),
             df_debt_taken: 0,
+            excess: None,
         };
         if df_array_on() {
             for (_, document) in documents {

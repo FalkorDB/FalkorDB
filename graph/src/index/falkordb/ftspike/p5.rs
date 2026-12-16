@@ -1015,6 +1015,22 @@ impl SegmentSide {
     fn sealed(&self) -> usize {
         candidates_of(&self.store.snapshot()).len()
     }
+
+    /// P30, checks: write `changes`, each text with its words the other way round and one more,
+    /// and drop the transaction instead of committing it.
+    fn abort(
+        &self,
+        changes: &[Change<'_>],
+    ) {
+        let mut transaction = self.store.begin();
+        for change in changes {
+            let text = change.new.map(|text| text.split(' ').rev().chain(["the"]).collect::<Vec<_>>().join(" "));
+            let document = text.and_then(|text| doc_of(&self.analyzer.analyzer, &text));
+            transaction.apply(change.id, document);
+        }
+        drop(transaction);
+        ABORTED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 impl Drop for SegmentSide {
@@ -1088,6 +1104,10 @@ impl Side for SegmentSide {
         &self,
         changes: &[Change<'_>],
     ) -> Cost {
+        let abort_every = ABORT_EVERY.load(Ordering::Relaxed);
+        if abort_every > 0 && COMMITS_SEEN.fetch_add(1, Ordering::Relaxed) % abort_every == 0 {
+            self.abort(changes);
+        }
         let started = Instant::now();
         let analyzer = &self.analyzer.analyzer;
         let mut fast_analysis = self.fast_analysis.as_ref().map(|fast| fast.lock().unwrap());
@@ -2227,6 +2247,28 @@ fn ftp6_agree() {
     p13_switches_off();
 }
 
+/// P30: `version` with exact frequencies for every key of `queries`, prefixes' terms included.
+fn with_exact_frequencies(
+    version: &Version<Hybrid>,
+    queries: &[QuerySpec],
+) -> Version<Hybrid> {
+    let mut keys: Vec<String> = Vec::new();
+    for query in queries {
+        match &query.segment {
+            Query::Term(list) => keys.extend(list.iter().cloned()),
+            Query::And(children) | Query::Or(children) => keys.extend(children.iter().flatten().cloned()),
+            Query::Phrase(tokens) => keys.extend(tokens.iter().cloned()),
+            Query::Prefix(prefix) => keys.extend(version.places_with_prefix(prefix, &Default::default())),
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    let excess = version.dead_held_holding(&keys.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut exact = version.clone();
+    exact.excess = Some(Arc::new(keys.into_iter().zip(excess).collect()));
+    exact
+}
+
 /// P8, part A: the segment store with documents addressed by slot against a naive scan and
 /// against the tree read through the same cursors. Hits come out in document order, so sets and
 /// scores are compared, not sequences; the sequence is checked to be the document order.
@@ -2346,6 +2388,8 @@ fn ftp8_agree() {
         let order = version.entities_in_document_order();
         let place: HashMap<u64, usize> = order.iter().enumerate().map(|(at, entity)| (*entity, at)).collect();
         let tree_index = tree.published.load_full();
+        // P30's frequencies count a segment's deleted documents; the tree's do not.
+        let exact = version.head.shared.is_some().then(|| with_exact_frequencies(&version, &queries));
         let (mut keys, mut scores) = (0u64, 0u64);
         let (mut held_expected, mut held_scores) = (Vec::new(), Vec::new());
         for query in &queries {
@@ -2387,6 +2431,11 @@ fn ftp8_agree() {
                 held_expected.push(expected.clone());
                 held_scores.push(ours.clone());
             }
+            let published_top = top_by_score(ours.clone(), LIMIT);
+            if let Some(exact) = &exact {
+                ours = search_segments(exact, &query.segment, true, Want::All, imbl_terms_with_prefix);
+                ours.sort_unstable_by_key(|hit| hit.0);
+            }
             assert_eq!(ours.len(), theirs.len());
             for (a, b) in ours.iter().zip(&theirs) {
                 assert_eq!(a.0, b.0);
@@ -2402,7 +2451,7 @@ fn ftp8_agree() {
             }
             let top = top_by_score(ours, LIMIT);
             assert!(
-                segments.search(query, Mode::TopScore) == top.iter().map(|hit| hit.0).collect::<Vec<_>>(),
+                segments.search(query, Mode::TopScore) == published_top.iter().map(|hit| hit.0).collect::<Vec<_>>(),
                 "{name}: limit by score is not the best of the scored hits"
             );
             let best = top_by_score(theirs, LIMIT);
@@ -2418,7 +2467,7 @@ fn ftp8_agree() {
             };
             for key in key_lists {
                 assert_eq!(
-                    version.document_frequency(key),
+                    exact.as_ref().unwrap_or(&*version).document_frequency(key),
                     tree_df(&tree_index, key),
                     "{name}: document frequency of {key:?}"
                 );
@@ -2722,6 +2771,10 @@ fn ftp16_agree() {
     let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
     let segments = SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, env_u64("FTP_K", 4) as usize, 2);
     let buffered = BufferedSide::new(env_u64("FTP_HEAD_TOKENS", 4096) as usize);
+    // P30's shared head does without the frequency array the buffered tree needs with deferred
+    // deletes: the segments are checked alone then.
+    let shared = super::shared_head::spike_shared_head();
+    let with_buffered = !shared;
     let mut workload = Workload::new(&lines, documents * 3, 7);
     let (mut commits, mut hits_compared, mut keys_compared, mut scores_compared) = (0u64, 0u64, 0u64, 0u64);
     let (mut most_pending_seen, mut most_buffered_pending_seen) = (0usize, 0usize);
@@ -2738,7 +2791,7 @@ fn ftp16_agree() {
         most_buffered_pending_seen = most_buffered_pending_seen.max(buffered_version.pending.len());
         segment_version.check_slots();
         assert_eq!(segment_version.live_documents, live, "segments: live documents");
-        assert_eq!(buffered_version.live_documents(), live, "buffered: live documents");
+        assert!(!with_buffered || buffered_version.live_documents() == live, "buffered: live documents");
         let tree_index = tree.published.load_full();
         // P24, stale frequencies: hits stay exact; the frequencies and scores are measured.
         let stale = super::spike_deferred_deletes() == super::DEFERRED_STALE;
@@ -2749,7 +2802,7 @@ fn ftp16_agree() {
         for query in &queries {
             let expected = workload.scan(analyzer, &models, query);
             let theirs = tree.search_scored(query);
-            for (side_index, (name, side)) in [("segments", &segments as &dyn Side), ("buffered", &buffered as &dyn Side)].into_iter().enumerate() {
+            for (side_index, (name, side)) in [("segments", &segments as &dyn Side), ("buffered", &buffered as &dyn Side)].into_iter().take(1 + usize::from(with_buffered)).enumerate() {
                 let mut found = side.search(query, Mode::Plain);
                 found.sort_unstable();
                 assert!(found == expected, "commit {commit}: {name} differs from the scan on {:?}: {} against {}", query.model, found.len(), expected.len());
@@ -2780,18 +2833,20 @@ fn ftp16_agree() {
                 Query::Phrase(tokens) => tokens.iter().collect(),
                 Query::Prefix(_) => Vec::new(),
             };
-            let dead_held = (stale && at_rest)
+            // P30's frequency is known for every version, not only for one at rest.
+            let dead_held = (stale && (at_rest || shared))
                 .then(|| segment_version.dead_held_holding(&key_lists.iter().map(|key| key.as_str()).collect::<Vec<_>>()));
             for (at, key) in key_lists.into_iter().enumerate() {
                 let want = tree_df(&tree_index, key);
-                let (segment_df, buffered_df) = (segment_version.document_frequency(key), buffered_version.document_frequency(key));
-                keys_compared += 2;
+                let segment_df = segment_version.document_frequency(key);
+                let buffered_df = if with_buffered { buffered_version.document_frequency(key) } else { want };
+                keys_compared += 1 + u64::from(with_buffered);
                 if stale {
                     // Never below the exact count, and at rest exactly the exact count plus the
                     // deleted documents a container still holds (none on the buffered tree).
                     assert!(segment_df >= want && buffered_df >= want, "commit {commit}: a stale frequency of {key:?} below the exact one");
                     if let Some(dead_held) = &dead_held {
-                        assert_eq!(segment_df, want + dead_held[at], "commit {commit}: segments stale frequency of {key:?} at rest");
+                        assert_eq!(segment_df, want + dead_held[at], "commit {commit}: segments stale frequency of {key:?} against the documents held");
                         assert_eq!(buffered_df, want, "commit {commit}: buffered frequency of {key:?} at rest");
                     }
                     drift.compare_frequency(0, segment_df, want);
@@ -2808,7 +2863,9 @@ fn ftp16_agree() {
             let changes = workload.changes(kind, per_commit);
             tree.commit(&changes);
             segments.commit(&changes);
-            buffered.commit(&changes);
+            if with_buffered {
+                buffered.commit(&changes);
+            }
             commits += 1;
             check(workload, false, commits);
         }
@@ -2826,7 +2883,7 @@ fn ftp16_agree() {
     drop(run);
     drop(check);
     println!(
-        "P16AGREE {commits} writer commits, each followed by a check (and one at rest after each phase): {} queries per check; {hits_compared} hits identical to the scan on both sides; {scores_compared} scores identical to the plain tree's; {keys_compared} document frequencies identical to the plain tree's; the segment store's slot table consistent at every check; most private heads seen at a check: segments {most_pending_seen}, buffered {most_buffered_pending_seen}",
+        "P16AGREE {commits} writer commits, each followed by a check (and one at rest after each phase): {} queries per check; {hits_compared} hits identical to the scan; {scores_compared} scores identical to the plain tree's; {keys_compared} document frequencies identical to the plain tree's; the segment store's slot table consistent at every check; most private heads seen at a check: segments {most_pending_seen}, buffered {most_buffered_pending_seen}",
         queries.len()
     );
     if super::spike_deferred_deletes() == super::DEFERRED_STALE {
@@ -2842,12 +2899,14 @@ fn ftp16_agree() {
     println!("P16AGREE {}: {}", segments.name(), segment_fold_summary());
     println!("P16AGREE {}: {}", buffered.name(), fold_summary(&buffered.store));
     println!("P16AGREE {} {}; {} {}", segments.name(), segments.state(), buffered.name(), buffered.state());
-    // Flushed and at rest the buffered tree is the plain tree.
-    buffered.store.flush();
-    buffered.rest();
-    let merged = TreeSide::over(buffered.store.snapshot().tree.clone(), positions);
-    assert!(merged.tuples() == tree.tuples(), "the flushed buffered tree differs from the plain tree");
-    println!("P16AGREE flushed buffered tree identical to the plain tree: {} tuples", merged.tuples().len());
+    if with_buffered {
+        // Flushed and at rest the buffered tree is the plain tree.
+        buffered.store.flush();
+        buffered.rest();
+        let merged = TreeSide::over(buffered.store.snapshot().tree.clone(), positions);
+        assert!(merged.tuples() == tree.tuples(), "the flushed buffered tree differs from the plain tree");
+        println!("P16AGREE flushed buffered tree identical to the plain tree: {} tuples", merged.tuples().len());
+    }
     // Stop the maintenance threads before the switches they read go off.
     drop(segments);
     drop(buffered);
@@ -2859,6 +2918,130 @@ fn ftp16_agree() {
     spike_set_slots(false);
     spike_set_map_off_lock(false);
     spike_set_positions(0);
+}
+
+/// P30: readers hold versions while the writer goes on appending to the head those versions read:
+/// every version's hits, and their scores to the last bit, stay what they were when it was
+/// published, and the hits are those of a scan of the texts it was made of. The writer mixes
+/// single documents and batches, aborts some writes, and seals and merges run.
+#[test]
+#[ignore = "spike P30: needs FTB_CORPUS"]
+fn ftp30_held_versions() {
+    let documents = env_u64("FTB_DOCS", 3_000) as usize;
+    let commits = env_u64("FTP_COMMITS", 6_000) as usize;
+    let readers = env_u64("FTP_READERS", 6) as usize;
+    const VERSIONS_EACH: usize = 12;
+    let lines = load_lines(documents * 4);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let models: HashMap<u32, ModelDoc> =
+        lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
+    let queries = query_set(analyzer, &lines[..documents], env_u64("FTP_QUERIES", 3) as usize, 11);
+    p13_switches();
+    spike_set_fixed(true);
+    spike_set_blocked(true);
+    spike_set_delta_terms(true);
+    spike_set_merge_runs(true);
+    spike_set_slots(true);
+    let seal_tokens = env_u64("FTP_SEAL_TOKENS", 20_000) as usize;
+    let segments = SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, 4, 2);
+    let mut workload = Workload::new(&lines, documents + commits * 20, 7);
+    for _ in 0..documents / 100 {
+        segments.commit(&workload.changes(Kind::Create, 100));
+    }
+    struct Held {
+        version: Arc<Version<Hybrid>>,
+        answers: Vec<Vec<(u64, u64)>>,
+    }
+    let answers = |version: &Arc<Version<Hybrid>>| -> Vec<Vec<(u64, u64)>> {
+        queries
+            .iter()
+            .map(|query| {
+                let mut hits: Vec<(u64, u64)> = search_segments(version, &query.segment, true, Want::All, imbl_terms_with_prefix)
+                    .into_iter()
+                    .map(|(entity, score)| (entity, score.to_bits()))
+                    .collect();
+                hits.sort_unstable();
+                hits
+            })
+            .collect()
+    };
+    let (versions_read, reads, reads_overtaken) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut senders = Vec::new();
+        for _ in 0..readers {
+            let (sender, receiver) = std::sync::mpsc::channel::<Held>();
+            senders.push(sender);
+            let (answers, versions_read, reads, reads_overtaken, done) = (&answers, &versions_read, &reads, &reads_overtaken, &done);
+            scope.spawn(move || {
+                let mut held: std::collections::VecDeque<Held> = std::collections::VecDeque::new();
+                loop {
+                    let last = done.load(Ordering::SeqCst);
+                    while let Ok(one) = receiver.try_recv() {
+                        versions_read.fetch_add(1, Ordering::Relaxed);
+                        held.push_back(one);
+                        if held.len() > VERSIONS_EACH {
+                            held.pop_front();
+                        }
+                    }
+                    for one in &held {
+                        let head = &one.version.head;
+                        let overtaken = head.shared.as_ref().is_some_and(|shared| shared.handed_out() > head.slots);
+                        assert!(
+                            answers(&one.version) == one.answers,
+                            "version {} answers differently after later writes",
+                            one.version.commit_sequence
+                        );
+                        reads.fetch_add(1, Ordering::Relaxed);
+                        reads_overtaken.fetch_add(u64::from(overtaken), Ordering::Relaxed);
+                    }
+                    if last {
+                        return;
+                    }
+                    std::thread::yield_now();
+                }
+            });
+        }
+        // The readers stop whatever happens here.
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _stop = Stop(&done);
+        for commit in 0..commits {
+            let kind = [Kind::Create, Kind::Update, Kind::Update, Kind::Delete][commit % 4];
+            let count = if commit % 10 == 0 { 20 } else { 1 };
+            segments.commit(&workload.changes(kind, count));
+            if commit % 5 == 0 {
+                let version = segments.store.snapshot();
+                let found = answers(&version);
+                for (query, found) in queries.iter().zip(&found) {
+                    let expected = workload.scan(analyzer, &models, query);
+                    assert!(found.iter().map(|hit| hit.0).eq(expected.iter().copied()), "commit {commit}: hits differ from the scan on {:?}", query.model);
+                }
+                let _ = senders[commit / 5 % readers].send(Held { version, answers: found });
+            }
+        }
+    });
+    let (reads, overtaken) = (reads.into_inner(), reads_overtaken.into_inner());
+    println!(
+        "P30HELD {commits} writer commits; {} versions held by {readers} readers and read again {reads} times, {overtaken} of them with later documents in the version's own head; hits and scores identical each time; {}",
+        versions_read.into_inner(),
+        segments.state()
+    );
+    if super::shared_head::spike_shared_head() {
+        assert!(overtaken > 0, "no version was read after its head had grown");
+    }
+    drop(segments);
+    p13_switches_off();
+    spike_set_fixed(false);
+    spike_set_blocked(false);
+    spike_set_delta_terms(false);
+    spike_set_merge_runs(false);
+    spike_set_slots(false);
 }
 
 /// SPIKE P24: how far stale frequencies and the scores they give are from the exact ones, per
@@ -4786,6 +4969,9 @@ fn p19_suffix() -> String {
     if super::spike_flat_entity_map() {
         suffix += "-flat-entity-map";
     }
+    if super::shared_head::spike_shared_head() {
+        suffix += "-shared-head";
+    }
     for (name, switch) in P29_SWITCHES {
         if super::term_table::writer_switch(switch) {
             suffix += &name.trim_start_matches("FTP").to_lowercase().replace('_', "-");
@@ -4829,6 +5015,12 @@ fn p19_report(
     }
 }
 
+/// P30, checks: before every so many commits of the segments side, its changes are applied with
+/// other texts and the transaction is dropped (0: never).
+static ABORT_EVERY: AtomicU64 = AtomicU64::new(0);
+static COMMITS_SEEN: AtomicU64 = AtomicU64::new(0);
+static ABORTED: AtomicU64 = AtomicU64::new(0);
+
 /// P29: each switch with its variable.
 const P29_SWITCHES: [(&str, u8); 5] = [
     ("FTP_CARRY_HASH", super::term_table::CARRY_HASH),
@@ -4864,7 +5056,8 @@ fn p13_switches() {
     let deferred = env_u64("FTP_DEFERRED_DELETES", 0) as u8;
     assert!(
         deferred == 0
-            || ((env_u64("FTP_PRIVATE_HEADS", 0) > 0 || deferred == super::DEFERRED_STALE) && super::spike_df_array()),
+            || ((env_u64("FTP_PRIVATE_HEADS", 0) > 0 || deferred == super::DEFERRED_STALE) && super::spike_df_array())
+            || (env_u64("FTP_SHARED_HEAD", 0) == 1 && deferred == super::DEFERRED_STALE),
         "FTP_DEFERRED_DELETES needs FTP_DF_ARRAY=1, and FTP_PRIVATE_HEADS for the exact mode"
     );
     // P29: the writer's cheaper parts.
@@ -4874,7 +5067,20 @@ fn p13_switches() {
             switches |= switch;
         }
     }
-    assert!(switches == 0 || super::spike_df_array(), "the P29 switches need FTP_DF_ARRAY=1");
+    // P30: a head the versions share, whose frequencies are added up by the reader.
+    let shared = env_u64("FTP_SHARED_HEAD", 0) == 1;
+    assert!(
+        !shared
+            || (!super::spike_df_array()
+                && env_u64("FTP_PRIVATE_HEADS", 0) == 0
+                && deferred == super::DEFERRED_STALE
+                && switches & !super::term_table::CARRY_HASH == 0),
+        "FTP_SHARED_HEAD goes with FTP_DEFERRED_DELETES=2, and without FTP_DF_ARRAY, FTP_PRIVATE_HEADS and the P29 switches other than FTP_CARRY_HASH"
+    );
+    super::shared_head::spike_set_shared_head(shared);
+    super::shared_head::P30_BREAK.store(env_u64("FTP_P30_BREAK", 0) as u8, Ordering::Relaxed);
+    ABORT_EVERY.store(env_u64("FTP_ABORT_EVERY", 0), Ordering::Relaxed);
+    assert!(switches == 0 || shared || super::spike_df_array(), "the P29 switches need FTP_DF_ARRAY=1");
     super::term_table::spike_set_writer_switches(switches);
     super::term_table::P29_BREAK.store(env_u64("FTP_P29_BREAK", 0) as u8, Ordering::Relaxed);
     super::spike_set_deferred_deletes(deferred);
@@ -4910,11 +5116,15 @@ fn p24_reads(
         keys.dedup();
         let excess = version.dead_held_holding(&keys);
         let mut exact = (*version).clone();
+        let shared = version.head.shared.is_some();
+        if shared {
+            exact.excess = Some(Arc::new(keys.iter().map(|key| (*key).to_owned()).zip(excess.iter().copied()).collect()));
+        }
         let mut drift = Drift::default();
         for (key, excess) in keys.iter().zip(&excess) {
             let stale = version.document_frequency(key);
             drift.compare_frequency(0, stale, stale - excess);
-            if *excess > 0 {
+            if *excess > 0 && !shared {
                 let id = exact.dictionary.id(key).expect("a held key has an id");
                 exact.df.bump(id, -(*excess as i64));
             }
@@ -4994,6 +5204,16 @@ fn p13_switches_off() {
     super::spike_set_deferred_deletes(0);
     super::term_table::spike_set_writer_switches(0);
     super::term_table::P29_BREAK.store(0, Ordering::Relaxed);
+    if super::shared_head::spike_shared_head() {
+        println!(
+            "P30 shared head: {} slots of unpublished writes marked dead; {} writes aborted on purpose",
+            super::shared_head::ABANDONED_SLOTS.swap(0, Ordering::Relaxed),
+            ABORTED.swap(0, Ordering::Relaxed)
+        );
+    }
+    super::shared_head::spike_set_shared_head(false);
+    super::shared_head::P30_BREAK.store(0, Ordering::Relaxed);
+    ABORT_EVERY.store(0, Ordering::Relaxed);
     super::P24_BREAK.store(0, Ordering::Relaxed);
 }
 

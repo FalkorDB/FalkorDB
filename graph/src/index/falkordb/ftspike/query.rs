@@ -14,7 +14,7 @@
 //! match the tree side's.
 
 use super::DeleteSet;
-use super::backends::{Backend, FwdOps, TermsOps};
+use super::backends::Backend;
 use super::maintenance::{ContainerData, Head, Version};
 use super::segment::Segment;
 
@@ -59,7 +59,7 @@ impl<B: Backend> Place<'_, B> {
                 head.posting_ids(key, &mut ids);
                 for id in ids {
                     let frequency = if scored {
-                        let document = head.forward.get(id).expect("head posting has a record");
+                        let document = head.document(id).expect("head posting has a record");
                         document
                             .terms
                             .binary_search_by(|candidate| candidate.term.as_str().cmp(key))
@@ -115,7 +115,7 @@ impl<B: Backend> Place<'_, B> {
     ) -> u32 {
         match self {
             Self::Segment(segment, _) => segment.document_statistics(id).expect("held").0,
-            Self::Head(head, _) => head.forward.get(id).expect("held").max_freq,
+            Self::Head(head, _) => head.document(id).expect("held").max_freq,
         }
     }
 
@@ -133,7 +133,7 @@ impl<B: Backend> Place<'_, B> {
                 }),
                 Self::Head(head, _) => {
                     for (at, id) in wanted.iter().enumerate() {
-                        let document = head.forward.get(*id).expect("held");
+                        let document = head.document(*id).expect("held");
                         if let Ok(found) = document
                             .terms
                             .binary_search_by(|candidate| candidate.term.as_str().cmp(token))

@@ -17,7 +17,9 @@ use arcstr::ArcStr;
 
 use super::{DeleteSet, Lengths, spike_df_array, spike_slots};
 use crate::index::falkordb::text::spike_length_in_posting;
-use super::backends::{Backend, FwdOps, TermsOps};
+use super::backends::Backend;
+use super::shared_head::KeyPlaces;
+use super::term_table::NO_TERM;
 use super::maintenance::{ContainerData, Head, Version};
 use super::query::Query;
 use super::segment::{Segment, SegmentCursor};
@@ -298,6 +300,8 @@ pub trait Place {
 pub struct SegmentPlace<'v> {
     pub segment: &'v Segment,
     pub deleted: &'v DeleteSet,
+    /// P30: where the query's keys are, and which container this is.
+    pub known: Option<(&'v KeyPlaces, usize)>,
 }
 
 impl Cursor for SegmentCursor<'_> {
@@ -338,6 +342,11 @@ impl Place for SegmentPlace<'_> {
         &self,
         key: &str,
     ) -> Option<SegmentCursor<'_>> {
+        if let Some((places, container)) = self.known
+            && let Some(ordinal) = places.ordinal(key, container)
+        {
+            return (ordinal != NO_TERM).then(|| self.segment.cursor_at(ordinal as usize));
+        }
         self.segment.cursor(key)
     }
 
@@ -449,7 +458,7 @@ impl<B: Backend> Cursor for HeadCursor<'_, B> {
     }
 
     fn weight(&mut self) -> f64 {
-        let document = self.head.forward.get(self.ids[self.at]).expect("head posting has a record");
+        let document = self.head.document(self.ids[self.at]).expect("head posting has a record");
         document
             .terms
             .binary_search_by(|candidate| candidate.term.as_str().cmp(self.key.as_str()))
@@ -461,7 +470,7 @@ impl<B: Backend> Cursor for HeadCursor<'_, B> {
         out: &mut Vec<u32>,
     ) {
         out.clear();
-        let document = self.head.forward.get(self.ids[self.at]).expect("head posting has a record");
+        let document = self.head.document(self.ids[self.at]).expect("head posting has a record");
         if let Ok(found) = document
             .terms
             .binary_search_by(|candidate| candidate.term.as_str().cmp(self.key.as_str()))
@@ -506,14 +515,14 @@ impl<B: Backend> Place for HeadPlace<'_, B> {
         &self,
         id: u64,
     ) -> u32 {
-        self.head.forward.get(id).expect("held").tokens
+        self.head.document(id).expect("held").tokens
     }
 
     fn norm(
         &self,
         id: u64,
     ) -> f64 {
-        f64::from(self.head.forward.get(id).expect("held").max_freq.max(1))
+        f64::from(self.head.document(id).expect("held").max_freq.max(1))
     }
 }
 
@@ -1218,12 +1227,18 @@ pub fn search_segments<B: Backend>(
     want: Want,
     terms_with_prefix: impl Fn(&B::Terms, &str) -> Vec<String>,
 ) -> Hits {
+    // P30: the frequencies are added up from the containers; what that finds is kept.
+    let shared = version.head.shared.is_some();
+    let places = KeyPlaces::default();
     let Some(plan) = plan(
         query,
         version.live_documents,
         version.total_tokens,
-        |key| version.document_frequency(key),
+        |key| if shared { places.frequency(key, || version.key_place(key)) } else { version.document_frequency(key) },
         |prefix| {
+            if shared {
+                return version.places_with_prefix(prefix, &places);
+            }
             // P19: the dictionary (in `delta_terms_with_prefix`) knows every term.
             let mut terms = if spike_df_array() && spike_slots() { Vec::new() } else { terms_with_prefix(&version.terms, prefix) };
             let more = version.delta_terms_with_prefix(prefix);
@@ -1238,7 +1253,7 @@ pub fn search_segments<B: Backend>(
         return Hits::new();
     };
     if spike_slots() {
-        return search_slots(version, &plan, scored, want);
+        return search_slots(version, &plan, scored, want, shared.then_some(&places));
     }
     assert!(version.pending.is_empty(), "P16 is built for documents addressed by slot");
     let mut out = Hits::new();
@@ -1262,6 +1277,7 @@ pub fn search_segments<B: Backend>(
                 &SegmentPlace {
                     segment,
                     deleted: &container.deleted,
+                    known: None,
                 },
                 &plan,
                 scored,
@@ -1298,6 +1314,7 @@ fn search_slots<B: Backend>(
     plan: &Planned,
     scored: bool,
     want: Want,
+    places: Option<&KeyPlaces>,
 ) -> Hits {
     let limit = match want {
         Want::All => usize::MAX,
@@ -1311,7 +1328,7 @@ fn search_slots<B: Backend>(
     let closed = matches!(plan.plan, Plan::Union(_)) && want == Want::All;
     let entity = !pricing(PRICE_NO_ENTITY);
     let mut out = Hits::new();
-    for container in version.containers.iter() {
+    for (at, container) in version.containers.iter().enumerate() {
         if out.len() >= limit {
             return out;
         }
@@ -1339,6 +1356,7 @@ fn search_slots<B: Backend>(
                     &SegmentPlace {
                         segment,
                         deleted: &container.deleted,
+                        known: places.map(|places| (places, at)),
                     },
                     plan,
                     scored,

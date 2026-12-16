@@ -387,7 +387,32 @@ impl Segment {
         unsafe { std::str::from_utf8_unchecked(b) }
     }
 
-    fn find_term(
+    /// P30: the document frequency of term `ordinal`, deleted documents included.
+    pub fn held_by(
+        &self,
+        ordinal: usize,
+    ) -> u32 {
+        self.df[ordinal]
+    }
+
+    /// P30: call `visit` with the ordinal and text of each term starting with `prefix`, in order.
+    pub fn for_each_term_with_prefix(
+        &self,
+        prefix: &str,
+        mut visit: impl FnMut(usize, &str),
+    ) {
+        let (mut low, mut high) = (0, self.term_count());
+        while low < high {
+            let middle = (low + high) / 2;
+            if self.term(middle) < prefix { low = middle + 1 } else { high = middle }
+        }
+        while low < self.term_count() && self.term(low).starts_with(prefix) {
+            visit(low, self.term(low));
+            low += 1;
+        }
+    }
+
+    pub fn find_term(
         &self,
         term: &str,
     ) -> Option<usize> {
@@ -828,8 +853,15 @@ impl Segment {
         &self,
         term: &str,
     ) -> Option<SegmentCursor<'_>> {
+        Some(self.cursor_at(self.find_term(term)?))
+    }
+
+    /// The cursor of term `ordinal`.
+    pub fn cursor_at(
+        &self,
+        ordinal: usize,
+    ) -> SegmentCursor<'_> {
         assert!(self.blocked, "a cursor reads the blocked format");
-        let ordinal = self.find_term(term)?;
         let mut cursor = SegmentCursor {
             documents: &self.postings[self.post_off[ordinal] as usize..self.post_off[ordinal + 1] as usize],
             positions: if self.pos_off.is_empty() {
@@ -848,7 +880,7 @@ impl Segment {
             exhausted: false,
         };
         cursor.load(0);
-        Some(cursor)
+        cursor
     }
 
     /// P7: divide each of `hits` (documents of this segment, ascending) by its document's maximum
