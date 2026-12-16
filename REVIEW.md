@@ -1,13 +1,15 @@
 # REVIEW.md
 
-Rules for reviewing a pull request to FalkorDB. Build, lint, test and code-style
-rules are in `CLAUDE.md`; they are not repeated here.
+These rules add to your usual review; they do not replace it. Report what you
+normally would. This file adds FalkorDB checks and says how to rate findings.
+Build, lint, test and code-style rules stay in `CLAUDE.md`.
 
-## Important: must be fixed before merge
+## Important: blocking findings
 
-A finding is **Important** only when the change, as written, causes one of the
-five problems below. Name the problem and give the input that triggers it: a
-query, a command, or a sequence of them. Every other finding is not Important.
+**Important** means blocking. A security hole, a broken build or CI and a leaked
+secret are Important, as you already treat them, and so are these five. Name the
+problem and give the input that triggers it: a query, a command, or a sequence
+of them.
 
 1. **Wrong result.** A query returns a wrong answer: a missing or extra row, a
    wrong value or count, or null where a value belongs. Row order is part of
@@ -49,30 +51,39 @@ query, a command, or a sequence of them. Every other finding is not Important.
   is also wrong (case 1). If C's behaviour is a known open bug, don't ask for a
   fix that copies C.
 
-## Do not report
+## Not blocking
 
-- Rare-path hardening that cannot lose data.
-- Style that `rustfmt` and clippy already enforce.
+Report these if you see them, but rate them not blocking:
+
+- Rare-path hardening that cannot lose data, unless a client can trigger a
+  crash or hang (case 3).
 - "Could also handle X", or a rename with no confusion behind it.
-- Lean proofs in a code PR: CI re-proves and posts the patch.
-- Generated files: the GraphBLAS FFI bindings, `build/graphblas/PreJIT/`,
-  `Cargo.lock`, `deps/native-deps.lock`.
-- Code the PR did not change. The one exception is the same bug elsewhere:
-  list it in one line marked "not in this PR", so it becomes an issue and
-  does not hold the merge.
+- A finding in code the PR did not change, unless the PR's change makes it
+  reachable. Mark it "not in this PR", so it becomes an issue and does not
+  hold the merge.
+
+## Context
+
+- CI re-proves the Lean proofs and posts the patch, so do not ask the author to
+  edit them.
+- rustfmt and clippy run in CI.
+- Do not ask for edits to generated files: the GraphBLAS FFI bindings,
+  `Cargo.lock`, `deps/native-deps.lock`, `build/graphblas/PreJIT/`. A hand edit
+  to one of them, as opposed to a regeneration by its tool, is a finding:
+  `CLAUDE.md` forbids it for the PreJIT kernels.
 
 ## Writing a finding
 
-State the failure as input, then wrong result. Say whether it is Important. For
-a reuse finding, give the existing definition's file. Post at most three
-non-Important findings (if there are more, keep reuse and missing tests), and
-none of those on a re-review.
+State the failure as input, then wrong result. List Important findings first;
+mark every other finding not blocking. For a reuse finding, give the existing
+definition's file.
 
 ## Re-reviews
 
-Comment only on lines changed since your last review. Do not repeat a finding
-the author has answered. If the answer is wrong, say so once, in one line, and
-do not raise it again on later pushes.
+Do not repeat a finding the author has answered. If the answer is wrong, say so
+once, in one line, and do not raise it again on later pushes. A new finding on
+lines that have not changed since your last review is not blocking, unless it is
+one of the five cases and the PR's change causes it.
 
 ## End every review with a recommendation
 
@@ -83,11 +94,12 @@ it>`, saying whether a person needs to review this PR. Use these outcomes:
 - **One human review.**
 - **Review by someone who knows the area.**
 
-"No human review needed" also needs zero open findings. The highest rule that
+"No human review needed" also needs zero open Important findings. The highest rule that
 applies wins. If unsure, choose one human review.
 
-**Raises it** to "Review by someone who knows the area". A path counts only when
-non-test code in it changes:
+**Raises it** to "Review by someone who knows the area". For source paths, a
+change counts only when it touches non-test code. CI, build and agent
+instruction files count whenever they change:
 
 - Stored or wire formats: RDB (`src/serializers`), effects
   (`graph/src/effects`, `src/commands/effect.rs`), AOF, replication.

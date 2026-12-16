@@ -115,30 +115,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # HEAD~1 for the agent-only check below
-          fetch-depth: 2
+          # The walk below looks at up to 50 commits and each one's parent.
+          fetch-depth: 51
 
       # A commit that changes only agent instruction files skipped the merge
       # queue's code pipeline (rust-pr.yml's `agent_only`), so it has no
-      # rc-mg-<sha> images to retag: :edge stays on the last code commit, which
-      # is correct. Keep the pattern in step with rust-pr.yml's AGENT_PATTERN.
-      - name: Is this commit agent-only?
-        id: agent
+      # rc-mg-<sha> images to retag. The queue can merge several entries in one
+      # push, and a later push cancels an earlier run that is still promoting
+      # (the concurrency group), so HEAD being agent-only does not mean there is
+      # nothing to promote: walk back to the newest commit that is not agent-only
+      # and promote that one. Retagging :edge to the image it already points at
+      # changes nothing, so this run covers an earlier run that was cancelled.
+      # Keep the pattern in step with rust-pr.yml's AGENT_PATTERN.
+      - name: Find the newest code commit to promote
+        id: target
         run: |
           set -euo pipefail
           AGENT_PATTERN='^((.*/)?CLAUDE\.md|REVIEW\.md|(.*/)?AGENTS\.md|\.claude/.*|\.github/copilot-instructions\.md|\.github/instructions/.*)$'
-          git diff --name-only --no-renames HEAD~1 HEAD > /tmp/changed-files.txt
-          if [ -s /tmp/changed-files.txt ] && ! grep -qvE "$AGENT_PATTERN" /tmp/changed-files.txt; then
-            echo "agent_only=true" | tee -a "$GITHUB_OUTPUT"
-          else
-            echo "agent_only=false" | tee -a "$GITHUB_OUTPUT"
+          target=""
+          # --first-parent: one commit per merged pull request, as the queue squashes them
+          for commit in $(git rev-list --first-parent --max-count=50 HEAD); do
+            if git rev-parse --quiet --verify "$commit^1" > /dev/null; then
+              git diff --name-only --no-renames "$commit^1" "$commit" > /tmp/changed-files.txt
+            else
+              # no parent: the first commit of the history, which is not agent-only
+              echo "(first commit)" > /tmp/changed-files.txt
+            fi
+            # an empty list is not "only agent files"; grep -q -v succeeds when some file does not match
+            if [ ! -s /tmp/changed-files.txt ] || grep -qvE "$AGENT_PATTERN" /tmp/changed-files.txt; then
+              target="$commit"
+              break
+            fi
+          done
+          if [ -z "$target" ]; then
+            echo "::notice::None of the last 50 commits on this push changes more than agent files: there is nothing to promote."
+          elif [ "$target" != "$GITHUB_SHA" ]; then
+            echo "::notice::$GITHUB_SHA changes only agent files; promoting the newest code commit, $target."
           fi
+          echo "sha=$target" | tee -a "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: ${{ steps.agent.outputs.agent_only != 'true' }}
+        if: ${{ steps.target.outputs.sha != '' }}
 
       - name: Login to GHCR
-        if: ${{ steps.agent.outputs.agent_only != 'true' }}
+        if: ${{ steps.target.outputs.sha != '' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -146,15 +166,17 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Login to Docker Hub
-        if: ${{ steps.agent.outputs.agent_only != 'true' }}
+        if: ${{ steps.target.outputs.sha != '' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Promote rc-mg-${{ github.sha }}-<server> to the rolling tags
-        if: ${{ steps.agent.outputs.agent_only != 'true' }}
-        run: python3 build/publish_tags.py edge --sha "$GITHUB_SHA" --execute
+      - name: Promote the newest code commit's rc-mg-<sha>-<server> to the rolling tags
+        if: ${{ steps.target.outputs.sha != '' }}
+        env:
+          TARGET_SHA: ${{ steps.target.outputs.sha }}
+        run: python3 build/publish_tags.py edge --sha "$TARGET_SHA" --execute
 
   flow-test-matrix:
     runs-on: ubuntu-latest
