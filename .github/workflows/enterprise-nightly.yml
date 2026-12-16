@@ -16,6 +16,15 @@ name: Enterprise nightly
 # credentials for registry.falkordb.cloud, which GitHub withholds from pull
 # requests opened from forks, so a pull request runs this only from a branch
 # of this repository, and only with the `test:enterprise-nightly` label.
+#
+# The credentials live in two environments, not in repository secrets, so that
+# a pull request's code never gets them without a person approving that run:
+#   enterprise-nightly     the schedule and manual runs; limited to `main`
+#   enterprise-nightly-pr  pull requests; requires a reviewer's approval, and
+#                          so asks again for every new revision
+# Each holds FALKORDB_ENTERPRISE_READ_TOKEN (contents:read on FalkorDB-Enterprise
+# only) and FALKORDB_REGISTRY_USERNAME / FALKORDB_REGISTRY_TOKEN (a pull-only
+# account).
 
 on:
   schedule:
@@ -59,6 +68,7 @@ jobs:
        contains(github.event.pull_request.labels.*.name, 'test:enterprise-nightly'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: ${{ github.event_name == 'pull_request' && 'enterprise-nightly-pr' || 'enterprise-nightly' }}
     permissions:
       contents: read
     outputs:
@@ -158,6 +168,7 @@ jobs:
     needs: resolve
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    environment: ${{ github.event_name == 'pull_request' && 'enterprise-nightly-pr' || 'enterprise-nightly' }}
     permissions:
       contents: read
     strategy:
@@ -202,10 +213,10 @@ jobs:
           docker pull "$IMAGE"
           docker save "$IMAGE" --output "$RUNNER_TEMP/falkordb.tar"
 
-      # Enterprise's main Admin Server may not yet have the switch that lets a
-      # database run a plain core image, so the install uses this revision's
-      # Admin Server and upgrader, built here and preloaded (as Enterprise's own
-      # action self-test does).
+      # Enterprise's main has the switch that lets a database run a plain core
+      # image, but its appVersion has no published Admin Server or upgrader
+      # images, so both are built from this checkout and preloaded into the
+      # cluster (as Enterprise's own action self-test does).
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build Enterprise's Admin Server image
@@ -238,25 +249,36 @@ jobs:
           registry-username: ${{ secrets.FALKORDB_REGISTRY_USERNAME }}
           registry-token: ${{ secrets.FALKORDB_REGISTRY_TOKEN }}
 
-      # No password: the tests build clients of their own from the address
-      # they are given, as they do against every other backend.
+      # Enterprise starts every database with a password, and the sentinels
+      # take the same one, so a known one is set rather than a generated one
+      # found afterwards. tests/infra/enterprise.py reads it from the
+      # environment and makes it the default of the tests' own clients too.
+      #
+      # The addon sets maxmemory to 0.8 x the memory request, so the request is
+      # what bounds the graphs a test can build: 2Gi on a node that holds one or
+      # two servers, 1Gi where the cluster puts six on the same machine.
       - name: Create a ${{ matrix.topology }} deployment
         run: |
+          password="Ci$(openssl rand -hex 12)Aa1"
+          echo "::add-mask::$password"
+          echo "FALKORDB_ENTERPRISE_PASSWORD=$password" >> "$GITHUB_ENV"
           case "$TOPOLOGY" in
-            standalone) topology='{"mode": "standalone"}' ;;
-            replication) topology='{"mode": "replication", "replicas": 2}' ;;
-            cluster) topology='{"mode": "cluster", "shards": 3, "replicasPerShard": 2}' ;;
+            standalone) topology='{"mode": "standalone"}'; memory=2Gi ;;
+            replication) topology='{"mode": "replication", "replicas": 2}'; memory=2Gi ;;
+            cluster) topology='{"mode": "cluster", "shards": 3, "replicasPerShard": 2}'; memory=1Gi ;;
           esac
           jq -n \
             --arg name "$DB_NAME" --arg ns "$DB_NAMESPACE" \
             --arg version "$FALKORDB_ENTERPRISE_FALKORDB_VERSION" \
+            --arg password "$password" --arg memory "$memory" \
             --argjson topology "$topology" '{
               schemaVersion: 1,
               metadata: {name: $name, namespace: $ns},
               spec: {
                 version: $version,
                 topology: $topology,
-                nodes: {resources: {requests: {cpu: "50m", memory: "256Mi"}, limits: {memory: "2Gi"}}},
+                nodes: {resources: {requests: {cpu: "50m", memory: $memory}, limits: {memory: "3Gi"}}},
+                security: {auth: {password: $password}},
                 lifecycle: {deletionPolicy: "Delete"}
               }
             }' > "$RUNNER_TEMP/deployment.json"
@@ -323,13 +345,15 @@ jobs:
             tests/flow/logs/
           if-no-files-found: ignore
 
-      - name: Delete the deployment
-        if: always()
-        run: falkordb-admin deployments delete "$DB_NAME" --namespace "$DB_NAMESPACE" || true
-
+      # Before the delete: the deployment's policy removes its pods with it, and
+      # their logs are what a failed night is read from.
       - name: Diagnostics
         if: failure()
         run: |
           kubectl get pods -A -o wide || true
           kubectl -n "$DB_NAMESPACE" get events --sort-by=.lastTimestamp || true
           kubectl -n "$DB_NAMESPACE" logs -l "app.kubernetes.io/instance=${DB_NAME}" --all-containers --prefix --tail=100 || true
+
+      - name: Delete the deployment
+        if: always()
+        run: falkordb-admin deployments delete "$DB_NAME" --namespace "$DB_NAMESPACE" || true

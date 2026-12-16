@@ -7,6 +7,7 @@ deployment of the topology under test, and hands this module its addresses:
     FALKORDB_ENTERPRISE_TOPOLOGY   standalone | replication | cluster
     FALKORDB_ENTERPRISE_NODES      host:port,host:port,...  every FalkorDB pod
     FALKORDB_ENTERPRISE_SENTINELS  host:port,...            replication only
+    FALKORDB_ENTERPRISE_PASSWORD   the deployment's password
 
 What a test sees follows from the topology, resolved from the servers
 themselves rather than from the order of the lists above:
@@ -15,14 +16,25 @@ themselves rather than from the order of the lists above:
     replication  the primary Sentinel reports, and one of its replicas
     cluster      the shard masters, in slot order
 
+Enterprise gives every deployment a password (a generated one if none is
+asked for), and the sentinels take the same one. Tests build clients of their
+own from `env.host` and `env.port`, so the password is made the default of
+every connection that names no credentials; see `_default_password`.
+
+The deployment outlives every test class, so what one class changes in the
+server's settings is put back when the next class attaches; see `_restore`.
+
 A test that needs something the deployment cannot give (a server to stop or
 restart, a load-time module argument, a topology of another shape) skips with
 the reason, as the shared services container does for what it cannot do.
 """
 
+import functools
 import os
 
 import pytest
+import redis.asyncio.connection
+import redis.connection
 
 from .clients import make_client, probe_client
 from .docker import apply_module_args_via_config_set
@@ -59,6 +71,79 @@ def _addresses(name):
     return out
 
 
+_PASSWORD = None
+
+
+def _default_password(password):
+    """Make `password` the default of every connection that names no
+    credentials, for the rest of this process.
+
+    redis-py has no setting for this, and the flow tests build clients in a
+    dozen places from nothing but a host and a port: a pool for an asyncio
+    stress test, a one-off connection on a thread. A connection that names a
+    username, a password or a credential provider is left alone, so a test of
+    authentication still controls its own.
+    """
+    global _PASSWORD
+    _PASSWORD = password
+    for cls in (redis.connection.AbstractConnection,
+                redis.asyncio.connection.AbstractConnection):
+        original = cls.__init__
+        if getattr(original, "_default_password", False):
+            continue
+
+        @functools.wraps(original)
+        def init(self, *args, __original=original, **kwargs):
+            if (_PASSWORD and len(args) < 2
+                    and kwargs.get("password") is None
+                    and kwargs.get("username") is None
+                    and kwargs.get("credential_provider") is None):
+                kwargs["password"] = _PASSWORD
+            __original(self, *args, **kwargs)
+
+        init._default_password = True
+        cls.__init__ = init
+
+
+# What the server's settings were when this process first attached to each
+# address, as {address: {"graph": {...}, "server": {...}}}.
+_BASELINE = {}
+
+# Settings that are not the test's to restore: the credentials the run itself
+# uses and replication is built on.
+_KEEP = {"requirepass", "masterauth", "masteruser"}
+
+
+def _settings(client):
+    return {
+        "graph": {key: value for key, value
+                  in client.execute_command("GRAPH.CONFIG", "GET", "*")},
+        "server": {key: value for key, value in client.config_get("*").items()
+                   if key not in _KEEP},
+    }
+
+
+def _restore(host, port):
+    """Put the server's settings back to what they were at first attach.
+
+    A test class may change a setting (a memory cap, a timeout) and leave it,
+    and the next class, on the same deployment, would inherit it. Settings the
+    server refuses to change at run time are skipped: those are the ones a
+    running deployment cannot have had changed.
+    """
+    client = make_client(host, port)
+    now = _settings(client)
+    baseline = _BASELINE.setdefault((host, port), now)
+    for kind, command in (("graph", ("GRAPH.CONFIG", "SET")),
+                          ("server", ("CONFIG", "SET"))):
+        for key, value in baseline[kind].items():
+            if now[kind].get(key) != value:
+                try:
+                    client.execute_command(*command, key, value)
+                except redis.ResponseError:
+                    pass
+
+
 def shard_masters(cluster_nodes):
     """The (host, port) of every master that owns slots, in slot order.
 
@@ -87,6 +172,10 @@ class EnterpriseBackend:
         self.topology = topology()
         self._check_request(module_args, use_slaves, shards)
 
+        password = os.getenv("FALKORDB_ENTERPRISE_PASSWORD", "")
+        if password:
+            _default_password(password)
+
         nodes = _addresses("FALKORDB_ENTERPRISE_NODES")
         if not nodes:
             raise RuntimeError(
@@ -109,8 +198,9 @@ class EnterpriseBackend:
         else:
             self.host, self.port = nodes[0]
 
-        if flush:
-            for host, port in (self.shards or [(self.host, self.port)]):
+        for host, port in (self.shards or [(self.host, self.port)]):
+            _restore(host, port)
+            if flush:
                 make_client(host, port).flushall()
         if module_args:
             apply_module_args_via_config_set(self.host, self.port, module_args)
