@@ -3241,7 +3241,7 @@ fn p32_reads(
 }
 
 /// P34: the queries of a single word and of a prefix on an index whose head is nearly full, then
-/// readers of one kind each, or of all, alongside a writer.
+/// [`p34_mixed`].
 fn p34_reads(
     run: &Run<'_>,
     workload: &mut Workload<'_>,
@@ -3281,6 +3281,15 @@ fn p34_reads(
     drop(version);
     let chosen: Vec<QuerySpec> = query_subset(queries, &["term-common", "term-rare", "prefix", "and3"]);
     run.query_phase(&chosen, "p34-nearly-full-head", 20, 1, None);
+    p34_mixed(run, workload, queries);
+}
+
+/// P34: readers of one kind each, or of all, alongside a writer. Any kind of head will do.
+fn p34_mixed(
+    run: &Run<'_>,
+    workload: &mut Workload<'_>,
+    queries: &[QuerySpec],
+) {
     let all: Vec<usize> = (0..P14_SHAPES.len()).collect();
     for (name, shapes) in [("single words", &[0usize][..]), ("prefixes", &[4]), ("all", &all)] {
         let jobs: Vec<(usize, &QuerySpec)> =
@@ -5128,6 +5137,9 @@ fn ftp5_measure() {
         run.digests(&queries, "p15");
         if env_u64("FTP_P24_READS", 0) == 1 {
             p24_reads(&run, &mut workload, &queries, rounds, segments.as_ref());
+        }
+        if env_u64("FTP_P34_MIXED", 0) == 1 {
+            p34_mixed(&run, &mut workload, &queries);
         }
         if env_u64("FTP_P34", 0) == 1 {
             p34_reads(&run, &mut workload, &queries, segments.as_ref().expect("P34 is about the segments' head"));
