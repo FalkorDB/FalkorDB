@@ -12,6 +12,8 @@
 #include "../datatypes/map.h"
 #include "../datatypes/vector.h"
 #include "../graph/graphcontext.h"
+#include "../schema/schema.h"
+#include <limits.h>
 #include <string.h>
 
 typedef float (*distance_fp_t)
@@ -65,8 +67,10 @@ static VectorKNNCtx *_create_private_data
 }
 
 // extract KNN arguments from args
+// sets a descriptive error and returns false on invalid input
 static bool _extractArgs
 (
+	const char *proc,       // procedure name, used in error messages
 	const SIValue *args,    // procedure arguments
 	int *k,                 // number of results to return
 	char **label,           // entity label
@@ -79,14 +83,19 @@ static bool _extractArgs
 	//     arg[2] - k:3
 	//     arg[3] - query: vector32f([1,2])
 
-	uint n = arr_len((SIValue*)args);
-	ASSERT(n == 4);
+	uint32_t argc = arr_len((SIValue *)args);
+	if(argc != 4) {
+		ErrorCtx_SetError(EMSG_PROCEDURE_INVALID_ARGUMENTS, proc, 4, argc);
+		return false;
+	}
 
 	SIValue v;  // current argument
 
 	// extract "label"
 	v = args[0];
 	if(!(SI_TYPE(v) & T_STRING)) {
+		ErrorCtx_SetError(EMSG_VECTOR_QUERY_ARG_TYPE, proc, "label",
+				"a String", SIType_ToString(SI_TYPE(v)));
 		return false;
 	}
 	*label = v.stringval;
@@ -94,13 +103,22 @@ static bool _extractArgs
 	// extract "attribute"
 	v = args[1];
 	if(!(SI_TYPE(v) & T_STRING)) {
+		ErrorCtx_SetError(EMSG_VECTOR_QUERY_ARG_TYPE, proc, "attribute",
+				"a String", SIType_ToString(SI_TYPE(v)));
 		return false;
 	}
 	*attribute = v.stringval;
 
 	// extract "k"
 	v = args[2];
-	if(SI_TYPE(v) != T_INT64 || v.longval <= 0) {
+	if(SI_TYPE(v) != T_INT64) {
+		ErrorCtx_SetError(EMSG_VECTOR_QUERY_ARG_TYPE, proc, "k",
+				"an Integer", SIType_ToString(SI_TYPE(v)));
+		return false;
+	}
+	if(v.longval <= 0 || v.longval > INT_MAX) {
+		ErrorCtx_SetError(EMSG_VECTOR_QUERY_K_RANGE, proc, INT_MAX,
+				(long long)v.longval);
 		return false;
 	}
 	*k = v.longval;
@@ -108,6 +126,8 @@ static bool _extractArgs
 	// extract "query"
 	v = args[3];
 	if(SI_TYPE(v) != T_VECTOR_F32) {
+		ErrorCtx_SetError(EMSG_VECTOR_QUERY_ARG_TYPE, proc, "query",
+				"a Vectorf32 (use vecf32())", SIType_ToString(SI_TYPE(v)));
 		return false;
 	}
 	*query_vector = v;
@@ -212,10 +232,7 @@ static ProcedureResult Proc_VectorQueryInvoke
 	GraphEntityType et
 ) {
 	GraphContext *gc = QueryCtx_GetGraphCtx();
-
-	// validate args
-	uint argc = arr_len((SIValue*)args);
-	if(argc != 4) return PROCEDURE_ERR;
+	const char *proc = ctx->name;
 
 	//--------------------------------------------------------------------------
 	// extract procedure arguments
@@ -227,7 +244,7 @@ static ProcedureResult Proc_VectorQueryInvoke
 	SIValue query_vector;  // query vector
 
 	// extract arguments from map
-	if(!_extractArgs(args, &k, &label, &attribute, &query_vector)) {
+	if(!_extractArgs(proc, args, &k, &label, &attribute, &query_vector)) {
 		return PROCEDURE_ERR;
 	}
 
@@ -246,17 +263,27 @@ static ProcedureResult Proc_VectorQueryInvoke
 	// make sure there's a vector index exists
 	//--------------------------------------------------------------------------
 
-	// get attribute ID
+	const char *entity = (et == GETYPE_NODE) ? "label" : "relationship type";
+
+	// an unknown label or attribute can't be indexed
+	Index idx = NULL;
 	AttributeID attr_id = GraphContext_GetAttributeID(gc, attribute);
-	if(attr_id == ATTRIBUTE_ID_NONE) {
-		ErrorCtx_SetError(EMSG_ACCESS_UNDEFINED_ATTRIBUTE);
-		return PROCEDURE_ERR;
+	Schema *s = GraphContext_GetSchema(gc, label, st);
+	if(s != NULL && attr_id != ATTRIBUTE_ID_NONE) {
+		idx = Schema_GetIndex(s, &attr_id, 1, INDEX_FLD_VECTOR, false);
+
+		// index exists but is still being populated
+		if(idx == NULL &&
+		   Schema_GetIndex(s, &attr_id, 1, INDEX_FLD_VECTOR, true) != NULL) {
+			ErrorCtx_SetError(EMSG_VECTOR_QUERY_INDEX_PENDING, proc, entity,
+					label, attribute);
+			return PROCEDURE_ERR;
+		}
 	}
 
-	Index idx = GraphContext_GetIndex(gc, label, &attr_id, 1, INDEX_FLD_VECTOR,
-			st);
-
 	if(idx == NULL) {
+		ErrorCtx_SetError(EMSG_VECTOR_QUERY_NO_INDEX, proc, entity, label,
+				attribute);
 		return PROCEDURE_ERR;
 	}
 
@@ -300,10 +327,7 @@ ProcedureResult Proc_VectorQueryNodeInvoke
 ) {
 	ProcedureResult res = Proc_VectorQueryInvoke(ctx, args, GETYPE_NODE);
 	if(res != PROCEDURE_OK) {
-		if(!ErrorCtx_EncounteredError()) {
-			ErrorCtx_SetError(EMSG_PROC_INVALID_ARGUMENTS,
-					"db.idx.vector.queryNodes");
-		}
+		ASSERT(ErrorCtx_EncounteredError());
 		return res;
 	}
 
@@ -343,10 +367,7 @@ ProcedureResult Proc_VectorQueryRelInvoke
 ) {
 	ProcedureResult res = Proc_VectorQueryInvoke(ctx, args, GETYPE_EDGE);
 	if(res != PROCEDURE_OK) {
-		if(!ErrorCtx_EncounteredError()) {
-			ErrorCtx_SetError(EMSG_PROC_INVALID_ARGUMENTS,
-					"db.idx.vector.queryRelationships");
-		}
+		ASSERT(ErrorCtx_EncounteredError());
 		return res;
 	}
 
