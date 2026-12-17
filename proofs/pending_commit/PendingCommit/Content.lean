@@ -33,6 +33,7 @@ structure CB where
 def toBlk (b : CB) : Arena.Blk := ⟨b.slots, b.arena.length, b.dead, b.slack⟩
 def slotAt (b : CB) (i : Nat) : Slot := b.slots.getD i Slot.empty
 def spanOf (a : List Entry) (s : Slot) : List Entry := (a.drop s.off).take s.len
+-- RUST graph/src/graph/attribute_store.rs `SpanRef::entries` [PROVEN] Content.span (spanRef_len)
 def span (b : CB) (i : Nat) : List Entry := spanOf b.arena (slotAt b i)
 
 def Apart (a c : Slot) : Prop := a.cap = 0 ∨ c.cap = 0 ∨ a.off + a.cap ≤ c.off ∨ c.off + c.cap ≤ a.off
@@ -208,6 +209,7 @@ theorem disj_set (b : CB) (h : CInv b) (i : Nat) (hi : i < b.slots.length) (x : 
     · subst hq; rw [ite_eq_right hp, ite_eq_left rfl]; exact apart_symm (hx p hp)
     · rw [ite_eq_right hp, ite_eq_right hq]; exact h.disj p q hpq
 
+-- RUST graph/src/graph/attribute_store.rs `Block::free_span` [PROVEN] Content.freeSpanC_ok, Arena.freeSpan_ok
 /-- **`freeSpanC_ok`**: `free_span` empties slot `i`, leaves every other span
 as it was, and keeps `CInv`. -/
 theorem freeSpanC_ok (b : CB) (h : CInv b) (i : Nat) (hi : i < b.slots.length) :
@@ -239,6 +241,7 @@ theorem freeSpanC_ok (b : CB) (h : CInv b) (i : Nat) (hi : i < b.slots.length) :
 
 theorem u16_id {n : Nat} (h : n ≤ 65535) : u16 n = n := by unfold u16; omega
 
+-- RUST graph/src/graph/attribute_store.rs `Block::set_span` [PROVEN] Content.setSpanC_ok (+Arena.setSpan_ok; setSpan_u16_wrap, setSpan_cast_exact)
 /-- **`setSpanC_ok`**: after `set_span` of `n ≤ 65535` pairs, slot `i` reads
 exactly `pairs` and every other slot reads what it did. -/
 theorem setSpanC_ok (b0 : CB) (h0 : CInv b0) (i : Nat) (pairs : List Entry) (hn : pairs.length ≤ 65535) :

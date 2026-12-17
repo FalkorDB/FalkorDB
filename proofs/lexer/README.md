@@ -89,13 +89,13 @@ There are no CONDITIONAL rows in this project.
 |---|---|
 | `FalkorLexer.lean` | Bytes and boundaries (`splitBytes`, `boundary_iff`); `read_spaces` (`rs`) against the spec (`specSkip`, `rs_agrees_spec`); the token scanners, `getTok` and the loop `lexAll`; `cypher_unescape` (`unescF`) against `specUnescF`; integer literals (`str2int`, `evalLit`, `litExpr`, and `signedLit`, `signedLit_exact`, `neg_run_min_wraps`); the hop cast `asU32`; the height model (`T`, `Reach`, `height_sound`) and `SET` targets; the call-recursion model (`Call`, `runCall`, `foreach_unbounded`) |
 | `FalkorLexerExtra.lean` | The rest of `lexer.rs` and `string_escape.rs`: `pos`, `next`, `set_pos`, `current`, `current_str` (`LexSt`), `lex_numeric` (`lexNum`, `intLoop`, `floatLoop`), `err_ctx`/`format_error`, the `Token` `Display` impl (`tokDisplay_injective_punct`), and `cypher_escape` (`esc`, `unesc_escape`) |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 89 rows: all of `lexer.rs` and `string_escape.rs`, plus the functions of `cypher.rs`.
+The project has 89 coverage rows: all of `lexer.rs` and `string_escape.rs`, plus the functions of `cypher.rs`.
 
 | Bucket | Rows |
 |---|---|
@@ -109,7 +109,7 @@ The project has no Lake dependencies.
 
 ## What the model does not cover
 
-- The numeric scanner's *length* is abstract in `lexAll_total_cover` ("some whole-character prefix"); `FalkorLexerExtra.lean` proves `lex_numeric`'s slices safe separately. The integer *value* is covered by `str2int`.
+- The numeric scanner is abstract in `lexAll_total_cover` (`num : List Char → Option Nat`: a whole-character prefix length, or `none` for the `Err` that `lex_numeric` returns); `FalkorLexerExtra.lean` proves `lex_numeric`'s slices safe separately and defines `numTok`, the scanner end to end (`lexNum`, then `str2numInt` for an integer or the parameter `floatOk` for a float). `lexAll_numeric_errors` shows `1x`, `99999999999999999999` and `1e` stop the token loop at an `Err` token. The f64 parse itself (`floatOk`) is not modelled. The integer *value* is covered by `str2int` (digits after the prefix) and `str2numInt` (the whole text, as `str2number_token` takes it: a one-char `0` in octal has no prefix and is `Integer(0)`).
 - Floats (`str::parse::<f64>`) are not modelled.
 - Keyword lookup (the `phf` table) is omitted; it does not affect lengths.
 - The height model works on an abstract tree whose shape is all that matters. That a primary expression adds at most two levels (`PRIMARY_LEVELS`) is checked constructor by constructor in `primary_levels` against the tree shapes read off `parse_primary_expr`, not proved from the parsing code.
@@ -125,7 +125,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `lexer.rs`, `string_escape.rs`, or the literal handling or depth guards in `cypher.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

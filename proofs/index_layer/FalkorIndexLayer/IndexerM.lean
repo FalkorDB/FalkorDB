@@ -27,6 +27,10 @@ def IdxOptions.fieldOptions : IdxOptions → Option TextOpts
 def IdxOptions.vectorOptions : IdxOptions → Option VecOpts
   | .vector v => some v | .text _ => none
 
+-- RUST graph/src/index/indexer.rs `IndexOptions::language` [PROVEN] Meta.IdxOptions.spec
+-- RUST graph/src/index/indexer.rs `IndexOptions::stopwords` [PROVEN] Meta.IdxOptions.spec
+-- RUST graph/src/index/indexer.rs `IndexOptions::field_options` [PROVEN] Meta.IdxOptions.spec
+-- RUST graph/src/index/indexer.rs `IndexOptions::vector_options` [PROVEN] Meta.IdxOptions.spec
 theorem IdxOptions.spec (o : TextOpts) (v : VecOpts) :
     (IdxOptions.text o).language = o.language ∧ (IdxOptions.text o).stopwords = o.stopwords ∧
     (IdxOptions.vector v).language = none ∧ (IdxOptions.vector v).stopwords = none ∧
@@ -45,9 +49,12 @@ structure Ticket where
   gen : Nat
 def Ticket.generationId (t : Ticket) : Nat := t.gen
 def Ticket.labelOf (t : Ticket) : String := t.label
+-- RUST graph/src/index/indexer.rs `PopulationTicket::generation_id` [PROVEN] Meta.Ticket.accessors
+-- RUST graph/src/index/indexer.rs `PopulationTicket::label` [PROVEN] Meta.Ticket.accessors
 theorem Ticket.accessors (l : String) (g : Nat) :
     (Ticket.mk l g).generationId = g ∧ (Ticket.mk l g).labelOf = l := ⟨rfl, rfl⟩
 
+-- RUST graph/src/index/indexer.rs `<Indexer as Clone>::clone` [PROVEN] Meta.Ixr is a value: a fork is the same Ixr; changesSince_same (a clone publishes no change)
 structure Ixr where
   map : AMap Idx
   cancelled : Bool
@@ -113,20 +120,30 @@ def preCheck (existing : Option Idx) (t : IType) (label : String)
   else if p.2.2.1.isSome && t != .fulltext then .error "Text index options are only valid for fulltext indexes"
   else .ok ()
 
+/-- `fulltext_after` (`indexer.rs`): the label's fulltext fields once a statement adding `n`
+fields of type `t` has run. -/
+def ftAfter (existing : Option Idx) (t : IType) (n : Nat) : Nat :=
+  (existing.map (·.fulltextFieldCount)).getD 0 + (if t = .fulltext then n else 0)
+
 /-- `share_spec` (`indexer.rs`): the entry has a spec and the statement is a Range
-index, or (owing its population) only adds non-vector fields with no language or stopwords. -/
-def shareSpec (existing : Option Idx) (t : IType) (owes : Bool)
-    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) : Bool :=
-  existing.any (·.hasRsIndex) && (t == .range || (owes && t != .vector && p.1.isNone && p.2.1.isNone))
+index, or only adds non-vector fields with no language or stopwords (whether or not it owes
+its population) and leaves the label within the spec's fulltext fields: at most 32, or a
+spec created wide (#4254). -/
+def shareSpec (existing : Option Idx) (t : IType)
+    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) (n : Nat) : Bool :=
+  existing.any (·.hasRsIndex) && (t == .range || (t != .vector && p.1.isNone && p.2.1.isNone &&
+    (decide (ftAfter existing t n ≤ Idx.specWidefieldThreshold) || existing.any (·.hasWideSpec))))
 
 /-- The RS spec step of `create_index` (`indexer.rs`). A Range index makes no RediSearch call
-(#3751); a shared spec gets the new fields at publish (`defer_fields`); otherwise a fresh spec is
-created with the statement's (else the entry's) stopwords and language, and every field registered. -/
+(#3751); a shared spec gets the new fields at publish (`defer_fields`) when the statement owes its
+population, else at once (`register_fields`: a synchronous caller, RDB load, which no publish
+follows); otherwise a fresh spec is created with the statement's (else the entry's) stopwords and
+language, and every field registered. -/
 def specStep (E : Env) (t : IType) (label : String) (language : Option String)
-    (stopwords : Option (List String)) (fo : Option TextOpts) (share : Bool) (x1 : Idx)
+    (stopwords : Option (List String)) (fo : Option TextOpts) (share owes : Bool) (x1 : Idx)
     (nf : AMap (List Field)) : Except String Idx :=
   if t = .range then .ok x1 else
-  if share then .ok (x1.deferFields nf fo) else
+  if share then (if owes then .ok (x1.deferFields nf fo) else x1.registerFields nf fo E.tieredOk) else
   match x1.createRsIndex label (stopwords.or x1.stopwords) (language.or x1.language) E.langOk E.fresh with
     | .error e => .error e
     | .ok x' => x'.registerAllFields E.tieredOk
@@ -146,11 +163,11 @@ def finish (t : IType) (language : Option String) (stopwords : Option (List Stri
 def build (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List String) (total : Nat)
     (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) (owes : Bool) :
     Except String Ixr :=
-  let sh := shareSpec (I.map.get label) t owes p
+  let sh := shareSpec (I.map.get label) t p attrs.length
   let x0 := match I.map.get label with | some x => x.forkForDdl sh E.regenTo | none => Idx.default E.freshId
   match addAttrs t p.2.2.1 p.2.2.2 x0 [] attrs with
   | .error e => .error e
-  | .ok (x1, nf) => match specStep E t label p.1 p.2.1 p.2.2.1 sh x1 nf with
+  | .ok (x1, nf) => match specStep E t label p.1 p.2.1 p.2.2.1 sh owes x1 nf with
     | .error e => .error e
     | .ok x2 =>
       let x3 := finish t p.1 p.2.1 total x2
@@ -163,9 +180,9 @@ theorem finish_fields (t : IType) (l : Option String) (s : Option (List String))
   all_goals simp [Idx.setLanguage, Idx.setStopwords, Idx.setProgress, Idx.progressOf]
 
 theorem specStep_ok (E : Env) (t : IType) (label : String) (la : Option String) (st : Option (List String))
-    (fo : Option TextOpts) (sh : Bool) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
+    (fo : Option TextOpts) (sh ow : Bool) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
     (hs : sh = true → x1.hasRsIndex = true)
-    (h : specStep E t label la st fo sh x1 nf = .ok x2) :
+    (h : specStep E t label la st fo sh ow x1 nf = .ok x2) :
     x2.fields = x1.fields ∧ (t ≠ .range → x2.hasRsIndex = true) ∧ (t = .range → x2 = x1) := by
   unfold specStep at h
   by_cases hr : t = .range
@@ -173,14 +190,22 @@ theorem specStep_ok (E : Env) (t : IType) (label : String) (la : Option String) 
   simp only [hr, ite_false] at h
   split at h
   · next hsh =>
-    cases h
-    exact ⟨rfl, fun _ => by simpa [Idx.deferFields, Idx.hasRsIndex] using hs hsh, fun h => absurd h hr⟩
+    split at h
+    · cases h
+      exact ⟨rfl, fun _ => by simpa [Idx.deferFields, Idx.hasRsIndex] using hs hsh, fun h => absurd h hr⟩
+    · obtain ⟨r, rfl⟩ := Idx.registerFields_eq _ _ _ _ _ h
+      exact ⟨rfl, fun _ => by simpa [Idx.hasRsIndex] using hs hsh, fun h => absurd h hr⟩
   · split at h
     · cases h
     · next x' hx' =>
       obtain ⟨s1, -, f1, -⟩ := Idx.createRsIndex_shape _ _ _ _ _ _ _ hx'
       obtain ⟨s2, f2, -⟩ := Idx.registerAllFields_ok _ _ _ h
       exact ⟨f2.trans f1, fun _ => by simp [Idx.hasRsIndex, s2, s1], fun h => absurd h hr⟩
+
+/-- The fulltext field limit of `create_index` (`indexer.rs`, #4254): a label never has more
+fulltext fields than a spec's field mask holds (`SPEC_MAX_FIELD_ID`). -/
+def ftLimitMsg (label : String) (after : Nat) : String :=
+  s!"Can not create fulltext index: '{label}' would have {after} fulltext fields, more than the {Idx.specMaxFieldId} supported"
 
 /-- `Indexer::create_index` (`indexer.rs`). -/
 def createIndex (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List String) (total : Nat)
@@ -190,7 +215,10 @@ def createIndex (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List S
   | .error e => .error e
   | .ok () => match validate (I.map.get label) t [] attrs with
     | .error e => .error e
-    | .ok () => build E I t label attrs total p owes
+    | .ok () =>
+      let after := ftAfter (I.map.get label) t attrs.length
+      if Idx.specMaxFieldId < after then .error (ftLimitMsg label after)
+      else build E I t label attrs total p owes
 
 /-- The drop loop (`indexer.rs`). -/
 def dropAttrs (t : IType) : Idx → Bool → List String → Idx × Bool
@@ -272,6 +300,7 @@ def getGraph (I : Ixr) : Option Nat := I.graph
 
 /-! ## Theorems -/
 
+-- RUST graph/src/index/indexer.rs `Indexer::has_indices` [PROVEN] Meta.Ixr.hasIndices_iff
 theorem hasIndices_iff (I : Ixr) : I.hasIndices = true ↔ I.map ≠ [] := by
   cases h : I.map <;> simp [hasIndices, h]
 
@@ -403,14 +432,16 @@ theorem addAttrs_owed (t : IType) (fo : Option TextOpts) (vo : Option VecOpts) :
     split <;> simp [Idx.addFieldToExisting, Idx.insertField] <;> split <;> rfl
 
 theorem specStep_owed (E : Env) (t : IType) (label : String) (la : Option String)
-    (st : Option (List String)) (fo : Option TextOpts) (sh : Bool) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
-    (h : specStep E t label la st fo sh x1 nf = .ok x2) : x2.owed = x1.owed := by
+    (st : Option (List String)) (fo : Option TextOpts) (sh ow : Bool) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
+    (h : specStep E t label la st fo sh ow x1 nf = .ok x2) : x2.owed = x1.owed := by
   unfold specStep at h
   by_cases hr : t = .range
   · simp only [hr, ite_true] at h; cases h; rfl
   simp only [hr, ite_false] at h
   split at h
-  · cases h; rfl
+  · split at h
+    · cases h; rfl
+    · obtain ⟨r, rfl⟩ := Idx.registerFields_eq _ _ _ _ _ h; rfl
   · split at h
     · cases h
     · next x' hx' =>
@@ -426,9 +457,9 @@ theorem finish_owe (t : IType) (la : Option String) (st : Option (List String)) 
   obtain ⟨f1, f2, f3⟩ := finish_fields t la st n x
   cases ow <;> simp_all [Idx.owePopulation, Idx.progressOf]
 
-theorem shareSpec_rs (ex : Option Idx) (t : IType) (ow : Bool)
+theorem shareSpec_rs (ex : Option Idx) (t : IType)
     (p : Option String × Option (List String) × Option TextOpts × Option VecOpts)
-    (h : shareSpec ex t ow p = true) : ex.any (·.hasRsIndex) = true := by
+    (n : Nat) (h : shareSpec ex t p n = true) : ex.any (·.hasRsIndex) = true := by
   simp only [shareSpec, Bool.and_eq_true] at h; exact h.1
 
 /-- The fork the statement works on, sharing the spec only if `shareSpec`. -/
@@ -443,6 +474,7 @@ theorem fork_rs (E : Env) (I : Ixr) (l : String) (sh : Bool) (hs : sh = true →
     simp only [Idx.hasRsIndex] at this ⊢
     rw [(Idx.forkForDdl_spec x sh E.regenTo).2.2.2.2.2.2.1, h]; simpa using this
 
+-- RUST graph/src/index/indexer.rs `Indexer::create_index` [PROVEN] Meta.Ixr.createIndex_ok, createIndex_validates, createIndex_textopts_err, createIndex_regen, createIndex_slots, createIndex_new_entry, createIndex_owed, createIndex_old_ticket_stale, createIndex_old_release_keeps_current; IndexGaps.createIndex_keeps_stopwords (#3166, fixed by #3680); #4254: at most 128 fulltext fields per label (createIndex_ft_limit, createIndex_ft_limit_err), a narrow spec is shared only up to 32 (shareSpec_fits, shareSpec_widen, shareSpec_fulltext)
 /-- **`create_index` success**: only the target label's entry changes; it now
 has a field of the requested type for every requested attribute, its progress
 is `(0, total)`, and (for a Fulltext or Vector index) it has a RediSearch spec; a Range index makes
@@ -456,6 +488,7 @@ theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List S
   simp only at h
   split at h; · cases h
   split at h; · cases h
+  split at h; · cases h
   unfold build at h
   simp only at h
   split at h; · cases h
@@ -464,11 +497,11 @@ theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List S
   obtain ⟨-, -, sp1⟩ := addAttrs_slots t _ _ as _ [] x1 nf hr1
   split at h; · cases h
   next x2 hx2 =>
-  have hs : shareSpec (I.map.get l) t ow (optParts E.lower o) = true → x1.hasRsIndex = true := by
+  have hs : shareSpec (I.map.get l) t (optParts E.lower o) as.length = true → x1.hasRsIndex = true := by
     intro hh
     have := fork_rs E I l _ (shareSpec_rs _ _ _ _) hh
     simpa [Idx.hasRsIndex, sp1] using this
-  obtain ⟨hf2, hs2, -⟩ := specStep_ok _ _ _ _ _ _ _ _ _ _ hs hx2
+  obtain ⟨hf2, hs2, -⟩ := specStep_ok _ _ _ _ _ _ _ _ _ _ _ hs hx2
   cases h
   obtain ⟨ff, fs, fp⟩ := finish_owe t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2 ow
   refine ⟨fun l' hl' => by simp [AMap.get_upd, hl'], _, by simp [AMap.get_upd], fun a ha => ?_, fp, ?_⟩
@@ -527,6 +560,7 @@ theorem wf_fields (x y : Idx) (h : y.fields = x.fields) : WF y ↔ WF x := by
 theorem indexCount_fields (x y : Idx) (h : y.fields = x.fields) : y.indexCount = x.indexCount := by
   simp only [Idx.indexCount, h]
 
+-- RUST graph/src/index/indexer.rs `Indexer::drop_index` [PROVEN] Meta.Ixr.dropIndex_spec (#3680: forks; none = no index, else (dropped, remaining)), dropIndex_rebuilt_owes, dropAttrs_wf, retain_nonempty, wf_fields, indexCount_fields
 /-- **`drop_index`**: `None` exactly when the label has no index; otherwise the
 reported `(dropped, remaining)` counts are `(before - after, after)`, only the
 label's entry changes, a well-formed entry stays well-formed (no attribute
@@ -602,6 +636,16 @@ theorem dropIndex_rebuilt_owes (E : Env) (I : Ixr) (l : String) (as : List Strin
           obtain ⟨-, -, hid, hsl⟩ := Idx.recreateIndex_fields _ _ _ _ _ _ _ hy'
           simp [Idx.owePopulation, Idx.setProgress, Idx.progressOf, hid, hsl, Slots.inc, Slots.bump]
 
+-- RUST graph/src/index/indexer.rs `Indexer::has_field_for_label` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::is_label_indexed` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::is_attr_indexed` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::fulltext_query` [PROVEN] Meta.Ixr.lookups (route) + Iter.fulltextQ_exact / vectorQ_sound
+-- RUST graph/src/index/indexer.rs `Indexer::fulltext_query_edges` [PROVEN] Meta.Ixr.lookups (route) + Iter.fulltextQ_exact / vectorQ_sound
+-- RUST graph/src/index/indexer.rs `Indexer::vector_query` [PROVEN] Meta.Ixr.lookups (route) + Iter.fulltextQ_exact / vectorQ_sound; #3382 (fixed by #3581, aafdc4ae1): IndexGaps.vectorQuery is the ungated entry; the gate sits in Graph::vector_query_nodes/_edges: gated3581_requires_operational, gated3581_i3382_refused
+-- RUST graph/src/index/indexer.rs `Indexer::vector_query_edges` [PROVEN] Meta.Ixr.lookups (route) + Iter.fulltextQ_exact / vectorQ_sound; same missing is_operational gate as vector_query (#3382)
+-- RUST graph/src/index/indexer.rs `Indexer::get_fields` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::has_index` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::has_indexed_attr` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
 theorem lookups (I : Ixr) (l a : String) (t : IType) :
     I.hasFieldForLabel l a t = (I.map.get l).any (·.hasFieldWithType a t) ∧
     I.isLabelIndexed l a t = (I.map.get l).any (fun x => operational x && x.hasFieldWithType a t) ∧
@@ -621,6 +665,7 @@ theorem isLabelIndexed_imp (I : Ixr) (l a : String) (t : IType) (h : I.isLabelIn
   · next x hx => simp [hx, operational] at h ⊢; exact ⟨h.2, h.1⟩
   · cases h
 
+-- RUST graph/src/index/indexer.rs `Indexer::get_vector_dimension` [PROVEN] Meta.Ixr.getVectorDimension_spec
 theorem getVectorDimension_spec (I : Ixr) (l a : String) (d : Nat) (h : I.getVectorDimension l a = some d) :
     ∃ x fs f, I.map.get l = some x ∧ x.getFields a = some fs ∧ f ∈ fs ∧ f.ty = .vector ∧
       (f.vopts.map (·.dimension)) = some d := by
@@ -639,6 +684,7 @@ theorem getVectorDimension_spec (I : Ixr) (l a : String) (d : Nat) (h : I.getVec
         simp at this
         exact ⟨x, fs, f, rfl, hfs, List.mem_of_find?_eq_some hf, this.1, by simpa using h⟩
 
+-- RUST graph/src/index/indexer.rs `Indexer::get_vector_metric` [PROVEN] Meta.Ixr.getVectorMetric_spec
 theorem getVectorMetric_spec (I : Ixr) (l a : String) (m : String) (h : I.getVectorMetric l a = some m) :
     ∃ x fs f, I.map.get l = some x ∧ x.getFields a = some fs ∧ f ∈ fs ∧ f.ty = .vector ∧
       f.vopts.bind (·.sim) = some m := by
@@ -657,6 +703,7 @@ theorem getVectorMetric_spec (I : Ixr) (l a : String) (m : String) (h : I.getVec
         simp at this
         exact ⟨x, fs, f, rfl, hfs, List.mem_of_find?_eq_some hf, this.1, by simpa using h⟩
 
+-- RUST graph/src/index/indexer.rs `Indexer::get_all_fields` [PROVEN] Meta.Ixr.getAllFields_spec
 theorem getAllFields_spec (I : Ixr) (l : String) (m : AMap (List Field)) :
     (l, m) ∈ I.getAllFields ↔ ∃ x, (l, x) ∈ I.map ∧ x.isEmpty = false ∧ x.fields = m := by
   simp [getAllFields]
@@ -664,6 +711,7 @@ theorem getAllFields_spec (I : Ixr) (l : String) (m : AMap (List Field)) :
   · rintro ⟨a, b, ⟨h1, h2⟩, rfl, rfl⟩; exact ⟨b, h1, h2, rfl⟩
   · rintro ⟨x, h1, h2, rfl⟩; exact ⟨l, x, ⟨h1, h2⟩, rfl, rfl⟩
 
+-- RUST graph/src/index/indexer.rs `Indexer::index_info` [PROVEN] Meta.Ixr.indexInfo_spec (perm + sorted)
 /-- `index_info`: a permutation of the non-empty indexes, sorted by label
 (given only that `le` is a total preorder, which `String::cmp` is). -/
 theorem indexInfo_spec (I : Ixr) (le : String → String → Bool)
@@ -673,6 +721,7 @@ theorem indexInfo_spec (I : Ixr) (le : String → String → Bool)
   ⟨List.mergeSort_perm _ _, List.pairwise_mergeSort (le := fun (a b : String × Idx) => le a.1 b.1)
     (fun (a b c : String × Idx) h1 h2 => trans a.1 b.1 c.1 h1 h2) (fun (a b : String × Idx) => total a.1 b.1) _⟩
 
+-- RUST graph/src/index/indexer.rs `Indexer::update_progress` [PROVEN] Meta.Ixr.updateProgress_spec
 theorem updateProgress_spec (I : Ixr) (l l' : String) (p : Nat) :
     (I.updateProgress l p).map.get l' =
       if l' = l then (I.map.get l).map (fun x => x.setProgress p x.total) else I.map.get l' := by
@@ -683,6 +732,11 @@ theorem updateProgress_spec (I : Ixr) (l l' : String) (p : Nat) :
     · subst h; simp [hx]
     · simp [h]
 
+-- RUST graph/src/index/indexer.rs `Indexer::cancel` [PROVEN] Meta.Ixr.misc
+-- RUST graph/src/index/indexer.rs `Indexer::set_graph` [PROVEN] Meta.Ixr.misc
+-- RUST graph/src/index/indexer.rs `Indexer::is_cancelled` [PROVEN] Meta.Ixr.misc
+-- RUST graph/src/index/indexer.rs `Indexer::write_lock` [PROVEN] Meta.Ixr.misc
+-- RUST graph/src/index/indexer.rs `Indexer::get_graph` [PROVEN] Meta.Ixr.misc
 theorem misc (I : Ixr) (g : Nat) :
     I.writeLock = I.lock ∧ (I.cancel).isCancelled = true ∧ (I.cancel).getGraph = none ∧
     (I.setGraph g).getGraph = some g ∧ I.isCancelled = I.cancelled ∧ (I.cancel).map = I.map ∧
@@ -691,20 +745,23 @@ theorem misc (I : Ixr) (g : Nat) :
 
 /-! ## A DDL statement publishes its entry under a new generation -/
 
+-- RUST graph/src/index/indexer.rs `Indexer::is_ticket_current` [PROVEN] Meta.Ixr.isTicketCurrent; createIndex_old_ticket_stale (after #3086 only the new generation is current)
 /-- `is_ticket_current` (`indexer.rs`). -/
 def isTicketCurrent (I : Ixr) (tk : Ticket) : Bool :=
   match I.map.get tk.label with | some x => x.id == tk.gen | none => false
 
 /-- The RS step keeps the generation and its counters. -/
 theorem specStep_slots (E : Env) (t : IType) (label : String) (la : Option String)
-    (st : Option (List String)) (fo : Option TextOpts) (sh : Bool) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
-    (h : specStep E t label la st fo sh x1 nf = .ok x2) : x2.slots = x1.slots ∧ x2.id = x1.id := by
+    (st : Option (List String)) (fo : Option TextOpts) (sh ow : Bool) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
+    (h : specStep E t label la st fo sh ow x1 nf = .ok x2) : x2.slots = x1.slots ∧ x2.id = x1.id := by
   unfold specStep at h
   by_cases hr : t = .range
   · simp only [hr, ite_true] at h; cases h; exact ⟨rfl, rfl⟩
   simp only [hr, ite_false] at h
   split at h
-  · cases h; exact ⟨rfl, rfl⟩
+  · split at h
+    · cases h; exact ⟨rfl, rfl⟩
+    · obtain ⟨r, rfl⟩ := Idx.registerFields_eq _ _ _ _ _ h; exact ⟨rfl, rfl⟩
   · split at h
     · cases h
     · next x' hx' =>
@@ -727,6 +784,7 @@ theorem createIndex_slots (E : Env) (I : Ixr) (t : IType) (l : String) (as : Lis
   simp only at h
   split at h; · cases h
   split at h; · cases h
+  split at h; · cases h
   unfold build at h
   simp only at h
   split at h; · cases h
@@ -735,7 +793,7 @@ theorem createIndex_slots (E : Env) (I : Ixr) (t : IType) (l : String) (as : Lis
   split at h; · cases h
   next x2 hx2 =>
   cases h
-  obtain ⟨sl2, i2⟩ := specStep_slots _ _ _ _ _ _ _ _ _ _ hx2
+  obtain ⟨sl2, i2⟩ := specStep_slots _ _ _ _ _ _ _ _ _ _ _ hx2
   obtain ⟨sl3, i3⟩ := finish_slots t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2
   simp only [AMap.get_upd, ↓reduceIte]
   refine ⟨_, rfl, ?_⟩
@@ -747,10 +805,10 @@ theorem createIndex_slots (E : Env) (I : Ixr) (t : IType) (l : String) (as : Lis
       exact ⟨_, i1, sl1, by rw [addAttrs_owed _ _ _ _ _ _ _ _ hr1, hx]; rfl, rfl⟩
     | some x =>
       simp only [hx] at sl1 i1 ⊢
-      obtain ⟨fi, fs, -, -, -, -, -, -, fo⟩ := Idx.forkForDdl_spec x (shareSpec (some x) t ow (optParts E.lower o)) E.regenTo
+      obtain ⟨fi, fs, -, -, -, -, -, -, fo⟩ := Idx.forkForDdl_spec x (shareSpec (some x) t (optParts E.lower o) as.length) E.regenTo
       refine ⟨_, i1.trans fi, sl1.trans fs, by rw [addAttrs_owed _ _ _ _ _ _ _ _ hr1, hx]; exact fo, rfl⟩
   obtain ⟨g, hg1, hg2, hg3, hg4⟩ := hx0
-  have ho2 : x2.owed = false := by rw [specStep_owed _ _ _ _ _ _ _ _ _ _ hx2]; exact hg3
+  have ho2 : x2.owed = false := by rw [specStep_owed _ _ _ _ _ _ _ _ _ _ _ hx2]; exact hg3
   rw [← hg4]
   cases ow
   · simp only [Bool.false_eq_true, ite_false]
@@ -825,37 +883,87 @@ theorem createIndex_owed (E : Env) (I : Ixr) (t : IType) (l : String) (as : List
   refine ⟨x, hx, ho, ?_⟩
   simp only [operational, hsl]; cases ow <;> simp
 
+/-! ### The fulltext field limit (#4254) -/
+
+/-- **#4254**: a successful `create_index` leaves the label with at most 128 fulltext
+fields (`SPEC_MAX_FIELD_ID`, the bits of a spec's field mask). -/
+theorem createIndex_ft_limit (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
+    (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (h : createIndex E I t l as tot o ow = .ok I') :
+    ftAfter (I.map.get l) t as.length ≤ Idx.specMaxFieldId := by
+  unfold createIndex at h
+  simp only at h
+  split at h; · cases h
+  split at h; · cases h
+  split at h; · cases h
+  next hle => exact Nat.le_of_not_lt hle
+
+/-- A statement that passes the other checks but would take the label past 128 fulltext
+fields is refused, publishing nothing. -/
+theorem createIndex_ft_limit_err (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
+    (o : Option IdxOptions) (ow : Bool) (hp : preCheck (I.map.get l) t l (optParts E.lower o) = .ok ())
+    (hv : validate (I.map.get l) t [] as = .ok ()) (hlim : Idx.specMaxFieldId < ftAfter (I.map.get l) t as.length) :
+    createIndex E I t l as tot o ow = .error (ftLimitMsg l (ftAfter (I.map.get l) t as.length)) := by
+  simp [createIndex, hp, hv, hlim]
+
+/-- A statement shares the label's spec only when the spec can take its fulltext fields: a
+Range index (it adds none), at most 32 after it, or a spec created wide. -/
+theorem shareSpec_fits (ex : Option Idx) (t : IType)
+    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) (n : Nat)
+    (h : shareSpec ex t p n = true) :
+    t = .range ∨ ftAfter ex t n ≤ Idx.specWidefieldThreshold ∨ ex.any (·.hasWideSpec) = true := by
+  simp only [shareSpec, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  rcases h.2 with h | h
+  · exact .inl h
+  · exact .inr h.2
+
+/-- So a statement taking a narrow spec past 32 fulltext fields does not share it, even with
+no language or stopwords: it builds a fresh spec (created wide, `createRsIndex_wide`). -/
+theorem shareSpec_widen (x : Idx) (p : Option String × Option (List String) × Option TextOpts × Option VecOpts)
+    (n : Nat) (hn : Idx.specWidefieldThreshold < ftAfter (some x) .fulltext n) (hw : x.hasWideSpec = false) :
+    shareSpec (some x) .fulltext p n = false := by
+  have : ¬ ftAfter (some x) .fulltext n ≤ Idx.specWidefieldThreshold := Nat.not_le_of_gt hn
+  simp [shareSpec, this, hw]
+
+/-- And a fulltext statement with no language or stopwords that stays within 32 fulltext
+fields, or adds to a wide spec, shares the live spec (#4251). -/
+theorem shareSpec_fulltext (x : Idx) (fo : Option TextOpts) (n : Nat) (hrs : x.hasRsIndex = true)
+    (hfit : ftAfter (some x) .fulltext n ≤ Idx.specWidefieldThreshold ∨ x.hasWideSpec = true) :
+    shareSpec (some x) .fulltext (none, none, fo, none) n = true := by
+  rcases hfit with h | h <;> simp [shareSpec, hrs, h]
+
 /-! ## Publishing: `changes_since`, `register_deferred_fields`, `owed_population_snapshot`, `handle` -/
 
 /-- `Indexer::changes_since` (`indexer.rs`): `same l` is "the previous version's map has
 the same `Arc<Index>` for `l`" (all `true` when the two maps are the same `Arc`). Every other
-label whose index owes its population is reported, and its flag taken (the flag is an
-atomic of the shared `Index`, so the taking is visible in the result map). -/
-def changesSince (I : Ixr) (same : String → Bool) : List String × Ixr :=
-  let rep := I.map.filter (fun p => !same p.1 && p.2.owed)
-  (rep.map (·.1), { I with map := I.map.map (fun p => if !same p.1 then (p.1, p.2.takePopulationOwed.2) else p) })
+label whose index owes its population is reported (`owes_population`); the flag is only read,
+so the map is unchanged. -/
+def changesSince (I : Ixr) (same : String → Bool) : List String :=
+  (I.map.filter (fun p => !same p.1 && p.2.owesPopulation)).map (·.1)
 
 /-- `IndexChanges::is_empty`. -/
 def changesEmpty (owed : List String) : Bool := owed.isEmpty
 
+-- RUST graph/src/index/indexer.rs `Indexer::changes_since` [PROVEN] Meta.Ixr.changesSince_owed, changesSince_once, changesSince_same
 theorem changesSince_owed (I : Ixr) (same : String → Bool) (l : String) :
-    l ∈ (I.changesSince same).1 ↔ ∃ x, (l, x) ∈ I.map ∧ same l = false ∧ x.owed = true := by
-  simp only [changesSince, List.mem_map, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true']
+    l ∈ I.changesSince same ↔ ∃ x, (l, x) ∈ I.map ∧ same l = false ∧ x.owed = true := by
+  simp only [changesSince, Idx.owesPopulation, List.mem_map, List.mem_filter, Bool.and_eq_true,
+    Bool.not_eq_true']
   constructor
   · rintro ⟨⟨a, x⟩, ⟨hm, hs, ho⟩, rfl⟩; exact ⟨x, hm, hs, ho⟩
   · rintro ⟨x, hm, hs, ho⟩; exact ⟨(l, x), ⟨hm, hs, ho⟩, rfl⟩
 
-/-- Each owed population is reported once: the same comparison again reports nothing. -/
-theorem changesSince_once (I : Ixr) (same : String → Bool) :
-    ((I.changesSince same).2.changesSince same).1 = [] := by
-  simp only [changesSince, List.map_eq_nil_iff, List.filter_eq_nil_iff, List.mem_map]
-  rintro p ⟨q, -, rfl⟩
-  by_cases h : same q.1 <;> simp [h, Idx.takePopulationOwed]
+/-- Each owed population is reported once: the flag stays set on the shared `Arc`, but a
+later version that ran no DDL on `l` has the same `Arc` as its predecessor (`same l`), so its
+publish does not report `l` again. -/
+theorem changesSince_once (I : Ixr) (same : String → Bool) (l : String) (h : same l = true) :
+    l ∉ I.changesSince same := by
+  rw [changesSince_owed]; rintro ⟨x, -, hs, -⟩; simp [h] at hs
 
 /-- A version that ran no index DDL (its map is the predecessor's) reports nothing. -/
-theorem changesSince_same (I : Ixr) : (I.changesSince (fun _ => true)).1 = [] := by
+theorem changesSince_same (I : Ixr) : I.changesSince (fun _ => true) = [] := by
   simp [changesSince]
 
+-- RUST graph/src/index/indexer.rs `IndexChanges::is_empty` [PROVEN] Meta.Ixr.changesEmpty_spec
 theorem changesEmpty_spec (o : List String) : changesEmpty o = true ↔ o = [] := by
   simp [changesEmpty]
 
@@ -865,6 +973,7 @@ def registerDeferredFields (I : Ixr) (l : String) (tk : Bool) : Ixr :=
   | some x => { I with map := I.map.upd l (x.registerDeferred tk) }
   | none => I
 
+-- RUST graph/src/index/indexer.rs `Indexer::register_deferred_fields` [PROVEN] Meta.Ixr.registerDeferredFields_spec
 theorem registerDeferredFields_spec (I : Ixr) (l l' : String) (tk : Bool) :
     (I.registerDeferredFields l tk).map.get l' =
       if l' = l then (I.map.get l).map (·.registerDeferred tk) else I.map.get l' := by
@@ -885,6 +994,7 @@ its generation; nothing is incremented. -/
 def owedPopulationSnapshot (I : Ixr) (l : String) : Option Snapshot :=
   (I.map.get l).map (fun x => ⟨x.fields, ⟨l, x.id⟩⟩)
 
+-- RUST graph/src/index/indexer.rs `Indexer::owed_population_snapshot` [PROVEN] Meta.Ixr.owedPopulationSnapshot_spec
 /-- The snapshot's ticket is current on the version it was taken from, and the snapshot
 holds that entry's fields. -/
 theorem owedPopulationSnapshot_spec (I : Ixr) (l : String) (sn : Snapshot)
@@ -912,6 +1022,10 @@ def Handle.getGraph (h : Handle) : Option Nat := h.graph
 def Handle.isCancelled (h : Handle) : Bool := h.cancelled
 def Handle.writeLock (h : Handle) : Nat := h.lock
 
+-- RUST graph/src/index/indexer.rs `IndexerHandle::write_lock` [PROVEN] Meta.Ixr.handle_spec
+-- RUST graph/src/index/indexer.rs `IndexerHandle::is_cancelled` [PROVEN] Meta.Ixr.handle_spec
+-- RUST graph/src/index/indexer.rs `IndexerHandle::get_graph` [PROVEN] Meta.Ixr.handle_spec
+-- RUST graph/src/index/indexer.rs `Indexer::handle` [PROVEN] Meta.Ixr.handle_spec
 /-- A handle answers as the indexer it came from, for every version: the map is not part of it. -/
 theorem handle_spec (I : Ixr) (m : AMap Idx) :
     I.handle.getGraph = I.getGraph ∧ I.handle.isCancelled = I.isCancelled ∧
@@ -951,11 +1065,15 @@ theorem fixed_range_after_fulltext :
 `Graph::has_redisearch_indexes` (`graph.rs`): the `has_indices` / `has_index` /
 `has_indexed_attr` questions restricted to Fulltext and Vector fields. -/
 
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_indexes` [PROVEN] Meta.Ixr.hasRedisearchIndexes (#4133): hasRedisearchIndexes_iff, hasRedisearchIndexes_imp (implies has_indices), hasRedisearchIndexes_range_only
 def hasRedisearchIndexes (I : Ixr) : Bool := I.map.any (·.2.hasRedisearchField)
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_index` [PROVEN] Meta.Ixr.hasRedisearchIndex (#4133): hasRedisearchIndex_spec, hasRedisearchIndex_imp (implies has_index)
 def hasRedisearchIndex (I : Ixr) (l : String) : Bool := (I.map.get l).any (·.hasRedisearchField)
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_attr` [PROVEN] Meta.Ixr.hasRedisearchAttr (#4133): hasRedisearchAttr_spec (= has_field_for_label Fulltext || Vector; any_not_range), hasRedisearchAttr_imp (implies has_indexed_attr)
 def hasRedisearchAttr (I : Ixr) (l a : String) : Bool :=
   (I.map.get l).any fun x => (x.getFields a).any (·.any (·.ty != .range))
 
+-- RUST graph/src/graph/graph.rs `Graph::has_redisearch_indexes` [PROVEN] Meta.Ixr.graphHasRedisearchIndexes (#4133, node || edge indexer): graphHasRedisearchIndexes_iff, hasRedisearchIndexes_iff
 /-- `Graph::has_redisearch_indexes`: the node indexer's or the edge indexer's. -/
 def graphHasRedisearchIndexes (nodes edges : Ixr) : Bool :=
   nodes.hasRedisearchIndexes || edges.hasRedisearchIndexes

@@ -68,6 +68,7 @@ use parking_lot::Mutex;
 use roaring::RoaringTreemap;
 
 use super::Index;
+use super::redisearch::{SPEC_MAX_FIELD_ID, SPEC_WIDEFIELD_THRESHOLD};
 pub use super::{
     Document, Field, IndexInfo, IndexQuery, IndexResultsIter, IndexType, ScoredIdIter,
     TextIndexOptions, VectorIndexOptions, VectorScoredEdgeTripleIter, VectorScoredIdIter,
@@ -354,6 +355,21 @@ impl Indexer {
             }
         }
 
+        // Each fulltext field takes one of the spec's fulltext field ids, which its
+        // 128-bit field mask bounds. Past that RediSearch refuses the field; refuse the
+        // statement here, so it publishes nothing.
+        let fulltext_before = existing.map_or(0, Index::fulltext_field_count);
+        let fulltext_after = if *index_type == IndexType::Fulltext {
+            fulltext_before + attrs.len()
+        } else {
+            fulltext_before
+        };
+        if fulltext_after > SPEC_MAX_FIELD_ID {
+            return Err(format!(
+                "Can not create fulltext index: '{label}' would have {fulltext_after} fulltext fields, more than the {SPEC_MAX_FIELD_ID} supported"
+            ));
+        }
+
         // Validation passed — materialize a private copy of the entry, with its own
         // generation and pending counters, to mutate and publish below. It never changes
         // the published version's spec while the version is unpublished: a version that is
@@ -361,20 +377,27 @@ impl Indexer {
         //
         // A statement that only adds fields shares that spec (the fields go into it when
         // the version is published), so the fields it already has stay queryable while the
-        // new ones populate. Otherwise the copy gets a fresh spec. That is needed when a vector
-        // field is added (adding one to a live spec corrupts its HNSW state, see below), or
-        // when the statement sets a language or stopword list (a spec has them from its
-        // creation), and for a caller that populates synchronously, which no publish
-        // follows.
+        // new ones populate. A caller that populates synchronously (RDB load) shares it too
+        // and registers the fields at once: no publish follows, and the spec is one an
+        // earlier field of the same load built, which no other version holds. Otherwise the
+        // copy gets a fresh spec. That is needed when a vector field is added (adding one to
+        // a live spec corrupts its HNSW state, see below), or when the statement sets a
+        // language or stopword list (a spec has them from its creation).
+        //
+        // Neither does a statement that takes a narrow spec past 32 fulltext fields: a
+        // spec holds more only with the wide encoding, which it has from its creation
+        // (`Index::create_rs_index` picks it from the field count). Once wide, a spec
+        // takes later fields as any other.
         //
         // A Range field adds nothing to RediSearch (the native index holds it), so the copy
         // always keeps the spec its label already has, and registers nothing in it.
         let share_spec = existing.is_some_and(Index::has_rs_index)
             && (*index_type == IndexType::Range
-                || (owes_population
-                    && *index_type != IndexType::Vector
+                || (*index_type != IndexType::Vector
                     && language.is_none()
-                    && stopwords.is_none()));
+                    && stopwords.is_none()
+                    && (fulltext_after <= SPEC_WIDEFIELD_THRESHOLD
+                        || existing.is_some_and(Index::has_wide_spec))));
         let mut label_indexes =
             existing.map_or_else(Index::default, |e| e.fork_for_ddl(share_spec));
 
@@ -415,8 +438,10 @@ impl Indexer {
         // RediSearch holds only Fulltext and Vector fields; a Range field lives in the native
         // index alone. So a Range index creates no RediSearch spec, and adds no field to one.
         if *index_type != IndexType::Range {
-            if share_spec {
+            if share_spec && owes_population {
                 label_indexes.defer_fields(new_fields.clone(), field_options);
+            } else if share_spec {
+                label_indexes.register_fields(&new_fields, field_options.as_ref())?;
             } else {
                 let effective_stopwords = stopwords
                     .clone()
@@ -540,8 +565,8 @@ impl Indexer {
     /// version's map is the predecessor's, as it is for any version that ran no
     /// index DDL.
     ///
-    /// Takes each owed population ([`Index::take_population_owed`]), so each is
-    /// reported once; the caller starts them.
+    /// An index is reported by the publish of the version that built it, and by no later one:
+    /// a later version holds the same `Arc`, which this skips. The caller starts them.
     #[must_use]
     pub fn changes_since(
         &self,
@@ -558,7 +583,7 @@ impl Indexer {
             if old.get(label).is_some_and(|o| Arc::ptr_eq(o, index)) {
                 continue;
             }
-            if index.take_population_owed() {
+            if index.owes_population() {
                 changes.owed.push(label.clone());
             }
         }
@@ -1102,12 +1127,15 @@ mod tests {
 
     #[test]
     fn an_owed_population_is_reported_once_and_only_for_a_new_index() {
+        let owing = || {
+            let mut index = Index::default();
+            index.owe_population();
+            index
+        };
         let mut committed = Indexer::default();
-        let kept = put(&mut committed, "A", Index::default());
-        kept.owe_population();
+        put(&mut committed, "A", owing());
         let mut fork = committed.clone();
-        let created = put(&mut fork, "B", Index::default());
-        created.owe_population();
+        let created = put(&mut fork, "B", owing());
         assert_eq!(
             created.pending_count(),
             1,
@@ -1115,24 +1143,29 @@ mod tests {
         );
 
         let changes = fork.changes_since(&committed);
-        assert_eq!(changes.owed, vec![Arc::new("B".to_string())]);
-        assert!(
-            fork.changes_since(&committed).owed.is_empty(),
-            "taken: the publisher starts it once"
+        assert_eq!(
+            changes.owed,
+            vec![Arc::new("B".to_string())],
+            "only B: the fork holds the committed A unchanged"
         );
-        assert!(
-            kept.take_population_owed(),
-            "an index the fork did not touch keeps what it owes"
+
+        // `fork` is published. A later version that builds C still holds B's `Arc`, so its
+        // publish starts C's population only, and B's job is not started twice.
+        let mut next = fork.clone();
+        put(&mut next, "C", owing());
+        assert_eq!(
+            next.changes_since(&fork).owed,
+            vec![Arc::new("C".to_string())]
         );
     }
 
     #[test]
     fn a_ddl_copy_has_counters_of_its_own() {
-        let published = Index::default();
+        let mut published = Index::default();
         published.owe_population();
         assert_eq!(published.pending_count(), 1);
 
-        let copy = published.fork_for_ddl(false);
+        let mut copy = published.fork_for_ddl(false);
         assert_ne!(copy.id(), published.id(), "a new generation");
         assert_eq!(copy.pending_count(), 0);
         copy.owe_population();

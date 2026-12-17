@@ -20,12 +20,14 @@ inductive Ty where
   | null | bool | int | float | string | list (t : Ty) | map | node | rel | path | vecf32
   | point | datetime | date | time | duration | any | union (ts : List Ty) | optional (t : Ty)
 
+-- RUST graph/src/runtime/functions/mod.rs `Type::union` [PROVEN] Registry.Ty.mkUnion: mkUnion_eq
 /-- `Type::union` (mod.rs): collect into `Union`. -/
 def Ty.mkUnion (ts : List Ty) : Ty := .union ts
 
 theorem mkUnion_eq (ts : List Ty) : Ty.mkUnion ts = .union ts := rfl
 
 mutual
+-- RUST graph/src/runtime/functions/mod.rs `Type::can_return_entity` [PROVEN] Registry.Ty.canReturnEntity: canReturnEntity_sound, canReturnEntity_complete (EntityLeaf)
 /-- `can_return_entity` (mod.rs). -/
 def Ty.canReturnEntity : Ty → Bool
   | .node | .rel | .path | .any => true
@@ -97,6 +99,7 @@ structure Sig where
 
 variable (S : Sig)
 
+-- RUST graph/src/runtime/functions/mod.rs `empty_procedure_batch` [PROVEN] Registry.emptyProcedureBatch: emptyProcedureBatch_rows
 /-- `empty_procedure_batch` (mod.rs): `BatchBuilder::new().finish()`. -/
 def emptyProcedureBatch : S.Batch := S.empty
 
@@ -107,6 +110,7 @@ inductive RuntimeFn where
   | nativeProcBatch (f : S.Rt → List S.V → Nat → Except String S.Batch)
   | udf (name : String)
 
+-- RUST graph/src/runtime/functions/mod.rs `RuntimeFn::call` [PROVEN] Registry.RuntimeFn.call (QuickJS bridge = argument): call_arms
 /-- `RuntimeFn::call` (mod.rs); `bridge` is `call_udf_bridge` (QuickJS, FFI). -/
 def RuntimeFn.call (bridge : String → S.Rt → List S.V → Except String S.V) :
     RuntimeFn S → S.Rt → List S.V → Except String S.V
@@ -114,6 +118,7 @@ def RuntimeFn.call (bridge : String → S.Rt → List S.V → Except String S.V)
   | .nativeProcBatch _, _, _ => .error "Procedure runtime function cannot be called as scalar"
   | .udf name, rt, args => bridge name rt args
 
+-- RUST graph/src/runtime/functions/mod.rs `RuntimeFn::call_procedure_batch` [PROVEN] Registry.RuntimeFn.callProcBatch: call_arms
 /-- `RuntimeFn::call_procedure_batch` (mod.rs). -/
 def RuntimeFn.callProcBatch : RuntimeFn S → S.Rt → List S.V → Nat → Except String S.Batch
   | .nativeProcBatch f, rt, args, y => f rt args y
@@ -135,6 +140,7 @@ theorem call_arms (bridge : String → S.Rt → List S.V → Except String S.V) 
 inductive FnType where
   | function | internal | procedure (cols : List String) | aggregation | udf
 
+-- RUST graph/src/runtime/functions/mod.rs `<FnType as Debug>::fmt` [PROVEN] Registry.FnType.dbg: dbg_iff_tag (Debug text = PartialEq class)
 /-- `Debug for FnType` (mod.rs). -/
 def FnType.dbg : FnType → String
   | .function => "Function" | .internal => "Internal" | .procedure _ => "Procedure"
@@ -163,16 +169,19 @@ structure GraphFn where
   fnType : FnType
   ret : Ty
 
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::new` [PROVEN] Registry.GraphFn.new: new_fields
 /-- `GraphFn::new` (mod.rs). -/
 def GraphFn.new (name : String) (f : S.Rt → List S.V → Except String S.V) (write nonDet : Bool)
     (args : FnArgs) (ft : FnType) (ret : Ty) : GraphFn S :=
   ⟨name, .native f, write, nonDet, false, [], false, [], args, ft, ret⟩
 
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::new_procedure` [PROVEN] Registry.GraphFn.newProcedure: newProcedure_call
 /-- `GraphFn::new_procedure` (mod.rs). -/
 def GraphFn.newProcedure (name : String) (f : S.Rt → List S.V → Nat → Except String S.Batch)
     (write nonDet : Bool) (args : FnArgs) (ft : FnType) (ret : Ty) : GraphFn S :=
   ⟨name, .nativeProcBatch f, write, nonDet, false, [], false, [], args, ft, ret⟩
 
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::new_udf` [PROVEN] Registry.GraphFn.newUdf: newUdf_fields
 /-- `GraphFn::new_udf` (mod.rs). -/
 def GraphFn.newUdf (name : String) : GraphFn S :=
   ⟨name, .udf name, false, false, false, [], false, [], .varLength .any, .udf, .any⟩
@@ -187,9 +196,11 @@ theorem newUdf_fields (n : String) :
     g.name = n ∧ g.func = .udf n ∧ g.write = false ∧ g.fnType = .udf ∧ g.args = .varLength .any :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::is_aggregate` [PROVEN] Registry.GraphFn.isAggregate (tag = Aggregation): definitional + dbg_iff_tag
 /-- `GraphFn::is_aggregate` (mod.rs). -/
 def GraphFn.isAggregate (g : GraphFn S) : Bool := g.fnType.tag = 3
 
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::is_deterministic` [PROVEN] Registry.GraphFn.isDeterministic: newUdf_not_deterministic (a UDF never is), new_isDeterministic, isDeterministic_iff; as expr_semantics Fn.isDeterministic in columnar FuncLane.evalFunction / VecEval.rowIndep
 /-- `GraphFn::is_deterministic` (mod.rs): `!non_deterministic && !matches!(fn_type, Udf)`. -/
 def GraphFn.isDeterministic (g : GraphFn S) : Bool :=
   !g.nonDet && !(match g.fnType with | .udf => true | _ => false)
@@ -210,6 +221,7 @@ theorem isDeterministic_iff (g : GraphFn S) :
   unfold GraphFn.isDeterministic
   cases g.fnType <;> simp [FnType.tag]
 
+-- RUST graph/src/runtime/functions/mod.rs `<GraphFn as Debug>::fmt` [PROVEN] Registry.GraphFn.dbg: dbg_fields
 /-- `Debug for GraphFn` (mod.rs): `debug_struct` over six fields, non-exhaustive. -/
 def GraphFn.dbg (dS : String → String) (dB : Bool → String) (dA : FnArgs → String)
     (dT : Ty → String) (g : GraphFn S) : String :=
@@ -223,6 +235,7 @@ theorem dbg_fields (dS dB dA dT) (g h : GraphFn S) (e1 : g.name = h.name) (e2 : 
     (e6 : g.ret = h.ret) : g.dbg S dS dB dA dT = h.dbg S dS dB dA dT := by
   simp [GraphFn.dbg, e1, e2, e3, e4, e5, e6]
 
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::call_procedure_batch` [PROVEN] Registry.GraphFn.callProcBatch: newProcedure_call, callProcBatch_not_proc
 /-- `GraphFn::call_procedure_batch` (mod.rs). -/
 def GraphFn.callProcBatch (g : GraphFn S) (rt : S.Rt) (args : List S.V) (y : Nat) :
     Except String S.Batch :=
@@ -249,6 +262,7 @@ variable (Lo : Lower)
 /-- The `HashMap<String, Arc<GraphFn>>`, as an association list (keys distinct). -/
 abbrev Fns := List (String × GraphFn S)
 
+-- RUST graph/src/runtime/functions/mod.rs `Functions::new` [PROVEN] Registry.Fns.new (empty map): registerAll_ok base case
 /-- `Functions::new` (mod.rs). -/
 def Fns.new : Fns S := []
 
@@ -256,17 +270,20 @@ def has (m : Fns S) (k : String) : Bool := m.any (·.1 == k)
 
 def lookup (m : Fns S) (k : String) : Option (GraphFn S) := (m.find? (·.1 == k)).map (·.2)
 
+-- RUST graph/src/runtime/functions/mod.rs `Functions::add` [PROVEN] Registry.add: add_spec (lookup after add, others unchanged, duplicate panics)
 /-- `Functions::add` (mod.rs): assert absent (by lowered name), insert under the lowered
 key, keep the original-case `name` in the entry. -/
 def add (m : Fns S) (name : String) (f : S.Rt → List S.V → Except String S.V) (w d : Bool) (args : List Ty) (ft : FnType) (r : Ty) : Option (Fns S) :=
   if has S m (Lo.lower name) then none
   else some ((Lo.lower name, GraphFn.new S name f w d (.fixed args) ft r) :: m)
 
+-- RUST graph/src/runtime/functions/mod.rs `Functions::add_procedure` [PROVEN] Registry.addProcedure: addProcedure_spec
 /-- `Functions::add_procedure` (mod.rs). -/
 def addProcedure (m : Fns S) (name : String) (f : S.Rt → List S.V → Nat → Except String S.Batch) (w d : Bool) (args : List Ty) (ft : FnType) (r : Ty) : Option (Fns S) :=
   if has S m (Lo.lower name) then none
   else some ((Lo.lower name, GraphFn.newProcedure S name f w d (.fixed args) ft r) :: m)
 
+-- RUST graph/src/runtime/functions/mod.rs `Functions::add_var_len` [PROVEN] Registry.addVarLen: addVarLen_name (stores lowered name)
 /-- `Functions::add_var_len` (mod.rs): the entry's `name` is the LOWERED name. -/
 def addVarLen (m : Fns S) (name : String) (f : S.Rt → List S.V → Except String S.V) (w d : Bool) (t : Ty) (ft : FnType) (r : Ty) : Option (Fns S) :=
   if has S m (Lo.lower name) then none
@@ -313,9 +330,11 @@ update that entry only. (`Arc::get_mut` cannot fail at init: the registry is the
 def update (m : Fns S) (k : String) (u : GraphFn S → GraphFn S) : Option (Fns S) :=
   if has S m k then some (m.map fun p => (p.1, if p.1 = k then u p.2 else p.2)) else none
 
+-- RUST graph/src/runtime/functions/mod.rs `Functions::set_pure_fn` [PROVEN] Registry.setPureFn/update: setPureFn_spec, update_spec, update_none
 def setPureFn (m : Fns S) (name : String) (args : List Ty) : Option (Fns S) :=
   update S m (Lo.lower name) fun g => { g with hasPure := true, pureArgs := args }
 
+-- RUST graph/src/runtime/functions/mod.rs `Functions::set_struct_fn` [PROVEN] Registry.setStructFn/update: setStructFn_spec
 def setStructFn (m : Fns S) (name : String) (slots : List String) : Option (Fns S) :=
   update S m (Lo.lower name) fun g => { g with hasStruct := true, structSlots := slots }
 
@@ -376,6 +395,7 @@ theorem setPureFn_spec (m : Fns S) (name : String) (args : List Ty) :
   | none => simp [e] at this
   | some g => rfl
 
+-- RUST graph/src/runtime/functions/mod.rs `Functions::iter` [PROVEN] Registry.iter: iter_mem
 /-- `Functions::iter` (mod.rs): `functions.values()`. -/
 def iter (m : Fns S) : List (GraphFn S) := m.map (·.2)
 
@@ -432,6 +452,7 @@ theorem initFunctions_once (built1 built2 : Fns S) :
     let (c2, r2) := initFunctions S c1 built2
     r1 = .ok () ∧ c2 = some built1 ∧ r2 = .error built2 := ⟨rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/functions/mod.rs `get_functions` [PROVEN] Registry.getFunctions: getFunctions_after_init
 /-- `get_functions` (mod.rs): `expect` — `none` (panic) before init. -/
 def getFunctions (cell : Option (Fns S)) : Option (Fns S) := cell
 
@@ -443,33 +464,39 @@ structure UdfState where
   reg : Option (Fns S)       -- `UDF_FUNCTIONS` (`OnceLock`): `None` until `init_udf_functions`
   version : Nat              -- `UDF_VERSION`
 
+-- RUST graph/src/runtime/functions/mod.rs `udf_version` [PROVEN] Registry.udfVersion: version_mono
 /-- `udf_version` (mod.rs): an atomic load. -/
 def udfVersion (st : UdfState S) : Nat := st.version
 
+-- RUST graph/src/runtime/functions/mod.rs `init_udf_functions` [PROVEN] Registry.initUdf: initUdf_idem
 /-- `init_udf_functions` (mod.rs): set once; later calls are ignored. -/
 def initUdf (st : UdfState S) : UdfState S :=
   match st.reg with
   | none => { st with reg := some [] }
   | some _ => st
 
+-- RUST graph/src/runtime/functions/mod.rs `register_udf` [PROVEN] Registry.registerUdf: registerUdf_spec, udf_case_sensitive (#3066), udf_uninit_noop, version_mono
 /-- `register_udf` (mod.rs): insert (replacing) under the case-sensitive name (#3066: no longer lowered), bump version. -/
 def registerUdf (st : UdfState S) (name : String) (g : GraphFn S) : UdfState S :=
   match st.reg with
   | none => st
   | some m => ⟨some ((name, g) :: m.filter (·.1 ≠ name)), st.version + 1⟩
 
+-- RUST graph/src/runtime/functions/mod.rs `unregister_udf` [PROVEN] Registry.unregisterUdf: unregisterUdf_spec, udf_case_sensitive (#3066), version_mono
 /-- `unregister_udf` (mod.rs; case-sensitive since #3066). -/
 def unregisterUdf (st : UdfState S) (name : String) : UdfState S :=
   match st.reg with
   | none => st
   | some m => ⟨some (m.filter (·.1 ≠ name)), st.version + 1⟩
 
+-- RUST graph/src/runtime/functions/mod.rs `flush_udfs` [PROVEN] Registry.flushUdfs: flushUdfs_spec, version_mono
 /-- `flush_udfs` (mod.rs). -/
 def flushUdfs (st : UdfState S) : UdfState S :=
   match st.reg with
   | none => st
   | some _ => ⟨some [], st.version + 1⟩
 
+-- RUST graph/src/runtime/functions/mod.rs `get_udf_functions` [PROVEN] Registry.getUdfFunctions: registerUdf_spec, flushUdfs_spec, udf_uninit_noop
 /-- `get_udf_functions` (mod.rs): snapshot of the values, empty before init. -/
 def getUdfFunctions (st : UdfState S) : List (GraphFn S) :=
   match st.reg with

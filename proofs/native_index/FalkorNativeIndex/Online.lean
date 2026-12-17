@@ -22,6 +22,7 @@ inductive Step where
   | more | tooLarge | failed | done | cancelled
 deriving DecidableEq, Repr
 
+-- RUST graph/src/index/falkordb/online_build.rs `standing` [PROVEN] Online.lean standing: jobStep_standing, jobStep_recreated, jobStep_done, jobStep_dropped
 /-- `standing`: `None` while the job's generation is `Building` here; `Done` once it is `Ready`;
     `Cancelled` when the index is gone or is another generation. -/
 def standing (en : Option EN) (generation : Nat) : Option Step :=
@@ -42,6 +43,7 @@ structure Job where
   limit : Nat
 deriving DecidableEq
 
+-- RUST graph/src/index/falkordb/online_build.rs `Job::new` [PROVEN] Online.lean Job.new (limit = cap)
 def Job.new (sz : Sizing) (generation : Nat) : Job := ⟨generation, sz.cap⟩
 
 /-! ### The test sizing (#4133, `GRAPH.DEBUG INDEX_BUILD`)
@@ -51,9 +53,11 @@ build (#4133 dropped the `test_hooks` feature); while `TEST_BATCH` is 0, as it i
 `GRAPH.DEBUG INDEX_BUILD` set one, `Builder::sizing` is the builder's own, `builderSizing own 0`
 (`builderSizing_own`). -/
 
+-- RUST graph/src/index/falkordb/online_build.rs `Sizing::fixed` [PROVEN] Online.lean Sizing.fixed (floor = cap = n, catch-up u64::MAX; used by Sizing::test and the tests): builderSizing_floor_le_cap
 /-- `Sizing::fixed(n)`: floor = cap = `n`, catch-up unlimited (`u64::MAX`). -/
 def Sizing.fixed (n : Nat) : Sizing := ⟨n, n, 2 ^ 64 - 1⟩
 
+-- RUST graph/src/index/falkordb/online_build.rs `set_test_sizing` [PROVEN] Online.lean setTestSizing (#4133, every build, called by GRAPH.DEBUG INDEX_BUILD; the two atomics it stores): setTestSizing_zero (batch 0 clears the delay)
 /-- `set_test_sizing(batch, delay_ms)`: the `(TEST_BATCH, TEST_BATCH_DELAY_MS)` it stores. -/
 def setTestSizing (batch delayMs : Nat) : Nat × Nat := (batch, if batch = 0 then 0 else delayMs)
 
@@ -63,11 +67,13 @@ def SIZING : Sizing := ⟨10000, 4000000, 10000⟩
 /-- `MAX_TEST_BATCH` = `SIZING.cap`, the largest batch `GRAPH.DEBUG INDEX_BUILD` accepts. -/
 def MAX_TEST_BATCH : Nat := SIZING.cap
 
+-- RUST graph/src/index/falkordb/online_build.rs `Sizing::test` [PROVEN] Online.lean Sizing.test (#4133: Sizing::fixed(batch) up to SIZING.floor, else SIZING with cap = batch): sizingTest_floor_le_cap, sizingTest_small, sizingTest_large (floor and catch_up_max are SIZING's above the floor), sizingTest_cap_le (cap <= SIZING.cap for any batch <= MAX_TEST_BATCH)
 /-- `Sizing::test(batch)`: `Sizing::fixed(batch)` up to `SIZING`'s floor, above it `SIZING` with `batch`
     as its cap (so its catch-up stays limited at `SIZING.catch_up_max`). -/
 def Sizing.test (batch : Nat) : Sizing :=
   if batch ≤ SIZING.floor then Sizing.fixed batch else { SIZING with cap := batch }
 
+-- RUST graph/src/index/falkordb/online_build.rs `Builder::sizing` [PROVEN] Online.lean builderSizing (#4133, own while TEST_BATCH = 0, else Sizing::test(TEST_BATCH); TEST_BATCH is 0 unless GRAPH.DEBUG INDEX_BUILD set one: builderSizing own 0): builderSizing_own, builderSizing_floor_le_cap
 /-- `Builder::sizing`: the builder's own while `TEST_BATCH` is 0, else `Sizing::test(TEST_BATCH)`. -/
 def builderSizing (own : Sizing) (testBatch : Nat) : Sizing :=
   if testBatch = 0 then own else Sizing.test testBatch
@@ -108,6 +114,7 @@ theorem sizingTest_cap_le (b : Nat) (h : b ≤ MAX_TEST_BATCH) : (Sizing.test b)
   · simp [Sizing.fixed, SIZING] at *; omega
   · simpa [MAX_TEST_BATCH] using h
 
+-- RUST graph/src/index/falkordb/online_build.rs `Builder::new` [PROVEN] Online.lean World (stopped = false initially), Sizing: the builder's state
 /-- The system a job acts on: the published entry of its index, whether the builder was stopped, whether the
     graph is still alive (`Weak::upgrade`). -/
 structure World where
@@ -115,6 +122,7 @@ structure World where
   stopped : Bool
   alive : Bool
 
+-- RUST graph/src/index/falkordb/online_build.rs `Job::read` [PROVEN] Online.lean readPhase (#4133: sizing = Builder::sizing (builderSizing, Sizing::test while set); limit clamped to the sizing's cap, `self.limit.min(sizing.cap)`; the test delay is a sleep, no state): readPhase_size (floor <= batch <= max limit floor), readPhase_size_cap (batch <= max cap floor under any sizing); stopped / dead graph / standing end the job before reading
 /-- `Job::read`: the batch size and the snapshot entry the batch is built on (`new_build_version` then
     `indexer_prepare`: `Never None`, the index is `Building` in this version), or the step that ends the job
     before reading. Since #4133 the limit is clamped to the sizing's cap (`self.limit.min(sizing.cap)`), and
@@ -146,6 +154,7 @@ def commitEntry (work : EncodedTuples) (next : Option BuildCursor) (entities : N
 def batchEntry (snap : EN) (work : EncodedTuples) (next : Option BuildCursor) (entities : Nat) : EN :=
   (snap.indexerApply work next entities).1
 
+-- RUST graph/src/index/falkordb/online_build.rs `Builder::commit` [PROVEN] a batch's commit is the fit `fitDiscards` (= IndexEntry::discarded_against, Batch.lean) of the batch's own entry (`batchEntry`, built on the read snapshot) against the entry published now, then the parameter `Outcome` and, when published, commitEntry (= EN.indexerApply of Rebase.lean on the index's entry; the version fit itself is Batch.lean's commitIndexerBatch): publish_read, commitEntry_generation
 /-- `Graph::indexer_fit`'s first test, `IndexEntry::discarded_against`: the batch's entry against what is
     published now. `none` iff the entry is there at the batch's generation and no other batch committed since
     the snapshot (`commits + 1`). -/
@@ -153,6 +162,7 @@ def fitDiscards (snap : EN) (work : EncodedTuples) (next : Option BuildCursor) (
     (pub : Option EN) : Option Discarded :=
   discardedAgainst (batchEntry snap work next entities).proj (pub.map EN.proj)
 
+-- RUST graph/src/index/falkordb/online_build.rs `BuildHost::publish` [PROVEN] Online.lean publishPhase: the host's global lock is the interleaving parameter (`Outcome`); the closure runs unless the builder stopped (jobStep_stopped, publish_noop), against the entry published at publish time (`mid`), not the read snapshot: publish_stale (dropped / re-created / another batch committed: nothing published, the replacement untouched), publish_valid (a valid batch keeps its generation and advances its commit count)
 /-- `Job::step` after the read: publish holding the host's lock, against the entry published *now* (`w`).
     After the stop, nothing is published (`builder.stopped()` is checked again under the lock). A batch the
     fit discards (the index dropped, created again, or another batch committed) publishes nothing and the
@@ -177,6 +187,7 @@ def nextLimit (sz : Sizing) (st : Step) (entities limit : Nat) : Nat :=
   | .tooLarge => max (entities / 2) sz.floor
   | _ => limit
 
+-- RUST graph/src/index/falkordb/online_build.rs `Job::step` [PROVEN] Online.lean jobStep/publishPhase/nextLimit: jobStep (reads at `w`, publishes at `mid`, any world), jobStep_standing, jobStep_stopped, jobStep_dead, jobStep_dropped, jobStep_recreated, jobStep_done, publish_noop, publish_stale, publish_valid, jobStep_limit_le_cap, publish_read; completed batches compose to the full build: runBatches_cover (with Build.lean scanNodes_below_cursor); #4133 sizing = Builder::sizing() (builderSizing, floor <= cap kept: builderSizing_floor_le_cap); step and read each load Builder::sizing(), so GRAPH.DEBUG INDEX_BUILD between the loads gives two sizings: jobStepRace (= jobStep when equal: jobStepRace_same; limit bounded: jobStepRace_limit_le), the mvcc_stats record is a counter no theorem reads
 /-- One whole `Job::step`: it reads at `w` and publishes at `mid`, the world when the publish runs (anything:
     other jobs, writers, a drop, a re-create happened in between; `mid` is used only if the read succeeded). -/
 def jobStep (sz : Sizing) (work : EncodedTuples) (next : Option BuildCursor) (o : Outcome) (w mid : World)
@@ -196,6 +207,7 @@ theorem jobStep_standing (sz : Sizing) (work : EncodedTuples) (next : Option Bui
     (ha : w.alive = true) : jobStep sz work next o w mid j = (st, w, j) := by
   simp [jobStep, readPhase, hs, ha, h]
 
+-- RUST graph/src/index/falkordb/online_build.rs `Builder::stopped` [PROVEN] Online.lean World.stopped: jobStep_stopped, stopped_persists
 /-- After the stop nothing is read and nothing published. -/
 theorem jobStep_stopped (sz : Sizing) (work : EncodedTuples) (next : Option BuildCursor) (o : Outcome)
     (w mid : World) (j : Job) (h : w.stopped = true) : jobStep sz work next o w mid j = (.cancelled, w, j) := by
@@ -207,6 +219,7 @@ theorem jobStep_dead (sz : Sizing) (work : EncodedTuples) (next : Option BuildCu
     jobStep sz work next o w mid j = (.cancelled, w, j) := by
   simp [jobStep, readPhase, hs, h]
 
+-- RUST graph/src/index/falkordb/online_build.rs `BuildHost::warn` [PROVEN] logging only: no effect on the transition system (a refused batch is `Step.failed`: publish_noop)
 /-- A refused or too-large batch changes the published entry not at all. -/
 theorem publish_noop (snap : EN) (work : EncodedTuples) (next : Option BuildCursor) (entities generation : Nat)
     (w : World) :
@@ -365,6 +378,8 @@ structure QJob where
   job : Job
 deriving DecidableEq
 
+-- RUST graph/src/index/falkordb/online_build.rs `Builder::start` [PROVEN] the pool of workers is the interleaving parameter of Online.lean (PoolStep: any queued job runs next); thread creation itself is not modelled
+-- RUST graph/src/index/falkordb/online_build.rs `Job::run` [PROVEN] Online.lean PoolStep: more/tooLarge submit the job again under its key, the others end it: poolStep_keys_nodup
 /-- One pool step (`Job::run`): any queued job (the interleaving) runs a step; `more`/`tooLarge`
     submit it again, the others end it. -/
 def PoolStep (sz : Sizing) (work : EncodedTuples) (next : Option BuildCursor) (o : Outcome) (q : List QJob)
@@ -394,13 +409,18 @@ theorem poolStep_keys_nodup (sz : Sizing) (work : EncodedTuples) (next : Option 
 
 /-! ## Starting, submitting and stopping -/
 
+-- RUST graph/src/index/falkordb/online_build.rs `Builder::submit` [PROVEN] Online.lean submit: a job joins the queue; poolStep_keys_nodup
 /-- `Builder::submit`: the job joins the pool's queue. -/
 def submit (q : List QJob) (qj : QJob) : List QJob := q ++ [qj]
 
+-- RUST graph/src/index/falkordb/online_build.rs `Builder::enqueue` [PROVEN] Online.lean enqueue (Job.new at the generation, submitted): enqueue_keys
+-- RUST graph/src/index/falkordb/online_build.rs `enqueue` [PROVEN] free fn: Builder::enqueue if the builder was started: Online.lean enqueue
 /-- `Builder::enqueue`: a new job at the index's generation, limit `cap`, submitted. -/
 def enqueue (sz : Sizing) (q : List QJob) (id generation : Nat) : List QJob :=
   submit q ⟨(id, generation), Job.new sz generation⟩
 
+-- RUST graph/src/index/falkordb/online_build.rs `Builder::stop_within` [PROVEN] Online.lean stopWorld: stopped_persists, stopWorld_stops (the stop is for good); the bounded wait for the pool's workers is timing and is not modelled
+-- RUST graph/src/index/falkordb/online_build.rs `stop` [PROVEN] Online.lean stopWorld (the stop is for good): stopped_persists
 /-- `Builder::stop_within`: the stop is for good. (The bounded wait for the pool's workers is a
     timing statement and is not modelled.) -/
 def stopWorld (w : World) : World := { w with stopped := true }

@@ -74,6 +74,8 @@ theorem getLabelMatMut_attrs (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : Strin
   · rw [resize_attrs]; exact h1
   · exact h1
 
+-- RUST graph/src/graph/graph.rs `Graph::create_index` [PROVEN] Index.createIndex_node_spec (Rust also calls graph_writes::create_index for the native column: proofs/native_index)
+-- RUST graph/src/graph/graph.rs `Graph::create_index_sync` [PROVEN] Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index)
 /-- The label is registered whether or not the indexer accepts the index
 (Rust replies `Labels added: 1` to `CREATE INDEX` on a new label; C does not). -/
 theorem createIndex_node_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (label : String)
@@ -100,6 +102,7 @@ attribute, holding exactly the present fields. -/
 def syncDocs (ents : List Nat) (attrs : List Nat) (present : Nat → Nat → Bool) : List (Nat × List Nat) :=
   ents.filterMap (fun n => let fs := attrs.filter (present n); if fs = [] then none else some (n, fs))
 
+-- RUST graph/src/graph/graph.rs `Graph::populate_indexes_sync` [PROVEN] Index.syncDocs_mem (RediSearch gets redisearch_fields(snapshot.fields) = native_index's redisearchFields; the native columns are built by graph_writes::populate: proofs/native_index)
 theorem syncDocs_mem (ents attrs : List Nat) (present : Nat → Nat → Bool) (n : Nat) (hn : n ∈ ents)
     (hnd : ents.Nodup) :
     (∃ fs, (n, fs) ∈ syncDocs ents attrs present) ↔ ∃ a ∈ attrs, present n a = true := by
@@ -125,9 +128,12 @@ def commitDocs (adds : List (Nat × List Nat)) (rems : List (Nat × List Nat)) (
           (nm, ids.map (fun id => (id, (fields nm).filterMap (fun k => (val id k).map (k, ·)))))),
         rems.map (fun (slot, ids) => ((names[slot]?).getD "", ids)))
 
+-- RUST graph/src/graph/graph.rs `Graph::commit_index` [PROVEN] Index.commitDocs_noop, commitDocs_every_id (takes lock, = commit_index_kind)
+-- RUST graph/src/graph/graph.rs `Graph::commit_index_kind` [PROVEN] Index.commitDocs_noop, commitDocs_every_id
 theorem commitDocs_noop (names : List String) (fields : String → List Nat) (val : Nat → Nat → Option Nat) :
     commitDocs [] [] names fields val = none := rfl
 
+-- RUST graph/src/graph/graph.rs `Graph::commit_index_locked` [PROVEN] Index.commitDocs_every_id
 theorem commitDocs_every_id (adds rems : List (Nat × List Nat)) (names : List String)
     (fields : String → List Nat) (val : Nat → Nat → Option Nat) (r : _)
     (h : commitDocs adds rems names fields val = some r) (slot id : Nat) (ids : List Nat)
@@ -139,6 +145,7 @@ theorem commitDocs_every_id (adds rems : List (Nat × List Nat)) (names : List S
   · cases h
     exact ⟨_, _, List.mem_map.2 ⟨_, hs, rfl⟩, _, List.mem_map.2 ⟨id, hi, rfl⟩⟩
 
+-- RUST graph/src/graph/graph.rs `Graph::commit_index_docs` [PROVEN] Index.commitIndexDocs: commitIndexDocs_skip, commitIndexDocs_native_first, commitIndexDocs_empty (apply_index_writes = native index, proofs/index_layer; commit_index/commit_edge_index = commitDocs/commitEdgeDocs)
 /-- `commit_index_docs` (graph.rs): first `apply_index_writes` (the native index's
 staged `docs.native`; its semantics belong to
 proofs/native_index), then the RediSearch node documents iff `node_adds`/`node_removes` is
@@ -168,6 +175,7 @@ found by scanning the type's tensor; ids no longer in the tensor are skipped. -/
 def commitEdgeDocs (tn : Ten) (ids : List Nat) : List (Nat × Nat × Nat) :=
   ids.filterMap (fun id => (tn.find? (·.2.2 == id)).map (fun x => (x.1, x.2.1, id)))
 
+-- RUST graph/src/graph/graph.rs `Graph::commit_edge_index` [PROVEN] Index.commitEdgeDocs_mem (takes lock)
 theorem commitEdgeDocs_mem (tn : Ten) (ids : List Nat) (s d e : Nat) (hnd : (tn.map (·.2.2)).Nodup) :
     (s, d, e) ∈ commitEdgeDocs tn ids ↔ e ∈ ids ∧ (s, d, e) ∈ tn := by
   simp only [commitEdgeDocs, List.mem_filterMap, Option.map_eq_some_iff]
@@ -208,6 +216,7 @@ def dropIndex (dependsOn : String → Bool) (fieldsOfType : List String) (label 
     | .error e => .error e
     | .ok dropped => if dropped > 0 then .ok dropped else .error (noSuchIndexMsg label attrs)
 
+-- RUST graph/src/graph/graph.rs `Graph::drop_index` [PROVEN] Index.dropIndex_protects, Index.dropIndex_none_noattr, Index.dropIndex_indexer, Constraints.drop_blocked (the native column is dropped by falkordb_index.drop_index after the indexer confirmed the drop: proofs/native_index)
 theorem dropIndex_protects (dependsOn : String → Bool) (fieldsOfType : List String) (label : String)
     (attrs : List String) (res : Except String Nat)
     (a : String) (ha : a ∈ (if attrs = [] then fieldsOfType else attrs)) (hd : dependsOn a = true) :
@@ -251,6 +260,7 @@ structure BuildInfo where
   progress : Nat
   total : Nat
 
+-- RUST graph/src/graph/graph.rs `Graph::native_build_total` [PROVEN] Index.nativeBuildTotal (nvals of the label matrix / edge_count of the tensor, 0 when absent): addNativeBuild_pending, addNativeBuild_progress_le
 /-- `native_build_total` (graph.rs): the label's `nvals` / the type's `edge_count`; a name
 without a matrix counts 0. -/
 def nativeBuildTotal (g : G V) (isNode : Bool) (label : String) : Nat :=
@@ -268,6 +278,7 @@ def nbStep (acc : Option (Int × Nat)) (a : Bool × Option Nat) : Option (Int ×
 
 def nbFold (attrs : List (Bool × Option Nat)) : Option (Int × Nat) := attrs.foldl nbStep none
 
+-- RUST graph/src/graph/graph.rs `Graph::add_native_build` [PROVEN] Index.addNativeBuild (#3585, unconditional since #3751): addNativeBuild_none, addNativeBuild_pending, addNativeBuild_progress_le, addNativeBuild_progress_min, nbFold_cols; building_read is proofs/native_index
 /-- `add_native_build` (graph.rs). -/
 def addNativeBuild (g : G V) (isNode : Bool) (label : String) (attrs : List (Bool × Option Nat))
     (info : BuildInfo) : BuildInfo :=
@@ -364,6 +375,7 @@ structure InfoIn where
   attrs : List (Bool × Option Nat)
   info : BuildInfo
 
+-- RUST graph/src/graph/graph.rs `Graph::index_info` [PROVEN] Index.indexInfo (each info through add_native_build, unconditional since #3751): indexInfo_length, indexInfo_spec, indexInfo_progress_le; per info Index.addNativeBuild_none / _pending / _progress_le
 /-- `index_info`: node infos tagged `NODE`, then edge infos tagged `RELATIONSHIP`, each passed through
 `add_native_build` with its own label/type (`EntityType::Node` / `Relationship`). -/
 def indexInfo (g : G V) (nodeInfos edgeInfos : List InfoIn) : List (String × BuildInfo) :=
@@ -413,6 +425,7 @@ def labelPass : List (List Nat) → List Nat → List Nat × List Nat
     let r := labelPass rest (seen ++ fresh)
     (fresh.length :: r.1, r.2)
 
+-- RUST graph/src/graph/graph.rs `Graph::memory_usage_report` [PROVEN] Index.labelPass_total, memEstimate_exact, unlabeled_le (indices_sz = RediSearch estimate + the native columns, an opaque summand)
 /-- Every labeled node is counted under exactly one label: the counts sum to
 the number of distinct labeled nodes (`total_labeled`). -/
 theorem labelPass_total : ∀ (ls : List (List Nat)) (seen : List Nat),
@@ -445,6 +458,7 @@ def encodeOp (g : G V) : EState → String × Nat
   | .lblsMatrix => ("node_labels", 0)
   | .other => ("", 0)
 
+-- RUST graph/src/graph/graph.rs `Graph::encode_payload` [PROVEN] Index.encodeOp_nodes
 theorem encodeOp_nodes (g : G V) (h : g.nodeCount ≠ 0) : (encodeOp g .nodes).2 + 1 = nodeBound g :=
   maxNodeId_lt g h
 
@@ -457,6 +471,7 @@ def getPlan (cache : List (String × Nat)) (q : String) (udf udfAfter : Nat) : B
   if (q, udf) ∈ cache then (true, cache)
   else (false, if udfAfter = udf then (q, udf) :: cache.filter (·.1 != q) else cache)
 
+-- RUST graph/src/graph/graph.rs `Graph::get_plan` [PROVEN] Index.getPlan_hit, getPlan_stale, getPlan_then_hit (parser/planner abstract)
 theorem getPlan_hit (cache : List (String × Nat)) (q : String) (u u' : Nat) (h : (q, u) ∈ cache) :
     getPlan cache q u u' = (true, cache) := by simp [getPlan, h]
 
@@ -469,6 +484,7 @@ theorem getPlan_then_hit (cache : List (String × Nat)) (q : String) (u : Nat) :
 
 /-- `is_synced`: conjunction over every matrix and tensor. -/
 def isSynced (flags : List Bool) : Bool := flags.all id
+-- RUST graph/src/graph/graph.rs `Graph::is_synced` [PROVEN] Index.isSynced_iff
 theorem isSynced_iff (flags : List Bool) : isSynced flags = true ↔ ∀ b ∈ flags, b = true := by
   simp [isSynced]
 

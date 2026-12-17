@@ -71,14 +71,16 @@ inductive GWriting : PS → IR → PS → Prop
   | remove {s r s'} : s.cur = .kw .remove →
       (∃ is s1, GRemoveItems o x s.adv [] is s1 ∧ GRemoveMore o x s1 is r s') → GWriting s r s'
   | foreach {s r s'} : s.cur = .kw .foreach → GForeach s.adv r s' → GWriting s r s'
+-- RUST graph/src/parser/cypher.rs `Parser::parse_call_clause` [PROVEN] C.ClausesG3 GCall in sound_mut; C.ClausesG2 callProcP_sound; np_callProcP; call_implicit_accepted
 /-- `CALL { query }` or `oC_InQueryCall`, after CALL. -/
 inductive GCall : PS → List IR → PS → Prop
   | sub {s body s1} : s.cur = .lbrace → GQuery s.adv body s1 → s1.cur = .rbrace →
       GCall s [.callSub body (bodyHasReturn body)] s1.adv
   | proc {s r s'} : GCallProc o x s r s' → GCall s [r] s'
+-- RUST graph/src/parser/cypher.rs `Parser::parse_foreach_clause` [PROVEN] C.ClausesG3 GForeach/GBody in sound_mut, np_mut; depth side: proofs/lexer foreach_bounded, foreach_limit, nested_depth_bound (nested FOREACH goes through `nested` since #2900; pre2900_foreach_unbounded)
 /-- `FOREACH ( var IN expr | updating+ )`, after FOREACH. -/
 inductive GForeach : PS → IR → PS → Prop
-  | mk {s v l s1 body s2} : s.cur = .lparen → identOf s.adv.cur = some v →
+  | mk {s v l s1 body s2} : s.cur = .lparen → identAt s.adv = some v →
       s.adv.adv.cur = .kw .in_ → o.pe false s.adv.adv.adv = .ok l s1 → s1.cur = .pipe →
       GBody s1.adv [] body s2 → body ≠ [] → s2.cur = .rparen → GForeach s (.forEach l v body) s2.adv
 inductive GBody : PS → List IR → List IR → PS → Prop
@@ -105,6 +107,7 @@ theorem unionHead {s : PS} {all : Bool} {s1 : PS} (h : optK .all s = .ok all s1)
   · exact .inr ⟨rfl, (optK_eq h).2 rfl⟩
   · obtain ⟨hk, e⟩ := (optK_eq h).1 rfl; exact .inl ⟨rfl, hk, e⟩
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_writing_clause` [PROVEN] C.ClausesG3 writing_arm (GWriting), np_mut (unreachable! not reached)
 /-- A writing clause from its keyword (shared by the clause loop and FOREACH). -/
 theorem writing_arm (hpp : o.PPRec) (F n : Nat)
     (ife : ∀ s r s', foreachP o F n s = .ok r s' → GForeach o CExt.rust s r s')
@@ -158,6 +161,7 @@ theorem writing_arm (hpp : o.PPRec) (F n : Nat)
     exact .delete (.inr ⟨rfl, hc, hd, rfl⟩) (deleteP_sound o n true _ _ _ h)
   all_goals simp at h
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_single_query` [PROVEN] C.ClausesG3 sound_mut (GSingle/GSegs/GReads/GWrites), np_mut; match_after_create_rejected
 theorem sound_mut (hpp : o.PPRec) (F : Nat) : ∀ n, MutSound o F n
   | 0 => by
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
@@ -380,6 +384,7 @@ theorem sound_mut (hpp : o.PPRec) (F : Nat) : ∀ n, MutSound o F n
         all_goals (obtain ⟨rfl, rfl⟩ := pure_ok h; exact .nil)
       all_goals (obtain ⟨rfl, rfl⟩ := pure_ok h; exact .nil)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_query` [PROVEN] C.ClausesG3 queryP_sound (GQuery), C.ClausesNP queryP_no_panic; union_mix_rejected
 /-- **parse_query is sound**: every query the Rust clause parser accepts is
 an `oC_RegularQuery` of Cypher.g4 under the listed extensions (`CExt.rust`,
 `Ext.rust`, `GExt.rust`), and the `QueryIR` it returns is the one the
@@ -393,6 +398,7 @@ inductive GSemis : PS → PS → Prop
   | eof {s} : s.cur = .eof → GSemis s s
   | semi {s s'} : s.cur = .semi → GSemis s.adv s' → GSemis s s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::expect_end_of_input` [PROVEN] C.ClausesG3 endP_sound (GSemis), np_endP
 theorem endP_sound : ∀ n (s : PS) u s', endP n s = .ok u s' → GSemis s s'
   | 0, _, _, _, h => by simp [endP] at h
   | n + 1, s, u, s', h => by

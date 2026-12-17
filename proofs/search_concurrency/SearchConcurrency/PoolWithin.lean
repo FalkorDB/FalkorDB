@@ -11,7 +11,7 @@ import SearchConcurrency.Pool
 | `drain` | `workers.drain(..).partition(JoinHandle::is_finished)`: a finished handle is joined, an unfinished one is kept (`*workers = running`) and the answer is `workers.is_empty()` |
 | `within` | `ThreadPool::shutdown_within` (sentinels sent first) |
 | `holdEnd` | `ThreadPool::shutdown`: holds the `workers` lock across every `join` |
-| `PoolS.shutdownSend`, `TP.close`, `PoolS.spawn` (Pool.lean) | the sentinel loop of `ThreadPool::close` (#3680), shared by `shutdown` and `shutdown_within`; `spawn` |
+| `PoolS.shutdownSend`, `PoolS.spawn` (Pool.lean) | the sentinel loop shared by `shutdown` and `shutdown_within`; `spawn` |
 
 OS and std primitives are hypotheses, not axioms: `JoinHandle::is_finished` is
 monotone in time (`Fin.done_mono`, by construction: a worker finishes at one instant or
@@ -32,9 +32,8 @@ Findings on the code (confirmed live, `repro/threadpool_within.rs`):
 * **BUG (open)** a `shutdown_within(t)` called while another thread is inside `shutdown` blocks on
   the `workers` lock for as long as `shutdown`'s `join`: with a job that never
   returns, never (`within_blocks_behind_shutdown`), so the time limit does not hold.
-* Benign, same as `shutdown`: a job `spawn`ed after the sentinels is accepted (send `Ok`, no
-  log) and never runs (`late_job_lost`). `try_spawn` (#3680) hands such a job back instead
-  (`Pool.trySpawn_not_lost`).
+* Benign, same as `shutdown`: a job spawned after the sentinels is accepted (send `Ok`, no
+  log) and never runs (`late_job_lost`).
 -/
 namespace SC.PoolWithin
 open SC.Pool
@@ -47,6 +46,8 @@ def workerName (name : Option String) (i : Nat) : Option String :=
 def spawnNames (name : Option String) (size : Nat) : List (Option String) :=
   (List.range size).map (workerName name)
 
+-- RUST graph/src/threadpool.rs `ThreadPool::named` [PROVEN] PoolWithin.spawnNames_length, spawnNames_get (`with_names(size, Some(name))`: worker i is `{name}-{i}`; #3502)
+-- RUST graph/src/threadpool.rs `ThreadPool::with_names` [PROVEN] PoolWithin.spawnNames_length/spawnNames_get/spawnNames_none (names), Pool.new_spec (size workers); Builder::spawn failure -> `.expect` panic, sender dropped, started workers exit (header; std primitive); #3816: each worker marks itself with set_pool_thread before its first job (Once.pool_thread_spec)
 /-- One name per worker: `size` of them, worker `i` named `{name}-{i}` (numbered from 0). -/
 theorem spawnNames_length (name : Option String) (size : Nat) : (spawnNames name size).length = size := by
   simp [spawnNames]
@@ -88,6 +89,7 @@ def waitLoop (ws : List Fin) (deadline : Nat) (next : Nat → Nat) : Nat → Nat
   | n + 1, now =>
     if now < deadline ∧ allDone ws now = false then waitLoop ws deadline next n (next now) else now
 
+-- RUST graph/src/threadpool.rs `ThreadPool::shutdown_within` [PROVEN] PoolWithin.waitLoop_exit, waitLoop_bound, within_in_time (returns before start+timeout+s), within_true_all_finished, within_false_unfinished, blocked_reported, within_partition (no handle lost: joined or kept, `*workers = running`), left_behind_workers_exit (no worker leak); #3585 keeps the stragglers: second_call_reports_straggler, second_call_joins_when_returned; sleep/is_finished are hypotheses on std (monotone, sleep in [1,s]); BUG (open) within_blocks_behind_shutdown (case B, still Err(Timeout) at 256ab4d3f)
 /-- **The loop ends when its test fails**: given one step of fuel per millisecond of
 remaining time, the exit instant is at or past the deadline, or every worker is finished. -/
 theorem waitLoop_exit (ws : List Fin) (deadline : Nat) (next : Nat → Nat)

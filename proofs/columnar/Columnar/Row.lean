@@ -408,6 +408,7 @@ end Row
 
 /-! ## `BatchRow`: the borrowed view and its owned snapshot -/
 
+-- RUST graph/src/runtime/batch.rs `<BatchRow as RowView>::value_at` [PROVEN] Row viewAt; toOwned_get_eq_view (owned row = view on every slot, #3059)
 /-- `BatchRow::value_at`: an in-range unbound slot reads `Some(Null)`, a slot
 beyond the column space reads `None`. -/
 def viewAt (b : Batch F) (r i : Nat) : Option (V F) :=

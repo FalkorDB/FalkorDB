@@ -44,6 +44,7 @@ def constraintHas (p : P) (C : Nat → Nat → Bool) (n l : Nat) : Bool :=
   else if n ∈ p.created then false
   else C n l
 
+-- RUST graph/src/runtime/pending.rs `Pending::constraint_node_has_label` [PROVEN] PC.constraintHas_eq
 /-- **`constraintHas_eq`**. -/
 theorem constraintHas_eq (p : P) (C : Nat → Nat → Bool) (hC : ∀ n ∈ p.created, ∀ l, C n l = false) (n l : Nat) :
     constraintHas p C n l = Labels.overlay (C n) ⟨(fget p.setL n).getD [], (fget p.remL n).getD []⟩ l := by
@@ -243,6 +244,7 @@ every constraint that has not failed, in order, `?` on the first failure. Since
 ones were checked. -/
 def enforce (cs : List Constraint) : Bool := cs.all fun c => c.status == .failed || c.ok
 
+-- RUST graph/src/runtime/pending.rs `Pending::enforce_constraints` [PROVEN] PC.enforce_spec, affected_spec, PC.enforce_operational, PC.enforce_underConstruction, PC.enforce_skips_failed
 theorem enforce_spec (cs : List Constraint) :
     enforce cs = true ↔ ∀ c ∈ cs, c.status ≠ .failed → c.ok = true := by
   simp only [enforce, List.all_eq_true, Bool.or_eq_true, beq_iff_eq]
@@ -456,6 +458,7 @@ theorem stDelete_s (o : GOps G) (p : P) (c c' : CS G) (h : stDelete o p c = some
   · obtain ⟨r, -, rfl⟩ := Option.map_eq_some_iff.1 h11
     exact ⟨b1, b2, b3, b4, by simp [b5] <;> omega⟩
 
+-- RUST graph/src/runtime/pending.rs `Pending::commit` [PROVEN] PC.commit_spec, PC.stCancelTypes_registers/stCancelTypes_mono (#3461: every cancelled relationship's type registered) (stats, deleted_relationships; graph ops incl. id-space creates/deletes uninterpreted) + Props.read_your_writes_* + Labels.commit_eq_ref + Stats.c_eq_rust_plus_cancelled; labels_removed adds staged_labels_removed (#3459, commit_spec)
 /-- **`commit_spec`**. -/
 theorem commit_spec (o : GOps G) (p : P) (g0 : G) (s0 : Stats) (r : P × G × Stats)
     (h : commit o p g0 s0 = some r) :
@@ -571,12 +574,14 @@ def hasKey {V : Type} (m : FMap V) (id : Nat) : Bool := !m.isEmpty && (fget m id
 def nodeHasChanges (p : P) (id : Nat) : Bool :=
   hasKey p.setL id || hasKey p.remL id || hasKey p.newN id || hasKey p.existN id
 
+-- RUST graph/src/runtime/pending.rs `Pending::node_has_changes::has` [PROVEN] PC.hasKey_eq (the is_empty short-cut changes nothing: hasKey m id = (fget m id).isSome)
 /-- **`hasKey_eq`**: the empty-map short-cut changes nothing. -/
 theorem hasKey_eq {V : Type} (m : FMap V) (id : Nat) : hasKey m id = (fget m id).isSome := by
   cases m with
   | nil => simp [hasKey, fget]
   | cons q m => simp [hasKey]
 
+-- RUST graph/src/runtime/pending.rs `Pending::node_has_changes` [PROVEN] PC.nodeHasChanges_spec (true iff id is a key of set_labels/remove_labels/new_nodes_attrs/existing_nodes_attrs), nodeHasChanges_false_labels (Labels.overlay = committed), nodeHasChanges_false_attrs (updA = identity), nodeHasChanges_overapprox (sufficient, not exact; #3464); runtime side RuntimeCore Accessors.not_differs_labels/not_differs_attrs
 /-- **`nodeHasChanges_spec`**: true iff `id` is a key of `set_labels`, `remove_labels`,
 `new_nodes_attrs` or `existing_nodes_attrs`. -/
 theorem nodeHasChanges_spec (p : P) (id : Nat) :

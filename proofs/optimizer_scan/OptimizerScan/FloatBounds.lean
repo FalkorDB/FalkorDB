@@ -67,11 +67,13 @@ def small : Fl I.R → Bool
   | .fin r => !I.big r
   | _ => false
 
+-- RUST graph/src/runtime/runtime.rs `first_id_ge` [PROVEN] FloatBounds.firstIdGe: firstIdGe_spec ((i as f64) >= f ↔ first_id_ge(f) <= i for every f64 incl. NaN/inf, every i64 id); f64 facts are the hypothesis structure FloatBounds.Ieee (IEEE ceil/floor/cast spec, satisfiable: Ieee.int), not other Rust code. Its result is the c of IdSeek.V.float c f
 /-- `first_id_ge` (`runtime.rs`): `f.ceil() as i128` below 2^53, else the search. -/
 def firstIdGe : Fl I.R → Int
   | .fin r => if I.big r = false then I.ceilI r else firstIdWhereRust (fun x => geF I (I.cast x) (.fin r))
   | f => firstIdWhereRust (fun x => geF I (I.cast x) f)
 
+-- RUST graph/src/runtime/runtime.rs `last_id_le` [PROVEN] FloatBounds.lastIdLe: lastIdLe_spec ((i as f64) <= f ↔ i <= last_id_le(f) for every non-NaN f64, every i64 id); f64 facts as FloatBounds.Ieee. Its result is the f of IdSeek.V.float c f
 /-- `last_id_le` (`runtime.rs`): `f.floor() as i128` below 2^53, else the search for the first id
 above `f`, minus one. -/
 def lastIdLe : Fl I.R → Int

@@ -120,13 +120,13 @@ Six rows rest on one undischarged hypothesis about other Rust code: that the sub
 | `MergeSlot.lean` | MERGE over a real row (values + bound bits): the pattern hash reads a value-only slot as the variable's value, the cache hit re-inserts another clause's ids; `KeyFromBoundNodeOnly`, `MergeBindsOwnNode` and the fixed key (#3368's leftover slot is gone since #3579) |
 | `RowWrites.lean` | Writing sub-plans under Apply (graph state, queued writes, Commit): batched vs per-row write visibility, the batch-split dependence of streaming CREATE/DELETE (#2738, #2729) |
 | `Ctors.lean` | Constructors: `MergeOp::new`, its `OnceCell` resolvers and pattern hash, SemiApply, OR-apply, FOREACH, `UnionOp::store_argument_batch` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no dependencies beyond Lean core. The id-space `reserve` it calls is a parameter here and is proven in `proofs/id_space`.
 
 ## Coverage
 
-`COVERAGE.tsv` has 77 rows:
+The project has 77 coverage rows:
 
 | Bucket | Rows |
 |---|---|
@@ -148,7 +148,7 @@ The project has no dependencies beyond Lean core. The id-space `reserve` it call
 - **Errors.** FOREACH and UNION have their error paths modelled, but only the error-free theorems are proven.
 - **Attributes.** `SET`/`REMOVE` assume the committed key list of an entity is complete.
 - **Seen, not Rust bugs.** `FOREACH (i IN 1 | …)` is a type error in Rust (C iterates once; Rust follows openCypher). C returns only the x=1 row of `UNWIND [1,2] AS x CALL { MERGE (n:P {v:1}) ON CREATE SET n.v = 2 RETURN n }`, and gives `m=1, c=2` for `UNWIND [1,2] AS x MERGE (a:E {v:1}) ON MATCH SET a.m = x ON CREATE SET a.c = x` (Rust `m=2, c=1`, as openCypher).
-- **Also seen.** Creating and deleting a node in one query reports no `Nodes created/deleted` statistics (`CREATE (a:D) DELETE a`, also via MERGE); C reports 1/1 (pending/stats code, see `pending_commit`). Writes to a DETACH-deleted relationship are applied and counted (W2-pending-3). Hash-join keys Int/Float near 2^53: `keyAsI64_spec` (W2-rewrites-3).
+- **Also seen.** Creating and deleting a node in one query reports no `Nodes created/deleted` statistics (`CREATE (a:D) DELETE a`, also via MERGE); C reports 1/1 (pending/stats code, see `pending_commit`). Writes to a DETACH-deleted relationship are applied and counted (W2-pending-3). Hash-join keys Int/Float near 2^53: `keyAsI64_spec` (W2-rewrites-3), which also states the saturating cast at 2^63 (`Float(2^63)` keys as `i64::MAX`).
 
 ## Build and check
 
@@ -160,7 +160,7 @@ bash proofs/coverage.sh              # repo-wide coverage report
 
 **When you change `ops/apply.rs`, `optional.rs`, `semi_apply.rs`, `or_apply_multiplexer.rs`, `merge.rs`, `foreach.rs`, `union.rs`, `create.rs`, `delete.rs`, `set.rs`, `remove.rs`, `cartesian_product.rs` or `value_hash_join.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

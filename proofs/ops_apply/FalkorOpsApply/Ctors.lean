@@ -26,6 +26,7 @@ structure MergeSt (C I P S A : Type) where
   isError : Bool
   idx : I
 
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::new` [PROVEN] Ctors.MergeSt.new: mergeNew_spec
 def MergeSt.new {C I P S A : Type} (child : C) (children : List I) (pattern : P) (onCreate onMatch : S)
     (idx : I) : Option (MergeSt C I P S A) :=
   (mergeChildIdx children).map fun m =>
@@ -51,6 +52,9 @@ theorem mergeNew_spec {C I P S A : Type} (c : C) (children : List I) (p : P) (oc
 
 /-! ## `OnceCell::get_or_init` memo (merge.rs) -/
 
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::resolve_pattern` [PROVEN] Ctors.onceGet: onceGet_spec, onceGet_from_new
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::resolve_on_create_set_items` [PROVEN] Ctors.onceGet: onceGet_spec
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::resolve_on_match_set_items` [PROVEN] Ctors.onceGet: onceGet_spec
 def onceGet {A : Type} (init : Unit → A) : Option A → A × Option A
   | some a => (a, some a)
   | none => let a := init (); (a, some a)
@@ -124,6 +128,7 @@ def mergeHashInput {V L T E : Type} (get : Nat → Option V) (ev : E → Except 
   let b ← concatM (relToks get ev) rels
   pure (a ++ b)
 
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::compute_merge_pattern_hash` [PROVEN] Ctors.mergeHash/mergeHashInput: mergeHash_spec, nodeToks_bound, nodeToks_null, relToks_null, firstNull_none_iff; MergeSlot.rustKey (get_by_id reads a value-only slot): KeyFromBoundNodeOnly refuted; fixKey_from_bound_node
 def mergeHash {V L T E S : Type} (d : S) (h : S → Tok V L T → S) (fin : S → UInt64)
     (get : Nat → Option V) (ev : E → Except String (List (String × Option V)))
     (nodes : List (PNode L E)) (rels : List (PRel T E)) : Except String UInt64 :=
@@ -171,11 +176,13 @@ theorem mergeHash_spec {V L T E S : Type} (d : S) (h : S → Tok V L T → S) (f
 
 /-! ## `SemiApplyOp::new`, `OrApplyMultiplexerOp::new`, `ForEachOp::new` -/
 
+-- RUST graph/src/runtime/ops/semi_apply.rs `SemiApplyOp::new` [PROVEN] Ctors.semiRight: semiRight_spec
 /-- semi_apply.rs: the sub-plan is child 1. -/
 def semiRight {I : Type} (children : List I) : Option I := children[1]?
 
 theorem semiRight_spec {I : Type} (a b : I) (rest : List I) : semiRight (a :: b :: rest) = some b := rfl
 
+-- RUST graph/src/runtime/ops/or_apply_multiplexer.rs `OrApplyMultiplexerOp::new` [PROVEN] Ctors.orBranches: orBranches_spec
 /-- or_apply_multiplexer.rs: branches = children `1..=n-1`, in order. -/
 def orBranches {I : Type} (children : List I) : Option (List I) :=
   if children.length = 0 then none
@@ -203,6 +210,7 @@ theorem orBranches_spec {I : Type} (children : List I) (h : children ≠ []) :
       simp only [List.append_assoc, List.singleton_append] at h2
       simp [h1, h2]
 
+-- RUST graph/src/runtime/ops/foreach.rs `ForEachOp::new` [PROVEN] Ctors.forEachBody: forEachBody_spec
 /-- foreach.rs: the body sub-plan is the last child. -/
 def forEachBody {I : Type} (children : List I) : Option I :=
   if children.length = 0 then none else children[children.length - 1]?
@@ -221,6 +229,7 @@ def compact {R : Type} (rows : List R) (sel : Option (List Nat)) : List R :=
   | none => rows
   | some idx => idx.filterMap fun i => rows[i]?
 
+-- RUST graph/src/runtime/ops/union.rs `UnionOp::store_argument_batch` [PROVEN] Ctors.storeArg: storeArg_spec
 def storeArg {R : Type} (_old : Option (List R)) (rows : List R) (sel : Option (List Nat)) : Option (List R) :=
   some (compact rows sel)
 

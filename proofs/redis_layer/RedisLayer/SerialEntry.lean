@@ -35,6 +35,7 @@ def ENGLISH : Bytes := "english".toUTF8.toList.map (·.toNat)
 def allFields (is : List Info) : List (Bytes × Fld) :=
   (is.map fun i => (i.fields.map fun (a, fs) => fs.map fun f => (a, f)).flatten).flatten
 
+-- RUST src/serializers/mod.rs `encode_schema_index_block` [PROVEN] Serial.encIdx: decIdx_enc; #3514: phonetic off written as C's "no" (Serial.encPh, encPh_c_on_iff)
 /-- `encode_schema_index_block`. -/
 def encIdx (is : List Info) : List W :=
   match is with
@@ -54,6 +55,7 @@ def pos (l : List Bytes) (p : Bytes) : Option Nat :=
 
 def attrId (attrs : List Bytes) (p : Bytes) : Nat := (pos attrs p).getD 0
 
+-- RUST src/serializers/mod.rs `encode_constraint_block` [PROVEN] Serial.encCons: decConsBlock, cons_unknown_prop (unknown prop -> id 0, latent)
 /-- `encode_constraint_block`. -/
 def encCons (attrs : List Bytes) (cs : List Cons) : List W :=
   let act := cs.filter (·.operational)
@@ -88,6 +90,7 @@ def decIdx : Dec (Option Info) :=
       if sws = [] then none else some (sws.map (strip U))⟩ : Info))
   else pure' none
 
+-- RUST src/serializers/mod.rs `decode_schema_entry` [PROVEN] Serial.decEntry/decIdx/decCons1: decEntry_enc, decCons1_enc; #4120 vec_for_entries (capacity_to_reserve + try_reserve) refuses only a count the bytes left cannot hold at 8 (16 a constraint: type and field count) bytes an entry (value_math vecForEntries_none_iff/vecForEntries_admits, arrGuard_sound), which the reads would fail on anyway: encoded schemas still pass
 /-- `decode_schema_entry`; `label`/`isRel` are stamped by the caller. -/
 def decEntry (attrs : List Bytes) : Dec (Bytes × Option Info × List Cons) :=
   Dec.bind rdU fun _id => Dec.bind rdB fun nb =>
@@ -113,6 +116,7 @@ def enumFrom (n : Nat) : List Bytes → List (Nat × Bytes)
   | [] => []
   | l :: ls => (n, l) :: enumFrom (n+1) ls
 
+-- RUST src/serializers/mod.rs `<Schema as Encode<19>>::encode` [PROVEN] Serial.encSchema: decSchema_encSchema (decode∘encode = normSchema)
 /-- `Schema::encode`. -/
 def encSchema (s : Schema) : List W :=
   [.u s.attrs.length] ++ (s.attrs.map fun a => [W.buf (nullTerm a)]).flatten
@@ -123,6 +127,7 @@ def stamp (rel : Bool) (e : Bytes × Option Info × List Cons) : List Info × Li
   ((e.2.1.map fun i => { i with label := e.1, isRel := rel }).toList,
    e.2.2.map fun c => { c with isRel := rel })
 
+-- RUST src/serializers/mod.rs `<Schema as Decode<19>>::decode` [PROVEN] Serial.decSchema: decSchema_encSchema; #4120 vec_for_entries (capacity_to_reserve + try_reserve) refuses only a count the bytes left cannot hold at 8 bytes an entry (value_math vecForEntries_none_iff/vecForEntries_admits, arrGuard_sound), which the reads would fail on anyway: encoded schemas still pass
 /-- `Schema::decode`. -/
 def decSchema : Dec Schema :=
   Dec.bind rdU fun ac => Dec.bind (rdMany rdB ac) fun ab =>

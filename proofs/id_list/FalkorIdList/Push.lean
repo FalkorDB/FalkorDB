@@ -48,6 +48,7 @@ inductive Seg where
 
 namespace Seg
 
+-- RUST graph/src/effects/v3/id_list.rs `Segment::min` [PROVEN] Seg.min: iter_bounds, min_mem
 /-- `Segment::min` (:570). Bitmap: `bitmap.min().unwrap_or(0)`. -/
 def min : Seg → Nat
   | range b _ => b
@@ -55,6 +56,7 @@ def min : Seg → Nat
   | rdesc b l => b - (l - 1)
   | asc bm | dsc bm => bm.head?.getD 0
 
+-- RUST graph/src/effects/v3/id_list.rs `Segment::max` [PROVEN] Seg.max: iter_bounds
 /-- `Segment::max` (:557). -/
 def max : Seg → Nat
   | range b l => b + (l - 1)
@@ -62,11 +64,14 @@ def max : Seg → Nat
   | rdesc b _ => b
   | asc bm | dsc bm => bm.getLast?.getD 0
 
+-- RUST graph/src/effects/v3/id_list.rs `Segment::len` [PROVEN] Seg.len: iter_length
+-- RUST graph/src/effects/v3/id_list.rs `IdList::len` [PROVEN] St.len: pushAll_ok (len = number of pushes)
 /-- `Segment::len` (:545). -/
 def len : Seg → Nat
   | range _ l | rdesc _ l | rep _ l => l
   | asc bm | dsc bm => bm.length
 
+-- RUST graph/src/effects/v3/id_list.rs `Segment::iter` [PROVEN] Seg.iter: iter_bounds, iter_length, iter_lt_W
 /-- `Segment::iter` (:763). -/
 def iter : Seg → List Nat
   | range b l => List.range' b l
@@ -94,6 +99,7 @@ end Seg
 
 open Seg
 
+-- RUST graph/src/effects/v3/id_list.rs `IdList::iter` [PROVEN] flat: fromIter_iter, pushAll_ok
 /-- `IdList::iter` (:1126). -/
 def flat (segs : List Seg) : List Nat := segs.flatMap Seg.iter
 
@@ -115,8 +121,10 @@ structure St where
   desc : Option Bool
   deriving Repr
 
+-- RUST graph/src/effects/v3/id_list.rs `IdList::new` [PROVEN] St.empty: inv_empty
 def St.empty : St := ⟨[], 0, 0, none⟩
 
+-- RUST graph/src/effects/v3/id_list.rs `IdList::claim_direction` [PROVEN] claim/claimStep: claim_segs, claimStep_segs, push_ok
 /-- `IdList::claim_direction` (:857). `Run::restart(i)` sets `start := i, desc := None`. -/
 def claim (st : St) (d : Bool) : St :=
   match st.desc with
@@ -139,6 +147,7 @@ def extend? (s : Seg) (id : Nat) : Option Seg :=
   | .asc bm => if bm.getLast?.getD 0 < id then some (.asc (ins id bm)) else none
   | .dsc bm => if id < bm.head?.getD 0 then some (.dsc (ins id bm)) else none
 
+-- RUST graph/src/effects/v3/id_list.rs `IdList::maybe_collapse_run` [PROVEN] collapse: collapse_ok (assert never fires under Inv)
 /-- `IdList::maybe_collapse_run` (:1029). `c` is `Run::prefers_bitmap()`; `none`
 is the `assert!` at :1051 firing. -/
 def collapse (c : Bool) (st : St) : Option St :=
@@ -151,6 +160,7 @@ def collapse (c : Bool) (st : St) : Option St :=
     else none
   else some st
 
+-- RUST graph/src/effects/v3/id_list.rs `IdList::push` [PROVEN] push: push_ok, pushAll_ok (any collapse decisions)
 /-- `IdList::push` (:886). `c` is what `prefers_bitmap` would answer if asked. -/
 def push (c : Bool) (st0 : St) (id : Nat) : Option St :=
   let st := claimStep { st0 with len := st0.len + 1 } id
@@ -184,6 +194,7 @@ where
     else
       some { st with segs := st.segs ++ [.range id 1], start := st.segs.length, desc := none }
 
+-- RUST graph/src/effects/v3/id_list.rs `<IdList as FromIterator<u64>>::from_iter` [PROVEN] pushAll from St.empty: fromIter_iter
 /-- `FromIterator for IdList`: push each id, with the `i`-th collapse decision. -/
 def pushAll : List Bool → St → List Nat → Option St
   | _, st, [] => some st
@@ -1139,6 +1150,7 @@ the run *after* every decoded segment (`start = segments.len()`), the place
 `maybe_collapse_run` leaves it after a collapse. `fromSegments` below models it;
 the correctness theorem (`decoded_then_pushed_keeps_order`) is in `Decoded.lean`. -/
 
+-- RUST graph/src/effects/v3/id_list.rs `IdList::from_segments` [PROVEN] fromSegments (start = segments.len(), #2920): fromSegments_dinv, push_dinv, pushAll_dinv, decoded_then_pushed_keeps_order, readIds_then_pushed_keeps_order
 /-- `IdList::from_segments` (:1183): `run.start = segments.len()`. -/
 def fromSegments (segs : List Seg) : St := ⟨segs, (flat segs).length, segs.length, none⟩
 

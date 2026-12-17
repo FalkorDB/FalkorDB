@@ -207,6 +207,7 @@ theorem pushAnd_spec_ac (opq : Nat → Node → Bool) :
       cases mSem idx L m n <;> cases rem.all (fun p => evalA opq n p.2) <;>
         cases evalA opq n a <;> simp
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_filter_pushdown/array-contains` [PROVEN] IndexArray.utilize_sound_ac (an array-contains conjunct, alone or in an AND, keeps its filter: pushAnd_spec_ac, contains_no_fn, cu_contains); the OR branch keeps none: IndexArray.tryPushdown_or_ac_drops_filter, Cex C12 (confirmed live, shared with C)
 /-- **PROVEN** (headline for array-contains, #3736): on a single-label scan whose property values
 are Null/Int/String/lists of scalars, a filter that is a single `x IN n.k` or an AND of covered atoms
 and `x IN n.k` atoms (literal `x`: non-lossy Int, String, Bool) is rewritten into a plan that

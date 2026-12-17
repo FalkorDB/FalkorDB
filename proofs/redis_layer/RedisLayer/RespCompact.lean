@@ -53,6 +53,7 @@ def countRels : List (V F) → Nat
   | v :: vs => (if v.isRel then 1 else 0) + countRels vs
 
 mutual
+-- RUST src/reply.rs `reply_compact_value` [PROVEN] Resp.encC call stream given the entity lookups: compact_emits (= Compact.encPair, decoded by Compact.dec_enc); postponed label array closed by Emits.postponed. Lookups: RelLookup.compactRel; OPEN BUG #3447 deleted edge of an unregistered type panics at :260 (bug3447_compact_cancelled_new_type_panics; replyTotal_of_registered under RegisteredTypes)
 /-- `reply_compact_value` (`reply.rs`). -/
 def encC : V F → List (Call F)
   | .null => [.ll 1, .null]

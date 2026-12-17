@@ -16,6 +16,7 @@ structure PSt where
   nestedN : Nat
   minted : List V
 
+-- RUST graph/src/planner/mod.rs `Planner::fresh_var` [PROVEN] E.fresh (Nested.lean): E.fresh_minv, extract_fresh (minted ids pairwise distinct and >= binder lengths); proofs/binder Table.plannerFresh_spec, plannerFresh_covers, mint_fresh_iff
 def fresh (st : PSt) (s : Nat) : V × PSt :=
   (⟨st.lens s, s⟩, { st with lens := fun t => if t = s then st.lens s + 1 else st.lens t,
                                minted := st.minted ++ [⟨st.lens s, s⟩] })
@@ -68,6 +69,7 @@ def isLCQ : D → Bool
   | .listComp _ | .quant _ => true
   | _ => false
 
+-- RUST graph/src/parser/ast.rs `ExprIR::loop_vars` [PROVEN] E.binds (first child index usize::MAX = none: no child is in scope; shared by extract_pattern_comprehensions and aggregate.rs max_variable_id/free_variables/implicit_keys): extract_frame, extract_fresh, extract_clean
 /-- Loop variables a node binds, and the first child they scope over: `ExprIR::loop_vars`
 (ast.rs; its `usize::MAX` for a non-binding node is `none`, no child being in scope). -/
 def binds : D → List V × Option Nat
@@ -133,6 +135,7 @@ end
 /-- `Planner::finish`: root at `NestedPlans` only when nested plans exist. -/
 def finish (main : CP) (ns : List CP) : CP := if ns.isEmpty then main else .nestedPlans main ns
 
+-- RUST graph/src/planner/mod.rs `Planner::finish` [PROVEN] E.finish_empty, finish_nonempty (NestedPlans root iff nested plans exist)
 theorem finish_empty (main : CP) : finish main [] = main := rfl
 theorem finish_nonempty (main : CP) (n : CP) (ns : List CP) :
     finish main (n :: ns) = .nestedPlans main (n :: ns) := rfl
@@ -175,6 +178,7 @@ theorem Frame.trans {a b c : PSt} (h1 : Frame a b) (h2 : Frame b c) : Frame a c 
 theorem fresh_frame (st : PSt) (s : Nat) : Frame st (fresh st s).2 := ⟨rfl, rfl, rfl⟩
 
 mutual
+-- RUST graph/src/planner/mod.rs `Planner::extract_pattern_comprehensions` [PROVEN] E.extract_frame (loop/pattern vars and visited restored), extract_fresh (minted vars distinct and new), extract_clean (nothing left to extract), extract_noPat (Collect/Exists: no pattern left)
 /-- Extraction restores `visited`, `loop_vars` and `pattern_vars` (the
 truncations in mod.rs; the visited save/restore at mod.rs). -/
 theorem extract_frame (sc : Nat) : ∀ (st : PSt) acc m (e : Ex), Frame st (extract sc st acc m e).2.1
@@ -438,6 +442,7 @@ theorem buildL_nestedN : ∀ (st : PSt) (sub : CP) (l : List EC), (buildL st sub
     rw [buildL_nestedN _ _ is, build_nestedN st i]
 end
 
+-- RUST graph/src/planner/mod.rs `Planner::hoist_or_nest` [PROVEN] E.hoist_spec (hoisted iff no loop var read), hoist_nested (nested plan id/free vars), hoisted_loop_invariant
 /-- Hoisted (queued for an Apply below the clause) exactly when the
 comprehension reads no enclosing loop variable; then it is replaced by its list
 variable. Otherwise it becomes nested plan number `nestedN`, whose children are

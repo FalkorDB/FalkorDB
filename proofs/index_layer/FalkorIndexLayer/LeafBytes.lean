@@ -30,6 +30,7 @@ theorem unle_le_of_lt (w x : Nat) (h : x < 256 ^ w) : unle (le w x) = x := by
 
 def rd (b : List Nat) (off w : Nat) : Nat := unle ((b.drop off).take w)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `read_u64` [PROVEN] Leaf.readU64 (rd_le, rd_chunk, unle_le)
 /-- `read_u64` (`cow_btree/mod.rs`). -/
 def readU64 (b : List Nat) (off : Nat) : Nat := rd b off 8
 /-- `read_u16` (`leaf/compact.rs`). -/
@@ -44,6 +45,7 @@ def readWidth (b : List Nat) (off w : Nat) : Nat :=
 
 def W (w : Nat) : Prop := w = 1 ∨ w = 2 ∨ w = 4 ∨ w = 8
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `read_width` [PROVEN] Leaf.readWidth_eq, readWidth_admitted (#3285: exact on every is_read_width width)
 theorem readWidth_eq (b : List Nat) (off w : Nat) (hw : W w) : readWidth b off w = rd b off w := by
   rcases hw with rfl | rfl | rfl | rfl <;> rfl
 

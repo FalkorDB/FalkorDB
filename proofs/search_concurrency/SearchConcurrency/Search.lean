@@ -65,6 +65,8 @@ def Field.new (name : String) (ty : IndexType) : Field := { name, ty }
 /-- `Field::new_with_vector_options` (mod.rs): the options' dimension is kept. -/
 def Field.newVec (name : String) (ty : IndexType) (dim : Nat) : Field := { name, ty, vdim := some dim }
 
+-- RUST graph/src/index/mod.rs `Field::new` [PROVEN] Search.Field.new_spec (name/type kept, vdim none; #3751 dropped the array sub-field names with the Range query builders)
+-- RUST graph/src/index/mod.rs `Field::new_with_vector_options` [PROVEN] Search.Field.new_spec (vdim = some dimension)
 /-- **Constructors** (plain struct literals since #3751, which removed the array sub-field names): name
 and type are kept, `vdim` is the options' dimension (`none` for `new`). -/
 theorem Field.new_spec (n : String) (t : IndexType) (d : Nat) :
@@ -76,6 +78,7 @@ def isStr : Val → Bool
   | .str _ => true
   | _ => false
 
+-- RUST graph/src/index/mod.rs `Document::set` [PROVEN] Search.docSet (#3751: Range never reaches RediSearch; vector guard #3087, temporals skipped #3076): docSet_vector_sound, docSet_good_vector, docSet_bad_vector_skipped, docSet_noparams_no_vector, docSet_temporal_not_indexed, vector_dim_mismatch_keeps_text_entry, range_never_vector, docSetPanics_iff
 /-- `Document::set` (mod.rs), branch for branch. The vector arm
 (mod.rs, #3087) adds the blob only when
 `field.vector_options.as_ref().is_some_and(|o| o.dimension != 0 && o.dimension == vec.len())`,
@@ -271,14 +274,17 @@ theorem range_never_vector (f : Field) (v : Val) (h : f.ty = .range) :
 
 /-! ## `Indexer::create_index`: which RediSearch call a new field makes (indexer.rs)
 
-Since #3680 `create_index` works on a fork of the entry (`fork_for_ddl(share_spec)`) with
-`share_spec = has_rs_index && (Range || (owes_population && !Vector && language.is_none() &&
-stopwords.is_none()))`, then `if *index_type != IndexType::Range { if share_spec { defer_fields }
-else { create_rs_index; register_all_fields } }` (#3751: a Range field lives in the native index
-alone). A shared spec gets the new fields when the version is published (`register_deferred_fields`);
-an unshared fork builds a fresh spec with every field, leaving the published spec to the published
-version (it is dropped when its last holder goes). The ticket bookkeeping that follows is
-`Tickets.store`. -/
+`create_index` works on a fork of the entry (`fork_for_ddl(share_spec)`) with
+`share_spec = has_rs_index && (Range || (!Vector && language.is_none() && stopwords.is_none() &&
+(fulltext_after <= 32 || has_wide_spec)))`, then `if *index_type != IndexType::Range { if share_spec &&
+owes_population { defer_fields } else if share_spec { register_fields } else { create_rs_index;
+register_all_fields } }` (#3751: a Range field lives in the native index alone). A shared spec gets the
+new fields when the version is published (`register_deferred_fields`), or at once for a synchronous
+caller (`create_index_sync`, RDB load, on a graph no reader sees yet); an unshared fork builds a fresh
+spec with every field, leaving the published spec to the published version (it is dropped when its
+last holder goes). A spec created narrow holds 32 fulltext fields and only a spec created wide more
+(#4254), so a statement taking a narrow spec past 32 builds a fresh one (`create_rs_index` creates it
+wide). The ticket bookkeeping that follows is `Tickets.store`. -/
 
 /-- The RediSearch call `create_index` makes for the fields it just added: `recreate` is a fresh spec
 replacing a live one (all fields re-registered), `register` appends the new fields to the live spec. -/
@@ -286,37 +292,55 @@ inductive RsAct where
   | none | recreate | register | createThenRegister
 deriving DecidableEq, Repr
 
-/-- `share_spec` (indexer.rs). -/
-def shareSpec (ty : IndexType) (hasRs owes langOrStop : Bool) : Bool :=
-  hasRs && (ty == .range || (owes && ty != .vector && !langOrStop))
+/-- `share_spec` (indexer.rs). `fits` is `fulltext_after <= SPEC_WIDEFIELD_THRESHOLD ||
+has_wide_spec`: the live spec can take the statement's fulltext fields. -/
+def shareSpec (ty : IndexType) (hasRs langOrStop fits : Bool) : Bool :=
+  hasRs && (ty == .range || (ty != .vector && !langOrStop && fits))
 
 /-- The branch structure of `create_index`, from the index type, `has_rs_index()`, whether the
-statement owes its population (populated at publish) and whether it sets a language or stopwords. -/
-def createIndexRs (ty : IndexType) (hasRs owes langOrStop : Bool) : RsAct :=
+statement owes its population (populated at publish), whether it sets a language or stopwords, and
+whether the live spec can take its fulltext fields (`fits`).
+`register` covers both `defer_fields` (owed, registered at publish) and `register_fields` (now). -/
+def createIndexRs (ty : IndexType) (hasRs owes langOrStop fits : Bool) : RsAct :=
   if ty ≠ .range then
-    if shareSpec ty hasRs owes langOrStop then .register
+    if shareSpec ty hasRs langOrStop fits then .register
     else if hasRs then .recreate else .createThenRegister
   else .none
 
+-- RUST graph/src/index/indexer.rs `Indexer::create_index` [PROVEN] Search.createIndexRs_range/_live/_live_fresh/_live_sync/_widen/_fresh, Search.shareSpec (#3751: a Range-only label makes no RediSearch index; a live spec is shared by a non-vector statement with no language/stopwords that it can take (#4254: at most 32 fulltext fields, or a wide spec): deferred fields when it owes its population, else registered at once (#4251); otherwise a fresh spec); Tickets.store (bump_id when the label has fields); main_operational_complete, main_lost_order_complete (BUG 2, fixed by #3086)
 /-- **A Range index never touches RediSearch** (no spec is created, no field registered, no recreate). -/
-theorem createIndexRs_range (hasRs owes ls : Bool) : createIndexRs .range hasRs owes ls = .none := by
+theorem createIndexRs_range (hasRs owes ls fits : Bool) : createIndexRs .range hasRs owes ls fits = .none := by
   simp [createIndexRs]
 
 /-- A vector field on a live spec forces a fresh rebuild; a fulltext field of a statement populated
-at publish (no language/stopwords) is appended to the live spec. -/
-theorem createIndexRs_live (hasRs : Bool) (h : hasRs = true) (owes ls : Bool) :
-    createIndexRs .vector hasRs owes ls = .recreate ∧ createIndexRs .fulltext hasRs true false = .register := by
+at publish (no language/stopwords) that the live spec can take is appended to it. -/
+theorem createIndexRs_live (hasRs : Bool) (h : hasRs = true) (owes ls fits : Bool) :
+    createIndexRs .vector hasRs owes ls fits = .recreate ∧
+      createIndexRs .fulltext hasRs true false true = .register := by
   subst h; simp [createIndexRs, shareSpec]
 
-/-- Since #3680: a fulltext field on a live spec that is populated synchronously, or that sets a
-language or stopwords, gets a fresh spec (a spec has its language/stopwords from its creation). -/
-theorem createIndexRs_live_fresh (owes ls : Bool) (h : owes = false ∨ ls = true) :
-    createIndexRs .fulltext true owes ls = .recreate := by
-  rcases h with h | h <;> subst h <;> simp [createIndexRs, shareSpec]
+/-- A fulltext field on a live spec that sets a language or stopwords gets a fresh spec (a spec
+has its language/stopwords from its creation). -/
+theorem createIndexRs_live_fresh (owes fits : Bool) :
+    createIndexRs .fulltext true owes true fits = .recreate := by
+  simp [createIndexRs, shareSpec]
+
+/-- A fulltext field with no language/stopwords that the live spec can take is appended to it
+whether populated at publish or synchronously (`create_index_sync`: `register_fields` at once, as
+before #3680). -/
+theorem createIndexRs_live_sync (owes : Bool) :
+    createIndexRs .fulltext true owes false true = .register := by
+  simp [createIndexRs, shareSpec]
+
+/-- **#4254**: a fulltext statement that takes a narrow live spec past 32 fulltext fields gets a
+fresh spec (created wide), with or without a language/stopwords, populated at publish or not. -/
+theorem createIndexRs_widen (owes ls : Bool) :
+    createIndexRs .fulltext true owes ls false = .recreate := by
+  simp [createIndexRs, shareSpec]
 
 /-- With no spec yet, a fulltext or vector field creates it and registers its fields. -/
-theorem createIndexRs_fresh (ty : IndexType) (h : ty ≠ .range) (owes ls : Bool) :
-    createIndexRs ty false owes ls = .createThenRegister := by
+theorem createIndexRs_fresh (ty : IndexType) (h : ty ≠ .range) (owes ls fits : Bool) :
+    createIndexRs ty false owes ls fits = .createThenRegister := by
   simp [createIndexRs, shareSpec, h]
 
 /-! ## Index options (`map_to_index_options`, runtime.rs, lines at main 256ab4d3f)
@@ -342,6 +366,7 @@ def get (m : Opts) (k : String) : Option OptVal := (m.find? (·.1 == k)).map (·
 /-- `FULLTEXT_OPTIONS` (runtime.rs). -/
 def fulltextOptions : List String := ["weight", "nostem", "phonetic", "language", "stopwords"]
 
+-- RUST graph/src/runtime/runtime.rs `map_to_index_options` [PROVEN] Search.fulltextUnknown/parseVector/parseDimension/parseSim/parsePhonetic: parseDimension_missing, parseSim_missing, parseSim_lower, parseSim_ok_lower, parseSim_unknown, rust_refuses_missing, rust_eq_c (#3094 fixes #3091), rust_eq_c_all (PR #3257, dimension 0 too), fulltextUnknown_none_iff, rust_keys_ok_imp_c; #guard remaining C divergences
 /-- The fulltext unknown-key refusal (runtime.rs): the first key, in map
 order, that is not one of `FULLTEXT_OPTIONS`. -/
 def fulltextUnknown (m : Opts) : Option String :=

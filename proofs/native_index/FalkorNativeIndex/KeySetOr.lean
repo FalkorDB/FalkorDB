@@ -41,15 +41,18 @@ def orStep (out : List (Nat × Nat)) (w : Nat × Nat) : List (Nat × Nat) :=
 /-- `windows.sort_unstable()`: lexicographic on `(lo, hi)`. -/
 def winLe (a b : Nat × Nat) : Bool := decide (a.1 < b.1 ∨ (a.1 = b.1 ∧ a.2 ≤ b.2))
 
+-- RUST graph/src/index/falkordb/numeric.rs `KeySet::or_all` [PROVEN] KeySet.orAll: KeySet.orAll_contains, orWindows_un, orStep_spec
 /-- `KeySet::or_all`. -/
 def _root_.NI.KeySet.orAll (sets : List KeySet) : KeySet :=
   let windows := sets.flatMap orWindows
   if windows.all (fun w => w.1 == w.2) then KeySet.ofKeys (windows.map (fun w => w.1))
   else KeySet.ofWindows (((windows.mergeSort winLe).foldl orStep []).reverse)
 
+-- RUST graph/src/index/falkordb/numeric.rs `KeySet::or` [PROVEN] KeySet.or: KeySet.orAll_contains (WF)
 /-- `KeySet::or`. -/
 def _root_.NI.KeySet.or (a b : KeySet) : KeySet := KeySet.orAll [a, b]
 
+-- RUST graph/src/index/falkordb/range.rs `Scalars::or_all` [PROVEN] Scalars.orAll: Scalars.orAll_kinds, orAll_tag, orAll_numeric, orAll_geo
 /-- `Scalars::or_all`: each kind united once. -/
 def Scalars.orAll (sets : List Scalars) : Scalars :=
   ⟨KeySet.orAll (sets.map (·.numeric)), StrSel.orAll (sets.map (·.tag)), KeySet.orAll (sets.map (·.geo))⟩

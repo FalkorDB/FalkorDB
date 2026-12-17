@@ -32,6 +32,7 @@ def cmpOfV : Cmp ValueOrder.V where
 value and `b` the accumulator (`None` = `Null` accumulator takes `a` in `max_batch`). -/
 def maxV (a : ValueOrder.V) (b : Option ValueOrder.V) : Option ValueOrder.V := maxScalar cmpOfV a b
 
+-- RUST graph/src/runtime/functions/aggregation.rs `register::max` [PROVEN] MaxScalar.maxV_spec (the body on value_order's cmpV), maxV_eq_batch: maxScalar_eq_batch instantiated for compare_value on NaN-free non-null scalars (anti_scalar, nanFlag_scalar, nullFlag_scalar proved); a list with a nested NaN breaks the equivalence but the scalar body is dead (batch_agg always preferred), max_batch is covered by Agg.minmax_hom
 /-- What the body returns: `a` when `b.compare_value(a)` is `Less` and not a NaN comparison, or a
 null comparison; else `b`. -/
 theorem maxV_spec (a b : ValueOrder.V) :

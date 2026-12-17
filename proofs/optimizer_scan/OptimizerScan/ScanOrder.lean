@@ -41,6 +41,7 @@ def Hop.holds (E : Store) (σ : Nat → Nat) (h : Hop) : Bool :=
 def Hop.swap (h : Hop) : Hop :=
   { h with src := h.dst, dst := h.src, transposed := !h.transposed }
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `swap_relationship` [PROVEN] ScanOrder.swap_holds, swap_swap
 /-- **PROVEN**: swapping a hop's endpoints and flipping `transposed` tests the same edge. -/
 theorem swap_holds (E : Store) (σ : Nat → Nat) (h : Hop) : h.swap.holds E σ = h.holds E σ := by
   cases h with
@@ -131,6 +132,7 @@ theorem holds_orient (E : Store) (σ : Nat → Nat) (bound : List Nat) (h : Hop)
   · rfl
   · exact swap_holds E σ h
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `Optimizer::select_scan_node` [PROVEN] ScanOrder.order_sound, ScanTree.startKeyLt/equality_beats_late (start-point key, #3821 equality tie-break), order_length, pick_perm, run_perm, place_wellScoped, initialBound_wellScoped, initialBound_keeps_row, runScoped_wellScoped, salvage_wellScoped, Salvage.salvaged_wellScoped/premise_of_spine (sound only with an honest initial_bound, and only when the salvaged filters read bound variables); FIXED by #3523 (lines 1070-1075: best_node seeded only when no outer child is kept; initialBound_wellScoped, initialBound_keeps_row); CONFIRMED BUG #2972, open fix PR #3099 (Salvage.premise_fails, salvage_loses_row): a planner scan with an Unwind child is pruned whole (is_planner_scan_subtree:377, argument_leaf_of:338 keeps only an Argument) while its Filter reading the Unwind variable is salvaged: WITH 1 AS k MATCH (b:B) WHERE b.v = k MATCH (b)-[:H]->(c:C) Rust 0, C 1; #2981 no-swap leaf (lines 1402-1477): filters of a pruned scan for another node go above the traverse (filters_above): Salvage.leafSteps, leafSteps_same, leafSteps_other_wellScoped, Leaf2981.fixed2981_filter_above_hop; #3594 transparent outer child moved beneath the new scan (lines 1005-1057, seed 1198-1224): ScanOrder.initialBoundOuter, initialBoundOuter_none, outerSeed_transparent_no_chain, initialBoundOuter_wellScoped; the no-swap leaf salvages only from a planner scan (line 1564, 17547791c): Salvage.leafSteps3594, leafSteps3594_planner, leafSteps3594_transparent_wellScoped, transparent_filters_once
 /-- **PROVEN** (hop ordering is sound): whatever order and orientation the greedy loop
 produces, the ordered chain tests exactly the conjunction of the original hops. -/
 theorem order_sound (E : Store) (σ : Nat → Nat) :
@@ -192,10 +194,11 @@ id cannot change which nodes a `NodeByLabelScan` yields. -/
 theorem hasAll_perm (ls ls' labels : List Nat) (hp : ls.Perm ls') :
     hasAll ls labels = hasAll ls' labels := List.Perm.all_eq hp
 
-/-- Insertion sort by key, stable (`sort_by_key`, `reorder_labels.rs`). -/
+/-- Insertion sort by key, stable (`sort_by_key`, `reorder_labels.rs`): an element goes before the
+first one whose key is at least its own, so equal keys keep their input order. -/
 def insertBy (key : Nat → Nat) (x : Nat) : List Nat → List Nat
   | [] => [x]
-  | y :: ys => if key x < key y then x :: y :: ys else y :: insertBy key x ys
+  | y :: ys => if key x ≤ key y then x :: y :: ys else y :: insertBy key x ys
 
 def sortBy (key : Nat → Nat) : List Nat → List Nat
   | [] => []
@@ -215,6 +218,16 @@ theorem sortBy_perm (key : Nat → Nat) : ∀ xs, (sortBy key xs).Perm xs
 /-- `reorder_labels` as a function on one scan's label list. -/
 def reorderLabels (key : Nat → Nat) (ls : List Nat) : List Nat := sortBy key ls
 
+/-- Ties keep the input order: labels the schema has not registered (all one key) stay as
+written, `MATCH (n:L0:L1)` is `[L0, L1]`. -/
+theorem reorderLabels_ties : reorderLabels (fun _ => 99) [0, 1] = [0, 1] := by decide
+
+/-- Registered labels come first by schema id and the unregistered ones follow in input order
+(`MATCH (n:C:B:Z:A)` with `Z` registered: `Z` then `C B A`). -/
+theorem reorderLabels_mixed :
+    reorderLabels (fun l => if l = 25 then 0 else 99) [2, 1, 25, 0] = [25, 2, 1, 0] := by decide
+
+-- RUST graph/src/planner/optimizer/reorder_labels.rs `Optimizer::reorder_labels` [PROVEN] ScanOrder.reorderLabels_sound, sortBy_perm; reorderLabels_ties, reorderLabels_mixed (stable: equal keys keep input order, unregistered labels last in input order)
 /-- **PROVEN** (`reorder_labels` is sound). -/
 theorem reorderLabels_sound (key : Nat → Nat) (ls labels : List Nat) :
     hasAll (reorderLabels key ls) labels = hasAll ls labels :=
@@ -223,6 +236,10 @@ theorem reorderLabels_sound (key : Nat → Nat) (ls labels : List Nat) :
 /-- `with_primary_label`: `label` first, then the others in order, without `label`. -/
 def withPrimary (label : Nat) (ls : List Nat) : List Nat := label :: ls.filter (· != label)
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `IndexSubject::with_primary_label` [PROVEN] (edge impl of IndexSubject) ScanOrder.withPrimary_sound (same list operation; edge has exactly one type)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryNode<ArcStr, Variable>> as IndexSubject>::with_primary_label` [PROVEN] (edge impl of IndexSubject) ScanOrder.withPrimary_sound (same list operation; edge has exactly one type)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryRelationship<ArcStr, ArcStr, Variable>> as IndexSubject>::with_primary_label` [PROVEN] (edge impl of IndexSubject) ScanOrder.withPrimary_sound (same list operation; edge has exactly one type)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `reorder_subject_labels` [PROVEN] ScanOrder.withPrimary_sound
 /-- **PROVEN**: moving the indexed label first keeps the label set — provided the label is one
 of the pattern's labels, which `find` over `all_labels()` guarantees. -/
 theorem withPrimary_sound (label : Nat) (ls labels : List Nat) (h : label ∈ ls) :

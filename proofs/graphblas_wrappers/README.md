@@ -48,8 +48,8 @@ Yes. `drain_seek_eq_spec` proves `Iter::seek` followed by `next` until the end y
 **5. Are the index and dimension casts safe?**
 
 - `me_dim_is_max` and `me_dim_constructs` prove the `me` block dimension is exactly the largest GraphBLAS accepts.
-- `create_safe_iff` proves a node id resizes safely iff it is `≤ GrB_INDEX_MAX`.
-- `create_2pow61_crashes` is the 2⁶¹ node-id input that resizes unsafely; `IdSpace::create` refuses it (see `proofs/id_space`).
+- `create_safe_iff` proves a `GrB_Matrix_new` sized for a node id (`id + 1` rows) succeeds iff the id is `≤ GrB_INDEX_MAX`. `Matrix::resize` has no such bound (`GB_resize` never compares a dimension with `GB_NMAX`; it accepts any `u64`).
+- `create_2pow61_crashes` is the 2⁶¹ node-id input that `GrB_Matrix_new` refuses; `IdSpace::create` refuses it (see `proofs/id_space`).
 - `len_cast_lossless` and `blob_copy_in_bounds` cover the `usize`↔`u64` casts and the decode length check.
 
 **6. Does `count_in_rows` count what it says?**
@@ -118,13 +118,13 @@ There are no CONDITIONAL rows.
 | `Glue.lean` | Operator/type selection, the descriptor table, accessors, encode round trip, the header scrub |
 | `Serial.lean` | `EncodeState::from_u64` and the `Encode`/`Decode` trait contract (a stated obligation, not a proof about any impl) |
 | `Bulk.lean` | `from_sorted_indices`, `Vector::<u64>::sum`/`ptr`, `count_in_rows` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile depends on `../versioned_matrix` (path dependency), because `DeltaLmxm.lean` states `Matrix::delta_lmxm` against the versioned-matrix layer invariant.
 
 ## Coverage
 
-`COVERAGE.tsv` has 1212 rows (the 4 rows of the `#[cfg(test)] impl Matrix<f64>` test kit, #3320, were removed: test code is not in the engine). Most are bindgen `extern` declarations in `mod.rs` and the LAGraph bindings.
+Most functions here are bindgen `extern` declarations in `mod.rs` and the LAGraph bindings. They are the GraphBLAS / LAGraph C API: `coverage.sh` counts them as AXIOMATISED without a row.
 
 | Bucket | Rows |
 |---|---|
@@ -158,7 +158,7 @@ bash proofs/coverage.sh                       # repo-wide coverage report
 
 **When you change `matrix.rs`, `vector.rs`, `serialization.rs`, or `tensor.rs`'s decode and iterator code:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match. For a new GraphBLAS call, record its disposition (assert, debug-assert or propagate) in `Codes.lean` or `GrbInfo.lean`.
 3. Re-run the build.
 

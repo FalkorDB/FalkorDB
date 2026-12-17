@@ -22,6 +22,8 @@ def nextN {β : Type} (len : Nat) (dec : Key → β) : List (Key × Nat) → Opt
 def drainN {β : Type} (len : Nat) (dec : Key → β) (l : List (Key × Nat)) : List (β × Nat) :=
   l.filterMap (fun p => if p.1.length = len then some (dec p.1, p.2) else none)
 
+-- RUST graph/src/index/mod.rs `<IndexResultsIter<T, F> as Iterator>::next` [PROVEN] Iter.drain_next, RIter.items_next, mem_drainN
+-- RUST graph/src/index/mod.rs `<ScoredEdgeTripleIter as Iterator>::next` [PROVEN] Iter.drain_next, decTriple_edgeKey (scoredTriples)
 /-- **Iterator law**: draining with `next()` yields exactly the decoded results
 whose key has the right length, in RediSearch order. -/
 theorem drain_next {β : Type} (len : Nat) (dec : Key → β) (l : List (Key × Nat)) :
@@ -48,13 +50,21 @@ def RIter.next {β : Type} (len : Nat) (dec : Key → β) (it : RIter) : Option 
   | some l => (nextN len dec l).map (fun p => (p.1, ⟨some p.2⟩))
 def RIter.items {β : Type} (len : Nat) (dec : Key → β) (it : RIter) : List (β × Nat) :=
   match it.res with | none => [] | some l => drainN len dec l
+-- RUST graph/src/index/mod.rs `<IndexResultsIter<T, F> as Drop>::drop` [PROVEN] Iter.RIter.frees (free iff non-null), RIter.empty_spec
+-- RUST graph/src/index/mod.rs `<ScoredEdgeTripleIter as Drop>::drop` [PROVEN] Iter.RIter.frees
 /-- `Drop`: `RediSearch_ResultsIteratorFree` runs iff the iterator is non-null. -/
 def RIter.frees (it : RIter) : Bool := it.res.isSome
 
+-- RUST graph/src/index/mod.rs `IndexResultsIter::empty_scored` [PROVEN] Iter.RIter.empty_spec (scoredIds)
+-- RUST graph/src/index/mod.rs `ScoredEdgeTripleIter::empty` [PROVEN] Iter.RIter.empty_spec
+-- RUST graph/src/index/mod.rs `VectorScoredIdIter::empty` [PROVEN] Iter.RIter.empty_spec (VectorScoredIdIter delegates)
+-- RUST graph/src/index/mod.rs `VectorScoredEdgeTripleIter::empty` [PROVEN] Iter.RIter.empty_spec (VectorScoredEdgeTripleIter)
 theorem RIter.empty_spec {β : Type} (len : Nat) (dec : Key → β) :
     RIter.empty.next len dec = none ∧ RIter.empty.items len dec = [] ∧ RIter.empty.frees = false :=
   ⟨rfl, rfl, rfl⟩
 
+-- RUST graph/src/index/mod.rs `<VectorScoredIdIter as Iterator>::next` [PROVEN] Iter.RIter.items_next (delegates to inner)
+-- RUST graph/src/index/mod.rs `<VectorScoredEdgeTripleIter as Iterator>::next` [PROVEN] Iter.RIter.items_next (delegates)
 theorem RIter.items_next {β : Type} (len : Nat) (dec : Key → β) (it : RIter) :
     it.items len dec = match it.next len dec with
       | none => []
@@ -68,6 +78,8 @@ theorem RIter.items_next {β : Type} (len : Nat) (dec : Key → β) (it : RIter)
       rw [drain_next]
       cases nextN len dec l <;> rfl
 
+-- RUST graph/src/index/mod.rs `IndexResultsIter::new` [PROVEN] Iter.RIter.new_frees, RIter.items_next
+-- RUST graph/src/index/mod.rs `ScoredEdgeTripleIter::new` [PROVEN] Iter.RIter.new_frees (ScoredEdgeTripleIter)
 theorem RIter.new_frees (l : List (Key × Nat)) : (RIter.new l).frees = true := rfl
 
 def NODE_LEN : Nat := 16
@@ -96,21 +108,21 @@ theorem mem_drainN {β : Type} (len : Nat) (dec : Key → β) (l : List (Key × 
 
 /-! ## RS spec handle reference counting -/
 
+-- RUST graph/src/index/mod.rs `OwnedIndex::as_ptr` [PROVEN] Iter.RC (transient handle; not_freed while owned)
 /-- `rc`: strong refs on the RS spec; `owned`: live `OwnedIndex` clones (held by
 iterators); `specAlive`: the shared `SpecHandle` (creation ref); `valid`: not yet
-`DropIndex`ed; `freed`: `IndexSpec_Free` ran; `doomed` (#3680): the creation ref
-handed from a dropped `SpecHandle` to a `DoomedSpec` (`mod.rs:1039`) not yet dropped. -/
+`DropIndex`ed; `freed`: `IndexSpec_Free` ran. -/
 structure RC where
   rc : Nat
   owned : Nat
   specAlive : Bool
   valid : Bool
   freed : Bool
-  doomed : Bool
   deriving DecidableEq, Repr
 
+-- RUST graph/src/index/mod.rs `OwnedIndex::from_owned` [PROVEN] Iter.RC.create/RC.clone (NULL => None), RC.create_inv
 /-- `RediSearch_CreateIndex` + `OwnedIndex::from_owned` + `SpecHandle::new`. -/
-def RC.create : RC := ⟨1, 0, true, true, false, false⟩
+def RC.create : RC := ⟨1, 0, true, true, false⟩
 /-- `SpecHandle::try_clone_ref` → `OwnedIndex::try_clone` → `RediSearch_IndexClone`
 (NULL once invalidated ⇒ `from_owned` gives `None`). -/
 def RC.clone (r : RC) : Option RC :=
@@ -118,88 +130,58 @@ def RC.clone (r : RC) : Option RC :=
 /-- `OwnedIndex::drop` → `RediSearch_IndexRelease`. -/
 def RC.release (r : RC) : RC :=
   { r with rc := r.rc - 1, owned := r.owned - 1, freed := r.rc - 1 == 0 }
-/-- `SpecHandle::drop` (#3680, `mod.rs:1021`): `ManuallyDrop::take` + `into_raw` (no
-release by `OwnedIndex`), the raw creation ref moved into a `DoomedSpec` handed to the
-thread pool (`try_spawn`; dropped in place when there is no pool). Nothing is released yet. -/
-def RC.doom (r : RC) : RC := { r with specAlive := false, doomed := true }
-/-- `DoomedSpec::drop` (`mod.rs:1045`), on a pool thread or in place:
-`RediSearch_DropIndex` (invalidate and release the creation ref). -/
-def RC.dropDoomed (r : RC) : RC :=
-  { r with doomed := false, valid := false, rc := r.rc - 1, freed := r.rc - 1 == 0 }
-/-- The whole drop of the spec handle: `doom` then, whenever the job runs, `dropDoomed`. -/
-def RC.dropSpec (r : RC) : RC := r.doom.dropDoomed
+/-- `SpecHandle::drop`: `ManuallyDrop::take` + `into_raw` (no release by
+`OwnedIndex`) + `RediSearch_DropIndex` (invalidate and release the creation ref). -/
+def RC.dropSpec (r : RC) : RC :=
+  { r with specAlive := false, valid := false, rc := r.rc - 1, freed := r.rc - 1 == 0 }
 /-- What a buggy `SpecHandle::drop` without `into_raw` would do: the inner
 `OwnedIndex` also releases. -/
 def RC.dropSpecNoIntoRaw (r : RC) : RC := (r.dropSpec).release
 
 def RC.Inv (r : RC) : Prop :=
-  r.rc = r.owned + (if r.specAlive then 1 else 0) + (if r.doomed then 1 else 0) ∧
-  (r.freed = true ↔ r.rc = 0) ∧
-  (r.specAlive = true → r.valid = true) ∧ (r.doomed = true → r.valid = true) ∧
-  ¬ (r.specAlive = true ∧ r.doomed = true)
+  r.rc = r.owned + (if r.specAlive then 1 else 0) ∧ (r.freed = true ↔ r.rc = 0) ∧
+  (r.specAlive = true → r.valid = true)
 
+-- RUST graph/src/index/mod.rs `SpecHandle::new` [PROVEN] Iter.RC.create_inv (SpecHandle)
 theorem RC.create_inv : RC.create.Inv := by simp [RC.create, RC.Inv]
 
+-- RUST graph/src/index/mod.rs `OwnedIndex::try_clone` [PROVEN] Iter.RC.clone_inv, RC.clone_after_drop
+-- RUST graph/src/index/mod.rs `SpecHandle::try_clone_ref` [PROVEN] Iter.RC.clone_inv, clone_after_drop
 theorem RC.clone_inv (r r' : RC) (h : r.Inv) (hc : r.clone = some r') : r'.Inv := by
-  obtain ⟨rc, owned, sa, v, f, d⟩ := r
   unfold RC.clone at hc; split at hc
   · next hv =>
-    cases hc; obtain ⟨h1, h2, h3, h4, h5⟩ := h
-    simp only at hv h1 h2 h3 h4 h5
-    refine ⟨?_, ?_, h3, h4, h5⟩
-    · simp only; cases sa <;> cases d <;> simp at h1 ⊢ <;> omega
-    · simp [hv.2]
+    cases hc; obtain ⟨h1, h2, h3⟩ := h
+    refine ⟨by cases hsa : r.specAlive <;> simp [hsa] at h1 ⊢ <;> omega, ?_, h3⟩
+    simp [hv.2]
   · cases hc
 
+-- RUST graph/src/index/mod.rs `<OwnedIndex as Drop>::drop` [PROVEN] Iter.RC.release_inv, RC.not_freed
 theorem RC.release_inv (r : RC) (h : r.Inv) (ho : r.owned > 0) : r.release.Inv := by
-  obtain ⟨rc, owned, sa, v, f, d⟩ := r
-  obtain ⟨h1, h2, h3, h4, h5⟩ := h
-  simp only at h1 ho
-  refine ⟨?_, by simp [RC.release], h3, h4, h5⟩
-  simp only [RC.release]
-  cases sa <;> cases d <;> simp at h1 ⊢ <;> omega
+  obtain ⟨h1, h2, h3⟩ := h
+  refine ⟨by cases hsa : r.specAlive <;> simp [RC.release, hsa] at h1 ⊢ <;> omega, by simp [RC.release], h3⟩
 
-/-- `SpecHandle::drop` keeps the invariant: the creation ref is now the `DoomedSpec`'s. -/
-theorem RC.doom_inv (r : RC) (h : r.Inv) (hs : r.specAlive = true) :
-    r.doom.Inv ∧ r.doom.rc = r.rc ∧ r.doom.freed = r.freed ∧ r.doom.valid = true := by
-  obtain ⟨h1, h2, h3, h4, h5⟩ := h
-  have hd : r.doomed = false := by cases hd : r.doomed <;> simp_all
-  refine ⟨⟨?_, h2, by simp [RC.doom], by simp [RC.doom, h3 hs], by simp [RC.doom]⟩, rfl, rfl, h3 hs⟩
-  simp only [RC.doom]; simp [hs, hd] at h1 ⊢; omega
+-- RUST graph/src/index/mod.rs `<SpecHandle as Drop>::drop` [PROVEN] Iter.RC.dropSpec_inv (`RediSearch_DropIndex(into_raw())` in place when the last holder goes), RC.not_freed, RC.clone_after_drop, RC.into_raw_needed
+theorem RC.dropSpec_inv (r : RC) (h : r.Inv) (hs : r.specAlive = true) : r.dropSpec.Inv := by
+  obtain ⟨h1, h2, h3⟩ := h
+  refine ⟨by simp [RC.dropSpec]; simp [hs] at h1; omega, by simp [RC.dropSpec], by simp [RC.dropSpec]⟩
 
-/-- `DoomedSpec::drop` keeps the invariant. -/
-theorem RC.dropDoomed_inv (r : RC) (h : r.Inv) (hd : r.doomed = true) : r.dropDoomed.Inv := by
-  obtain ⟨h1, h2, h3, h4, h5⟩ := h
-  have hs : r.specAlive = false := by cases hs : r.specAlive <;> simp_all
-  refine ⟨?_, by simp [RC.dropDoomed], by simp [RC.dropDoomed, hs], by simp [RC.dropDoomed], by simp [RC.dropDoomed]⟩
-  simp only [RC.dropDoomed]; simp [hs, hd] at h1 ⊢; omega
-
-theorem RC.dropSpec_inv (r : RC) (h : r.Inv) (hs : r.specAlive = true) : r.dropSpec.Inv :=
-  RC.dropDoomed_inv _ (RC.doom_inv r h hs).1 rfl
-
+-- RUST graph/src/index/mod.rs `SpecHandle::as_ptr` [PROVEN] Iter.RC.not_freed
 /-- **No use-after-free**: while an iterator holds a clone, or the spec handle
-is alive, or its creation ref awaits its `DoomedSpec` drop, the spec is not freed. -/
-theorem RC.not_freed (r : RC) (h : r.Inv) (hl : r.owned > 0 ∨ r.specAlive = true ∨ r.doomed = true) :
-    r.freed = false := by
+is alive, the spec is not freed. -/
+theorem RC.not_freed (r : RC) (h : r.Inv) (hl : r.owned > 0 ∨ r.specAlive = true) : r.freed = false := by
   obtain ⟨h1, h2, -⟩ := h
   cases hf : r.freed
   · rfl
   · have := h2.mp hf
-    rcases hl with hl | hl | hl
+    rcases hl with hl | hl
     · omega
     · simp [hl] at h1; omega
-    · simp [hl] at h1; omega
-
-/-- A `DoomedSpec` the pool has not run yet frees nothing: the spec stays alive (and
-valid) until its drop. -/
-theorem RC.doomed_not_freed (r : RC) (h : r.Inv) (hd : r.doomed = true) :
-    r.freed = false ∧ r.valid = true :=
-  ⟨RC.not_freed r h (Or.inr (Or.inr hd)), h.2.2.2.1 hd⟩
 
 /-- After `DROP INDEX` a new query cannot clone: `Index::query` returns the empty iterator. -/
 theorem RC.clone_after_drop (r : RC) : r.dropSpec.clone = none := by
-  simp [RC.dropSpec, RC.doom, RC.dropDoomed, RC.clone]
+  simp [RC.dropSpec, RC.clone]
 
+-- RUST graph/src/index/mod.rs `OwnedIndex::into_raw` [PROVEN] Iter.RC.into_raw_needed, dropSpec_inv
 /-- `into_raw` is load-bearing: without it, dropping the spec while one
 iterator holds a clone frees the spec under that iterator. -/
 theorem RC.into_raw_needed :
@@ -213,6 +195,7 @@ structure DocLife where
   added : Bool
 def DocLife.rustFrees (d : DocLife) : Bool := !d.added   -- `!consumed && !null`
 def DocLife.rsFrees (d : DocLife) : Bool := d.added
+-- RUST graph/src/index/mod.rs `<Document as Drop>::drop` [PROVEN] Iter.DocLife.freed_once (consumed gate: exactly one free)
 theorem DocLife.freed_once (d : DocLife) :
     (if d.rustFrees then 1 else 0) + (if d.rsFrees then 1 else 0) = 1 := by
   cases d with | mk a => cases a <;> rfl
@@ -292,6 +275,7 @@ def ERunSpec (t : ETable) (run : QN → List (Key × Nat)) : Prop :=
 theorem edgeKey_length (s d e : Nat) : (edgeKey s d e).length = 48 := by
   simp [edgeKey, nodeKey_length]
 
+-- RUST graph/src/index/mod.rs `decode_triple` [PROVEN] Iter.decTriple_edgeKey, Proofs.decode_edgeKey
 theorem decTriple_edgeKey (s d e : Nat) (hs : s < 2 ^ 64) (hd : d < 2 ^ 64) (he : e < 2 ^ 64) :
     decTriple (edgeKey s d e) = (s, d, e) := by
   obtain ⟨h1, h2, h3⟩ := decode_edgeKey s d e hs hd he
@@ -360,6 +344,7 @@ language matches (`M` is the RS full-text match relation, left abstract). -/
 def FtSpec (t : Table) (M : Doc → Prop) (l : List (Key × Nat)) : Prop :=
   ∀ k, (∃ s, (k, s) ∈ l) ↔ ∃ id d, id < 2 ^ 64 ∧ t id = some d ∧ M d ∧ k = nodeKey id
 
+-- RUST graph/src/index/mod.rs `Index::fulltext_query` [PROVEN] Iter.fulltextQ_exact, fulltextQ_errors (FtSpec abstract RS full-text match)
 theorem fulltextQ_exact (t : Table) (M : Doc → Prop) (sp : Nat) (ft : Nat → Except String (List (Key × Nat)))
     (l : List (Key × Nat)) (hft : ft sp = .ok l) (hs : FtSpec t M l) (id : Nat) (hid : id < 2 ^ 64) :
     ∃ it, fulltextQ false (some sp) true ft = .ok it ∧
@@ -375,6 +360,7 @@ theorem fulltextQ_exact (t : Table) (M : Doc → Prop) (sp : Nat) (ft : Nat → 
     obtain ⟨sc, hk⟩ := (hs (nodeKey id)).mpr ⟨id, d, hid, ht, hmt, rfl⟩
     exact ⟨(id, sc), (mem_drainN _ _ _ _).mpr ⟨nodeKey id, hk, nodeKey_length id, decodeId_nodeKey id hid⟩, rfl⟩
 
+-- RUST graph/src/index/mod.rs `Index::fulltext_query_edges` [PROVEN] Iter.fulltextQ_errors + queryE_mem shape (48-char keys, decTriple_edgeKey)
 theorem fulltextQ_errors (spec : Option Nat) (c : Bool) (ft : Nat → Except String (List (Key × Nat))) :
     fulltextQ true spec c ft = .error "nul byte" ∧ fulltextQ false none c ft = .ok RIter.empty ∧
     (∀ s e, ft s = .error e → fulltextQ false (some s) true ft = .error e) := by
@@ -395,6 +381,8 @@ results, each a stored document carrying a vector. -/
 def KnnSpec (t : Table) (hasVec : Doc → Prop) (k : Nat) (l : List (Key × Nat)) : Prop :=
   l.length ≤ k ∧ ∀ key s, (key, s) ∈ l → ∃ id d, id < 2 ^ 64 ∧ t id = some d ∧ hasVec d ∧ key = nodeKey id
 
+-- RUST graph/src/index/mod.rs `Index::vector_query` [PROVEN] Iter.vectorQ_sound (KnnSpec: <= k stored vector docs), vectorField_spec
+-- RUST graph/src/index/mod.rs `Index::vector_query_edges` [PROVEN] Iter.vectorQ_sound (edge keys via decTriple_edgeKey)
 theorem vectorQ_sound (t : Table) (hasVec : Doc → Prop) (k : Nat) (l : List (Key × Nat))
     (h : KnnSpec t hasVec k l) (spec : Option Nat) (c n i : Bool) :
     (scoredIds (vectorQ spec c n i l)).length ≤ k ∧
@@ -439,6 +427,7 @@ def commitEdge (t : ETable) (build : Nat × Nat × Nat → Doc) (adds : List (Na
     (removes : List (Nat × Nat × Nat)) : ETable :=
   removes.foldl ETable.del (adds.foldl (fun t x => t.add x (build x)) t)
 
+-- RUST graph/src/index/indexer.rs `Indexer::commit_edge` [PROVEN] Iter.commitEdge_lookup, delEdgeKey_spec; rollback re-add keys: EdgeResync.resyncEdges
 theorem commitEdge_lookup (t : ETable) (build : Nat × Nat × Nat → Doc) :
     ∀ (adds removes : List (Nat × Nat × Nat)) (y : Nat × Nat × Nat),
     commitEdge t build adds removes y = if y ∈ removes then none else if y ∈ adds then some (build y) else t y := by

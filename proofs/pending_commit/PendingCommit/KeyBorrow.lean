@@ -37,8 +37,10 @@ def Key.hash (hs : String → H) (k : Key) : H := hs k.s
 /-- `derive(PartialEq)`: contents compare. -/
 def Key.eq (a b : Key) : Bool := a.s == b.s
 
+-- RUST graph/src/graph/schema.rs `<Key as Hash>::hash` [PROVEN] KeyBorrow.hash_eq_str_hash (Key hashes as the str it borrows as), borrow_contract; NameMap.M.index keyed by the name is exact: KeyBorrow.lookup_insert, lookup_other
 theorem hash_eq_str_hash (hs : String → H) (k : Key) : k.hash hs = hs k.borrow := rfl
 
+-- RUST graph/src/graph/schema.rs `<Key as Borrow<str>>::borrow` [PROVEN] KeyBorrow.borrow_eq_iff, eq_iff, borrow_contract (equal borrowed forms => equal keys and hashes: the Borrow<str> requirement of HashMap::get(&str))
 theorem borrow_eq_iff (a b : Key) : a.borrow = b.borrow ↔ a = b := by
   constructor
   · intro h; cases a; cases b; simp only [Key.borrow] at h; rw [h]

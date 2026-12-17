@@ -76,6 +76,7 @@ def IdSpaceErr.divergence : IdSpaceErr → Bool
   | .inconsistent .. | .alreadyTaken _ => false
   | _ => true
 
+-- RUST graph/src/effects/v3/apply.rs `id_space_error_map` [PROVEN] ApplyHelpers.idSpaceErrorMap: idSpaceErrorMap_injective (divergences), idSpaceErrorMap_internal (Inconsistent/AlreadyTaken -> Graph), idSpaceErrorMap_divergence_not_graph
 /-- `id_space_error_map`. -/
 def idSpaceErrorMap (k : Kind) : IdSpaceErr → AErr
   | .alreadyLive id eb => .alreadyLive k id eb
@@ -148,6 +149,7 @@ theorem validateG_ok {G} (verifyN verifyE : G → Except IdSpaceErr Unit) (dangl
   cases verifyE g <;> simp
   cases dangling g <;> simp
 
+-- RUST graph/src/effects/v3/apply.rs `require_live` [PROVEN] ApplyHelpers.requireLive: requireLive_ok, requireLive_notLive; Liveness.needLive: needLive_ok (#3022)
 /-- `require_live` (#3022): `refuse_not_live` on the kind's id space,
 refusals through `id_space_error_map`. `refuse` is `IdSpace::refuse_not_live`,
 which accepts exactly the live ids (`proofs/id_space`, `refuseNotLive_live`) and
@@ -411,6 +413,7 @@ theorem singleIndexLabel_ok (schemas : List (Nat × Name)) (n : Name) :
 
 /-! ### `apply_effects` -/
 
+-- RUST graph/src/effects/v3/apply.rs `apply_effects` [PROVEN] ApplyHelpers.applyEffects (records then g.validate() then g.commit_index_docs, #2846/#3307): applyEffects_ok, applyEffects_validate_refused, validateG_ok (verify_id_batches then verify_created_relationships, #3022) (BUG W2-effects-4: not atomic for CREATE_INDEX, still present at 2c874022a, live repro); #4133 = apply_effects_with(true): applyEffects_eq_with_shared; the dangling relationship `validate` names is the lowest id (Liveness.danglingRel, dangling_names_lowest)
 /-- Open, apply every record in order threading the `IndexDocs` (stop at the
 first refusal), `g.validate()?` (the batch `Graph::new_version` opened: both id
 spaces verified, refusals through `From<NodeOpError>`), then commit the index
@@ -470,6 +473,7 @@ inductive RecTag where
   | createIndex | dropIndex | createConstraint | dropConstraint | other
 deriving DecidableEq, Repr
 
+-- RUST graph/src/effects/v3/apply.rs `changes_shared_state` [PROVEN] ApplyHelpers.changesSharedState (schema, index, constraint records): changesSharedState_spec
 /-- `changes_shared_state`: the index and constraint records. -/
 def changesSharedState : RecTag → Bool
   | .createIndex | .dropIndex | .createConstraint | .dropConstraint => true
@@ -486,6 +490,7 @@ def stepWith {G R D} (shared : Bool) (isShared : R → Bool) (applyRec : G → D
     (st : G × D) (r : R) : Except AErr (G × D) :=
   if !shared && isShared r then .error .needsWriteLock else applyRec st.1 st.2 r
 
+-- RUST graph/src/effects/v3/apply.rs `apply_effects_with` [PROVEN] ApplyHelpers.applyEffectsWith/stepWith: applyEffectsWith_true, foldlM_stepWith_noShared, applyEffects_eq_with_shared
 /-- `apply_effects_with`: `applyEffects` with the `shared` check in the record loop. -/
 def applyEffectsWith {G R D} (shared : Bool) (isShared : R → Bool) (openP : Except AErr (List R))
     (applyRec : G → D → R → Except AErr (G × D))
@@ -493,6 +498,7 @@ def applyEffectsWith {G R D} (shared : Bool) (isShared : R → Bool) (openP : Ex
     Except AErr G :=
   applyEffects openP (fun g d r => stepWith shared isShared applyRec (g, d) r) validate commit g d
 
+-- RUST graph/src/effects/v3/apply.rs `apply_effects_beside_readers` [PROVEN] ApplyHelpers.applyEffectsBesideReaders (#4133: NeedsWriteLock before the first record that changes shared state): besideReaders_eq_of_noShared, besideReaders_ok_noShared, besideReaders_refuses_at_shared
 /-- `apply_effects_beside_readers`. -/
 def applyEffectsBesideReaders {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
     (applyRec : G → D → R → Except AErr (G × D))

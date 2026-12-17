@@ -1196,3 +1196,69 @@ class testIndexCreationFlow():
                                   "YIELD node RETURN count(node)").result_set) == [[n]]
         copy.delete()
         graph.delete()
+
+    def test27_a_label_holds_128_fulltext_fields(self):
+        # A spec holds more than 32 fulltext fields only with RediSearch's wide encoding,
+        # which it must have from its creation: the 33rd field used to crash the server
+        # when its first document was indexed. Fields added one statement at a time cross
+        # 32 (the statement that does builds a fresh, wide spec), then one statement fills
+        # up to the 128 a field mask holds; the 129th is refused and the server keeps
+        # running. The graph then goes through the RDB decoder (GRAPH.COPY), which rebuilds
+        # the spec with all of them.
+        graph = self.db.select_graph("many_fulltext_fields")
+        n = 128
+        props = ", ".join(f"t{i}: 'word{i}'" for i in range(n + 1))
+        graph.query(f"CREATE (:L {{{props}}}), (:L {{t0: 'word1'}})")
+        for i in range(40):
+            create_node_fulltext_index(graph, 'L', f"t{i}")
+        create_node_fulltext_index(graph, 'L', *[f"t{i}" for i in range(40, n)])
+        wait_for_indices_to_sync(graph)
+
+        def hits(g, query):
+            return g.ro_query(f"CALL db.idx.fulltext.queryNodes('L', '{query}') "
+                              "YIELD node RETURN count(node)").result_set[0][0]
+
+        def check(g):
+            for i in (0, 31, 32, 63, 64, n - 1):
+                assert hits(g, f"@t{i}:word{i}") == 1
+            # The field mask tells the fields apart past 32: `word1` sits in t1 of one
+            # node and t0 of the other, and `word127` in t127 alone.
+            assert hits(g, "word1") == 2
+            assert hits(g, "@t1:word1") == 1
+            assert hits(g, f"@t{n - 2}:word{n - 1}") == 0
+
+        check(graph)
+
+        try:
+            create_node_fulltext_index(graph, 'L', f"t{n}")
+            assert False
+        except ResponseError as e:
+            assert "129 fulltext fields" in str(e)
+        assert self.conn.ping()
+        fields = graph.ro_query("CALL db.indexes() YIELD properties RETURN size(properties)")
+        assert fields.result_set == [[n]]
+
+        copy = graph.copy("many_fulltext_fields_copy")
+        wait_for_indices_to_sync(copy)
+        check(copy)
+        copy.delete()
+        graph.delete()
+
+    def test28_adding_a_field_to_a_wide_label_keeps_the_existing_field_queryable(self):
+        # As test25, past 32 fulltext fields: once a label's spec is wide, a field added
+        # to it goes into that spec, so the documents its fields already hold stay
+        # queryable while the new one populates.
+        graph = self.db.select_graph("add_field_keeps_old_wide")
+        n = 50000
+        graph.query("UNWIND range(1, $n) AS x CREATE (:L {a: 'alpha', b: 'beta'})", {'n': n})
+        create_node_fulltext_index(graph, 'L', 'a', *[f"e{i}" for i in range(32)], sync=True)
+        probe = "CALL db.idx.fulltext.queryNodes('L', 'alpha') YIELD node RETURN count(node)"
+        assert graph.ro_query(probe).result_set == [[n]]
+
+        create_node_fulltext_index(graph, 'L', 'b')  # not waited for
+        assert graph.ro_query(probe).result_set == [[n]]
+        wait_for_indices_to_sync(graph)
+        assert graph.ro_query(probe).result_set == [[n]]
+        assert (graph.ro_query("CALL db.idx.fulltext.queryNodes('L', '@b:beta') "
+                               "YIELD node RETURN count(node)").result_set) == [[n]]
+        graph.delete()

@@ -3,7 +3,7 @@
 
 Models and proofs for the `algo.*` procedures (`graph/src/runtime/functions/algo_procedures.rs`)
 and the JavaScript UDF layer (`graph/src/udf/`).
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 import AlgoUdf.Value
 import AlgoUdf.Config
@@ -39,3 +39,9 @@ import AlgoUdf.UdfRepoOps
 import AlgoUdf.Betweenness
 import AlgoUdf.CostProp
 import AlgoUdf.LagContract
+
+/-! ## Rust functions covered without a declaration of their own -/
+
+-- RUST graph/src/runtime/functions/algo_procedures.rs `extract_vector_f64` [AXIOMATISED] GrB_Vector_extractTuples_FP64: (index,value) pairs
+-- RUST graph/src/runtime/functions/algo_procedures.rs `extract_vector_i64` [AXIOMATISED] GrB_Vector_extractTuples_INT64: (index,value) pairs
+-- RUST graph/src/runtime/functions/algo_procedures.rs `build_bool_pattern` [AXIOMATISED] GxB_Matrix_build_Scalar iso build, duplicates collapse

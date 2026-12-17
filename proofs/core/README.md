@@ -120,7 +120,6 @@ None. `core` models no Rust function on its own, so it can't find a bug by itsel
 | `Range.lean` | `rangeLen`, `rangeList`, `rangeIter` / `rangeIterRel` (the lazy `UNWIND range()` iterator, debug and release build), `rangeIter_of_inRange` |
 | `Order.lean` | `cmpI`, `cmpN`, `cmpB` (`Ord::cmp` on `i64`/`usize`/`bool`), `cmp3`, and their swap/transitivity lemmas |
 | `Laws.lean` | `Lw`, `thn`, `lexA`, `zipNe` and their laws; `cmp3_lw` |
-| `COVERAGE.tsv` | Header only: `core` owns no Rust functions |
 
 ### Who uses it
 
@@ -142,7 +141,7 @@ path = "../core"
 
 ## Coverage
 
-`COVERAGE.tsv` has no rows. `core` models no Rust function on its own: every `value.rs` row it touches stays with the project that proves something about it (`value_order`, `value_math`, `expr_semantics`, …), and that project imports `FalkorCore`. So `core` adds nothing to the repo-wide counts in `bash proofs/coverage.sh`.
+`core` has no coverage rows. It models no Rust function on its own: every `value.rs` row it touches stays with the project that proves something about it (`value_order`, `value_math`, `expr_semantics`, …), and that project imports `FalkorCore`. So `core` adds nothing to the repo-wide counts in `bash proofs/coverage.sh`.
 
 ## What the model does not cover
 

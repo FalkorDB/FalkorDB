@@ -124,6 +124,7 @@ theorem ofCells_bnd (cs : List Cell) : (Row.ofCells cs).bnd = cs.map Cell.isB :=
   have := (ofCellsGo_cols cs Row.empty).2
   simpa [Row.ofCells, Row.empty] using this
 
+-- RUST graph/src/runtime/batch.rs `<BatchRow as RowView>::to_owned_row` [PROVEN] MergeSlot.ofCells_slot, ofCells_vals/bnd/length, ofCells_trailing_unbound (one slot per column: Unbound -> unbound Null, bound -> bound value, value_only -> value with bit cleared; #3059)
 theorem ofCells_slot (cs : List Cell) (i : Nat) (h : i < cs.length) :
     (Row.ofCells cs).get i = some (cs[i]).val ∧ (Row.ofCells cs).isBound i = (cs[i]).isB := by
   simp [Row.get, Row.isBound, ofCells_vals, ofCells_bnd, List.getElem?_map, h]

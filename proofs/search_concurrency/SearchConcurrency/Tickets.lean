@@ -10,9 +10,9 @@
 | `Slots.cur = 0`         | `mod.rs` `is_operational` / `indexer.rs` `enabled` (`pending_count() == 0`) |
 | `bump`                  | `mod.rs` `bump_id` (from `recreate_index`, and since #3680 from `fork_for_ddl` on every DDL of an existing entry) |
 | `acquire`/`release`     | `indexer.rs` `acquire_population_ticket` (`acquire_population_snapshots` per label) `release_population_ticket` |
-| `batch`                 | `graph/src/graph/graph.rs` `populate_index_batch` (no committed graph: return if cancelled, else retry; then on the committed version's indexer the exits: `is_ticket_current`, `indexer.is_cancelled() || ticket_pending_changes > 1` (the cancelled arm has the shape of the pending arm: release and return), exhausted; `if do_recurse`) |
+| `batch`                 | `graph/src/graph/graph.rs` `populate_index_batch` (no committed graph: only after a cancel (`debug_assert!`), return; then on the committed version's indexer the exits: `is_ticket_current`, `indexer.is_cancelled() || ticket_pending_changes > 1` (the cancelled arm has the shape of the pending arm: release and return), exhausted; `if do_recurse`) |
 | `store`                 | `indexer.rs` `create_index` since #3680: the version's entry is a fresh spec (`fork_for_ddl`, `mod.rs`: new id, counters `⟨id,0,0⟩`) with the field appended, and the creation ticket is taken at once (`owe_population`, `mod.rs`: `⟨id,1,0⟩`). Tickets of older workers point at the retired entry, whose counters no reader of the new one sees: their releases hit the (saturating) stale counter here |
-| `acquire`               | `graph.rs` `populate_owed_index` after publish (`publish_indexes`): `take_population_owed` + `owed_population_snapshot` (`indexer.rs`): a worker with the current field snapshot, the ticket already counted |
+| `acquire`               | `graph.rs` `populate_owed_index` after publish (`publish_indexes`): `changes_since` (`owes_population`, the label's `Arc` changed since the predecessor) + `owed_population_snapshot` (`indexer.rs`): a worker with the current field snapshot, the ticket already counted |
 | `MState`/`step`/`Reach` | `graph.rs` `Graph::create_index` (store, `owes_population = true`), then, once the version is published, the owed population (acquire), on the serialized writer; a second `CREATE INDEX` may come before it |
 
 The counters are `i32` in Rust; `2^31` outstanding tickets is not reachable (one
@@ -132,6 +132,8 @@ deriving DecidableEq, Repr
 def setAt (l : List (List String)) (i : Nat) (f : List String → List String) : List (List String) :=
   l.modify i f
 
+-- RUST graph/src/index/indexer.rs `Indexer::ticket_pending_changes` [PROVEN] Tickets.batch >1 bail: never fires for a live worker on main (inv_batch)
+-- RUST graph/src/graph/graph.rs `populate_index_batch` [PROVEN] Tickets.batch; inv_batch, main_operational_complete
 /-- `populate_index_batch` for worker `i` over `nb` batches (graph.rs: `is_ticket_current`, pending check, exhausted/release). -/
 def batch (nb : Nat) (s : PState) (i : Nat) : PState :=
   match s.workers[i]? with
@@ -173,6 +175,7 @@ ticket: pending 1). -/
 def store (s : PState) (attr : String) : PState :=
   { s with fields := s.fields ++ [attr], slots := ⟨s.slots.gen + 1, 1, 0⟩ }
 
+-- RUST graph/src/graph/graph.rs `populate_owed_index` [PROVEN] Tickets.acquire (Ev.populate: the owed ticket, current fields): inv_populate, main_operational_complete, operational_complete_always; index_layer Meta.Ixr.registerDeferredFields_spec, owedPopulationSnapshot_spec; native-only fields: release_population_ticket (Slots.dec)
 /-- `populate_owed_index` since #3680: the owed population starts with the current field
 snapshot; its ticket was counted by `store`. -/
 def acquire (s : PState) : PState :=
@@ -188,6 +191,7 @@ inductive Ev
   | populate
   | batch (i : Nat)
 
+-- RUST graph/src/graph/graph.rs `Graph::publish_indexes` [PROVEN] Tickets.step .populate once per owed label (index_layer Meta.Ixr.changesSince_owed, changesSince_once, changesSince_same: no DDL, no change)
 def step (nb : Nat) (m : MState) : Ev → Option MState
   | .create a => some ⟨store m.p a, true⟩
   | .populate => if m.owed then some ⟨acquire m.p, false⟩ else none

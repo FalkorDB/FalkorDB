@@ -21,6 +21,7 @@ namespace SC.Glue
 
 /-! ## C name rules -/
 
+-- RUST src/graph_core.rs `up_to_nul` [PROVEN] Glue.upToNul: upToNul_nonul, upToNul_append (a prefix), upToNul_of_nonul, upToNul_idem, upToNul_cut (a NUL ends the value)
 /-- `up_to_nul` (`s.find('\0').map_or(s, |end| &s[..end])`), over code points. -/
 def upToNul : List Nat → List Nat
   | [] => []
@@ -80,6 +81,7 @@ theorem upToNul_split : ∀ (s : List Nat), (∀ x ∈ s, x ≠ 0) ∨ ∃ b, s 
         simp only [upToNul, h, ite_false, List.cons_append]
         rw [← hb]
 
+-- RUST src/graph_core.rs `c_graph_key` [PROVEN] Glue.cGraphKey: cGraphKey_nonul, cGraphKey_id (identical unless the key holds a NUL), cGraphName_eq_lossy_key
 /-- `c_graph_key`: the key's bytes up to the first NUL (it works on the bytes, so a
 key that is not UTF-8 is kept as it is). -/
 def cGraphKey (key : List Nat) : List Nat := upToNul key
@@ -178,6 +180,7 @@ def isRegistered (r : Reg) (a : Nat) : Bool := r.any (·.2 == a)
 theorem registerGraph_registered (r : Reg) (n a : Nat) : isRegistered (registerGraph r n a).1 a = true := by
   simp [registerGraph, regPut, isRegistered]
 
+-- RUST src/graph_core.rs `rename_graph` [PROVEN] Glue.renameGraph: renameGraph_moves (new holds the graph, old gone, displaced = the destination's old entry, others untouched), renameGraph_absent, renameGraph_self, renameGraph_registered (graph_is_registered still true after RENAME)
 /-- `rename_graph`: `reg.remove(old).and_then(|arc| reg.insert(new, arc))`; the displaced
 destination entry (lazy free may not have removed it yet) is dropped off the main thread. -/
 def renameGraph (r : Reg) (old new : Nat) : Reg × Option Nat :=

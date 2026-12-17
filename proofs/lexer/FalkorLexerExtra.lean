@@ -34,6 +34,7 @@ def LexSt.posT (l : LexSt) : Nat := bytes (l.cs.take l.k)
 /-- `pos(false)`: past the whitespace/comments. -/
 def LexSt.posF (l : LexSt) : Nat := l.posT + rs (l.cs.drop l.k)
 
+-- RUST graph/src/parser/lexer.rs `Lexer::pos` [PROVEN] FalkorLexerExtra posF_boundary, posT_le_posF, next_pos_ge, next_boundary
 theorem posF_boundary (l : LexSt) : Boundary l.cs l.posF := by
   have h := bnd_append (l.cs.take l.k) (l.cs.drop l.k) _ (rs_top_boundary (l.cs.drop l.k))
   rw [List.take_append_drop] at h; exact h
@@ -53,7 +54,7 @@ theorem next_pos_ge (l l' : LexSt) (n : Nat) (h : NextSt l n l') : l.posF ≤ l'
 `pos(false)` is a non-empty char prefix (`getTok_ok`), so the new position
 is a char boundary, and the named-projection slice
 `str[pos(false) .. pos(true)]` is well-formed. -/
-theorem next_boundary (num : List Char → Nat) (esc : List Char → Bool) (l : LexSt) (n : Nat)
+theorem next_boundary (num : List Char → Option Nat) (esc : List Char → Bool) (l : LexSt) (n : Nat)
     (hn : getTok num esc (l.cs.drop (l.k)) |>.isSome)
     (h : ∀ k1, bytes (l.cs.take k1) = l.posF →
       getTok num esc (l.cs.drop k1) = some (.ok n)) :
@@ -67,10 +68,11 @@ theorem next_boundary (num : List Char → Nat) (esc : List Char → Bool) (l : 
   · refine ⟨k1 + k2, ?_⟩
     rw [← hk1, ← hk2, List.take_add, bytes_append]
 
+-- RUST graph/src/parser/lexer.rs `Lexer::set_pos` [PROVEN] FalkorLexerExtra cacheOf, setPos_next
 /-- The token cached at a position: `get_token(str, p + read_spaces(str, p))`,
 the expression both `next()` (lexer.rs) and `set_pos(p)`
 (lexer.rs) assign to `cached_current`. -/
-def cacheOf (num : List Char → Nat) (esc : List Char → Bool) (l : LexSt) : Option (Except Unit Nat) :=
+def cacheOf (num : List Char → Option Nat) (esc : List Char → Bool) (l : LexSt) : Option (Except Unit Nat) :=
   match splitBytes (l.cs.drop l.k) (rs (l.cs.drop l.k)) with
   | some (_, rest) => getTok num esc rest
   | none => none
@@ -78,7 +80,7 @@ def cacheOf (num : List Char → Nat) (esc : List Char → Bool) (l : LexSt) : O
 /-- **`set_pos(p)` rebuilds the state `next()` builds**: the same position
 and, through `cacheOf`, the same cached token — so `restore_state` after a
 speculative parse puts the lexer back exactly. And the read is total. -/
-theorem setPos_next (num : List Char → Nat) (esc : List Char → Bool) (l : LexSt) :
+theorem setPos_next (num : List Char → Option Nat) (esc : List Char → Bool) (l : LexSt) :
     ∃ r, cacheOf num esc l = some r := by
   unfold cacheOf
   obtain ⟨k1, hk1⟩ := rs_top_boundary (l.cs.drop l.k)
@@ -88,6 +90,7 @@ theorem setPos_next (num : List Char → Nat) (esc : List Char → Bool) (l : Le
 
 /-- `current()` (lexer.rs): the cached token, or the cached error. -/
 def current (c : Except String (Nat × Nat)) : Except String Nat := c.map (·.1)
+-- RUST graph/src/parser/lexer.rs `Lexer::current` [PROVEN] FalkorLexerExtra current_spec
 theorem current_spec (c : Except String (Nat × Nat)) :
     (∀ t n, c = .ok (t, n) → current c = .ok t) ∧ (∀ e, c = .error e → current c = .error e) := by
   constructor <;> intros <;> subst_vars <;> rfl
@@ -95,6 +98,7 @@ theorem current_spec (c : Except String (Nat × Nat)) :
 /-- `current_str()` (lexer.rs): `&str[pos(false) .. pos(false) + len]`. -/
 def currentStr (l : LexSt) (len : Nat) : Option (List Char) := slice l.cs l.posF (l.posF + len)
 
+-- RUST graph/src/parser/lexer.rs `Lexer::current_str` [PROVEN] FalkorLexerExtra currentStr_ok
 /-- **`current_str` never panics** when `len` is the length `get_token`
 returned at `pos(false)` (a non-empty char prefix, or 0 at the end). -/
 theorem currentStr_ok (l : LexSt) (k1 : Nat) (hk1 : bytes (l.cs.take k1) = l.posF) (len : Nat)
@@ -220,6 +224,7 @@ def numPrefix (cs : List Char) (cur : Char) (it len : Nat) : Option (Option NS) 
   else if cur = '.' then some (some { st0 with isFloat := true })
   else some (some st0)
 
+-- RUST graph/src/parser/lexer.rs `Lexer::lex_numeric` [PROVEN] FalkorLexerExtra lexNum/numPrefix/intLoop/floatLoop: lexNum_slices_ascii (every byte slice after an ASCII prefix); lexNum_zero_exp (0e5 is a float, #2910); lexNum_frac_exp (sign and digits after e in a fraction, #4162); numTok (lex_numeric end to end, `none` = Err: `1x`, integer past i64, float that does not parse): lexAll_numeric_errors
 /-- `lex_numeric` up to the final `take(len)` (lexer.rs). `cs` is
 `str[pos..]`, starting with the current char; entered on a digit with
 `(it, len) = (1, 1)` or on `.` + digit with `(2, 2)`. -/
@@ -230,6 +235,46 @@ def lexNum (alnum : Char → Bool) (cs : List Char) (cur : Char) (it len : Nat) 
   | some (some st) =>
     let st' := if !st.isFloat then intLoop alnum cs (cs.length + 1) st else some st
     st'.bind fun st => if st.isFloat then floatLoop cs (cs.length + 1) st else some st
+
+/-- `lex_numeric` end to end (lexer.rs): the char count of the numeric token starting with
+`cs`, or `none` when it returns `Err` (the token loop's `num`). `lexNum` settles the length (and
+`none` for a lexical error: `1x`, `0b2`, `1.2.3`); then `str2number_token` is applied to the
+text, and a float must parse, an integer must fit `i64` (`str2numInt`). `floatOk txt` is
+`str.parse::<f64>()` returning a finite, non-subnormal value (the float parser itself is not
+modelled), so `1e` is refused only if `floatOk` refuses it. -/
+def numTok (alnum : Char → Bool) (floatOk : List Char → Bool) (cs : List Char) : Option Nat :=
+  match cs with
+  | [] => none
+  | cur :: _ =>
+    (lexNum alnum cs cur (if cur = '.' then 2 else 1) (if cur = '.' then 2 else 1)).bind fun st =>
+      let txt := cs.take st.len
+      if st.isFloat then (if floatOk txt then some st.len else none)
+      else match str2numInt st.radix txt with
+        | .ok _ => some st.len
+        | .error _ => none
+
+/-- A numeric lexical error is an `Err` token, at which the loop stops (the text from the
+literal on is left unread): `1x` (an alphanumeric after the digits), an integer past `i64`,
+and a float that does not parse (`1e`, given `floatOk "1e" = false`, as Rust's
+`"1e".parse::<f64>()` is `Err`). A literal that scans and converts is a token. -/
+theorem lexAll_numeric_errors (floatOk : List Char → Bool)
+    (hf : floatOk "1e".toList = false) :
+    lexAll (numTok Char.isAlphanum floatOk) (fun _ => true) 3 "1x".toList = some [[], "1x".toList] ∧
+    lexAll (numTok Char.isAlphanum floatOk) (fun _ => true) 21 "99999999999999999999".toList
+      = some [[], "99999999999999999999".toList] ∧
+    lexAll (numTok Char.isAlphanum floatOk) (fun _ => true) 3 "1e".toList = some [[], "1e".toList] ∧
+    lexAll (numTok Char.isAlphanum floatOk) (fun _ => true) 3 "12".toList
+      = some [[], "12".toList, [], []] := by
+  refine ⟨rfl, rfl, ?_, rfl⟩
+  have hf' : floatOk ['1', 'e'] = false := hf
+  have h : numTok Char.isAlphanum floatOk ['1', 'e'] = none := by
+    simp [numTok, lexNum, numPrefix, intLoop, floatLoop, isDigitR, hf']
+  have hrs : rs ['1', 'e'] = 0 := by decide
+  have hg : getTok (numTok Char.isAlphanum floatOk) (fun _ => true) ['1', 'e'] = some (.error ()) := by
+    simp [getTok, getTokC, singles, isDigit, h]
+  show lexAll _ _ 3 ['1', 'e'] = _
+  simp only [lexAll, hrs, splitBytes, hg]
+  rfl
 
 /-- The invariant: the `len` scanned chars and the char at every slice are ASCII. -/
 def AsciiPre (cs : List Char) (n : Nat) : Prop := ∀ c ∈ cs.take n, u8 c = 1
@@ -494,6 +539,7 @@ def errCtx (cs : List Char) (pos : Nat) : Option (List Char) :=
   let w := errWin cs pos
   slice cs (bytes (cs.take w.1)) (bytes (cs.take w.2))
 
+-- RUST graph/src/parser/lexer.rs `Lexer::err_ctx` [PROVEN] FalkorLexerExtra errCtx_ok, floorK_le_ceilK
 /-- **`err_ctx` never panics**: both window ends are char boundaries, start ≤
 end, so the slice is the chars between them. -/
 theorem errCtx_ok (cs : List Char) (pos : Nat) :
@@ -505,6 +551,7 @@ theorem errCtx_ok (cs : List Char) (pos : Nat) :
 def formatError (err ctx : String) (pos : Nat) : String :=
   err ++ ", errCtx: " ++ ctx ++ ", pos " ++ toString pos
 
+-- RUST graph/src/parser/lexer.rs `Lexer::format_error` [PROVEN] FalkorLexerExtra formatError_prefix
 theorem formatError_prefix (err ctx : String) (pos : Nat) :
     ∃ rest, (formatError err ctx pos).toList = err.toList ++ rest :=
   ⟨(", errCtx: " ++ ctx ++ ", pos " ++ toString pos).toList, by
@@ -532,6 +579,7 @@ def allPuncts : List Punct :=
    .plus, .dash, .eq, .plusEq, .neq, .lt, .le, .gt, .ge, .comma, .colon, .dot, .dotdot,
    .pipe, .regex, .semi]
 
+-- RUST graph/src/parser/lexer.rs `<Token as std::fmt::Display>::fmt` [PROVEN] FalkorLexerExtra tokDisplay_injective_punct, identDisplay_spec
 /-- **Punctuation tokens display distinctly** (so error messages name the
 token that was found). -/
 theorem tokDisplay_injective_punct : (allPuncts.map punctDisplay).Nodup := by decide
@@ -583,6 +631,7 @@ theorem unesc_escC (c : Char) (rest : List Char) (f : Nat) :
     simp only [List.singleton_append]
     simp only [unescF, ite_eq_right h8]
 
+-- RUST graph/src/parser/string_escape.rs `cypher_escape` [PROVEN] FalkorLexerExtra unesc_escape (cypher_unescape ∘ cypher_escape = id)
 /-- **`cypher_unescape` inverts `cypher_escape`** on every string. -/
 theorem unesc_escape : ∀ (s : List Char) (f : Nat), 2 * s.length < f → unescF f (esc s) = .ok s
   | [], f, h => by

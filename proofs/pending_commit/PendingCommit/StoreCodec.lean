@@ -73,6 +73,7 @@ theorem encLoop_spec (d : D) (deleted : Nat → Bool) (count : Nat) : ∀ (ids :
           have : max (count - enc) 1 = max (count - (enc + 1)) 1 + 1 := by omega
           simp [this]
 
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::encode_with_range` [PROVEN] Content.encode_spec (models the pre-#3438 `window … (max count 1)`), encode_decode_roundtrip; #3438 (`take count`, nth_live_id seek): SaveSlice.prEncode_spec, prEncode_eq_main (= pre-#3438 Content.encode for count > 0), count_zero_differs / count_zero_witness (count 0: new code writes nothing, old one entity; unreachable: SaveSlice.encoder_counts_pos), pr_encode_decode_roundtrip, walk_spec; roaring as SaveSlice.RSet (owners' abstraction; crate checked by the randomized test lean3438_roaring_contract)
 /-- **`encode_spec`**. -/
 theorem encode_spec (d : D) (deleted : Nat → Bool) (maxId count offset : Nat) :
     encode d deleted maxId count offset = (window deleted maxId count offset).map (fun id => (id, dread d id)) := by
@@ -89,6 +90,7 @@ def decode (d : D) (limit : Nat) (ents : List (Nat × List Entry)) : D :=
 
 /-- `Decode::decode` for the store: `unimplemented!()` — always a panic. -/
 def decodePlain : Option D := none
+-- RUST graph/src/graph/attribute_store.rs `<AttributeStore as Decode<19>>::decode` [PROVEN] Content.decode_unimplemented
 theorem decode_unimplemented : decodePlain = none := rfl
 
 theorem sortById_len (ps : List Entry) : (sortById ps).length = ps.length := (List.mergeSort_perm _ _).length_eq
@@ -98,6 +100,7 @@ theorem sortById_nil (ps : List Entry) : sortById ps = [] ↔ ps = [] := by
   · intro e; have := sortById_len ps; rw [e] at this; exact List.eq_nil_of_length_eq_zero this.symm
   · intro e; subst e; exact List.eq_nil_of_length_eq_zero (sortById_len [])
 
+-- RUST graph/src/graph/attribute_store.rs `<AttributeStore as Decode<19>>::decode_with_count` [PROVEN] Content.decode_spec, encode_decode_roundtrip; #3643 refusals (entity id >= id_bound, > 65,535 attributes, repeated kept attribute id): StoreCodec.decodeChecked_spec, encode_decode_roundtrip_checked, decodeChecked_refuses_u16_wrap, decodeChecked_refuses_repeat; #4120 check_count_fits at 16 bytes an entity (id + count words) and vec_for_entries for the attribute count at 16 bytes an attribute (id word + type id) refuse only a count the bytes left cannot hold (value_math vecForEntries_none_iff), which the reads would fail on anyway: abstracted like check_count_fits
 /-- **`decode_spec`**. -/
 theorem decode_spec (d : D) (h : SInv d) (limit : Nat) (m : List (Nat × List Entry)) (hnd : (m.map (·.1)).Nodup)
     (hfit : ∀ p ∈ m, p.2.length ≤ 65535) :
@@ -175,8 +178,11 @@ Before decoding an entity, `decode_with_count` refuses (`Err`, `none` here) an e
 the store's `id_bound` (set by `AttributeStore::with_id_bound` on load) and an attribute count past
 `MAX_ATTRIBUTES` (65,535), which `set_span`'s `u16` length could not hold, and, after filtering and
 sorting, a span whose kept entries repeat an attribute id (`entries.windows(2)` finds two equal
-adjacent ids of the sorted span iff its ids are not all distinct). (`check_count_fits` only
-refuses a `count` the remaining bytes cannot hold, which the reads would run out on anyway.) Otherwise
+adjacent ids of the sorted span iff its ids are not all distinct). (`check_count_fits` at 16 bytes
+an entity, its id and attribute count words, only refuses a `count` the remaining bytes cannot hold,
+which the reads would run out on anyway; so does `vec_for_entries` (#4120) for an attribute count,
+at 16 bytes an attribute, its id word and its value's type id, and its `try_reserve` never fails
+on such a count (value_math `vecForEntries_none_iff`).) Otherwise
 the result is `decode`. -/
 
 def MAX_ATTRIBUTES : Nat := 65535
@@ -185,6 +191,7 @@ def admits (bound : Option Nat) (limit : Nat) (p : Nat × List Entry) : Bool :=
   (match bound with | some b => decide (p.1 < b) | none => true) && decide (p.2.length ≤ MAX_ATTRIBUTES) &&
     decide (((p.2.filter (keep limit)).map (·.1)).Nodup)
 
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::with_id_bound` [PROVEN] StoreCodec.decodeChecked (bound = some id_bound): decodeChecked_spec, encode_decode_roundtrip_checked
 def decodeChecked (d : D) (bound : Option Nat) (limit : Nat) (ents : List (Nat × List Entry)) : Option D :=
   if ents.all (admits bound limit) then some (decode d limit ents) else none
 

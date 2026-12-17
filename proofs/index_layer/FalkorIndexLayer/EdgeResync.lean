@@ -30,6 +30,7 @@ id with no endpoints there ("vanished between track time and commit") is skipped
 def commitEdgeAddKeys (ep : Ep) (ids : List Nat) : List (Nat × Nat × Nat) :=
   ids.filterMap (fun e => (ep e).map (fun p => (p.1, p.2, e)))
 
+-- RUST graph/src/graph/graph.rs `Graph::commit_edge_index_locked` [PROVEN] re-add key re-resolved from the committed tensor, missing ids skipped: EdgeResync.commitEdgeAddKeys_mem, commitEdgeAddKeys_missing (= resyncEdgeKeys .1); also proofs/graph_queries Index.commitEdgeDocs_mem
 /-- **`commit_edge_index_locked`'s add arm**: a document is written under `(s, d, e)` exactly for a
 requested id whose committed endpoints are `(s, d)`; an id the tensor does not hold gets none. -/
 theorem commitEdgeAddKeys_mem (ep : Ep) (ids : List Nat) (s d e : Nat) :
@@ -50,6 +51,7 @@ def resyncEdges (build : Nat × Nat × Nat → Doc) (committed priv : Ep) (pub :
     (t1 : ETable) : ETable :=
   commitEdge t1 build (resyncEdgeKeys committed priv pub).1 (resyncEdgeKeys committed priv pub).2
 
+-- RUST graph/src/runtime/pending.rs `Pending::resync_published_indexes` [PROVEN] edge arm keyed by (src, dst, id): EdgeResync.resyncEdgeKeys_spec (re-add iff live in committed under the committed endpoints; delete iff gone from committed and known to private, under the private endpoints), resyncEdgeKeys_disjoint, resyncEdges; #2781 is closed by #3751 (counterexample removed); property shape resyncEdgesFixed_restores (node arm and full spec: proofs/pending_commit)
 /-- **What the edge arm of `resync_published_indexes` does**, id by id (`pending.rs`): an id
 live in `committed` is re-added under its committed endpoints, and **only** an id that is gone from
 `committed` and known to `private` is deleted, under the private endpoints. So a published id still

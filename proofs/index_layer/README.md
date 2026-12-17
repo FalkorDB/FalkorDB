@@ -90,8 +90,8 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | `Maintenance.lean` | `Indexer::commit` (`commit_lookup`, `commit_preserves_inv`, `commit_both_removes`) and the ticket counters |
 | `Bugs.lean` | Counterexamples 1-10 and the `pre…`/`fixed…` pairs for the fixed ones (the scan op's pre-#3751 fallback model, `scanEmits`/`canUtilize`/`expandIn`, is gone: the op is `ops_traverse` `IndexScan` and `native_index` `ScanNew.lean`) |
 | `SetVector.lean` | The vector arm of `Document::set`: `setVector_sound` |
-| `Meta.lean`, `IndexM.lean` | `Field` and `Index` metadata, the RediSearch spec lifecycle |
-| `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`, publishing (`changes_since`, `owed_population_snapshot`); `createIndex_ok`, `dropIndex_spec`, the DDL fork (`createIndex_regen`, `createIndex_owed`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
+| `Meta.lean`, `IndexM.lean` | `Field` and `Index` metadata, the RediSearch spec lifecycle; #4254: a spec created wide past 32 fulltext fields (`createRsIndex_wide`), `register_fields` never takes it past its fulltext ids (`registerFields_cap`) |
+| `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`, publishing (`changes_since`, `owed_population_snapshot`); `createIndex_ok`, `dropIndex_spec`, the DDL fork (`createIndex_regen`, `createIndex_owed`), the fulltext field limit (#4254: `createIndex_ft_limit`, `shareSpec_fits`, `shareSpec_widen`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
 | `IndexGaps.lean` | Gaps closed 2026-10-20: the stopwords the RediSearch spec applies (`Idx.rsStop`; `createIndex_keeps_stopwords`, #3166 fixed by #3680) and the vector query's OPERATIONAL gate |
 | `Documents.lean` | `add_document`, `delete_document`, `delete_edge_document` and their no-spec guards (#3751) |
 | `Holds.lean` | `IndexQuery::keys`/`holds`/`raises`/`holds_values`, the checked scan's predicate (#3751) |
@@ -106,13 +106,13 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | `LeafOps.lean` | `Leaf::merge_batch`: every fast path equals the slow path |
 | `LeafDispatch.lean` | The `Leaf` enum, `from_pairs` format choice, `fromPairs_roundtrip` |
 | `LeafTree.lean` | Tree glue: `pack_branches`, `build_root`, `make_private`, `from_sorted`, `insert_batch` contents |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 No path dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 266 rows: all of `index/mod.rs` (80) and `indexer.rs` (39), the `cow_btree` leaf and tree functions this project proves byte for byte (59), the RediSearch bindings (82), and two graph-side rows for the #2781 rollback (`pending.rs` `resync_published_indexes`, `graph.rs` `commit_edge_index_locked`).
+The coverage rows are all of `index/mod.rs` (80) and `indexer.rs` (39), the `cow_btree` leaf and tree functions this project proves byte for byte (59), and two graph-side rows for the #2781 rollback (`pending.rs` `resync_published_indexes`, `graph.rs` `commit_edge_index_locked`). The RediSearch bindings are `extern` declarations, which `coverage.sh` counts as AXIOMATISED without a row.
 
 | Bucket | Rows |
 |---|---|
@@ -149,7 +149,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `index/mod.rs`, `index/indexer.rs`, the index-scan operators, `utilize_index.rs`, or a `cow_btree/leaf/` file:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build, and re-run `proofs/index_layer/repro.py` against live servers for a query-building change.
 
