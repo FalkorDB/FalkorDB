@@ -1470,6 +1470,26 @@ class testList(FlowTestsBase):
         actual_result = self.graph.query(query)
         assert actual_result.result_set[0] == expected_result
 
+        # duplicates are decided as DISTINCT decides them, for a short list and
+        # for one long enough to be hashed
+        for pair, kept in [
+            ("{a: null, b: 1}, {a: 0, b: 2}", 2),
+            ("9007199254740992.0, 9007199254740993", 2),
+            ("vecf32([0.0]), vecf32([-0.0])", 2),
+            ("0.0 / 0.0, 0.0 / 0.0", 1),
+            ("0, -0.0", 1),
+            ("1, 1.0", 1),
+            ("null, null", 1),
+        ]:
+            query = f"""UNWIND [{pair}] AS x RETURN count(DISTINCT [x])"""
+            assert self.graph.query(query).result_set[0][0] == kept, query
+
+            query = f"""RETURN size(list.dedup([{pair}]))"""
+            assert self.graph.query(query).result_set[0][0] == kept, query
+
+            query = f"""RETURN size(list.dedup([x IN range(1, 20) | 'pad'] + [{pair}]))"""
+            assert self.graph.query(query).result_set[0][0] == kept + 1, query
+
 
 IN_LIST_GRAPH_ID = "in_list_filter"
 

@@ -25,95 +25,55 @@
 
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
+use ahash::RandomState;
 use arcstr::ArcStr;
-use itertools::Itertools;
-use rustc_hash::FxHashMap;
-use smallvec::SmallVec;
-use std::collections::{HashSet, hash_map::RandomState};
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use thin_vec::{ThinVec, thin_vec};
 
 const DEDUP_LINEAR_LIMIT: usize = 16;
 
-fn hash_dedup_value(
-    value: &Value,
-    state: &mut impl Hasher,
-) {
-    match value {
-        // Mixed numeric equality rounds integers to f64. Keep exact integer
-        // equality (and non-reflexive NaN comparisons) in the bucket check.
-        Value::Int(n) => hash_dedup_value(&Value::Float(*n as f64), state),
-        Value::Float(n) => {
-            0_u8.hash(state);
-            (if *n == 0.0 { 0 } else { n.to_bits() }).hash(state);
-        }
-        Value::VecF32(items) => {
-            5_u8.hash(state);
-            items.len().hash(state);
-            for &item in items.iter() {
-                (if item == 0.0 { 0 } else { item.to_bits() }).hash(state);
-            }
-        }
-        Value::Point(point) => {
-            6_u8.hash(state);
-            for coord in [point.latitude, point.longitude] {
-                (if coord == 0.0 { 0 } else { coord.to_bits() }).hash(state);
-            }
-        }
-        Value::List(items) | Value::Path(items) => {
-            (if matches!(value, Value::List(_)) {
-                1_u8
-            } else {
-                2
-            })
-            .hash(state);
-            items.len().hash(state);
-            for item in items.iter() {
-                hash_dedup_value(item, state);
-            }
-        }
-        // Map comparison can return Equal at a null or disjoint member
-        // without comparing later values. Only the keys must match.
-        Value::Map(map) => {
-            3_u8.hash(state);
-            map.len().hash(state);
-            for key in map.keys().sorted_unstable() {
-                key.hash(state);
-            }
-        }
-        other => {
-            4_u8.hash(state);
-            other.hash(state);
-        }
+/// A list element as `list.dedup` compares it: [`Value::hash`] with
+/// [`Value::sort_cmp`] equality, the pair grouping and DISTINCT use. `Value::eq`
+/// won't do: it is not an equivalence, and calls `{a: null, b: 1}` and
+/// `{a: 0, b: 2}` equal.
+struct DedupKey<'a>(&'a Value);
+
+impl PartialEq for DedupKey<'_> {
+    fn eq(
+        &self,
+        other: &Self,
+    ) -> bool {
+        self.0.sort_cmp(other.0).is_eq()
     }
 }
 
+impl Eq for DedupKey<'_> {}
+
+impl Hash for DedupKey<'_> {
+    fn hash<H: Hasher>(
+        &self,
+        state: &mut H,
+    ) {
+        self.0.hash(state);
+    }
+}
+
+/// The first occurrence of each distinct element, in input order. Short lists are
+/// scanned, which needs no table.
 fn dedup_list(values: &[Value]) -> ThinVec<Value> {
-    let mut result = ThinVec::new();
+    let mut result = ThinVec::<Value>::new();
     if values.len() <= DEDUP_LINEAR_LIMIT {
         for value in values {
-            if !result.contains(value) {
-                result.push(value.clone());
-            }
-        }
-    } else if values.iter().all(|value| matches!(value, Value::Int(_))) {
-        let mut seen = HashSet::new();
-        for value in values {
-            let Value::Int(n) = value else { unreachable!() };
-            if seen.insert(*n) {
+            if !result.iter().any(|kept| kept.sort_cmp(value).is_eq()) {
                 result.push(value.clone());
             }
         }
     } else {
-        let hash_builder = RandomState::new();
-        let mut seen = FxHashMap::<u64, SmallVec<[&Value; 1]>>::default();
+        let mut seen = HashSet::with_hasher(RandomState::new());
         for value in values {
-            let mut hasher = hash_builder.build_hasher();
-            hash_dedup_value(value, &mut hasher);
-            let bucket = seen.entry(hasher.finish()).or_default();
-            if !bucket.contains(&value) {
-                bucket.push(value);
+            if seen.insert(DedupKey(value)) {
                 result.push(value.clone());
             }
         }
@@ -463,47 +423,54 @@ mod tests {
         }
     }
 
+    /// Duplicates are decided as DISTINCT decides them (and as C does), and the
+    /// same way below and above the cutoff.
     #[test]
-    fn dedup_hash_preserves_non_transitive_numeric_and_map_equality() {
+    fn dedup_agrees_with_grouping_equality() {
         let int = 1_i64 << 53;
-        let nested = |value| Value::List(Arc::new(thin_vec![value]));
+        let list = |value| Value::List(Arc::new(thin_vec![value]));
+        let vector = |value| Value::VecF32(Arc::new(thin_vec![value]));
         let map = |a, b| {
             Value::Map(Arc::new(
                 [("a".into(), a), ("b".into(), b)].into_iter().collect(),
             ))
         };
-        let mut values = vec![Value::Bool(false); DEDUP_LINEAR_LIMIT + 1];
-        values.extend([
-            Value::Int(int),
-            Value::Float(int as f64),
-            Value::Int(int + 1),
-            nested(Value::Int(int + 1)),
-            nested(Value::Float(int as f64)),
-            map(Value::Null, Value::Int(1)),
-            map(Value::Int(0), Value::Int(2)),
-            Value::Float(-0.0),
-            Value::Int(0),
-            Value::Float(f64::NAN),
-            Value::Float(f64::NAN),
-        ]);
-        let result = dedup_list(&values);
-        assert!(matches!(result[..], [
-            Value::Bool(false), Value::Int(a), Value::Int(b), Value::List(_),
-            Value::Map(_), Value::Float(zero), Value::Float(nan1), Value::Float(nan2)
-        ] if a == int && b == int + 1 && zero.is_sign_negative() && nan1.is_nan() && nan2.is_nan()));
-    }
-
-    #[test]
-    fn dedup_hash_preserves_signed_zero_in_vectors() {
-        let mut values = vec![Value::Int(0); DEDUP_LINEAR_LIMIT];
-        values.extend([
-            Value::VecF32(Arc::new(thin_vec![-0.0])),
-            Value::VecF32(Arc::new(thin_vec![0.0])),
-        ]);
-        let result = dedup_list(&values);
-        assert!(
-            matches!(&result[..], [Value::Int(0), Value::VecF32(vector)] if vector[0].is_sign_negative())
-        );
+        let same = [
+            (Value::Null, Value::Null),
+            (Value::Int(1), Value::Float(1.0)),
+            (Value::Int(0), Value::Float(-0.0)),
+            (Value::Float(f64::NAN), Value::Float(-f64::NAN)),
+            (list(Value::Null), list(Value::Null)),
+            (list(Value::Int(1)), list(Value::Float(1.0))),
+            (vector(f32::NAN), vector(f32::NAN)),
+            (
+                map(Value::Null, Value::Int(1)),
+                map(Value::Null, Value::Float(1.0)),
+            ),
+        ];
+        let distinct = [
+            (Value::Float(int as f64), Value::Int(int + 1)),
+            (list(Value::Float(int as f64)), list(Value::Int(int + 1))),
+            (vector(0.0), vector(-0.0)),
+            (
+                map(Value::Null, Value::Int(1)),
+                map(Value::Int(0), Value::Int(2)),
+            ),
+        ];
+        for (pairs, kept) in [(&same[..], 1), (&distinct[..], 2)] {
+            for (a, b) in pairs {
+                for padding in [0, DEDUP_LINEAR_LIMIT] {
+                    let mut values = vec![Value::Bool(false); padding];
+                    values.extend([a.clone(), b.clone()]);
+                    let result = dedup_list(&values);
+                    assert_eq!(
+                        result.len(),
+                        kept + usize::from(padding > 0),
+                        "{a:?} and {b:?} after {padding} others"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
