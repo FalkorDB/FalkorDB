@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use parking_lot::Mutex;
 use valkey_module::raw;
 
-use crate::reply::format_g;
+use crate::{reply::format_g, telemetry::SEPARATE_PARAMS_REDACTED};
 
 /// Maximum number of slowlog entries.
 const MAX_ENTRIES: usize = 10;
@@ -93,12 +93,14 @@ impl SlowLog {
     /// - `full_query`: the raw query string including any `CYPHER param=val` prefix
     /// - `params_offset`: byte offset where the actual query starts (params are
     ///   `full_query[..params_offset]`)
+    /// - `separate_params`: record that PARAMS was supplied, without logging its values
     /// - `latency_ms`: execution time in milliseconds
     pub fn add(
         &self,
         cmd: &str,
         full_query: &str,
         params_offset: usize,
+        separate_params: bool,
         latency_ms: f64,
     ) {
         if latency_ms < MIN_LATENCY_MS {
@@ -106,7 +108,11 @@ impl SlowLog {
         }
 
         let query_text = full_query[params_offset..].trim_start();
-        let params_text = full_query[..params_offset].trim();
+        let params_text = if separate_params {
+            SEPARATE_PARAMS_REDACTED
+        } else {
+            full_query[..params_offset].trim()
+        };
 
         let mut inner = self.inner.lock();
 

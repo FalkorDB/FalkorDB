@@ -269,6 +269,14 @@ class testSlowLog():
         assert p0 != p1
         assert '49' in p1
 
+    def test_separate_params_are_redacted(self):
+        key = "slowlog_separate_params"
+        query = "UNWIND range(0, 5000000) AS x RETURN max(x) + $offset"
+        self.redis_con.execute_command("GRAPH.QUERY", key, query, "PARAMS", 1, "offset", "123")
+        assert [(entry[2], entry[4]) for entry in self.db.select_graph(key).slowlog()] == [
+            (query, "PARAMS [redacted]")
+        ]
+
     def test05_fast_queries(self):
         # make sure fast queries do not enter the slowlog
 

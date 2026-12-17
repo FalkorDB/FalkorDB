@@ -375,43 +375,47 @@ impl<'a> Parser<'a> {
         self.anon_counter = state.anon_counter;
     }
 
+    /// Returns whether the next token starts a CYPHER parameter prefix.
+    pub(crate) fn has_parameter_prefix(&self) -> bool {
+        matches!(
+            self.lexer.current(),
+            Ok(Token::IdentifierOrKeyword { ident, keyword: None }) if ident.as_str() == "CYPHER"
+        )
+    }
+
+    /// Parses a standalone parameter value, without allowing a following clause or assignment.
+    pub fn parse_parameter_literal(mut self) -> Result<Value, String> {
+        let value = self.parse_param_value()?;
+        if !matches!(self.lexer.current()?, Token::EndOfFile) {
+            return Err(String::from("Expected a single Cypher parameter literal"));
+        }
+        Ok(value)
+    }
+
     /// Parses query parameters from CYPHER prefix.
     ///
     /// Handles queries like: `CYPHER param1=value1 param2=value2 MATCH ...`
     /// Returns the parameters map and the remaining query string.
     pub fn parse_parameters(&mut self) -> Result<(HashMap<String, Value>, &'a str), String> {
         let mut params = HashMap::new();
-        while let Ok(Token::IdentifierOrKeyword {
-            ident: id,
-            keyword: None,
-        }) = self.lexer.current()
-        {
-            if id.as_str() == "CYPHER" {
-                self.lexer.next();
-                let mut state = self.save_state();
-                while let Some(id) = self.try_parse_ident() {
-                    if !optional_match_token!(self.lexer, Equal) {
-                        self.restore_state(state);
-                        break;
-                    }
-                    let value = self.parse_param_value().map_err(|e| {
-                        // An over-long map key or too-deep nesting inside the
-                        // value names the exact thing to fix, so it survives; a
-                        // syntax error inside a parameter is more useful
-                        // reported as the parameter that failed (see
-                        // test_params).
-                        if is_identifier_too_long(&e) || is_too_deep(&e) || is_param_value_error(&e)
-                        {
-                            e
-                        } else {
-                            format!("Failed to parse the value of parameter '{}'", id.as_str())
-                        }
-                    })?;
-                    params.insert(String::from(id.as_str()), value);
-                    state = self.save_state();
+        while self.has_parameter_prefix() {
+            self.lexer.next();
+            let mut state = self.save_state();
+            while let Some(id) = self.try_parse_ident() {
+                if !optional_match_token!(self.lexer, Equal) {
+                    self.restore_state(state);
+                    break;
                 }
-            } else {
-                break;
+                let value = self.parse_param_value().map_err(|e| {
+                    // Preserve specific limit and value errors.
+                    if is_identifier_too_long(&e) || is_too_deep(&e) || is_param_value_error(&e) {
+                        e
+                    } else {
+                        format!("Failed to parse the value of parameter '{}'", id.as_str())
+                    }
+                })?;
+                params.insert(String::from(id.as_str()), value);
+                state = self.save_state();
             }
         }
         Ok((params, &self.lexer.str[self.lexer.pos(true)..]))

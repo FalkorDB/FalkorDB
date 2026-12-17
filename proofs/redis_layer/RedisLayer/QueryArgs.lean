@@ -127,6 +127,32 @@ def parseQueryFlags (tmax : Int) (args : List Bytes) : Except QErr QFlags :=
   if args.length < 3 ∨ args.length > maxArgs then .error .wrongArity
   else (scanFlags tmax (args.drop 3) {}).bind checkFormat
 
+-- RUST src/commands/query_args.rs `parse_query_flags_with_parameters` [NOT COVERED] PARAMS-aware wrapper delegates to parse_flags with the new mode enabled
+-- RUST src/commands/query_args.rs `parse_flags` [NOT COVERED] The legacy scan above does not model interleaving PARAMS with other flags or the extra arity and unknown-flag checks
+-- RUST src/commands/query_args.rs `parse_parameters` [PROVEN] QueryArgs.paramFrame_ok (count already decoded; framing and byte bounds only, not UTF-8 or name validation)
+/-- Frame a PARAMS block after its count has been parsed as a nonnegative integer.
+Using `Nat` for the byte sum is equivalent at this limit: a saturated `usize`
+would already exceed 16 MiB. -/
+def paramFrame (count : Nat) (args : List Bytes) : Option (List Bytes × List Bytes) :=
+  if count ≤ 1024 ∧ 2 * count ≤ args.length then
+    let pairs := args.take (2 * count)
+    if (pairs.map List.length).sum ≤ 16 * 1024 * 1024 then
+      some (pairs, args.drop (2 * count))
+    else none
+  else none
+
+theorem paramFrame_ok (count : Nat) (args pairs rest : List Bytes)
+    (h : paramFrame count args = some (pairs, rest)) :
+    count ≤ 1024 ∧ pairs.length = 2 * count ∧
+      (pairs.map List.length).sum ≤ 16 * 1024 * 1024 ∧ pairs ++ rest = args := by
+  by_cases hLen : count ≤ 1024 ∧ 2 * count ≤ args.length
+  · by_cases hBytes : ((args.take (2 * count)).map List.length).sum ≤ 16 * 1024 * 1024
+    · simp only [paramFrame, if_pos hLen, if_pos hBytes, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨hLen.1, by simp [Nat.min_eq_left hLen.2], hBytes, List.take_append_drop _ _⟩
+    · simp only [paramFrame, if_pos hLen, if_neg hBytes, reduceCtorEq] at h
+  · simp only [paramFrame, if_neg hLen, reduceCtorEq] at h
+
 /-- An accepted vector passed the arity check and the loop, and its flags are a
 `ReplyFormat`: a schema hash only with `--compact`. -/
 theorem parse_ok_scan (tmax : Int) (args : List Bytes) (r : QFlags)
@@ -160,9 +186,9 @@ theorem parse_ok_format (tmax : Int) (args : List Bytes) (r : QFlags)
 
 /-! ## The four commands' front ends -/
 
--- RUST src/commands/query.rs `graph_query` [PROVEN] QueryArgs.queryFront (parse_query_flags, query.rs:46-51, ReplyFormat): four_commands_share, rust_c_agree_except_schema, rust_ok_c_ok, COUNTEREXAMPLES rust_c_agree_refuted (#3757: SCHEMA_HASH abc refused, C skips it) and rust_c_agree_except_schemaParse_refuted (SCHEMA_HASH without --compact refused, C skips it), parse_ok_iff, parse_documented; key/graph-creation part MODELLED in MultiDb.query (#2782 bug2782_same_name_other_db_aborts) and KeyName.rustReplicatedKey (#2653 bug2653_nonutf8_key_mangled refutes ReplicatedKeyIsStored)
+-- RUST src/commands/query.rs `graph_query` [PROVEN] QueryArgs.queryFront (legacy flag path without PARAMS, ReplyFormat): four_commands_share, rust_c_agree_except_schema, rust_ok_c_ok, COUNTEREXAMPLES rust_c_agree_refuted (#3757: SCHEMA_HASH abc refused, C skips it) and rust_c_agree_except_schemaParse_refuted (SCHEMA_HASH without --compact refused, C skips it), parse_ok_iff, parse_documented; key/graph-creation part MODELLED in MultiDb.query (#2782 bug2782_same_name_other_db_aborts) and KeyName.rustReplicatedKey (#2653 bug2653_nonutf8_key_mangled refutes ReplicatedKeyIsStored)
 def queryFront (tmax : Int) (args : List Bytes) : Except QErr QFlags := parseQueryFlags tmax args
--- RUST src/commands/ro_query.rs `graph_ro_query` [PROVEN] QueryArgs.roQueryFront (parse_query_flags, ro_query.rs:34-39, ReplyFormat): four_commands_share (SCHEMA_HASH included, #3757), garbage_timeout_rejected (#3009 fixed 557f18868); RoQuery.ro_never_writes
+-- RUST src/commands/ro_query.rs `graph_ro_query` [PROVEN] QueryArgs.roQueryFront (legacy flag path without PARAMS, ReplyFormat): four_commands_share (SCHEMA_HASH included, #3757), garbage_timeout_rejected (#3009 fixed 557f18868); RoQuery.ro_never_writes
 def roQueryFront (tmax : Int) (args : List Bytes) : Except QErr QFlags := parseQueryFlags tmax args
 -- RUST src/commands/profile.rs `graph_profile` [PROVEN] QueryArgs.profileFront (parse_query_flags, profile.rs:22): four_commands_share, profile_timeout_parsed, profile_timeout_garbage_rejected (#3009 fixed 557f18868), profile_other_args_ignored
 def profileFront (tmax : Int) (args : List Bytes) : Except QErr (Option Int) :=

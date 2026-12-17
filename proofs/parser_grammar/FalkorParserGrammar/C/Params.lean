@@ -421,6 +421,31 @@ where
 /-- The `CYPHER` identifier (cypher.rs, not a keyword). -/
 def nmCypher : Nat := 6000002
 
+-- RUST graph/src/parser/cypher.rs `Parser::has_parameter_prefix` [PROVEN] C.Params hasParamPrefix_spec (lexer errors are not an identifier)
+def hasParamPrefix (c : CT) : Bool := c == .ident nmCypher
+
+theorem hasParamPrefix_spec (c : CT) :
+    hasParamPrefix c = true ↔ c = .ident nmCypher := by
+  simp [hasParamPrefix]
+
+-- RUST graph/src/parser/cypher.rs `Parser::parse_parameter_literal` [PROVEN] C.Params standaloneParamP, standaloneParam_ok_iff (token model; evaluation abstract as in paramValueP)
+def standaloneParamP (o : Oracle) (evp : ET → Option LV) (n : Nat) : P LV := do
+  let v ← paramValueP o evp n
+  let c ← peek
+  if c = .eof then pure v else fail
+
+theorem standaloneParam_ok_iff (o : Oracle) (evp : ET → Option LV) (n : Nat)
+    (s s' : PS) (v : LV) :
+    standaloneParamP o evp n s = .ok v s' ↔
+      paramValueP o evp n s = .ok v s' ∧ s'.cur = .eof := by
+  cases h : paramValueP o evp n s with
+  | ok w t =>
+    by_cases he : t.cur = .eof <;>
+      simp [standaloneParamP, h, peek, he, run_pure, fail] <;> grind
+  | err => simp [standaloneParamP, h]
+  | panic => simp [standaloneParamP, h]
+  | fuel => simp [standaloneParamP, h]
+
 /-- `insert` into the parameter `HashMap`: a repeated name keeps the last value. -/
 def hmInsert {α} (k : Nat) (v : α) (m : List (Nat × α)) : List (Nat × α) :=
   (m.filter (fun p => p.1 != k)) ++ [(k, v)]
@@ -449,7 +474,7 @@ def paramsP (o : Oracle) (evp : ET → Option LV) (n : Nat) :
   | 0, _ => fuelP
   | f + 1, acc => do
     let c ← peek
-    if c = .ident nmCypher then do
+    if hasParamPrefix c then do
       next
       let acc ← paramPairs o evp n f acc
       paramsP o evp n f acc

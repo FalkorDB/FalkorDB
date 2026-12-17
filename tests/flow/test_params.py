@@ -24,6 +24,63 @@ class testParams(FlowTestsBase):
             query_info = QueryInfo(query = query, description="Tests simple params", expected_result = expected_results)
             self._assert_resultset_equals_expected(self.graph.query(query, {'param': param}), query_info)
 
+    def test_separate_params_types_and_cache(self):
+        query = "RETURN $value, head($items), $options.enabled, $nothing IS NULL"
+        args = ("items", "[+2, 'two']", "options", "{enabled: 7}", "nothing", "null")
+        first = self.env.cmd("GRAPH.QUERY", GRAPH_ID, query, "PARAMS", 4, "value", "+42", *args)
+        second = self.env.cmd(
+            "GRAPH.RO_QUERY", GRAPH_ID, query, "params", 4, "value", "'42'", *args, "TIMEOUT", 0
+        )
+        assert first[1] == [[42, 2, 7, "true"]]
+        assert second[1] == [["42", 2, 7, "true"]]
+        assert "Cached execution: 1" in second[-1]
+
+    def test_separate_params_write_and_transaction(self):
+        query = "CREATE (:ParamTest {value: $value})"
+        self.env.cmd("GRAPH.QUERY", GRAPH_ID, query, "PARAMS", 1, "value", "'queued value'")
+        with self.env.getConnection().pipeline(transaction=True) as transaction:
+            transaction.execute_command(
+                "GRAPH.QUERY", GRAPH_ID, query, "PARAMS", 1, "value", "'inline; value'"
+            )
+            transaction.execute()
+        with pytest.raises(redis.ResponseError, match="only on read-only queries"):
+            self.env.cmd("GRAPH.RO_QUERY", GRAPH_ID, query, "PARAMS", 1, "value", "'read only'")
+        assert self.graph.query("MATCH (n:ParamTest) RETURN n.value ORDER BY n.value").result_set == [
+            ["inline; value"], ["queued value"]
+        ]
+
+    def test_separate_params_reject_malformed_arguments(self):
+        query = "CREATE (:ParamTest {value: $value})"
+        self.graph.query("RETURN 1")
+        invalid = [
+            (query, (2, "value", "1"), "pair count"),
+            (query, (0, "value", "1"), "Unexpected argument"),
+            (query, (2, "value", "1", "value", "2"), "Duplicate parameter"),
+            (query, (1, "value", b"'\xff'"), "valid UTF-8"),
+            (query, (1, "value", "'\0'"), "raw NUL"),
+            (query, (1, "value", "1 RETURN 2"), "single Cypher literal"),
+            (query, (1, "value", "1 + 2"), "single Cypher literal"),
+            (query, (1, "value", "9223372036854775809"), 'parameter "value": Integer overflow'),
+            (query, (1, "value", "[" * 500 + "1" + "]" * 500), 'parameter "value": Query nesting exceeds'),
+            (f"CYPHER value=1 {query}", (1, "value", "2"), "Cannot combine"),
+        ]
+        for text, args, error in invalid:
+            with pytest.raises(redis.ResponseError, match=error):
+                self.env.cmd("GRAPH.QUERY", GRAPH_ID, text, "PARAMS", *args)
+        assert self.graph.query("MATCH (n:ParamTest) RETURN count(n)").result_set == [[0]]
+
+    def test_separate_params_block_limits(self):
+        self.graph.query("RETURN 1")
+        for command in ("GRAPH.QUERY", "GRAPH.RO_QUERY"):
+            pairs = [part for i in range(1024) for part in (f"p{i}", "1")]
+            assert self.env.cmd(command, GRAPH_ID, "RETURN $p0", "PARAMS", 1024, *pairs)[1] == [[1]]
+            with pytest.raises(redis.ResponseError, match="at most 1024 pairs"):
+                self.env.cmd(command, GRAPH_ID, "RETURN $p0", "PARAMS", 1025)
+            with pytest.raises(redis.ResponseError, match="wrong number of arguments"):
+                self.env.cmd(command, GRAPH_ID, "RETURN 1", "TIMEOUT", "params", *(["--compact"] * 4))
+        with pytest.raises(redis.ResponseError, match="exceed 16 MiB"):
+            self.env.cmd("GRAPH.QUERY", GRAPH_ID, "RETURN 1", "PARAMS", 1, "p", "x" * (16 * 1024 * 1024))
+
     def test_valid_param(self):
         queries = [
             # --- Numbers ---

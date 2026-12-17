@@ -85,6 +85,30 @@ class testQueryMemoryLimit():
 
         self.stress_server([(MEM_HOG_QUERY, False)] * n_queries_to_execute)
 
+    def test_separate_params_respect_memory_limit(self):
+        graph = self.db.select_graph(GRAPH_ID)
+        graph.query("RETURN 1")
+        old_limit = int(self.db.config_get("QUERY_MEM_CAPACITY"))
+        self.db.config_set("QUERY_MEM_CAPACITY", 512 * 1024)
+        args = ("PARAMS", 1, "items", "[" + ",".join(["0"] * 50_000) + "]")
+        error = "Query's mem consumption exceeded capacity"
+        writes = ("CREATE (:MemParam {size: size($items)})", "CREATE INDEX FOR (n:MemParam) ON (n.size)")
+        try:
+            with pytest.raises(redis.ResponseError, match=error):
+                self.env.cmd("GRAPH.RO_QUERY", GRAPH_ID, "RETURN size($items)", *args)
+            for query in writes:
+                write = ("GRAPH.QUERY", GRAPH_ID, query, *args)
+                with pytest.raises(redis.ResponseError, match=error):
+                    self.env.cmd(*write)
+                with self.env.getConnection().pipeline(transaction=True) as transaction:
+                    transaction.execute_command(*write)
+                    with pytest.raises(redis.ResponseError, match=error):
+                        transaction.execute()
+            assert graph.query("MATCH (n:MemParam) RETURN count(n)").result_set == [[0]]
+            assert graph.query("CALL db.indexes() YIELD label WHERE label = 'MemParam' RETURN label").result_set == []
+        finally:
+            self.db.config_set("QUERY_MEM_CAPACITY", old_limit)
+
     def test_03_no_overflow_with_limit(self):
         # execute query on each one of the threads
         n_queries_to_execute = int(self.db.config_get("THREAD_COUNT"))

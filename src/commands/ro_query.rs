@@ -18,7 +18,7 @@
 use crate::{
     commands::{
         EMPTY_KEY_ERR,
-        query_args::{QueryFlags, parse_query_flags},
+        query_args::{QueryFlags, parse_query_flags_with_parameters},
     },
     graph_core::{ThreadedGraph, query_mut, up_to_nul},
     redis_type::{GRAPH_TYPE, wrong_type_compat},
@@ -36,7 +36,8 @@ pub fn graph_ro_query(
         track_memory,
         timeout,
         version: version_check,
-    } = parse_query_flags(&args)?;
+        parameters,
+    } = parse_query_flags_with_parameters(&args)?;
     let mut args = args.into_iter().skip(1);
     let key = args.next_arg()?;
     // C ends the query at its first NUL byte; see `up_to_nul`.
@@ -54,6 +55,7 @@ pub fn graph_ro_query(
             ctx,
             graph,
             query,
+            parameters,
             format,
             false,
             track_memory,

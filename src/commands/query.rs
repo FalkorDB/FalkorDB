@@ -5,7 +5,7 @@
 //!
 //! ## Execution flow
 //! ```text
-//! GRAPH.QUERY key query [--compact] [--track-memory]
+//! GRAPH.QUERY key query [PARAMS count name literal ...] [--compact] [--track-memory]
 //!        |
 //!        +--> parse flags
 //!        +--> open writable key
@@ -19,7 +19,7 @@
 //! `graph_core`.
 
 use crate::{
-    commands::query_args::{QueryFlags, parse_query_flags},
+    commands::query_args::{QueryFlags, parse_query_flags_with_parameters},
     config::CONFIGURATION_CACHE_SIZE,
     graph_core::{
         ThreadedGraph, c_graph_key, c_graph_name, query_mut, register_graph,
@@ -47,7 +47,8 @@ pub fn graph_query(
         track_memory,
         timeout,
         version: version_check,
-    } = parse_query_flags(&args)?;
+        parameters,
+    } = parse_query_flags_with_parameters(&args)?;
     let mut args = args.into_iter().skip(1);
     let key_str = args.next_arg()?;
     // C ends the query at its first NUL byte; see `up_to_nul`.
@@ -81,6 +82,7 @@ pub fn graph_query(
             ctx,
             &graph,
             query,
+            parameters,
             format,
             true,
             track_memory,
@@ -103,6 +105,7 @@ pub fn graph_query(
             ctx,
             &graph,
             query,
+            parameters,
             format,
             true,
             track_memory,
@@ -141,6 +144,7 @@ pub fn graph_query(
         ctx,
         &graph,
         query,
+        parameters,
         format,
         true,
         track_memory,

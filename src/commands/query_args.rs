@@ -6,6 +6,9 @@
 //! ```
 //!
 //! The flags may come in any order; `SCHEMA_HASH` requires `--compact` (below).
+//! `GRAPH.QUERY` and `GRAPH.RO_QUERY` also accept `PARAMS count name literal ...`.
+//! The `PARAMS` block does not count toward the legacy arity limit. With `PARAMS`,
+//! unknown flags are rejected so extra arguments cannot be mistaken for flags.
 //!
 //! Mirrors C's `_validate_command_arity` + `_read_flags` (`cmd_dispatcher.c`), which
 //! all four commands go through:
@@ -27,11 +30,13 @@
 //! sent more would get an arity error from them.
 
 use crate::{config::TIMEOUT_MAX, reply::ReplyFormat};
-use std::sync::atomic::Ordering;
+use std::{collections::HashMap, sync::atomic::Ordering};
 use valkey_module::{ValkeyError, ValkeyString};
 
 /// C's `_validate_command_arity` upper bound for the query commands.
 const MAX_ARGS: usize = 8;
+const MAX_PARAM_PAIRS: usize = 1_024;
+const MAX_PARAM_BYTES: usize = 16 * 1024 * 1024;
 
 const TIMEOUT_ERR: &str = "Failed to parse query timeout value";
 const VERSION_ERR: &str = "Failed to parse graph version value";
@@ -48,21 +53,70 @@ pub struct QueryFlags {
     pub track_memory: bool,
     pub timeout: Option<i64>,
     pub version: Option<u64>,
+    // Keep literals encoded until the query runs under its allocation tracker.
+    pub parameters: Option<HashMap<String, String>>,
 }
 
 /// Checks the arity of a query command and parses its flags (`args[3..]`).
 ///
 /// `args` is the full argument vector, command name included.
 pub fn parse_query_flags(args: &[ValkeyString]) -> Result<QueryFlags, ValkeyError> {
-    if args.len() < 3 || args.len() > MAX_ARGS {
+    parse_flags(args, false)
+}
+
+pub fn parse_query_flags_with_parameters(args: &[ValkeyString]) -> Result<QueryFlags, ValkeyError> {
+    parse_flags(args, true)
+}
+
+fn parse_flags(
+    args: &[ValkeyString],
+    allow_parameters: bool,
+) -> Result<QueryFlags, ValkeyError> {
+    if args.len() < 3 {
         return Err(ValkeyError::WrongArity);
+    }
+    if args.len() > MAX_ARGS {
+        let mut found = false;
+        if allow_parameters {
+            // A valid PARAMS block starts after at most five legacy flag arguments.
+            let mut candidates = args[3..].iter().take(MAX_ARGS - 2);
+            while let Some(arg) = candidates.next() {
+                let bytes = arg.as_slice();
+                if bytes.eq_ignore_ascii_case(b"params") {
+                    found = true;
+                    break;
+                }
+                let flag = up_to_nul(bytes);
+                if [b"timeout".as_slice(), b"version", b"schema_hash"]
+                    .iter()
+                    .any(|candidate| flag.eq_ignore_ascii_case(candidate))
+                {
+                    candidates.next();
+                }
+            }
+        }
+        if !found {
+            return Err(ValkeyError::WrongArity);
+        }
     }
     let mut flags = QueryFlags::default();
     let mut compact = false;
     let mut schema = None;
+    let mut unknown_flag = false;
+    let mut legacy_arity = args.len();
     let mut rest = args[3..].iter();
     while let Some(arg) = rest.next() {
-        let arg = up_to_nul(arg.as_slice());
+        let bytes = arg.as_slice();
+        if allow_parameters && bytes.eq_ignore_ascii_case(b"params") {
+            if flags.parameters.is_some() {
+                return Err(ValkeyError::Str("PARAMS may only be specified once"));
+            }
+            let before = rest.len();
+            flags.parameters = Some(parse_parameters(&mut rest)?);
+            legacy_arity -= 1 + before - rest.len();
+            continue;
+        }
+        let arg = up_to_nul(bytes);
         if arg.eq_ignore_ascii_case(b"--compact") {
             compact = true;
         } else if arg.eq_ignore_ascii_case(b"--track-memory") {
@@ -93,7 +147,15 @@ pub fn parse_query_flags(args: &[ValkeyString]) -> Result<QueryFlags, ValkeyErro
                 .and_then(parse_schema_hash)
                 .ok_or(ValkeyError::Str(SCHEMA_ERR))?;
             schema = Some(h);
+        } else {
+            unknown_flag = true;
         }
+    }
+    if legacy_arity > MAX_ARGS {
+        return Err(ValkeyError::WrongArity);
+    }
+    if flags.parameters.is_some() && unknown_flag {
+        return Err(ValkeyError::Str("Unexpected argument in query with PARAMS"));
     }
     flags.format = match (compact, schema) {
         (true, schema) => ReplyFormat::Compact { schema },
@@ -101,6 +163,53 @@ pub fn parse_query_flags(args: &[ValkeyString]) -> Result<QueryFlags, ValkeyErro
         (false, Some(_)) => return Err(ValkeyError::Str(SCHEMA_VERBOSE_ERR)),
     };
     Ok(flags)
+}
+
+fn parse_parameters(
+    rest: &mut std::slice::Iter<'_, ValkeyString>
+) -> Result<HashMap<String, String>, ValkeyError> {
+    let count = rest
+        .next()
+        .and_then(|arg| arg.parse_integer().ok())
+        .and_then(|count| usize::try_from(count).ok())
+        .ok_or(ValkeyError::Str("Invalid PARAMS pair count"))?;
+    if count > MAX_PARAM_PAIRS {
+        return Err(ValkeyError::Str("PARAMS supports at most 1024 pairs"));
+    }
+    let (pairs, trailing) = rest
+        .as_slice()
+        .split_at_checked(count * 2)
+        .ok_or(ValkeyError::Str(
+            "PARAMS pair count exceeds the supplied arguments",
+        ))?;
+    let bytes = pairs.iter().fold(0_usize, |total, arg| {
+        total.saturating_add(arg.as_slice().len())
+    });
+    if bytes > MAX_PARAM_BYTES {
+        return Err(ValkeyError::Str("PARAMS names and values exceed 16 MiB"));
+    }
+    let mut parameters = HashMap::new();
+    for [name, value] in pairs.as_chunks::<2>().0 {
+        let name = std::str::from_utf8(name.as_slice())
+            .ok()
+            .filter(|name| !name.is_empty() && !name.contains('\0'))
+            .ok_or(ValkeyError::Str("Invalid PARAMS name"))?;
+        let value = std::str::from_utf8(value.as_slice())
+            .map_err(|_| ValkeyError::Str("PARAMS values must be valid UTF-8"))?;
+        if value.contains('\0') {
+            return Err(ValkeyError::Str(
+                "PARAMS values must not contain a raw NUL byte",
+            ));
+        }
+        if parameters
+            .insert(name.to_owned(), value.to_owned())
+            .is_some()
+        {
+            return Err(ValkeyError::Str("Duplicate parameter name in PARAMS"));
+        }
+    }
+    *rest = trailing.iter();
+    Ok(parameters)
 }
 
 /// A schema hash, as the signed integer a reply carries it as (`string2ll`, like the
