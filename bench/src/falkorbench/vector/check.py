@@ -197,16 +197,24 @@ def stats(ms) -> dict:
     }
 
 
+def checked(reply):
+    """A GRAPH reply, raising the error the server put inside it: a query that fails while it
+    runs answers with its error as the reply's last element, and redis-py does not raise it."""
+    if isinstance(reply, list) and reply and isinstance(reply[-1], redis.ResponseError):
+        raise reply[-1]
+    return reply
+
+
 def _reader(port, texts, stop, out) -> None:
     """KNN reads back to back until `stop`: each read's start (monotonic s) and ms, and each
     failed read's start and end."""
     r, starts, ms, errors, i = client(port), [], [], [], 0
-    r.execute_command("GRAPH.RO_QUERY", GRAPH, texts[0])
+    checked(r.execute_command("GRAPH.RO_QUERY", GRAPH, texts[0]))
     out.put("reading")
     while not stop.is_set():
         t0 = time.monotonic()
         try:
-            r.execute_command("GRAPH.RO_QUERY", GRAPH, texts[i % len(texts)])
+            checked(r.execute_command("GRAPH.RO_QUERY", GRAPH, texts[i % len(texts)]))
             starts.append(t0)
             ms.append((time.monotonic() - t0) * 1e3)
         except redis.ResponseError:
@@ -300,8 +308,8 @@ class Server:
         self.r = client(self.port)
 
     def query(self, text: str, read_only: bool = False) -> list:
-        reply = self.r.execute_command(
-            "GRAPH.RO_QUERY" if read_only else "GRAPH.QUERY", GRAPH, text
+        reply = checked(
+            self.r.execute_command("GRAPH.RO_QUERY" if read_only else "GRAPH.QUERY", GRAPH, text)
         )
         return reply[1] if len(reply) == 3 else []
 
@@ -594,11 +602,13 @@ class Side:
         text = f"MATCH (n:{LABEL}) RETURN count(n), count(CASE WHEN id(n) = n.i THEN 1 END)"
         nodes, matched = s.query(text, True)[0]
         rows = np.random.default_rng(SEED).choice(self.plan.n, min(64, self.plan.n), replace=False)
-        reply = s.r.execute_command(
-            "GRAPH.RO_QUERY",
-            GRAPH,
-            f"MATCH (n) WHERE id(n) IN {rows.tolist()} RETURN n.i, n.v",
-            "--compact",
+        reply = checked(
+            s.r.execute_command(
+                "GRAPH.RO_QUERY",
+                GRAPH,
+                f"MATCH (n) WHERE id(n) IN {rows.tolist()} RETURN n.i, n.v",
+                "--compact",
+            )
         )
         same = all(
             np.array_equal(np.array(v[1], dtype=np.float64), self.plan.all[i[1]].astype(np.float64))

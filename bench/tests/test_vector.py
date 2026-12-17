@@ -503,3 +503,22 @@ def test_a_sparse_cell_with_no_vectors_has_no_per_vector_value():
         if f["name"].startswith("Target 4 memory per vector, 1 vector per")
     ]
     assert row["status"] == "info" and row["candidate"] is None
+
+
+def test_an_error_inside_a_graph_reply_is_a_failed_query(monkeypatch):
+    failed = check.redis.ResponseError("Query timed out")
+    replies = iter([[["x"], [[1]], ["stats"]], [["x"], [[1]], failed], [["x"], [[1]], ["stats"]]])
+    fake = SimpleNamespace(execute_command=lambda *args: next(replies))
+    server = SimpleNamespace(r=fake)
+    assert check.Server.query(server, "MATCH (n) RETURN n") == [[1]]
+    with pytest.raises(check.redis.ResponseError, match="timed out"):
+        check.Server.query(server, "MATCH (n) RETURN n")
+
+    # the reader counts it as a failed read, not a read
+    replies = iter([[["x"], [], ["stats"]], [["x"], [], failed], [["x"], [], ["stats"]]])
+    monkeypatch.setattr(check, "client", lambda port: fake)
+    calls, out = iter([False, False, True]), []
+    stop = SimpleNamespace(is_set=lambda: next(calls))
+    check._reader(0, ["KNN"], stop, SimpleNamespace(put=out.append))
+    starts, ms, errors = out[1]
+    assert out[0] == "reading" and len(starts) == len(ms) == 1 and len(errors) == 1
