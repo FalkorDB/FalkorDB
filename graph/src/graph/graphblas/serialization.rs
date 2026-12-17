@@ -156,6 +156,23 @@ pub struct PayloadEntry {
     pub offset: u64,
 }
 
+/// Read a string: its bytes, then a NUL.
+///
+/// Both engines write every string that way, as C's `strlen + 1` (a name, a
+/// language, a string property). A buffer without the NUL was not written by
+/// either, and C refuses it too. Bytes that are not UTF-8 are replaced, not
+/// refused.
+pub fn read_cstring(r: &mut dyn Reader) -> Result<String, String> {
+    let buf = r.read_buffer()?;
+    let Some((0, bytes)) = buf.split_last() else {
+        return Err(format!(
+            "string of {} bytes is not NUL-terminated",
+            buf.len()
+        ));
+    };
+    Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
 /// Reject `count` elements of at least `min_bytes` each when the reader knows
 /// fewer bytes than that remain. A no-op for readers that cannot say.
 pub fn check_count_fits(

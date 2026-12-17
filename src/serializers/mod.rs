@@ -3,7 +3,7 @@ pub mod buffered_io;
 pub mod decoder;
 pub mod encoder;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::sync::{Arc, LazyLock};
 
@@ -12,12 +12,14 @@ use graph::graph::attribute_store::{AttrNameMap, AttributeStore};
 use graph::graph::constraint::{Constraint, ConstraintStatus, ConstraintType};
 use graph::graph::graph::Graph;
 use graph::graph::graphblas::serialization::{
-    Decode, Encode, Reader, Writer, index_field_type, vec_for_entries,
+    Decode, Encode, Reader, Writer, index_field_type, read_cstring, vec_for_entries,
 };
 use graph::graph::graphblas::tensor::Tensor;
 use graph::graph::graphblas::versioned_matrix::VersionedMatrix;
 use graph::index::text_index_options::PHONETIC_OFF;
-use graph::index::{Field, IndexInfo, IndexType, TextIndexOptions, VectorIndexOptions};
+use graph::index::{
+    Field, IndexInfo, IndexType, TextIndexOptions, VectorIndexOptions, is_supported_language,
+};
 use parking_lot::{Mutex, RwLock};
 use roaring::RoaringTreemap;
 
@@ -172,12 +174,7 @@ impl Encode<19> for Header {
 
 impl Decode<19> for Header {
     fn decode(r: &mut dyn Reader) -> Result<Self, String> {
-        let name_bytes = r.read_buffer()?;
-        let graph_name = if name_bytes.last() == Some(&0) {
-            String::from_utf8_lossy(&name_bytes[..name_bytes.len() - 1]).to_string()
-        } else {
-            String::from_utf8_lossy(&name_bytes).to_string()
-        };
+        let graph_name = read_cstring(r)?;
 
         let node_count = r.read_unsigned()?;
         let edge_count = r.read_unsigned()?;
@@ -259,14 +256,6 @@ fn null_terminated(s: &str) -> Vec<u8> {
         .copied()
         .chain(std::iter::once(0))
         .collect()
-}
-
-fn strip_null_terminator(buf: &[u8]) -> String {
-    if buf.last() == Some(&0) {
-        String::from_utf8_lossy(&buf[..buf.len() - 1]).to_string()
-    } else {
-        String::from_utf8_lossy(buf).to_string()
-    }
 }
 
 impl Encode<19> for Schema {
@@ -486,9 +475,16 @@ impl Decode<19> for Schema {
         // the payload cannot hold before it reserves room for it.
         let attr_count = r.read_unsigned()?;
         let mut attribute_names = vec_for_entries(r, "attribute name", attr_count, 8)?;
+        let mut seen = HashSet::new();
         for _ in 0..attr_count {
-            let buf = r.read_buffer()?;
-            attribute_names.push(ArcStr::from(strip_null_terminator(&buf)));
+            let name = ArcStr::from(read_cstring(r)?);
+            // An attribute's id is its place in this list. A name listed twice
+            // would give one attribute two ids, and every later attribute the
+            // id of the one before it.
+            if !seen.insert(name.clone()) {
+                return Err(format!("duplicate or out of order attribute name '{name}'"));
+            }
+            attribute_names.push(name);
         }
 
         // --- Node schemas ---
@@ -496,9 +492,10 @@ impl Decode<19> for Schema {
         let mut node_labels = vec_for_entries(r, "node schema", node_schema_count, 8)?;
         let mut indexes = Vec::new();
         let mut constraints = Vec::new();
-        for _ in 0..node_schema_count {
-            let (label, info, mut schema_constraints) = decode_schema_entry(r, &attribute_names)?;
-            let label = ArcStr::from(label);
+        let mut seen = HashSet::new();
+        for id in 0..node_schema_count {
+            let (label, info, mut schema_constraints) =
+                decode_schema_entry(r, &attribute_names, id, &mut seen)?;
             if let Some(mut info) = info {
                 info.label = label.clone();
                 info.entity_type = String::from("NODE");
@@ -519,10 +516,10 @@ impl Decode<19> for Schema {
         let rel_schema_count = r.read_unsigned()?;
         let mut relationship_types =
             vec_for_entries(r, "relationship schema", rel_schema_count, 8)?;
-        for _ in 0..rel_schema_count {
+        let mut seen = HashSet::new();
+        for id in 0..rel_schema_count {
             let (type_name, info, mut schema_constraints) =
-                decode_schema_entry(r, &attribute_names)?;
-            let type_name = ArcStr::from(type_name);
+                decode_schema_entry(r, &attribute_names, id, &mut seen)?;
             if let Some(mut info) = info {
                 info.label = type_name.clone();
                 info.entity_type = String::from("RELATIONSHIP");
@@ -545,25 +542,41 @@ impl Decode<19> for Schema {
     }
 }
 
+/// Decode the label or relationship type with id `expected_id`, its index and
+/// its constraints. `seen` holds the names of its kind decoded before it.
+///
+/// Labels and types are written once each, in id order, and everything else
+/// in the payload names them by id: a schema out of place, or a name given
+/// twice, is refused.
 fn decode_schema_entry(
     r: &mut dyn Reader,
     attribute_names: &[ArcStr],
-) -> Result<(String, Option<IndexInfo>, Vec<Constraint>), String> {
-    let _schema_id = r.read_unsigned()?;
-    let name_buf = r.read_buffer()?;
-    let schema_name = strip_null_terminator(&name_buf);
+    expected_id: u64,
+    seen: &mut HashSet<ArcStr>,
+) -> Result<(ArcStr, Option<IndexInfo>, Vec<Constraint>), String> {
+    let schema_id = r.read_unsigned()?;
+    let schema_name = ArcStr::from(read_cstring(r)?);
+    if schema_id != expected_id || !seen.insert(schema_name.clone()) {
+        return Err(format!(
+            "duplicate or out of order schema '{schema_name}' (id {schema_id}, expected {expected_id})"
+        ));
+    }
 
     let has_index = r.read_unsigned()?;
 
     let index = if has_index != 0 {
-        let lang_buf = r.read_buffer()?;
-        let language = strip_null_terminator(&lang_buf);
+        let language = read_cstring(r)?;
 
         let sw_count = r.read_unsigned()?;
         let mut stopwords = vec_for_entries(r, "stopword", sw_count, 8)?;
         for _ in 0..sw_count {
-            let sw_buf = r.read_buffer()?;
-            stopwords.push(ArcStr::from(strip_null_terminator(&sw_buf)));
+            stopwords.push(ArcStr::from(read_cstring(r)?));
+        }
+
+        // The language selects RediSearch's stemmer. Index creation refuses one
+        // it has none for; so does C here.
+        if !is_supported_language(&language) {
+            return Err(format!("unsupported index language '{language}'"));
         }
 
         let field_count = r.read_unsigned()?;
@@ -606,28 +619,33 @@ fn decode_schema_entry(
     let constraint_count = r.read_unsigned()?;
     let mut constraints = vec_for_entries(r, "constraint", constraint_count, 16)?;
     for _ in 0..constraint_count {
-        let constraint_type_id = r.read_unsigned()?;
-        let ct = match constraint_type_id {
+        // `encode_constraint_block` writes 0 and 1 only, as C does.
+        let ct = match r.read_unsigned()? {
             0 => ConstraintType::Unique,
-            _ => ConstraintType::Mandatory,
+            1 => ConstraintType::Mandatory,
+            other => return Err(format!("invalid constraint: unknown type {other}")),
         };
         // No status field: see `encode_constraint_block`. Both engines write only active
         // constraints, so anything present here is operational by construction.
         let fields_count = r.read_unsigned()?;
+        if fields_count == 0 {
+            return Err("invalid constraint: bad attribute count 0".to_string());
+        }
         let mut properties = vec_for_entries(r, "constraint field", fields_count, 8)?;
         for _ in 0..fields_count {
-            let attr_id = r.read_unsigned()? as usize;
-            let prop_name = if attr_id < attribute_names.len() {
-                attribute_names[attr_id].clone()
-            } else {
-                ArcStr::from(format!("attr_{attr_id}"))
-            };
-            properties.push(prop_name);
+            // Compared as read, before any narrowing: an id the dictionary does
+            // not have names no attribute.
+            let attr_id = r.read_unsigned()?;
+            let name = usize::try_from(attr_id)
+                .ok()
+                .and_then(|i| attribute_names.get(i))
+                .ok_or_else(|| format!("invalid constraint: unknown attribute {attr_id}"))?;
+            properties.push(name.clone());
         }
         let mut c = Constraint::new(
             ct,
             EntityType::Node, // placeholder, caller stamps entity type
-            ArcStr::from(schema_name.clone()),
+            schema_name.clone(),
             properties,
         );
         // `Constraint::new` starts at `UnderConstruction`, which is right for a constraint
@@ -653,13 +671,11 @@ fn decode_index_field(r: &mut dyn Reader) -> Result<(ArcStr, Vec<Field>), String
     };
     const RANGE: u64 = INDEX_FLD_NUMERIC | INDEX_FLD_GEO | INDEX_FLD_STR;
 
-    let name_buf = r.read_buffer()?;
-    let name = strip_null_terminator(&name_buf);
+    let name = read_cstring(r)?;
     let field_type = r.read_unsigned()?;
     let weight = r.read_double()?;
     let nostem = r.read_unsigned()? != 0;
-    let phonetic_buf = r.read_buffer()?;
-    let mut phonetic = strip_null_terminator(&phonetic_buf);
+    let mut phonetic = read_cstring(r)?;
     // C's "off" (and ours, see the encoder) comes back as our explicit off.
     if phonetic == PHONETIC_OFF {
         phonetic.clear();

@@ -1,4 +1,9 @@
 from common import *
+from rdb_payload import (GraphValue, crc64, module_type_id, rdb_len, rdb_len_bytes,
+                         rdb_module_values, reframe, T_ARRAY, T_INT64, T_INTERN_STRING,
+                         T_NULL, T_STRING, T_VECTOR_F32)
+from index_utils import create_node_range_index, create_node_vector_index
+from constraint_utils import create_mandatory_node_constraint, create_unique_node_constraint
 import os
 import re
 import redis
@@ -59,25 +64,12 @@ def _unsigned(v):
     return b"\x04" + struct.pack("<Q", v)
 
 
-T_ARRAY = 1 << 3
-T_STRING = 1 << 11
-T_NULL = 1 << 15
 MARKER = b"DEEPMARKER"
 # The encoded string property `MARKER`: its tag, then a TYPE_BYTES buffer
 # holding the NUL-terminated bytes.
 ENCODED_MARKER = (
     _unsigned(T_STRING) + b"\x00" + struct.pack("<Q", len(MARKER) + 1) + MARKER + b"\x00"
 )
-
-
-def _crc64(data):
-    """Redis's CRC-64 (Jones polynomial, reflected), which seals a DUMP payload."""
-    crc = 0
-    for b in data:
-        crc ^= b
-        for _ in range(8):
-            crc = (crc >> 1) ^ 0x95AC9329AC4BC9B5 if crc & 1 else crc >> 1
-    return crc
 
 
 def with_module_encver(dump, encver):
@@ -91,30 +83,11 @@ def with_module_encver(dump, encver):
     type_id = int.from_bytes(dump[2:10], "big")
     type_id = (type_id & ~0x3FF) | encver
     body = dump[:2] + type_id.to_bytes(8, "big") + dump[10:-8]
-    return body + struct.pack("<Q", _crc64(body))
+    return body + struct.pack("<Q", crc64(body))
 
 
 def module_encver(dump):
     return int.from_bytes(dump[2:10], "big") & 0x3FF
-
-
-def _rdb_length(n):
-    """An RDB length: 6, 14 or 32 bits, by size."""
-    if n < 1 << 6:
-        return bytes([n])
-    if n < 1 << 14:
-        return bytes([0x40 | n >> 8, n & 0xFF])
-    return b"\x80" + struct.pack(">I", n)
-
-
-def _read_rdb_length(data, i):
-    kind = data[i] >> 6
-    if kind == 0:
-        return data[i] & 0x3F, i + 1
-    if kind == 1:
-        return ((data[i] & 0x3F) << 8) | data[i + 1], i + 2
-    assert data[i] == 0x80, hex(data[i])
-    return struct.unpack(">I", data[i + 1:i + 5])[0], i + 5
 
 
 def with_cch_index(dump):
@@ -131,7 +104,7 @@ def with_cch_index(dump):
     assert dump[:2] == b"\x07\x81", dump[:2]
     value = dump[1:-10]
     assert value[9] == 5, value[9]
-    n, start = _read_rdb_length(value, 10)
+    n, start = rdb_len(value, 10)
     stream = value[start:start + n]
     assert value[start + n:] == b"\x00", "more than one chunk"
 
@@ -159,16 +132,16 @@ def with_cch_index(dump):
     cch_payload = _unsigned(1) + _unsigned(1) + _unsigned(0) + _unsigned(0)
     stream = (stream[:begin] + _unsigned(count + 1) + stream[begin + 9:end]
               + _unsigned(10) + _unsigned(1) + stream[end:] + cch_payload)
-    return value[:10] + _rdb_length(len(stream)) + stream + b"\x00"
+    return value[:10] + rdb_len_bytes(len(stream)) + stream + b"\x00"
 
 
 def rdb_file(key, value):
     """A minimal RDB file holding one module value under `key`. Version 11,
     which both Redis and Valkey load."""
     out = (b"REDIS0011" + b"\xfe\x00"           # SELECTDB 0
-           + b"\x07" + _rdb_length(len(key)) + key + value
+           + b"\x07" + rdb_len_bytes(len(key)) + key + value
            + b"\xff")                           # EOF
-    return out + struct.pack("<Q", _crc64(out))
+    return out + struct.pack("<Q", crc64(out))
 
 
 class testRdbLoad():
@@ -723,3 +696,760 @@ class testRestoreCorrupt():
             bad = payload[:off + 1] + (7).to_bytes(8, "little") + payload[off + 9:]
             assert not self.restore(bad)
         assert self.conn.ping()
+
+
+# ──── A graph value cut short or corrupted ──────────────────────────────────
+#
+# The cases the C engine's test_rdb_load.py and test_rdb_malformed.py run, on
+# the same walker (rdb_payload.py): a DUMP is taken apart field by field, one
+# field is cut or damaged, and the CRC is recomputed so the server hands the
+# value to the module, which has to refuse it. A refusal is an error reply, no
+# key left behind and a server still answering. Damaged data also gets one log
+# line naming the key and what was wrong; a value that ends early gets none of
+# ours, since the server reports a short read itself.
+
+FAILED = "Failed loading graph key"
+
+
+def _dump_body(conn, key):
+    """DUMP `key` uncompressed, so the walker can read the serializer buffers.
+    Returns (value, version bytes): the value starts with its RDB type byte."""
+    conn.config_set("rdbcompression", "no")
+    try:
+        full = conn.dump(key)
+    finally:
+        conn.config_set("rdbcompression", "yes")
+    # Our CRC reproduces the trailer the server wrote, so the payloads the
+    # tests reframe pass its check and reach the decoder.
+    assert crc64(full[:-8]) == int.from_bytes(full[-8:], "little")
+    return full[:-10], full[-10:-8]
+
+
+def _log_size(env):
+    path = env.log_path
+    return os.path.getsize(path) if path and os.path.exists(path) else 0
+
+
+def _log_since(env, offset):
+    """The server log from byte `offset` on, or None when this process cannot
+    read the server's log."""
+    path = env.log_path
+    if not path or not os.path.exists(path):
+        return None
+    with open(path, "rb") as f:
+        f.seek(offset)
+        return f.read().decode(errors="replace")
+
+
+def _restore_refused(env, conn, key, payload):
+    """RESTORE `payload` under `key`, require a refusal that leaves no key and
+    a server still answering, and return the log lines of ours it wrote, or
+    None when the log cannot be read."""
+    log_start = _log_size(env)
+    with pytest.raises(ResponseError):
+        conn.restore(key, 0, payload)
+    assert conn.ping()
+    assert not conn.exists(key)
+    log = _log_since(env, log_start)
+    return None if log is None else [l for l in log.splitlines() if FAILED in l]
+
+
+def _cuts(n):
+    """Where to cut a value of `n` bytes: in the header, in the schema, in the
+    middle, and in its last fields."""
+    return (15, 25, 40, n // 3, n // 2, n - 40, n - 12)
+
+
+class testRdbShortRead():
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(moduleArgs="CMD_INFO no")
+        cls.conn = cls.env.getConnection()
+
+    def teardown_method(self):
+        self.conn.flushall()
+
+    def assert_refused(self, key, payload):
+        # A short read is the server's to report: no line of ours.
+        assert _restore_refused(self.env, self.conn, key, payload) in (None, [])
+
+    def small_graph(self):
+        g = self.db.select_graph("src")
+        g.query("CREATE (a:N {v:1})-[:R {w:2.5}]->(b:N {v:3}), (:M {s:'hello'})")
+        create_node_range_index(g, "N", "v", sync=True)
+        body, version = _dump_body(self.conn, "src")
+        self.conn.flushall()
+        return body, version
+
+    def test_a_value_cut_short_is_refused(self):
+        # Each of these cuts stopped the server: without HANDLE_IO_ERRORS the
+        # server panics on the module's first read past the end ("Error loading
+        # data from RDB (short read or EOF)").
+        body, version = self.small_graph()
+        for cut in _cuts(len(body)):
+            self.assert_refused("cut", reframe(body[:cut], version))
+
+        g = self.db.select_graph("sane")
+        g.query("CREATE (:N {v: 1})")
+        assert g.ro_query("MATCH (n:N) RETURN n.v").result_set == [[1]]
+
+    def test_a_value_cut_mid_decode_is_refused(self):
+        # The encoder writes 256000-byte chunks, one RDB string each, and a
+        # short read surfaces where a chunk fails to load. A cut in the second
+        # chunk or a later one stops the decoder part-way through the graph,
+        # typically inside an entity's attributes.
+        g = self.db.select_graph("big")
+        create_node_range_index(g, "N", "v", sync=True)
+        props = ", ".join(f"p{k}: 'value_{k}_' + toString(i)" for k in range(8))
+        g.query(f"UNWIND range(1, 4000) AS i CREATE (:N {{v: i, {props}}})")
+        g.query("MATCH (a:N) MATCH (b:N {v: a.v + 1}) CREATE (a)-[:R {w: a.v}]->(b)")
+        body, version = _dump_body(self.conn, "big")
+        self.conn.flushall()
+
+        chunk = 256000
+        assert len(body) > 4 * chunk
+        for cut in range(chunk + chunk // 2, len(body) - 64, chunk):
+            self.assert_refused("cut", reframe(body[:cut], version))
+
+        self.conn.restore("big", 0, reframe(body, version))
+        res = self.db.select_graph("big").ro_query("MATCH (n:N) RETURN count(n)")
+        assert res.result_set == [[4000]]
+
+    def test_a_virtual_key_cut_short_is_refused(self):
+        # A graph saved across several keys has graphmeta keys besides its own
+        # graphdata key. The two types share the decoder, and a DUMP retagged
+        # as graphmeta reaches the graphmeta loader.
+        body, version = self.small_graph()
+        # <RDB_TYPE_MODULE_2><0x81><8-byte big-endian module type id>...
+        assert body[:2] == b"\x07\x81"
+        type_id = int.from_bytes(body[2:10], "big")
+        encver = type_id & 1023
+        assert type_id == module_type_id("graphdata", encver)
+        meta = body[:2] + module_type_id("graphmeta", encver).to_bytes(8, "big") + body[10:]
+
+        # Whole, the retagged value loads as a graphmeta key.
+        self.conn.restore("meta", 0, reframe(meta, version))
+        assert self.conn.type("meta") == "graphmeta"
+
+        for cut in _cuts(len(meta)):
+            self.assert_refused("cut", reframe(meta[:cut], version))
+
+
+MALFORMED_GRAPH = "g"
+
+
+def _build_malformed_fixture(db):
+    """A small graph that has every part of the encoding the corruptions below
+    damage: a range and a vector index, constraints, attributes of several
+    types, a multi-edge (a tensor), and a deleted node and edge. C's fixture
+    adds a CCH index, which this engine does not load."""
+    g = db.select_graph(MALFORMED_GRAPH)
+    create_node_range_index(g, "N", "v", sync=True)
+    create_node_vector_index(g, "V", "e", dim=4, sync=True)
+    g.query("CREATE (a:N {v: 1, s: 'one', a: [1, 2]}), (b:N {v: 2}), "
+            "(c:N {v: 3}), (:V {e: vecf32([1, 2, 3, 4])}), "
+            "(a)-[:R {w: 1}]->(b), (a)-[:R {w: 2}]->(b), (b)-[:R {w: 3}]->(c)")
+    g.query("CREATE (:N {v: 4})-[:R {w: 4}]->(:N {v: 5})")
+    g.query("MATCH (n:N {v: 4}) DETACH DELETE n")
+    # Only active constraints are saved.
+    create_unique_node_constraint(g, "N", "v", sync=True)
+    create_mandatory_node_constraint(g, "N", "v", sync=True)
+
+
+def _schema(gv, label):
+    """The prefix (`node_schema[k]`) of the label named `label`."""
+    names = [n[:-len(".name")] for n in gv.find(".name", label.encode() + b"\0")
+             if n.startswith("node_schema[") and n.count(".") == 1]
+    assert len(names) == 1, names
+    return names[0]
+
+
+def _property_of_type(gv, t):
+    """The prefix (`node[k].property[p]`) of the first property of type `t`."""
+    names = [n[:-len(".type")] for n in gv.find(".type", t)
+             if ".property[" in n and ".element[" not in n]
+    assert names, t
+    return names[0]
+
+
+def _attribute(gv, name):
+    """The id of the attribute named `name`."""
+    names = [n for n in gv.find("", name.encode() + b"\0") if n.startswith("attribute[")]
+    assert len(names) == 1, names
+    return int(names[0][len("attribute["):-1])
+
+
+_INT_TYPES = {b"GrB_UINT64\0": 8, b"GrB_INT64\0": 8, b"GrB_UINT32\0": 4, b"GrB_INT32\0": 4}
+
+
+def _int_vector(gv, part):
+    """The prefix (`label_matrix[k].M.p`) of the first matrix array of component
+    `part` (p, h, i, x, b) holding a multi-byte integer type, and that size."""
+    for n, f in gv.fields.items():
+        if n.endswith(f".{part}.type") and f.value in _INT_TYPES:
+            v = n[:-len(".type")]
+            if gv.fields[f"{v}.bytes"].value > 0:
+                return v, _INT_TYPES[f.value]
+    raise AssertionError(f"no integer matrix array .{part}")
+
+
+def _id_limit(gv, kind):
+    # Entity ids run below the header's live plus deleted count.
+    f = gv.fields
+    return f[f"{kind}_count"].value + f[f"deleted_{kind}_count"].value
+
+
+def _unterminate(gv, name):
+    """Overwrite the NUL that ends string field `name`; returns its size."""
+    f = gv.fields[name]
+    gv.set_bytes(f.off + f.size - 1, b"X")
+    return f.size
+
+
+# Each corruption damages one field of the healthy value and returns what the
+# log line must say, or None where the refusal is all there is to check: the
+# reader lost its place, and the reason is wherever it noticed.
+
+def too_many_properties(gv):
+    assert gv.fields["node[0].property_count"].value > 0
+    gv.set_uint("node[0].property_count", 70000)
+    return "declares 70000 attributes"
+
+
+def vector_size(gv):
+    p = _property_of_type(gv, T_VECTOR_F32)
+    size = gv.fields[f"{p}.value"].size
+    assert size % 4 == 0
+    gv.set_length(f"{p}.value", size - 1)
+    return "vector dim 4 exceeds its buffer"
+
+
+def unknown_nested_value_type(gv):
+    # An array element of a type no value has, its value removed.
+    p = _property_of_type(gv, T_ARRAY)
+    e = f"{p}.element[0]"
+    assert gv.fields[f"{e}.type"].value == T_INT64
+    gv.set_uint(f"{e}.type", 1 << 24)
+    gv.remove_value(f"{e}.value")
+    return f"unknown SIType tag: {1 << 24}"
+
+
+def array_too_long(gv):
+    # A length past what the value holds runs into the next field.
+    p = _property_of_type(gv, T_ARRAY)
+    assert gv.fields[f"{p}.length"].value > 0
+    gv.set_uint(f"{p}.length", (1 << 28) + 1)
+    return None
+
+
+def unterminated_string_property(gv):
+    names = [n[:-len(".value")] for n in gv.find(".value", b"one\0") if ".property[" in n]
+    assert len(names) == 1, names
+    assert gv.fields[f"{names[0]}.type"].value in (T_STRING, T_INTERN_STRING)
+    size = _unterminate(gv, f"{names[0]}.value")
+    return f"string of {size} bytes is not NUL-terminated"
+
+
+def node_id_out_of_range(gv):
+    limit = _id_limit(gv, "node")
+    gv.set_uint("node[0].id", limit)
+    return f"entity id {limit} is out of range"
+
+
+def edge_id_out_of_range(gv):
+    limit = _id_limit(gv, "edge")
+    gv.set_uint("edge[0].id", limit)
+    return f"entity id {limit} is out of range"
+
+
+def deleted_nodes_buffer_size(gv):
+    size = gv.fields["deleted_nodes"].size
+    assert size == 8
+    gv.set_length("deleted_nodes", size - 1)
+    return "deleted entities buffer length mismatch"
+
+
+def deleted_node_id_out_of_range(gv):
+    limit = _id_limit(gv, "node")
+    assert gv.fields["deleted_nodes"].size == 8
+    gv.set_bytes(gv.fields["deleted_nodes"].off, limit.to_bytes(8, "little"))
+    return f"deleted node id {limit} is beyond"
+
+
+def deleted_edge_id_out_of_range(gv):
+    limit = _id_limit(gv, "edge")
+    assert gv.fields["deleted_edges"].size == 8
+    gv.set_bytes(gv.fields["deleted_edges"].off, limit.to_bytes(8, "little"))
+    return f"deleted edge id {limit} is beyond"
+
+
+def duplicate_attribute_name(gv):
+    # The second attribute renamed after the first (same length): every
+    # attribute after it would have taken the id of the one before.
+    a0, a1 = gv.fields["attribute[0]"], gv.fields["attribute[1]"]
+    assert a0.size == a1.size and a0.value != a1.value
+    gv.set_bytes(a1.off, a0.value)
+    return "duplicate or out of order attribute name"
+
+
+def unterminated_attribute_name(gv):
+    size = _unterminate(gv, "attribute[0]")
+    return f"string of {size} bytes is not NUL-terminated"
+
+
+def duplicate_label(gv):
+    # Label V renamed N.
+    gv.set_bytes(gv.fields[f"{_schema(gv, 'V')}.name"].off, b"N")
+    return "duplicate or out of order schema"
+
+
+def schema_out_of_order(gv):
+    s = _schema(gv, "N")
+    assert gv.fields[f"{s}.id"].value == 0
+    gv.set_uint(f"{s}.id", 7)
+    return "duplicate or out of order schema"
+
+
+def unknown_constraint_type(gv):
+    gv.set_uint(f"{_schema(gv, 'N')}.constraint[0].type", 9)
+    return "invalid constraint: unknown type"
+
+
+def constraint_unknown_attribute(gv):
+    gv.set_uint(f"{_schema(gv, 'N')}.constraint[0].attribute[0]", 99)
+    return "invalid constraint: unknown attribute"
+
+
+def constraint_without_attributes(gv):
+    c = f"{_schema(gv, 'N')}.constraint[0]"
+    assert gv.fields[f"{c}.attribute_count"].value == 1
+    gv.set_uint(f"{c}.attribute_count", 0)
+    gv.remove_value(f"{c}.attribute[0]")
+    return "invalid constraint: bad attribute count"
+
+
+def constraint_attribute_count_past_its_attributes(gv):
+    # 257 narrows to the healthy 1 in C (a uint8_t); here it reads past the
+    # constraint's one attribute.
+    c = f"{_schema(gv, 'N')}.constraint[0]"
+    assert gv.fields[f"{c}.attribute_count"].value == 1
+    gv.set_uint(f"{c}.attribute_count", 257)
+    return None
+
+
+def constraint_attribute_wraps(gv):
+    # Narrowed to 16 bits it would be the healthy attribute.
+    name = f"{_schema(gv, 'N')}.constraint[0].attribute[0]"
+    gv.set_uint(name, (1 << 16) + gv.fields[name].value)
+    return "invalid constraint: unknown attribute"
+
+
+def unique_constraint_without_index(gv):
+    # The unique constraint moved to an attribute no range index covers.
+    s = _schema(gv, "N")
+    unique = [n[:-len(".type")] for n in gv.find(".type", 0)   # unique
+              if n.startswith(f"{s}.constraint[")]
+    assert len(unique) == 1, unique
+    gv.set_uint(f"{unique[0]}.attribute[0]", _attribute(gv, "s"))
+    return "invalid constraint: missing supporting exact-match index"
+
+
+def duplicate_constraint(gv):
+    # The mandatory constraint turned into a second unique one.
+    s = _schema(gv, "N")
+    t0 = gv.fields[f"{s}.constraint[0].type"].value
+    assert gv.fields[f"{s}.constraint[1].type"].value != t0
+    gv.set_uint(f"{s}.constraint[1].type", t0)
+    return "invalid constraint: duplicate"
+
+
+def unsupported_index_language(gv):
+    f = gv.fields[f"{_schema(gv, 'N')}.index.language"]
+    assert f.value == b"english\0"
+    gv.set_bytes(f.off + 6, b"X")
+    return "unsupported index language"
+
+
+def invalid_index_field_type(gv):
+    gv.set_uint(f"{_schema(gv, 'N')}.index.field[0].type", 0x80)
+    return "invalid index field type 0x80"
+
+
+def invalid_vector_metric(gv):
+    name = f"{_schema(gv, 'V')}.index.field[0].similarity"
+    assert gv.fields[name].value == 0   # euclidean
+    gv.set_uint(name, 9)
+    return "unknown similarity function 9"
+
+
+def label_count_disagrees_with_schema(gv):
+    # C caps the label count; here there is no cap, and the header has to
+    # agree with the labels the schema lists.
+    n = gv.fields["label_count"].value
+    assert n > 0
+    gv.set_uint("label_count", (1 << 16) + 1)
+    return f"the header declares {(1 << 16) + 1} labels but the schema has {n}"
+
+
+def relation_count_past_the_payload(gv):
+    # One multi-edge flag per relationship type: more types than flags runs
+    # into the fields after them.
+    assert gv.fields["relation_count"].value > 0
+    gv.set_uint("relation_count", (1 << 16) + 1)
+    return None
+
+
+def label_matrix_unknown_label(gv):
+    # Label matrices come one per label in id order: an id that is not the
+    # matrix's place, here out of range, breaks that order.
+    gv.set_uint("label_matrix[0].label", 99)
+    return "label matrix out of order"
+
+
+def label_matrix_negative_label(gv):
+    # -1 as C's signed 32-bit LabelID.
+    gv.set_uint("label_matrix[0].label", 0xFFFFFFFF)
+    return "label matrix out of order"
+
+
+def label_matrix_missing(gv):
+    # The last label matrix dropped and the count adjusted: well formed, one short.
+    n = gv.fields["label_matrix_count"].value
+    assert n == gv.fields["label_count"].value
+    gv.set_uint("label_matrix_count", n - 1)
+    gv.remove_values(f"label_matrix[{n - 1}].label", f"label_matrix[{n - 1}].DM.b.handling")
+    return f"{n - 1} label matrices for {n} labels"
+
+
+def label_matrix_twice(gv):
+    # A second matrix claiming label 0 lands where label 1's belongs.
+    assert gv.fields["label_matrix[0].label"].value == 0
+    gv.set_uint("label_matrix[1].label", 0)
+    return "label matrix out of order"
+
+
+def relation_matrix_out_of_order(gv):
+    assert gv.fields["relation_matrix[0].relation"].value == 0
+    gv.set_uint("relation_matrix[0].relation", 5)
+    return "relation matrix out of order"
+
+
+def relation_matrix_id_wraps(gv):
+    # Narrowed to 32 bits it would be 0, the healthy id.
+    assert gv.fields["relation_matrix[0].relation"].value == 0
+    gv.set_uint("relation_matrix[0].relation", 1 << 32)
+    return "relation matrix out of order"
+
+
+def tensor_out_of_range(gv):
+    gv.set_uint("tensor[0].i", 1 << 40)
+    return "Tensor decode"
+
+
+def tensor_blob(gv):
+    gv.set_bytes(gv.fields["tensor[0].blob"].off, b"\xff" * 8)
+    return "GxB_Vector_deserialize refused"
+
+
+def matrix_vector_size(gv):
+    name = "label_matrix[0].M.x.bytes"
+    gv.set_uint(name, gv.fields[name].value + 8)
+    return "does not match buffer length"
+
+
+def matrix_container_size(gv):
+    name = "label_matrix[0].M.container"
+    gv.set_length(name, gv.fields[name].size - 8)
+    return "container buffer too small"
+
+
+def matrix_vector_entries_overflow(gv):
+    # Entries times the type size wraps to 0, which GraphBLAS's own size check
+    # accepts.
+    v, size = _int_vector(gv, "i")
+    gv.set_uint(f"{v}.entries", (1 << 64) // size)
+    return "corrupt matrix structure"
+
+
+def unknown_matrix_type(gv):
+    v, _ = _int_vector(gv, "p")
+    f = gv.fields[f"{v}.type"]
+    gv.set_bytes(f.off + 4, b"X")
+    return "has type GrB_X"
+
+
+def unexpected_value_type(gv):
+    gv.set_tag("node_count", 0x7F)
+    return "expected type tag 4, got 127"
+
+
+def buffer_length_overrun(gv):
+    gv.set_length("graph_name", 1 << 32)
+    return f"need {1 << 32} bytes"
+
+
+def unknown_payload_type(gv):
+    gv.set_uint("payload[0].type", 99)
+    return "unknown encode state: 99"
+
+
+def too_many_payloads(gv):
+    assert gv.fields["payload_count"].value > 0
+    gv.set_uint("payload_count", (1 << 16) + 1)
+    return None
+
+
+MALFORMED = [
+    too_many_properties, vector_size, unknown_nested_value_type, array_too_long,
+    unterminated_string_property, node_id_out_of_range, edge_id_out_of_range,
+    deleted_nodes_buffer_size, deleted_node_id_out_of_range, deleted_edge_id_out_of_range,
+    duplicate_attribute_name, unterminated_attribute_name, duplicate_label,
+    schema_out_of_order, unknown_constraint_type, constraint_unknown_attribute,
+    constraint_without_attributes, constraint_attribute_count_past_its_attributes,
+    constraint_attribute_wraps, unique_constraint_without_index, duplicate_constraint,
+    unsupported_index_language, invalid_index_field_type, invalid_vector_metric,
+    label_count_disagrees_with_schema, relation_count_past_the_payload,
+    label_matrix_unknown_label, label_matrix_negative_label, label_matrix_missing,
+    label_matrix_twice, relation_matrix_out_of_order, relation_matrix_id_wraps,
+    tensor_out_of_range, tensor_blob, matrix_vector_size, matrix_container_size,
+    matrix_vector_entries_overflow, unknown_matrix_type, unexpected_value_type,
+    buffer_length_overrun, unknown_payload_type, too_many_payloads,
+]
+
+
+class testRdbMalformed():
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(moduleArgs="CMD_INFO no")
+        cls.conn = cls.env.getConnection()
+        _build_malformed_fixture(cls.db)
+        cls.body, cls.version = _dump_body(cls.conn, MALFORMED_GRAPH)
+        cls.conn.flushall()
+
+    def teardown_method(self):
+        self.conn.flushall()
+
+    def value(self):
+        """A fresh, parsed copy of the healthy value (after its type byte)."""
+        return GraphValue(self.body, 1)
+
+    def test_the_intact_value_restores(self):
+        # The walker accounts for every byte of the healthy value, and the
+        # value restores: every corruption starts from a valid payload.
+        gv = self.value()
+        assert gv.fields["graph_name"].value == b"g\0"
+        self.conn.restore("ok", 0, reframe(gv.buf, self.version))
+        res = self.db.select_graph("ok").ro_query("MATCH (n) RETURN count(n)")
+        assert res.result_set == [[5]]
+
+    @pytest.mark.parametrize("corrupt", MALFORMED, ids=lambda f: f.__name__)
+    def test_a_corrupted_value_is_refused(self, corrupt):
+        gv = self.value()
+        reason = corrupt(gv)
+        lines = _restore_refused(self.env, self.conn, "bad", reframe(gv.buf, self.version))
+        if lines is None:
+            pytest.skip("no server log to read the reason from")
+        assert len(lines) == 1, lines
+        assert f"{FAILED} 'bad': " in lines[0]
+        if reason is not None:
+            assert reason in lines[0], lines[0]
+
+    def test_a_null_attribute_is_dropped_not_refused(self):
+        # C refuses an attribute stored as NULL ("invalid property value
+        # type"). This engine loads the entity without it: a C replica writes
+        # one when it applies the removal of an attribute the entity does not
+        # have (#4111), and that replica's RDB has to load.
+        gv = self.value()
+        p = _property_of_type(gv, T_INT64)
+        node = p[:p.index(".")]
+        node_id = gv.fields[f"{node}.id"].value
+        attr = gv.fields[f"attribute[{gv.fields[f'{p}.attribute'].value}]"].value[:-1].decode()
+        gv.set_uint(f"{p}.type", T_NULL)
+        gv.remove_value(f"{p}.value")
+
+        self.conn.restore("ok", 0, reframe(gv.buf, self.version))
+        g = self.db.select_graph("ok")
+        res = g.ro_query(f"MATCH (n) WHERE id(n) = {node_id} RETURN n.{attr}")
+        assert res.result_set == [[None]]
+        assert g.ro_query("MATCH (n) RETURN count(n)").result_set == [[5]]
+
+
+# ──── A damaged dump.rdb at startup ─────────────────────────────────────────
+#
+# Loading it ends in the server's own exit, with the reason in its log, never
+# in a crash. The file is loaded by a server of the test's own
+# (`start_local_server`): DEBUG RELOAD cannot stand in for a startup load, as
+# the server treats a load a client asked for like a RESTORE (it replies and
+# keeps going). So these run where the binary and module are local, like
+# testRdbLoadRefusesCch.
+
+def _save_graph_rdb(conn):
+    """SAVE and return the file. The env runs with CMD_INFO off, so the file
+    holds graph keys only: the walker reads module values and nothing else."""
+    assert {conn.type(k) for k in conn.keys("*")} <= {"graphdata"}
+    conn.config_set("rdbcompression", "no")
+    try:
+        conn.save()
+    finally:
+        conn.config_set("rdbcompression", "yes")
+    with open(_rdb_path(conn), "rb") as f:
+        return f.read()
+
+
+def _rdb_path(conn):
+    return os.path.join(conn.config_get("dir")["dir"],
+                        conn.config_get("dbfilename")["dbfilename"])
+
+
+def _start_on_rdb(rdb):
+    """Start a server on `rdb` and wait for it to exit: (exit code, log)."""
+    with tempfile.TemporaryDirectory() as workdir:
+        with open(os.path.join(workdir, "dump.rdb"), "wb") as f:
+            f.write(rdb)
+        proc, log = start_local_server(workdir, listen=True)
+        return wait_for_exit(proc, 60), read_log(log)
+
+
+def _assert_short_read_exit(rdb):
+    """A file that ends inside a graph value: the server reports the short read
+    and exits with 1, and the module adds nothing."""
+    exit_code, log = _start_on_rdb(rdb)
+    tail = f"exit code {exit_code}: " + log[-2000:]
+    assert exit_code == 1, tail
+    assert "Short read" in log or "Unexpected EOF" in log, tail
+    assert FAILED not in log, tail
+
+
+def _assert_truncated_load(conn, module_type):
+    """Cut the saved file halfway through the first value of `module_type`."""
+    rdb = _save_graph_rdb(conn)
+    values = [v for v in rdb_module_values(rdb) if v[1] == module_type]
+    assert values
+    _, _, start, end = values[0]
+    _assert_short_read_exit(rdb[:(start + end) // 2])
+
+
+def _skip_unless_local():
+    if os.getenv("FALKORDB_TEST_IMAGE"):
+        pytest.skip("reads files from the local filesystem, which a container does not share")
+    if SANITIZER:
+        pytest.skip("the loading server exits under test; sanitizers report on exit")
+
+
+class testRdbLoadDamagedFile():
+    @classmethod
+    def setup_class(cls):
+        _skip_unless_local()
+        cls.env, cls.db = Env(moduleArgs="CMD_INFO no")
+        cls.conn = cls.env.getConnection()
+
+    def teardown_method(self):
+        self.conn.flushall()
+
+    def test_a_graph_key_cut_short_exits(self):
+        _build_malformed_fixture(self.db)
+        _assert_truncated_load(self.conn, "graphdata")
+
+    def test_a_large_graph_cut_short_exits(self):
+        # The graph is saved in 256000-byte chunks: a cut at 80% of the file
+        # fails the load part-way through the graph, after several chunks.
+        g = self.db.select_graph(MALFORMED_GRAPH)
+        create_node_range_index(g, "N", "v", sync=True)
+        props = ", ".join(f"p{k}: 'value_{k}_' + toString(i)" for k in range(8))
+        g.query(f"UNWIND range(1, 8000) AS i CREATE (:N {{v: i, {props}}})")
+        g.query("MATCH (a:N) MATCH (b:N {v: a.v + 1}) CREATE (a)-[:R {w: a.v}]->(b)")
+
+        rdb = _save_graph_rdb(self.conn)
+        values = [v for v in rdb_module_values(rdb) if v[1] == "graphdata"]
+        assert len(values) == 1
+        _, _, start, _ = values[0]
+        chunks = GraphValue(rdb, start, parse=False).chunks
+        assert len(chunks) >= 8
+
+        cut = len(rdb) * 8 // 10
+        inside = [i for i, (_, d, e) in enumerate(chunks) if d <= cut < e]
+        assert len(inside) == 1 and inside[0] > 0, inside
+        _assert_short_read_exit(rdb[:cut])
+
+    def test_a_malformed_graph_key_exits(self):
+        _build_malformed_fixture(self.db)
+        rdb = _save_graph_rdb(self.conn)
+        values = [v for v in rdb_module_values(rdb) if v[1] == "graphdata"]
+        assert len(values) == 1
+        _, _, start, _ = values[0]
+
+        # The index language damaged, and the file's checksum stamped again so
+        # the load fails on the graph, not on the checksum.
+        gv = GraphValue(rdb, start)
+        f = gv.fields[f"{_schema(gv, 'N')}.index.language"]
+        assert f.value == b"english\0"
+        gv.set_bytes(f.off + 6, b"X")
+        bad = bytes(gv.buf[:-8])
+        bad += crc64(bad).to_bytes(8, "little")
+
+        # After a failed load the server runs its RDB check and exits with its
+        # verdict, which looks at a module value's framing only: a well-framed
+        # value the module refused exits 0. What matters is that the server
+        # exited by itself (no signal, no hang), after our line.
+        exit_code, log = _start_on_rdb(bad)
+        assert exit_code is not None and exit_code >= 0, f"exit code {exit_code}: {log[-2000:]}"
+        ours = log.find(f"{FAILED} '{MALFORMED_GRAPH}': unsupported index language")
+        assert ours > -1, log[-2000:]
+        assert "not able to load" in log[ours:], log[-2000:]
+
+
+class testRdbLoadDamagedVirtualKey():
+    @classmethod
+    def setup_class(cls):
+        _skip_unless_local()
+        # 10 entities a key: the graph is saved across several keys.
+        cls.env, cls.db = Env(moduleArgs="CMD_INFO no VKEY_MAX_ENTITY_COUNT 10",
+                              enableDebugCommand=True)
+        cls.conn = cls.env.getConnection()
+
+    def teardown_method(self):
+        self.conn.flushall()
+
+    def test_a_virtual_key_cut_short_exits(self):
+        self.db.select_graph(MALFORMED_GRAPH).query(
+            "UNWIND range(1, 100) AS i CREATE (:N {v: i})")
+        _assert_truncated_load(self.conn, "graphmeta")
+
+    def test_a_failed_load_leaves_no_graph_half_built(self):
+        # A load assembles a graph saved across keys as its keys arrive. When
+        # the load fails part-way, what it assembled has to go with it: the
+        # next load of the same graph (a replica retrying its sync) otherwise
+        # decoded its keys into the half-built one.
+        g = self.db.select_graph(MALFORMED_GRAPH)
+        g.query("UNWIND range(1, 100) AS i CREATE (:N {v: i})")
+        rdb = _save_graph_rdb(self.conn)
+        values = rdb_module_values(rdb)
+        assert len(values) == 10, [v[:2] for v in values]
+        path = _rdb_path(self.conn)
+
+        # One file ends inside the second key: the module refuses that key.
+        # One ends right after the first: the module refuses nothing, and the
+        # server fails reading the next key. One ends after the last key: the
+        # graph is whole, and only the end of the file is missing.
+        _, _, start, end = values[1]
+        whole = values[-1][3]
+        for cut in ((start + end) // 2, values[0][3] + 1, whole):
+            with open(path, "wb") as f:
+                f.write(rdb[:cut])
+            # A load a client asked for replies instead of exiting, and keeps
+            # the keys it loaded.
+            with pytest.raises(ResponseError):
+                self.conn.execute_command("DEBUG", "RELOAD", "NOSAVE")
+            assert self.conn.ping()
+            if cut == whole:
+                # Every key of the graph loaded: it is installed like a graph
+                # saved in one key, not left an empty placeholder.
+                res = g.ro_query("MATCH (n:N) RETURN count(n), sum(n.v)")
+                assert res.result_set == [[100, 5050]]
+
+            with open(path, "wb") as f:
+                f.write(rdb)
+            self.conn.execute_command("DEBUG", "RELOAD", "NOSAVE")
+            res = g.ro_query("MATCH (n:N) RETURN count(n), sum(n.v)")
+            assert res.result_set == [[100, 5050]], cut
+            assert self.conn.keys("*") == [MALFORMED_GRAPH]
