@@ -1,0 +1,24 @@
+# Tests that fail under `--features vector-index` (the native vector index, #4030).
+#
+# Under the feature, vector indexes are native only. Each pull request switches one path to
+# native, and a test whose path is not wired yet fails here. This file lists those tests, and
+# nothing else: CI (the vector-index jobs of .github/workflows/_ci-pipeline.yml) runs every e2e
+# and flow suite under the feature and reconciles the run against this file (check_ledger.py).
+#
+# The check is STRICT, in both directions, and either one fails the job:
+#   * a failure not listed here -> a regression, or a gap nobody recorded
+#   * a listed test that passes -> the PR that made it pass deletes its line
+# A listed test that did not run (skipped, or its suite died) fails the job too.
+#
+# One test per line: its pytest node id, then the issue whose pull request wires its path:
+#
+#   tests/flow/test_vector_index.py::testVectorIndex::test_knn  #4321
+#   tests/test_e2e.py::test_vector_query[euclidean]  #4321
+#
+# A test listed here fails in every build that runs it (release, and debug for the root suites):
+# an unwired path does. A failure in one build only is a bug to fix, not a line here.
+#
+# Lines starting with `#` and blank lines are ignored. The PR that closes an issue deletes every
+# line naming it. The file goes when the native index becomes the default.
+#
+# Empty: no path is gated yet.

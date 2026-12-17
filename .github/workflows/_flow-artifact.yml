@@ -77,6 +77,17 @@ on:
         required: false
         type: string
         default: all
+      ledger:
+        description: >
+          A strict ledger (tests/ledger/check_ledger.py) to reconcile each shard against,
+          instead of run_shard.py's pass or fail. Set, every file runs to its end, not to its
+          first failure, the shard fails only if its results disagree with the ledger, and each
+          file's results (JUnit, and flow.sh's exit status) go up as <flavour>-results-flow-*
+          for the caller's job over every shard. A flaky failure is then a red shard, which
+          "Re-run failed jobs" runs again.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -136,6 +147,7 @@ jobs:
           path: ${{ inputs.artifact_path }}
       - run: chmod +x ${{ inputs.artifact_path }}/libfalkordb.so
       - name: Run the shard's flow tests (${{ inputs.flavour }}, ${{ matrix.arch }})
+        if: ${{ inputs.ledger == '' }}
         env:
           SHARD_FILES: ${{ toJSON(matrix.shard.files) }}
           SHARD_NAME: ${{ inputs.flavour }}-flow shard ${{ matrix.shard.index }}/${{ matrix.shard.count }} (${{ inputs.server }}, ${{ matrix.arch }})
@@ -143,8 +155,54 @@ jobs:
           . /data/venv/bin/activate
           python3 tests/flow/run_shard.py --name "$SHARD_NAME" \
             --results tests/flow/shard-results.json --logs tests/flow/shard-logs
+      - name: Run the shard's flow tests against the ledger (${{ inputs.flavour }}, ${{ matrix.arch }})
+        if: ${{ inputs.ledger != '' }}
+        env:
+          SHARD_FILES: ${{ toJSON(matrix.shard.files) }}
+          LEDGER: ${{ inputs.ledger }}
+          # run_shard.py's --file-timeout: a file that hangs gets SIGINT, as Ctrl-C, so pytest's
+          # exit hooks stop what it spawned, and SIGKILL two minutes later. Its exit status (124
+          # or 137) is neither a pass nor a failure, so the check reports the file as one that
+          # cannot be reconciled.
+          FILE_TIMEOUT: "900"
+        # bash: the container's `sh` has no ${var//}.
+        shell: bash
+        run: |
+          . /data/venv/bin/activate
+          mkdir -p ledger-results ledger-logs
+          : > "$RUNNER_TEMP/suites.txt"
+          while IFS= read -r file; do
+            slug=${file//\//_}
+            slug=${slug%.py}
+            status=0
+            echo "::group::$file"
+            # No FAIL_FAST: a ledgered failure must not hide the results after it. Its stdin is
+            # /dev/null, not this loop's list of files.
+            PYTEST_ADDOPTS="--junitxml=ledger-results/$slug.xml" TEST="$file" \
+              timeout -s INT -k 120 "$FILE_TIMEOUT" ./flow.sh < /dev/null || status=$?
+            echo "::endgroup::"
+            printf '{"suite": "%s", "exit": %d}\n' "$file" "$status" > "ledger-results/$slug.json"
+            echo "$file" >> "$RUNNER_TEMP/suites.txt"
+            # flow.sh empties tests/flow/logs at every start.
+            if [ "$status" != 0 ] && [ -d tests/flow/logs ]; then
+              mkdir -p "ledger-logs/$slug"
+              find tests/flow/logs -mindepth 1 -maxdepth 1 -exec mv {} "ledger-logs/$slug/" \;
+            fi
+          done < <(python3 -c 'import json, os; print(*json.loads(os.environ["SHARD_FILES"]), sep="\n")')
+          # --partial: the ledger's entries in other shards' files are theirs.
+          python3 tests/ledger/check_ledger.py --ledger "$LEDGER" --results ledger-results \
+            --expect "$RUNNER_TEMP/suites.txt" --partial
+      - name: Upload the results for the ledger
+        if: ${{ !cancelled() && inputs.ledger != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.flavour }}-results-flow-${{ matrix.arch }}-${{ matrix.shard.index }}
+          path: ledger-results/
+          if-no-files-found: error
+          # A re-run of the shard replaces its results.
+          overwrite: true
       - name: Upload the shard's results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.ledger == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-results-${{ matrix.arch }}-${{ matrix.shard.index }}
@@ -188,4 +246,5 @@ jobs:
           path: |
             tests/flow/shard-logs/
             tests/flow/logs/
+            ledger-logs/
           if-no-files-found: ignore
