@@ -157,16 +157,10 @@ impl SharedVector {
             .expect("a vector's allocation size overflows")
     }
 
-    /// Bytes requested from the allocator for a vector of `len` floats.
-    #[must_use]
-    pub const fn allocation_bytes_for(len: usize) -> usize {
-        VECTOR_HEADER_BYTES + len * size_of::<f32>()
-    }
-
-    /// Bytes this vector's allocation requested from the allocator.
-    #[must_use]
-    pub const fn allocation_bytes(&self) -> usize {
-        Self::allocation_bytes_for(self.len())
+    /// Bytes this vector's allocation requested from the allocator: its
+    /// layout's size, so what the store counts is what `new` allocated.
+    fn allocation_bytes(&self) -> usize {
+        Self::layout(self.len()).size()
     }
 
     const fn header(&self) -> &VectorHeader {
@@ -209,8 +203,8 @@ impl SharedVector {
     }
 
     /// Whether `a` and `b` are the same allocation.
-    #[must_use]
-    pub fn ptr_eq(
+    #[cfg(test)]
+    fn ptr_eq(
         a: &Self,
         b: &Self,
     ) -> bool {
@@ -1437,13 +1431,10 @@ mod tests {
         // One allocation under two ids counts once per id.
         let mut twice = VectorStore::new();
         let shared = vector(1, 16);
+        let bytes = shared.allocation_bytes();
         twice.set(0, shared.clone());
         twice.set(1, shared);
-        assert_eq!(
-            twice.memory_usage(),
-            Leaf::BYTES + 2 * SharedVector::allocation_bytes_for(16),
-            "per id"
-        );
+        assert_eq!(twice.memory_usage(), Leaf::BYTES + 2 * bytes, "per id");
         drop(twice);
 
         let mut stores = VectorStores::default();
