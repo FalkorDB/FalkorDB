@@ -52,7 +52,7 @@ Grouping (`GroupKey`) puts rows in a `HashMap`. The `HashMap` contract is that e
 | `main_hash_consistent` | `sort_cmp`-equal ⇒ equal hash words (the `GroupKey` `HashMap` contract) | `Main.lean` |
 | `main_nans_one_key` | All NaNs (any sign, any payload) are one key and one hash, for floats and vector components | `Main.lean` |
 | `signed_zeros_apart` | Float `-0.0` and `0.0` are one key; inside vectors and points they stay apart, as in C | `Main.lean` |
-| `dwords_consistent`, `dedupList_eq_linLoop` | `list.dedup` (#4236): `Value::eq`-equal values write equal `hash_dedup_value` words, so the hashed `dedup_list` returns exactly what the old linear loop returned, for every hasher | `Dedup.lean` |
+| `keyWords_consistent`, `distinctFrom_eq_scan`, `distinctFrom_spec` | `list.dedup` and `list.insertListElements` without duplicates (#4236): `sort_cmp`-equal elements write equal hash words, also when one is too large to hash, so the hashed path returns exactly what a scan returns, for every hasher; nothing distinct is dropped and no duplicate is kept | `Dedup.lean` |
 | `scMain_fixes_2891` | The exact inputs from issue #2891 are now ordered correctly | `Main.lean` |
 | `list_fst_eq_lex` | The ordering half of `compare_list` is plain lexicographic order, whatever its four counters do: lists were never the problem, maps were | `Model.lean` |
 | `roundF_exact` | Every integer with \|i\| < 2⁵³ is exactly representable as `f64` | `Model.lean` |
@@ -95,7 +95,7 @@ Since then:
 | `Model.lean` | `V`, the type order (`Tag`, `orderTag`), the `compare_value` model, `compare_list`/`compare_map`, `PartialEq`, `Hash`, FxHasher; counterexamples |
 | `SortCmp.lean` | `sort_cmp` (`SC.sc`), well-formedness `wf`, and the induction `sc_laws` |
 | `Main.lean` | `sort_cmp` as on main (`scMain`), its total order, the sort call sites, hash consistency, NaN and signed-zero theorems |
-| `Dedup.lean` | `list.dedup`'s `hash_dedup_value` (`dwords`) and `dedup_list` (linear / all-`Int` / hashed paths) in `functions/list.rs` |
+| `Dedup.lean` | `distinct_from` in `functions/list.rs` (scanned and hashed paths), its `DedupKey` and `within_budget` |
 | `Glue.lean` | Small `value.rs` glue: `clone`, `get_type`, `name`, `DeletedNode::new`, the deduper |
 | `Json.lean` | JSON output of values (`toJsonString`, node/relationship JSON) |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
@@ -104,7 +104,7 @@ Shared foundations (the float model `F`, `fpcmp`, i64 helpers, comparator laws `
 
 ## Coverage
 
-The project has 41 coverage rows, mostly `value.rs` (plus `batch.rs`'s row compare and `list.rs`'s `hash_dedup_value`/`dedup_list`), all PROVEN. `compare_vecf32` and `first_difference` are modelled here and their chunked scan is proven in `value_math` (`chunked_eq_firstDiff`); geometry and accessors (`Point::distance`, `get_numeric`, …) are proven in other projects.
+The project has 43 coverage rows, mostly `value.rs` (plus `batch.rs`'s row compare and `list.rs`'s `distinct_from`, `DedupKey` and `within_budget`), all PROVEN. `compare_vecf32` and `first_difference` are modelled here and their chunked scan is proven in `value_math` (`chunked_eq_firstDiff`); geometry and accessors (`Point::distance`, `get_numeric`, …) are proven in other projects.
 
 ## What the model does not cover
 
