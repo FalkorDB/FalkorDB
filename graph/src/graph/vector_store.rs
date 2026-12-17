@@ -70,8 +70,6 @@
 //! between versions counts in each, and one allocation set under two ids of a
 //! version counts twice. The count is exact when each id has its own vector.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "no caller until #4309"))]
-
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::array::from_fn;
 use std::fmt::{self, Debug, Formatter};
@@ -169,7 +167,7 @@ impl SharedVector {
 
     /// Bytes this vector's allocation requested from the allocator: its
     /// layout's size, so what the store counts is what `new` allocated.
-    fn allocation_bytes(&self) -> usize {
+    pub(crate) fn allocation_bytes(&self) -> usize {
         Self::layout(self.len()).size()
     }
 
@@ -215,8 +213,7 @@ impl SharedVector {
     }
 
     /// The number of holders of this allocation.
-    #[cfg(test)]
-    fn holders(&self) -> usize {
+    pub(crate) fn holders(&self) -> usize {
         self.header().holders.load(Ordering::Acquire)
     }
 
@@ -874,11 +871,13 @@ impl VectorStore {
     }
 
     /// The number of vectors this version holds.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests call it yet"))]
     #[must_use]
     pub const fn len(&self) -> u64 {
         self.len
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests call it yet"))]
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -979,6 +978,7 @@ impl VectorStore {
     /// Replaces `out`'s contents with each id's vector at this version, in
     /// order: `None` where there is none. Each slice borrows the version's own
     /// allocation, never a copy (Constraint 1).
+    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
     pub fn fetch<'version>(
         &'version self,
         ids: &[u64],

@@ -855,6 +855,62 @@ class testEntityUpdate():
         q = "MATCH (a:A)-[r:R]->(b:B) RETURN properties(r), properties(a)"
         assert self.graph.query(q).result_set == [[{'y': 2}, {'k': 3}]]
 
+    def test43_vector_properties_through_every_write(self):
+        # vecf32 values are kept apart from an entity's other properties,
+        # under its id: every write that sets, replaces, removes or deletes
+        # one must move it with the rest.
+        self.graph.delete()
+        g = self.graph
+        g.query("""UNWIND range(0, 9) AS i
+                   CREATE (:V {i: i, v: vecf32([i, -i])})-[:R {i: i, v: vecf32([i])}]->(:W)""")
+
+        res = g.query("MATCH (n:V {i: 3}) RETURN n.v, keys(n), properties(n)").result_set
+        assert res == [[[3.0, -3.0], ['i', 'v'], {'i': 3, 'v': [3.0, -3.0]}]]
+
+        for q in ["MATCH (n:V {i: 1}) SET n.v = 'str'",
+                  "MATCH (n:V {i: 2}) SET n.v = vecf32([20, 21, 22])",
+                  "MATCH (n:V {i: 3}) REMOVE n.v",
+                  "MATCH (n:V {i: 4}) SET n.v = NULL",
+                  "MATCH (a:V {i: 5}), (b:V {i: 6}) SET b.v = a.v",
+                  "MATCH (n:V {i: 7}) SET n = {i: 7}",
+                  "MATCH (n:V {i: 8}) SET n += {w: vecf32([8])}",
+                  "MATCH ()-[r:R {i: 9}]->() SET r.v = 9",
+                  "MATCH ()-[r:R {i: 1}]->() SET r.v = 'str', r.v = vecf32([1, 1])"]:
+            g.query(q)
+
+        # DELETE, then CREATE: the new entities reuse the deleted ids and read
+        # only what they are created with, not the deleted entities' vectors.
+        # (A vector left in a store without its marker is invisible to a
+        # query; the unit test writes_keep_each_marker_and_its_vector_together
+        # checks the stores.)
+        ids = "RETURN id(n), id(w), id(r)"
+        [deleted] = g.query(f"MATCH (n:V {{i: 0}})-[r]->(w) {ids}").result_set
+        g.query("MATCH (n:V {i: 0})-[r]->(w) DELETE n, r, w")
+        [created] = g.query(f"CREATE (n:V {{i: 10, w: vecf32([10])}})-[r:R {{i: 10}}]->(w:W) {ids}").result_set
+        assert sorted(created[:2]) == sorted(deleted[:2]) and created[2] == deleted[2]
+
+        res = g.query("MATCH (n:V)-[r:R]->() RETURN n.i, n.v, n.w, r.v ORDER BY n.i").result_set
+        assert res == [[1, 'str', None, [1.0, 1.0]],
+                       [2, [20.0, 21.0, 22.0], None, [2.0]],
+                       [3, None, None, [3.0]],
+                       [4, None, None, [4.0]],
+                       [5, [5.0, -5.0], None, [5.0]],
+                       [6, [5.0, -5.0], None, [6.0]],
+                       [7, None, None, [7.0]],
+                       [8, [8.0, -8.0], [8.0], [8.0]],
+                       [9, [9.0, -9.0], None, 9],
+                       [10, None, [10.0], None]]
+
+        res = g.query("MATCH (n:V {i: 8}) RETURN keys(n), properties(n)").result_set
+        assert res == [[['i', 'v', 'w'], {'i': 8, 'v': [8.0, -8.0], 'w': [8.0]}]]
+
+        # a list stored with a vector keeps it, whatever the vector it came
+        # from becomes
+        g.query("MATCH (n:V {i: 8}) SET n.l = [n.v, [n.w]]")
+        g.query("MATCH (n:V {i: 8}) SET n.v = vecf32([0]), n.w = 1")
+        res = g.query("MATCH (n:V {i: 8}) RETURN n.l, n.v, n.w").result_set
+        assert res == [[[[8.0, -8.0], [[8.0]]], [0.0], 1]]
+
 class testEntityUpdateReplication():
     @classmethod
     def setup_class(cls):
