@@ -37,6 +37,9 @@ from falkorbench.nightly import store as nightly_store
 from falkorbench.nightly import unlisted as nightly_unlisted
 from falkorbench.pokec import check as pokec
 from falkorbench.soak import check as soak
+from falkorbench.vector import check as vector
+from falkorbench.vector import data as vector_data
+from falkorbench.vector import truth
 from fixtures import examples
 
 BENCH = Path(__file__).resolve().parents[1]
@@ -409,12 +412,53 @@ def _fuzz() -> list[str]:
     ]
 
 
+def _vector() -> list[str]:
+    p, (*ks, last) = vector.Params(), vector.Params().ks
+    return [
+        f"over {vector.VECTORS:,} vectors",
+        f"Cohere's {vector_data.DATASETS['cohere'].dim} d",
+        f"after {p.deleted:.0%} of them",
+        f"at ef {', '.join(map(str, ks))} and {last}",
+        f"(the first {truth.K} rows of k = ef)",
+        f"by more than {p.recall_se:g} standard errors",
+        f"by more than {p.recall_margin:g}",
+        "#4030's targets against v6.4.0",  # the issue's number, not a constant
+    ]
+
+
+def _vector_load() -> list[str]:
+    p = vector.Params()
+    return [
+        *_vector(),
+        f"at k {p.k_latency}",
+        f"recall at ef {p.k_latency} is lower",
+        f"on one graph: {p.knn_ratio:g}x and {p.knn_floor_ms:g} ms",
+        f"under one writer of {p.write_rate:g} single-vector writes a second for "
+        f"{p.write_window_s:g} s: {p.writer_ratio:g}x and {p.tail_floor_ms:g} ms",
+        f"UNWINDs of {vector.BATCH:,} during the load: {p.knn_ratio:g}x and {p.unwind_floor_ms:g}",
+        f"CREATE and SET: {p.knn_ratio:g}x and {p.tail_floor_ms:g} ms",
+        f"KNN p99 no worse by {p.tail_floor_ms:g} ms, p99.9 by {p.load_p999_floor_ms:g} ms",
+        f"one vector or an UNWIND of {vector.BATCH:,}",
+        f"past {p.growth_ratio:g}x its cost at a fifth of it and by {p.growth_floor_ms:g} ms or "
+        f"{p.unwind_floor_ms:g} ms",
+        f"fewer than {p.min_merges} merges published",
+        f"lower than the baseline's by {p.lower_by:.0%}",
+        f"over {p.delete_rounds} rounds a side, regresses past the baseline's by more than "
+        f"{p.peak_spreads:g}x the larger spread",
+        "Constraint 17:",  # #4030's number, not a constant
+        f"during a {p.big_write:,}-vector write past {p.writer_ratio:g}x",
+        f"under one writer and by {p.tail_floor_ms:g} ms",
+    ]
+
+
 PHRASES = {
     "micro-hw": _micro_hw,
     "pokec": _pokec,
     "ldbc": _ldbc,
     **dict.fromkeys((f"soak-s{n:02d}" for n in range(1, 13)), _soak),
     "fuzz": _fuzz,
+    **dict.fromkeys(("vector-sift-cos", "vector-cohere-l2", "vector-cohere-cos"), _vector),
+    "vector-sift-l2": _vector_load,
 }
 
 

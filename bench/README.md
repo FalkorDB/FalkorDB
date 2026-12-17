@@ -487,7 +487,8 @@ A comment whose first line is
 
 runs the nightly flow (`perf-nightly.yml`, called by `perf-comment.yml`) with the pull
 request's `rc-pr-<N>-valkey` image as the candidate. `<checks>` is `all` or a comma list
-of `micro-hw` and the names in `checks.yaml`. The baseline is `main` (main's newest
+of `micro-hw` and the names in `checks.yaml`; `all` leaves out the `on_demand` checks (the
+vector scenario), which run only when named. The baseline is `main` (main's newest
 `rc-mg` image, found by the nightly's own walk; the default), a release `X.Y.Z` with
 X >= 5 (`falkordb/falkordb-server:X.Y.Z`), or a C engine release `4.Y.Z`
 (`falkordb/falkordb-server:v4.Y.Z`).
@@ -520,7 +521,7 @@ that start after its CI suites pass:
 
 | job | runs | judges |
 | --- | --- | --- |
-| `perf` -> `perf-nightly.yml`, `nightly` mode, `gate: true` | the nightly flow: every registered check, gated, with the re-runs a night has | the image against the newest stable release below X.Y+1.0 |
+| `perf` -> `perf-nightly.yml`, `nightly` mode, `gate: true` | the nightly flow: every registered check but the `on_demand` ones, gated, with the re-runs a night has | the image against the newest stable release below X.Y+1.0 |
 | `perf-cov` -> `benchmark-cov.yml` | callgrind instructions and allocated bytes (`bench cov-gate`) | the image against the base branch tip's queue image (`rc-mg-<merge group base sha>-valkey`), or the same release as `perf` when that image is gone |
 
 `gate: true` is what makes a call the release gate: another caller of
@@ -706,6 +707,114 @@ about 2.
   regression; telling a candidate crash from an infrastructure failure needs
   crash reporting inside `bench measure`, which it does not have yet.
 
+## Vector scenario (#4311)
+
+`bench vector --check <name>` measures #4030's targets for the vector index: the candidate
+against the baseline on one VM, one image after the other, each phase on a fresh server (the
+image's server binary and the module, `THREAD_COUNT` = the server's CPUs,
+`INDEX_WORKER_THREADS 0`, no persistence). The checks are `on_demand` in `checks.yaml`, so
+the night, the release gate and `/perf all` never run them. Run one with
+`/perf vector-sift-l2 baseline 6.4.0`.
+
+| check | dataset | metric | measures |
+| --- | --- | --- | --- |
+| `vector-sift-l2` | SIFT1M (128 d, texmex) | euclidean | every target and Constraint 17 |
+| `vector-sift-cos` | SIFT1M | cosine | recall |
+| `vector-cohere-l2` | Cohere 1M (768 d, VectorDBBench's `cohere_medium_1m`) | euclidean | recall |
+| `vector-cohere-cos` | Cohere 1M | cosine | recall |
+
+Against v6.4.0, known by its digest, the rows are #4030's targets. Against another baseline,
+such as `main` built with the feature, the same rows are a regression check, as #4030 asks of
+a build pull request. The one change is that memory per vector must be no higher than the
+baseline's, rather than lower. Today's engine and v6.4.0 both run RediSearch, so a run of
+today's main against v6.4.0 shows two targets that only the native index can meet as
+regressions: memory per vector lower than v6.4.0's, and Constraint 17.
+
+**Phases**, each side in turn (`check.py`, `Side`):
+
+1. **built**:
+   - load N vectors (1,000,000) in UNWINDs of 1,000 with no index;
+   - the load invariant: every row once with `id(n) = n.i`, and 64 rows read back with `--compact`, bit for bit;
+   - settled RSS;
+   - `CREATE VECTOR INDEX` (M 16, efConstruction 200, efRuntime 10), then wait until `db.indexes()` says OPERATIONAL and a KNN is not refused;
+   - settled RSS;
+   - recall.
+2. **200k** (`vector-sift-l2`): the index first, then a fifth of the load through writes and a settle. Then a write's own cost at a fifth of the load: 2,000 single-vector CREATEs at 50 a second, then 20 UNWINDs of 1,000, one every 2 s.
+3. **loaded**:
+   - the index first, then the load through writes at full speed (one writer), while a reader process runs KNN back to back: Target 5, and Target 3's UNWIND p99. Peak RSS is sampled through the load and reported;
+   - settle, which means merged, and the load invariant again (the ids the deletes and SETs use);
+   - three passes over the queries at k 40 for Target 2's p50 and p99 (the first pass's rows are the recall at k 40), then recall at the other ks;
+   - the same paced CREATEs and UNWINDs: the own cost with the full load;
+   - 5% of the rows deleted by id (seeded) in UNWINDs of 1,000, with RSS sampled 10 times a second from the first delete until the index is one graph again (the peak), then a settle and the `deleted` recall;
+   - (`vector-sift-l2`) the same rows written again and deleted again: a second peak, for the spread between rounds.
+
+   After the last recall:
+   - 500 single-vector writes a second for 180 s beside a reader: Target 2's p99.9, under a load the merge keeps up with (3 merges or more published, no write waited);
+   - CREATEs back to back for 30 s, then SETs on loaded nodes for 30 s: Target 3's single-vector p99;
+   - one write of 100,000 vectors beside a reader: Constraint 17.
+
+   These writes take vectors no recall state holds: SIFT's 100,000 learn vectors, the deleted rows, then loaded rows plus noise (1% of the data's spread). The big write takes the first of them, so both sides write the same rows, and the one writer the next.
+4. **sparse** (`vector-sift-l2`): N/100 vectors on N entities, one entity in 100 with a vector, with and without the index. This reports memory per vector at sparse ids.
+
+Settled: the index is one graph again, then five 1 s samples in a row of `INFO`'s CPU under
+0.02 cores and `used_memory_rss` within 1%. Both engines report these on any host. One graph
+again is read from `GRAPH.DEBUG MVCC_STATS`: `vector_seal` equal to `vector_merge_publish`, neither
+changed for 2 s (a P seals after 1 s with no input). The same counters, reset at the start of
+each window, check that the paced writes never waited (`vector_write_wait`) and that the
+one-writer window held 3 merges or more. The names are #4030's. RediSearch counts none of
+them, so on v6.4.0 and today's main these rows read "not reported" and settling is the
+CPU and RSS rule alone. KNN, writes and SETs are timed at the client, so a write's wait is
+included. Latencies at k 10 and 100, from the recall passes, are kept in `raw/measures.json`.
+
+**Recall** at ef 10, 40 and 100 is read from the first 10 rows of k = 10, 40 and 100: both
+engines search with max(efRuntime, k), so one index serves every ef. The ground truth is
+exact search (`truth.py`), in float64 over the float32 vectors the state holds, with ties
+broken by row. A returned row is a hit when it is one of the first 10, distinct, and its exact
+distance is within the 10th's (1e-9 relative). So rows at the same distance count either
+way: SIFT has duplicates. `tests/test_vector.py` checks it against a plain-Python brute
+force over duplicates, a zero vector (cosine 1.0) and deleted rows.
+
+**The rules.** Every number is a field of `Params`, and the dashboard's text is tested
+against them.
+
+| row | regresses when |
+| --- | --- |
+| load invariant (`invariant`) | either of the candidate's loads (built, loaded) misses or doubles a row, or reads back different bits |
+| Target 1 recall@10, per state and ef (`recall`) | the mean of the paired per-query gap is below the baseline's by more than 2 standard errors and 0.001 |
+| Target 2 KNN p50, p99, one graph, k 40 | past 1.1x and 0.05 ms; every KNN row at k 40 (Targets 2 and 5, Constraint 17) is info where the candidate's loaded recall at ef 40 is lower |
+| Target 2 KNN p99.9 under one writer (`p999_ms`) | past 1.2x and 0.2 ms |
+| Target 3 write p99: UNWIND of 1,000 / one CREATE / one SET | past 1.1x and 5 ms / 0.2 ms / 0.2 ms |
+| Target 3 own cost, one vector / UNWIND of 1,000, full load over a fifth (`growth_ratio`) | the candidate's own p50 grows past 1.1x and 0.05 ms / 5 ms |
+| Target 3 own cost: no paced write waited; Target 2 load: 3 merges or more, no write waited (`invariant`) | the candidate's counters say otherwise (read at the window's end); "not reported" (info) where there are none. Target 2's p99.9 is then info, "not the target's load" |
+| KNN reads in each window (`invariant`) | a reader window held no read, or a read failed |
+| Target 4 memory per vector, dense ids (`bytes_per_vector`) | it is not lower than the baseline's by 2% (holding is `improvement`) |
+| Target 4 memory per vector, sparse ids; peak RSS during the load | never: info |
+| Target 4 RSS peak while the deletes merge, 2 rounds (`rss_bytes`) | the mean peak is past the baseline's by more than 2x the larger spread between rounds |
+| Target 5 KNN p99 / p99.9 during the load | worse than the baseline's by 0.2 / 0.5 ms; p50 is info |
+| Constraint 17 KNN p99.9 during the 100,000-vector write | past 1.2x the baseline's p99.9 under one writer (Target 2's bar) and 0.2 ms |
+
+The floors are noise allowances: #4030 leaves the judgment of what is real to CI's statistics.
+The four metrics `recall`, `p999_ms`, `bytes_per_vector` and `rss_bytes` came into the
+contract with this scenario.
+
+**Method and limits.** The summary line gives the scale, the machine, the widest recall bar
+and the spread of idle p99 over the three passes.
+
+- One run per side and no re-run, but for the deletes (2 rounds): a check takes 1.5 to 4.5 VM hours. The baseline's 1M runs at 0 workers took 1,014 to 1,079 s per SIFT build or load, and 2,103 to 2,578 s for Cohere's, as #4030 measured. Hence the timeouts: 150 minutes for `vector-sift-cos`, 210 for `vector-sift-l2` with its load phases, 270 for Cohere's.
+- Latency is compared at the same parameters (k 40), which #4030 counts as equal recall where the candidate's recall at that ef is not lower. Where it is lower, the rows say so instead of judging.
+- The client is pinned to `PERF_CLIENT_CPUS` and the servers to `PERF_SERVER_CPUS`. The exact search, the reader process and the writer share the client's CPUs.
+- The 100,000-vector write is one query of 60 MB of text for SIFT, so its parsing is part of it on both sides.
+- The VM legs are x86. ARM is judged by one 1M run by hand before #4030 closes: the four checks on a `t2a-standard-16`, about 10 VM hours.
+- The datasets are pinned by size and sha256 in `data.py` and downloaded to `--cache` on first use: 168 MB for SIFT, 3.1 GB for Cohere.
+
+Locally, at a reduced scale (`--vectors`, `--queries`) and with a memory cap per server:
+
+```sh
+uv run --project bench --group vector bench vector --check vector-sift-l2 \
+  --vectors 20000 --queries 200 --memory 4g \
+  --candidate <image@sha256> --baseline <image@sha256> --out out
+```
+
 ## Layout
 
 | file | purpose |
@@ -727,6 +836,7 @@ about 2.
 | `src/falkorbench/contract.py` | the nightly perf checks' `result.json` / `nightly.json` format and its checker (`bench validate`) |
 | `src/falkorbench/kit.py` | what the nightly perf checks share: flags, `result.json`, the threshold test, docker |
 | `src/falkorbench/pokec/` | `bench pokec`, the nightly Pokec check (FalkorDB/benchmark under concurrent writes); its README is there |
+| `src/falkorbench/vector/` | `bench vector`, the 1M vector scenario (on demand): its datasets and the exact search behind every recall |
 | `src/falkorbench/nightly/` | `bench nightly`: the night's bookkeeping, report (Chat line and run page), missed-run alarm, dashboard (`store`, `dashboard`) and the `/perf` comment (`pr-comment`) |
 | `src/falkorbench/coverage.py` | instrumented build, run the set once, report graph-crate line coverage |
 | `src/falkorbench/ldbc/` | LDBC SNB Interactive v1 — dataset fetch/prepare, loader, parameters, the nightly check, and the vendored query texts |

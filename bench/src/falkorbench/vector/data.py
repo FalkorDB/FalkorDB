@@ -1,0 +1,153 @@
+"""The scenario's datasets: downloaded into a cache directory, pinned by size and sha256.
+
+A file whose size or checksum differs from the pin is an error, never data: a changed
+upstream file must not move the numbers (the images are pinned by digest for the same
+reason).
+
+* SIFT1M, 128 d: the texmex corpus' sift.tar.gz. base (1,000,000, in the corpus' order),
+  learn (100,000: the vectors written after the load), query (10,000).
+* Cohere 1M, 768 d: VectorDBBench's cohere_medium_1m. shuffle_train.parquet (1,000,000, the
+  order VectorDBBench loads), test.parquet (1,000 queries). Its checks only measure recall,
+  so it needs no learn set. The checksums are from the downloads behind #4030's measurements;
+  on 2026-12-17 test.parquet's was checked again and shuffle_train's 1,000,000 rows of `emb`
+  were read from its footer.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import tarfile
+import time
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+COHERE_URL = "https://s3.us-west-2.amazonaws.com/assets.zilliz.com/benchmark/cohere_medium_1m/"
+
+
+class DataError(RuntimeError):
+    """A download failed, or a file is not the pinned one."""
+
+
+@dataclass(frozen=True)
+class File:
+    url: str
+    size: int
+    sha256: str
+
+    @property
+    def name(self) -> str:
+        return self.url.rsplit("/", 1)[1]
+
+
+@dataclass(frozen=True)
+class Dataset:
+    name: str
+    dim: int
+    files: tuple[File, ...]
+
+
+DATASETS = {
+    "sift": Dataset(
+        "sift",
+        128,
+        (
+            File(
+                "ftp://ftp.irisa.fr/local/texmex/corpus/sift.tar.gz",
+                168_280_445,
+                "92f1270c5e3a0cb46b89983e72b0511e4df065c31a9fa0276d8c9b1fca5bc81a",
+            ),
+        ),
+    ),
+    "cohere": Dataset(
+        "cohere",
+        768,
+        (
+            File(
+                COHERE_URL + "shuffle_train.parquet",
+                3_134_418_448,
+                "023b16f7abafecda7c790a25f6eb3837367070f6ea8837be1f986fbd302ccf21",
+            ),
+            File(
+                COHERE_URL + "test.parquet",
+                3_133_165,
+                "a2ec76c907da22e5533ce31c1105e4fd4d3c4597915a7771d5e41897a95ecbed",
+            ),
+        ),
+    ),
+}
+
+
+@dataclass
+class Vectors:
+    base: np.ndarray  # (n, d) float32, loaded in this order
+    extra: np.ndarray  # (m, d) float32, never in the load: the writes after it
+    queries: np.ndarray  # (q, d) float32
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 22):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+TRIES = 3
+
+
+def fetch(file: File, cache: Path) -> Path:
+    """The pinned file in `cache`, downloaded once; checked every time it is used."""
+    path = cache / file.name
+    if not path.is_file():
+        cache.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix(".part")
+        for attempt in range(TRIES):  # a stalled read times out, then tries again from the start
+            try:
+                with urllib.request.urlopen(file.url, timeout=60) as src, part.open("wb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                break
+            except OSError as exc:
+                if attempt == TRIES - 1:
+                    raise DataError(f"downloading {file.url} failed {TRIES} times: {exc}") from exc
+                time.sleep(10)
+        part.replace(path)
+    size, digest = path.stat().st_size, sha256(path)
+    if (size, digest) != (file.size, file.sha256):
+        raise DataError(f"{path}: {size} B sha256 {digest}, pinned {file.size} B {file.sha256}")
+    return path
+
+
+def fvecs(raw: bytes, dim: int) -> np.ndarray:
+    """texmex's .fvecs: per vector an int32 dimension, then that many float32."""
+    words = np.frombuffer(raw, dtype="<i4").reshape(-1, dim + 1)
+    if not (words[:, 0] == dim).all():
+        raise DataError(f"an .fvecs row is not {dim}-dimensional")
+    return words[:, 1:].copy().view("<f4")
+
+
+def parquet(path: Path, dim: int) -> np.ndarray:
+    import pyarrow.parquet as pq  # the vector group's; only Cohere needs it
+
+    column = pq.read_table(path, columns=["emb"]).column("emb").combine_chunks()
+    values = column.values.to_numpy(zero_copy_only=False).astype("<f4", copy=False)
+    if values.size != len(column) * dim:
+        raise DataError(f"{path.name}: not {len(column)} rows of {dim}")
+    return values.reshape(len(column), dim)
+
+
+def load(name: str, cache: Path) -> Vectors:
+    dataset = DATASETS[name]
+    paths = [fetch(f, cache) for f in dataset.files]
+    if name == "sift":
+        with tarfile.open(paths[0]) as tar:
+            part = {
+                m: tar.extractfile(f"sift/sift_{m}.fvecs").read()
+                for m in ("base", "learn", "query")
+            }
+        return Vectors(*(fvecs(part[m], dataset.dim) for m in ("base", "learn", "query")))
+    base, queries = (parquet(p, dataset.dim) for p in paths)
+    return Vectors(base, np.empty((0, dataset.dim), "<f4"), queries)

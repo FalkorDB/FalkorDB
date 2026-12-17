@@ -1,0 +1,355 @@
+"""The vector scenario's ground truth and rules (falkorbench.vector).
+
+Exact search is checked against a brute force written out in plain Python, on a small set
+that has duplicate vectors (ties) and a zero vector (cosine's 1.0), over a live subset.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from falkorbench.vector import data
+from falkorbench.vector import truth
+
+check = pytest.importorskip("falkorbench.vector.check")  # imports redis, as every check does
+
+
+def brute(metric, queries, vectors, live, k):
+    """The top k by (distance, row), every distance a float64 sum over the float32 values."""
+    top = []
+    for q in queries.tolist():
+        scored = []
+        for row in live:
+            x = vectors[row].tolist()
+            if metric == "euclidean":
+                d = sum((a - b) ** 2 for a, b in zip(q, x, strict=True))
+            else:
+                qn, xn = math.sqrt(sum(a * a for a in q)), math.sqrt(sum(b * b for b in x))
+                dot = sum(a * b for a, b in zip(q, x, strict=True))
+                d = 1.0 if qn == 0 or xn == 0 else 1.0 - dot / qn / xn
+            scored.append((d, int(row)))
+        top.append(sorted(scored)[:k])
+    return top
+
+
+def small(seed=7, n=400, d=12):
+    rng = np.random.default_rng(seed)
+    vectors = rng.integers(-3, 4, size=(n, d)).astype(np.float32)  # small integers: many ties
+    vectors[50:60] = vectors[40]  # duplicates of one row
+    vectors[3] = 0.0  # cosine's 1.0, which ranks among rows of a negative cosine
+    queries = rng.integers(-3, 4, size=(25, d)).astype(np.float32)
+    queries[0] = vectors[40]  # a query that is a duplicated row
+    queries[1] = 0.0  # every cosine is 1.0: all ties, by row
+    live = np.union1d(rng.choice(n, 300, replace=False), [3, 40])
+    return queries, vectors, live
+
+
+@pytest.mark.parametrize("metric", ["euclidean", "cosine"])
+def test_exact_search_is_the_brute_force(metric):
+    queries, vectors, live = small()
+    got = truth.exact(metric, queries, vectors, live, k=10)
+    want = brute(metric, queries, vectors, live, 10)
+    for i, rows in enumerate(want):
+        assert got.kth[i] == pytest.approx(rows[-1][0], rel=1e-12, abs=1e-12)
+        if metric == "euclidean":  # integer distances: exact, ties by row as the brute force
+            assert got.rows[i].tolist() == [r for _, r in rows]
+        else:  # the same distances, place by place
+            dist = truth.distances(metric, queries[i : i + 1], vectors[got.rows[i]])[0]
+            assert dist == pytest.approx([dd for dd, _ in rows], rel=1e-12, abs=1e-12)
+    assert set(got.rows.ravel()) <= set(live.tolist())
+
+
+def test_a_dead_row_is_never_a_neighbour():
+    queries, vectors, _ = small()
+    nearest = truth.exact("euclidean", queries[:1], vectors, np.arange(len(vectors))).rows[0]
+    alive = np.setdiff1d(np.arange(len(vectors)), nearest[:3])
+    assert not set(nearest[:3]) & set(truth.exact("euclidean", queries[:1], vectors, alive).rows[0])
+
+
+def test_hits_count_ties_once_and_misses_not():
+    queries, vectors, live = small()
+    t = truth.exact("euclidean", queries, vectors, live, k=10)
+    found = [list(rows) for rows in t.rows]
+    assert truth.hits("euclidean", queries, vectors, t, found).tolist() == [10] * len(queries)
+    # query 0 is row 40, duplicated at 50-59: any live copy at the k-th distance is a hit
+    twins = [r for r in [40, *range(50, 60)] if r in set(live.tolist())]
+    assert truth.hits("euclidean", queries[:1], vectors, t, [twins])[0] == len(twins)
+    far = truth.exact("euclidean", queries[:1], vectors, live, k=len(live)).rows[0][-10:]
+    assert truth.hits("euclidean", queries[:1], vectors, t, [list(far)])[0] == 0
+    assert truth.hits("euclidean", queries[:1], vectors, t, [[twins[0]] * 10])[0] == 1
+    assert truth.hits("euclidean", queries[:1], vectors, t, [[]])[0] == 0
+
+
+def test_fvecs_reads_texmex_rows_and_refuses_another_dimension():
+    rows = np.arange(12, dtype="<f4").reshape(3, 4)
+    raw = np.hstack([np.full((3, 1), 4, "<i4"), rows.view("<i4")]).tobytes()
+    assert np.array_equal(data.fvecs(raw, 4), rows)
+    with pytest.raises(data.DataError):
+        data.fvecs(raw, 2)
+
+
+def test_a_file_that_is_not_the_pinned_one_is_an_error(tmp_path):
+    source = tmp_path / "src" / "f.bin"
+    source.parent.mkdir()
+    source.write_bytes(b"vectors")
+    good = data.File(source.as_uri(), 7, hashlib.sha256(b"vectors").hexdigest())
+    assert data.fetch(good, tmp_path / "cache").read_bytes() == b"vectors"
+    source.write_bytes(b"VECTORS")  # upstream changed: the cached copy is still checked
+    (tmp_path / "cache" / "f.bin").write_bytes(b"VECTORS")
+    with pytest.raises(data.DataError, match="pinned"):
+        data.fetch(good, tmp_path / "cache")
+
+
+def plan(n=1000, full=True):
+    rng = np.random.default_rng(1)
+    vectors = data.Vectors(
+        rng.random((n, 4), dtype=np.float32),
+        rng.random((3000, 4), dtype=np.float32),
+        rng.random((8, 4), dtype=np.float32),
+    )
+    return check.Plan("sift", "euclidean", full, n, check.Params(), vectors)
+
+
+def test_the_writes_after_the_last_recall_use_rows_no_state_holds():
+    p = plan()
+    assert len(p.deleted) == 50 and (p.paced, p.unwinds, p.own) == (100, 2, 2100)
+    live = set(p.live["deleted"].tolist())
+    assert not live & set(p.deleted.tolist())
+    assert set(range(1000, 3100)) <= live  # the own-cost writes come before the last recall
+    assert not set(p.pool.tolist()) & live
+    assert len(set(p.pool.tolist())) == len(p.pool) == p.writer + 2 * p.single_cap + p.big
+    assert len({tuple(v) for v in p.all[p.pool].tolist()}) == len(p.pool)  # distinct vectors
+    with pytest.raises(data.DataError):
+        few = data.Vectors(p.vectors.base, p.vectors.extra[:2000], p.vectors.queries)
+        check.Plan("sift", "euclidean", True, 1000, check.Params(), few)
+
+
+def side(hits, **m):
+    return SimpleNamespace(hits=hits, m=m)
+
+
+def test_recall_is_judged_paired_over_the_same_queries():
+    same = np.array([8, 9, 10, 7] * 50)
+    assert check.recall("r", same, same, 0.001, 2.0)["status"] == "ok"
+    assert check.recall("r", same - 1, same, 0.001, 2.0)["status"] == "regression"
+    assert check.recall("r", same + 1, same, 0.001, 2.0)["status"] == "improvement"
+    noisy = same.copy()
+    noisy[0] -= 1  # one query in 200: inside the margin
+    assert check.recall("r", noisy, same, 0.001, 2.0)["status"] == "ok"
+    # 0.002 lower on average, past the margin, but inside 2 standard errors of gaps of +-0.3
+    swings = np.array([8, 2] * 100)
+    swings[:4] -= 1
+    found = check.recall("r", swings, np.full(200, 5), 0.001, 2.0)
+    assert found["status"] == "ok" and found[check.BAR] > 0.04
+    assert check.recall("r", swings, np.full(200, 5), 0.001, 0.0)["status"] == "regression"
+
+
+def full_side(**m):
+    return side({}, **m)
+
+
+def test_memory_per_vector_holds_only_when_lower_by_its_share():
+    p = plan()
+    base = {"rss no index": 0, "rss index": 1_200 * p.n}
+
+    def status(per_vector):
+        c = full_side(**{"rss no index": 0, "rss index": per_vector * p.n})
+        (row,) = [f for f in check.judge(p, c, full_side(**base)) if "dense ids" in f["name"]]
+        return row["status"]
+
+    assert status(1_100) == "improvement"  # the target: lower than v6.4.0's
+    assert status(1_190) == "regression"  # lower, but by less than 2%: not the target
+    assert status(1_300) == "regression"
+
+
+def test_constraint_17_is_judged_against_target_2s_bar():
+    """The candidate's p99.9 during the big write, against the baseline's p99.9 under one writer."""
+    p = plan()
+
+    def status(during_big_write):
+        c = full_side(**{"reads during big write": {"p999": during_big_write}})
+        b = full_side(
+            **{"reads under one writer": {"p999": 10.0}, "reads during big write": {"p999": 1e9}}
+        )
+        (row,) = [f for f in check.judge(p, c, b) if f["name"].startswith("Constraint 17")]
+        return row["status"]
+
+    assert status(11.9) == "ok"
+    assert status(13.0) == "regression"
+    assert status(None) == "info"  # not measured: the run's error says why
+
+
+def test_against_another_baseline_the_rows_are_a_regression_check():
+    p = plan()
+    hits = {"built k10": np.array([9, 9])}
+    c = side({"built k10": hits["built k10"] - 1}, **{"rss no index": 0, "rss index": 1_190 * p.n})
+    b = side(hits, **{"rss no index": 0, "rss index": 1_200 * p.n})
+    by_name = {f["name"]: f for f in check.judge(p, c, b, v640=False)}
+    assert by_name["Target 1 recall@10, built, ef 10"]["status"] == "regression"
+    assert (
+        by_name["Target 4 memory per vector, dense ids (no higher than the baseline's)"]["status"]
+        == "ok"
+    )
+    higher = side({}, **{"rss no index": 0, "rss index": 1_300 * p.n})
+    rows = [f for f in check.judge(p, higher, b, v640=False) if "dense ids" in f["name"]]
+    assert [f["status"] for f in rows] == ["regression"]
+
+
+def test_the_judge_uses_the_noise_bar():
+    swings = np.array([8, 2] * 100)
+    swings[:4] -= 1
+    c, b = side({"deleted k10": swings}), side({"deleted k10": np.full(200, 5)})
+    (row,) = [f for f in check.judge(plan(full=False), c, b) if f["metric"] == "recall"]
+    assert row["status"] == "ok"
+
+
+def test_knn_latency_is_judged_only_at_equal_or_higher_candidate_recall():
+    p = plan()
+    slow = {"idle": {"p99": 9.0}}
+
+    def target_2_p99(candidate_hits):
+        c = side({"loaded k40": candidate_hits}, **slow)
+        b = side({"loaded k40": np.full(8, 9)}, idle={"p99": 1.0})
+        (row,) = [f for f in check.judge(p, c, b) if f["name"].startswith("Target 2 KNN p99,")]
+        return row
+
+    assert target_2_p99(np.full(8, 9))["status"] == "regression"
+    lower = target_2_p99(np.full(8, 8))
+    assert lower["status"] == "info" and "not judged" in lower["name"]
+
+
+class Stats:
+    """A server's GRAPH.DEBUG MVCC_STATS reply, or the error an older engine answers."""
+
+    def __init__(self, reply):
+        self.reply = reply
+
+    def execute_command(self, *args):
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
+
+
+def test_the_merge_counters_are_read_where_reported():
+    counts = [
+        "vector_merge_publish",
+        4,
+        "vector_seal",
+        4,
+        "vector_write_wait",
+        0,
+        "concurrent_publish",
+        9,
+    ]
+    assert check.index_stats(Stats(counts)) == dict(zip(counts[:6:2], counts[1:6:2], strict=True))
+    assert check.index_stats(Stats(counts[2:])) is None  # not every counter: not reported
+    assert check.index_stats(Stats(check.redis.ResponseError("unknown subcommand"))) is None
+    assert check.merged(Stats(check.redis.ResponseError("unknown")), 1) is None
+
+
+def test_the_one_writer_window_needs_merges_and_no_waits():
+    p = plan()
+
+    def status(counts):
+        c = side({}, **{"one writer": {"stats": counts}})
+        (row,) = [f for f in check.judge(p, c, side({})) if f["name"].startswith("Target 2 load")]
+        return row["status"], row["name"]
+
+    ok = {"vector_merge_publish": 3, "vector_seal": 3, "vector_write_wait": 0}
+    assert status(ok)[0] == "info"  # held; the baseline (RediSearch) reports none
+    assert status({**ok, "vector_merge_publish": 2})[0] == "regression"
+    assert status({**ok, "vector_write_wait": 1})[0] == "regression"
+    assert status(None) == ("info", status(None)[1]) and "not reported" in status(None)[1]
+
+
+def test_the_delete_peak_is_judged_against_twice_the_spread_between_rounds():
+    def status(candidate):
+        return check.peak("peak", candidate, [100.0, 104.0], 2.0)["status"]
+
+    assert status([109.0, 110.0]) == "ok"  # 7.5 over, inside 2 x 4
+    assert status([114.0, 112.0]) == "regression"  # 11 over
+    assert status([90.0, 91.0]) == "improvement"
+    assert check.peak("peak", [110.0], [100.0, 104.0], 2.0)["status"] == "info"  # one round
+
+
+class Clock:
+    """check's `time`, advanced only by its sleeps."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Merging:
+    """MVCC_STATS over time: (from second, seals, merges published)."""
+
+    def __init__(self, clock, timeline):
+        self.clock, self.timeline = clock, timeline
+
+    def execute_command(self, *args):
+        seal, publish = next((s, p) for t, s, p in reversed(self.timeline) if self.clock.now >= t)
+        return ["vector_merge_publish", publish, "vector_seal", seal, "vector_write_wait", 0]
+
+
+def test_one_graph_again_is_seals_merged_and_still_for_2_seconds(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(check, "time", clock)
+    counts = check.merged(Merging(clock, [(0, 2, 1), (1, 2, 2), (1.5, 3, 2), (2.5, 3, 3)]), 60)
+    assert counts["vector_merge_publish"] == 3 and 4.5 <= clock.now < 5.0
+    clock.now = 0.0
+    with pytest.raises(RuntimeError, match="one graph"):
+        check.merged(Merging(clock, [(0, 4, 3)]), 60)  # a sealed P never merges
+
+
+def test_a_failed_or_missing_read_window_is_a_regression():
+    p = plan()
+
+    def status(**windows):
+        (row,) = [
+            f
+            for f in check.judge(p, side({}, **windows), side({}))
+            if f["name"].startswith("KNN reads")
+        ]
+        return row["status"]
+
+    good = {"n": 9, "errors": 0}
+    assert (
+        status(
+            **{
+                "reads during load": good,
+                "reads under one writer": good,
+                "reads during big write": good,
+            }
+        )
+        == "info"
+    )
+    assert (
+        status(**{"reads during load": good, "reads under one writer": {"n": 9, "errors": 1}})
+        == "regression"
+    )
+    assert status(**{"reads during load": {"n": 0, "errors": 0}}) == "regression"
+
+
+def test_target_2s_p999_is_not_judged_on_a_window_that_is_not_its_load():
+    p = plan()
+    few = {"vector_merge_publish": 2, "vector_seal": 2, "vector_write_wait": 0}
+    c = side({}, **{"one writer": {"stats": few}, "reads under one writer": {"p999": 99.0}})
+    b = side({}, **{"reads under one writer": {"p999": 1.0}})
+    (row,) = [f for f in check.judge(p, c, b) if f["name"].startswith("Target 2 KNN p99.9")]
+    assert row["status"] == "info" and "not the target's load" in row["name"]
+
+
+def test_the_load_invariant_covers_both_loads():
+    assert check.loads({"load count": 1, "load count loaded": 0}) == 0
+    assert check.loads({"load count": 1}) == 1
+    assert check.loads({}) is None

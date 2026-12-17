@@ -1,0 +1,1069 @@
+"""`bench vector`: the 1M vector scenario (#4311), candidate against baseline.
+
+Each target of #4030's Statements, measured on both images on the same VM, one image at a
+time, a fresh server per phase. What each phase measures, the parameters and the rules:
+bench/README.md, "Vector scenario". Raw numbers: <out>/raw/measures.json and raw/rows.csv.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import multiprocessing
+import os
+import queue
+import sys
+import threading
+import time
+from dataclasses import asdict
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
+
+from falkorbench import kit
+from falkorbench.vector import data
+from falkorbench.vector import truth
+
+# check name -> (dataset, metric, every target or recall only)
+CHECKS = {
+    "vector-sift-l2": ("sift", "euclidean", True),
+    "vector-sift-cos": ("sift", "cosine", False),
+    "vector-cohere-l2": ("cohere", "euclidean", False),
+    "vector-cohere-cos": ("cohere", "cosine", False),
+}
+# falkordb/falkordb-server:6.4.0 (amd64 and arm64): the release every target is judged against
+V640_DIGEST = "sha256:c8284fd40c7168bd248df89ff18ab405630a91ca0db60fe56882cbd18e88a73d"
+IMAGE_MODULE = "/var/lib/falkordb/bin/falkordb.so"
+PORT = 26400  # the server's, on the host network (Linux): never 6379
+GRAPH, LABEL = "vec", "V"
+BATCH = 1_000
+SEED = 4311
+STATES = ("built", "loaded", "deleted")
+VECTORS = 1_000_000  # loaded, unless --vectors says fewer
+# GRAPH.DEBUG MVCC_STATS counters a merging index reports. Proposed names (#4030's signatures,
+# pending approval): a merge published a new main; a P was sealed; a write waited (once a write).
+STATS = ("vector_merge_publish", "vector_seal", "vector_write_wait")
+BAR = "bar"  # a recall finding's gap bar: kept in raw/rows.csv, left out of result.json
+
+
+@dataclass(frozen=True)
+class Params:
+    """The readings of #4030 this scenario makes; each is one line (bench/README.md)."""
+
+    m: int = 16  # the index options, the same on both sides: #4030's defaults
+    ef_construction: int = 200
+    ef_runtime: int = 10
+    ks: tuple[int, ...] = (10, 40, 100)  # recall@10 from the first 10 rows of k = ef
+    k_latency: int = 40  # latency is judged at k 40 (ef 40, recall about .96)
+    idle_passes: int = 3  # Target 2's idle latency: passes over the queries
+    write_rate: float = 500.0  # Target 2's p99.9: single-vector writes per second ...
+    write_window_s: float = 180.0  # ... for this long (scaled, 30 s at least), beside one reader
+    min_merges: int = 3  # ... a window the merge keeps up with: merges published, no write waits
+    paced_rate: float = 50.0  # Target 3's own cost: writes per second, slow enough that none waits
+    paced_writes: int = 2_000  # at 1M; scaled with --vectors
+    paced_unwinds: int = 20  # Target 3's own cost of an UNWIND of 1,000, at 1M; scaled ...
+    paced_unwind_gap_s: float = 2.0  # ... one every this many seconds
+    full_speed_s: float = 30.0  # Target 3's single-vector p99: CREATEs back to back, then SETs
+    deleted: float = 0.05  # Targets 1 and 4: the share of the load deleted, then merged
+    big_write: int = 100_000  # Constraint 17's write, at 1M; scaled with --vectors
+    delete_rounds: int = 2  # Target 4: the deletes and their merge, this many times a side ...
+    peak_spreads: float = 2.0  # ... and the peak's tolerance: this many times the larger spread
+    lower_by: float = 0.02  # Target 4: memory per vector is lower when lower by this share
+    recall_margin: float = 0.001  # Target 1: the least recall gap judged ...
+    recall_se: float = 2.0  # ... and the standard errors of the paired per-query gap it must pass
+    index_workers: int = 0  # INDEX_WORKER_THREADS: #4030's targets are against RediSearch at 0
+    # The latency gates: past ratio x the baseline and by more than the floor (kit.crossed).
+    knn_ratio: float = 1.1  # Target 2: KNN p50 and p99 on one graph; Target 3: write p99
+    knn_floor_ms: float = 0.05
+    writer_ratio: float = 1.2  # Target 2: KNN p99.9 under one writer; Constraint 17 has its bar
+    tail_floor_ms: float = 0.2  # p99.9 under a writer, single-write p99, Target 5's p99
+    unwind_floor_ms: float = 5.0  # Target 3: p99 of the UNWINDs of 1,000
+    load_p999_floor_ms: float = 0.5  # Target 5: KNN p99.9 during the load (ratio 1, "no worse")
+    growth_ratio: float = 1.1  # Target 3: a write's own cost, the full load against a fifth
+    growth_floor_ms: float = 0.05
+    settle_samples: int = 5  # settled: 1 s samples in a row under settle_cpu cores, RSS within 1%
+    settle_cpu: float = 0.02
+    settle_timeout_s: float = 1800.0
+
+
+def cpus(spec: str | None) -> list[int]:
+    """A cpuset list (`0-7,16-23`) as CPU numbers."""
+    out = []
+    for part in filter(None, (spec or "").split(",")):
+        low, _, high = part.partition("-")
+        out += range(int(low), int(high or low) + 1)
+    return out
+
+
+def client(port: int) -> redis.Redis:
+    """No timeout (a CREATE INDEX over 1M can take half an hour), no retries, RESP2."""
+    return redis.Redis(
+        port=port,
+        socket_timeout=None,
+        retry=Retry(NoBackoff(), 0),
+        protocol=2,
+        decode_responses=True,
+    )
+
+
+def sample(r: redis.Redis) -> tuple[float, int]:
+    """(CPU seconds of every server thread, RSS bytes), from INFO: either engine, any host."""
+    info = r.info()
+    return info["used_cpu_sys"] + info["used_cpu_user"], int(info["used_memory_rss"])
+
+
+def index_stats(r: redis.Redis, reset: bool = False) -> dict | None:
+    """The merging index's counters since the last reset (GRAPH.DEBUG MVCC_STATS), or None
+    where the server reports none of them (RediSearch: v6.4.0, today's main)."""
+    try:
+        reply = r.execute_command("GRAPH.DEBUG", "MVCC_STATS", *(["RESET"] if reset else []))
+    except redis.ResponseError:
+        return None
+    counts = dict(zip(reply[::2], reply[1::2], strict=True)) if isinstance(reply, list) else {}
+    return {k: int(counts[k]) for k in STATS} if all(k in counts for k in STATS) else None
+
+
+def merged(r: redis.Redis, timeout_s: float) -> dict | None:
+    """The counters once every sealed P is merged and neither count moved for 2 s: P seals
+    after 1 s with no input, so the index is one graph again (#4030, Constraint 12)."""
+    seen, since, deadline = None, time.monotonic(), time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        now = index_stats(r)
+        if now is None:
+            return None
+        pair = (now["vector_seal"], now["vector_merge_publish"])
+        if pair != seen:
+            seen, since = pair, time.monotonic()
+        elif pair[0] == pair[1] and time.monotonic() - since >= 2.0:
+            return now
+        time.sleep(0.2)
+    raise RuntimeError(f"the index did not merge into one graph in {timeout_s:.0f} s")
+
+
+def vec(row: np.ndarray) -> str:
+    """A float32 vector as a Cypher list: numpy's shortest text that reads back as the same float32."""
+    return "[" + ",".join(row.astype(str)) + "]"
+
+
+def knn(row: np.ndarray, k: int) -> str:
+    return f"CYPHER q={vec(row)} CALL db.idx.vector.queryNodes('{LABEL}', 'v', {k}, vecf32($q)) YIELD node RETURN node.i"
+
+
+def unwind(rows: np.ndarray, vectors: np.ndarray, ids: bool = False) -> str:
+    """One write of these rows: each a node whose i is its row number in the plan's vectors."""
+    vs = "[" + ",".join(vec(v) for v in vectors) + "]"
+    text = f"CYPHER is={rows.tolist()} vs={vs} UNWIND range(0, size($vs) - 1) AS j CREATE (n:{LABEL} {{i: $is[j], v: vecf32($vs[j])}})"
+    return text + " RETURN id(n)" if ids else text
+
+
+def ahead(make, items, depth: int = 4):
+    """make(item) for each item, made on a thread while the caller sends the one before."""
+    made: queue.Queue = queue.Queue(depth)
+
+    def run():
+        try:
+            for item in items:
+                made.put(make(item))
+        except Exception as exc:  # the caller raises it
+            made.put(exc)
+        made.put(None)
+
+    threading.Thread(target=run, daemon=True).start()
+    while (text := made.get()) is not None:
+        if isinstance(text, Exception):
+            raise text
+        yield text
+
+
+def pct(values, q: float) -> float | None:
+    return float(np.percentile(values, q, method="nearest")) if len(values) else None
+
+
+def stats(ms) -> dict:
+    return {
+        "n": len(ms),
+        "p50": pct(ms, 50),
+        "p99": pct(ms, 99),
+        "p999": pct(ms, 99.9),
+        "max": pct(ms, 100),
+    }
+
+
+def _reader(port, texts, stop, out) -> None:
+    """KNN reads back to back until `stop`: each read's start (monotonic s) and ms; errors counted."""
+    r, starts, ms, errors, i = client(port), [], [], 0, 0
+    r.execute_command("GRAPH.RO_QUERY", GRAPH, texts[0])
+    out.put("reading")
+    while not stop.is_set():
+        t0 = time.monotonic()
+        try:
+            r.execute_command("GRAPH.RO_QUERY", GRAPH, texts[i % len(texts)])
+            starts.append(t0)
+            ms.append((time.monotonic() - t0) * 1e3)
+        except redis.ResponseError:
+            errors += 1
+        i += 1
+    out.put((starts, ms, errors))
+
+
+class Reader:
+    """One reader in its own process, so the writer's client never delays its clock."""
+
+    def __init__(self, port: int, texts: list[str]):
+        ctx = multiprocessing.get_context("spawn")
+        self.stop, self.out = ctx.Event(), ctx.Queue()
+        self.proc = ctx.Process(
+            target=_reader, args=(port, texts, self.stop, self.out), daemon=True
+        )
+        self.proc.start()
+        try:  # reading before the window opens; a reader that died says so here
+            started = self.out.get(timeout=120)
+        except queue.Empty:
+            started = None
+        if started != "reading":
+            self.proc.kill()
+            raise RuntimeError(f"the reader did not start (exit code {self.proc.exitcode})")
+
+    def during(self, start: float, end: float) -> dict:
+        """Stop; the reads that started inside [start, end]."""
+        self.stop.set()
+        starts, ms, errors = self.out.get(timeout=600)
+        self.proc.join(60)
+        inside = [m for s, m in zip(starts, ms, strict=True) if start <= s <= end]
+        return {**stats(inside), "errors": errors}
+
+
+class PeakRss:
+    """The server's RSS, sampled 10 times a second on its own connection; `peak` its highest."""
+
+    def __init__(self, port: int):
+        self.r, self.stop = client(port), threading.Event()
+        self.peak = sample(self.r)[1]
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+
+    def watch(self) -> None:
+        while not self.stop.wait(0.1):
+            self.peak = max(self.peak, sample(self.r)[1])
+
+    def __enter__(self) -> PeakRss:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop.set()
+        self.thread.join(10)
+        self.r.close()
+
+
+class Server:
+    """A fresh server from the image: its own server binary, the module, THREAD_COUNT given."""
+
+    def __init__(self, image: str, name: str, threads: int, raw: Path, memory: str | None):
+        env = kit.image_env(image)
+        binary = f"{env.get('FALKORDB_SERVER') or 'redis'}-server"
+        host = sys.platform == "linux"  # Docker Desktop publishes instead
+        argv = ["--port", str(PORT if host else 6379), "--bind", "127.0.0.1" if host else "0.0.0.0"]
+        argv += ["--save", "", "--appendonly", "no", "--protected-mode", "no"]
+        argv += ["--loadmodule", IMAGE_MODULE, "THREAD_COUNT", str(threads)]
+        argv += ["INDEX_WORKER_THREADS", str(Params.index_workers)]
+        self.name, self.raw = name, raw
+        self.box = kit.start(
+            image,
+            name,
+            labels={"falkorbench-vector": str(os.getpid())},
+            entrypoint=binary,
+            command=argv,
+            cpus=os.environ.get("PERF_SERVER_CPUS"),
+            port=PORT if host else 6379,
+            host_network=host,
+            extra=["--memory", memory] if memory else [],
+        )
+        if not kit.wait_ping(self.box.port, 120, self.box):
+            raise RuntimeError(f"{name} did not answer: {kit.state(name)}: {kit.logs(name, 20)}")
+        self.port = self.box.port
+        self.r = client(self.port)
+
+    def query(self, text: str, read_only: bool = False) -> list:
+        reply = self.r.execute_command(
+            "GRAPH.RO_QUERY" if read_only else "GRAPH.QUERY", GRAPH, text
+        )
+        return reply[1] if len(reply) == 3 else []
+
+    def stop(self) -> None:
+        """Keep its log in raw/, then remove it."""
+        try:
+            (self.raw / f"{self.name}.log").write_text(kit.logs(self.name))
+        finally:
+            kit.remove(self.name)
+
+
+@dataclass
+class Plan:
+    """What one check does, the same on both sides, so one exact search serves both."""
+
+    dataset: str
+    metric: str
+    full: bool
+    n: int  # vectors loaded
+    params: Params
+    vectors: data.Vectors
+
+    def __post_init__(self):
+        p, scale = self.params, self.n / VECTORS
+        self.paced = max(100, round(p.paced_writes * scale)) if self.full else 0
+        self.unwinds = max(2, round(p.paced_unwinds * scale)) if self.full else 0
+        self.own = self.paced + self.unwinds * BATCH  # extras each own-cost phase writes
+        if self.own > len(self.vectors.extra):
+            raise data.DataError(
+                f"{self.own:,} own-cost writes, {len(self.vectors.extra):,} extras"
+            )
+        self.big = max(BATCH, round(p.big_write * scale))
+        self.window = max(30.0, p.write_window_s * scale)
+        self.writer = round(p.write_rate * self.window)
+        self.single_cap = round(p.full_speed_s * 2_000)  # writes per loop: 0.5 ms each at best
+        self.all = np.concatenate([self.vectors.base[: self.n], self.vectors.extra])
+        rng = np.random.default_rng(SEED)
+        self.deleted = np.sort(rng.choice(self.n, round(self.n * p.deleted), replace=False))
+        dead = np.zeros(len(self.all), dtype=bool)
+        dead[self.deleted] = True
+        dead[self.n + self.own :] = (
+            True  # extras past the own-cost writes come after the last recall
+        )
+        self.live = {
+            "built": np.arange(self.n),
+            "loaded": np.arange(self.n),
+            "deleted": np.flatnonzero(~dead),
+        }
+        # distinct vectors not in the graph, for the writes after the last recall: the extras
+        # left, the deleted rows, then loaded rows with noise, as many as the writes need. The
+        # big write takes the first, the one writer the next, the timed single writes the rest.
+        self.pool = np.concatenate([np.arange(self.n + self.own, len(self.all)), self.deleted])
+        need = (self.writer + 2 * self.single_cap + self.big - len(self.pool)) if self.full else 0
+        if need > 0:
+            copies = self.all[rng.choice(self.n, need)].astype(np.float64)
+            noise = rng.normal(0.0, 0.01 * float(self.all[: self.n].std()), copies.shape)
+            noisy = copies + noise
+            self.pool = np.concatenate([self.pool, np.arange(len(self.all), len(self.all) + need)])
+            self.all = np.concatenate([self.all, noisy.astype(np.float32)])
+        self._truth: dict[str, truth.Truth] = {}
+
+    def truth(self, state: str) -> truth.Truth:
+        """The exact top 10 of the state's rows; 'built' and 'loaded' hold the same rows."""
+        key = "built" if state == "loaded" else state
+        if key not in self._truth:
+            q = self.vectors.queries
+            self._truth[key] = truth.exact(self.metric, q, self.all, self.live[key])
+        return self._truth[key]
+
+
+class Side:
+    """One image through every phase; `m` holds what it measured, as JSON."""
+
+    def __init__(self, which: str, image: str, plan: Plan, raw: Path, memory: str | None = None):
+        self.which, self.image, self.plan, self.p = which, image, plan, plan.params
+        self.memory = memory
+        self.m: dict = {"phases": []}
+        self.hits: dict[str, np.ndarray] = {}  # "<state> k<k>" -> per-query hits
+        self.threads = len(cpus(os.environ.get("PERF_SERVER_CPUS"))) or os.cpu_count() or 1
+        self.raw = raw
+
+    def server(self, phase: str) -> Server:
+        self.m["phases"].append(phase)
+        return Server(
+            self.image,
+            f"vector-{self.which}-{phase}-{os.getpid()}",
+            self.threads,
+            self.raw,
+            self.memory,
+        )
+
+    def run(self) -> None:
+        kit.pull(self.image)
+        self.built()
+        if self.plan.full:
+            self.at_200k()
+        self.loaded()
+        if self.plan.full:
+            self.sparse()
+
+    # --- phases ---
+
+    def built(self) -> None:
+        """Load without the index, then CREATE it: the 'built' state; RSS with no index."""
+        s = self.server("built")
+        try:
+            self.load(s, self.plan.n)
+            self.m["load count"] = self.count_ok(s)
+            self.m["rss no index"] = self.settle(s)
+            t0 = time.monotonic()
+            s.query(self.index())
+            self.ready(s)
+            self.m["build s"] = time.monotonic() - t0
+            self.m["rss built"] = self.settle(s)
+            self.m["options"] = s.query("CALL db.indexes() YIELD label, options RETURN options")
+            self.m["config"] = {
+                key: s.r.execute_command("GRAPH.CONFIG", "GET", key)[1]
+                for key in ("THREAD_COUNT", "INDEX_WORKER_THREADS")
+            }
+            self.recall(s, "built")
+        finally:
+            s.stop()
+
+    def at_200k(self) -> None:
+        """Target 3's own cost at a fifth of the load: paced single writes on a settled index."""
+        s = self.server("200k")
+        try:
+            s.query(self.index())
+            self.ready(s)
+            self.load(s, self.plan.n // 5)
+            self.settle(s)
+            self.own_cost(s, "200k")
+        finally:
+            s.stop()
+
+    def loaded(self) -> None:
+        """The index first, then the load through writes, then deletes: the other two states."""
+        s, plan, p = self.server("loaded"), self.plan, self.p
+        try:
+            s.query(self.index())
+            self.ready(s)
+            reader = Reader(s.port, self.knn_texts(p.k_latency)) if plan.full else None
+            t0 = time.monotonic()
+            with PeakRss(s.port) as load:
+                self.m["writes of 1000"] = stats(self.load(s, plan.n))
+            self.m["load s"], self.m["load peak"] = time.monotonic() - t0, load.peak
+            if reader:
+                self.m["reads during load"] = reader.during(t0, t0 + self.m["load s"])
+            self.m["rss index"] = self.settle(s)
+            self.m["load count loaded"] = self.count_ok(s)  # the ids the deletes and SETs use
+            if plan.full:
+                passes = [self.knn_pass(s, p.k_latency) for _ in range(p.idle_passes)]
+                self.m["idle passes"] = [stats(ms) for _, ms in passes]
+                self.m["idle"] = stats([x for _, ms in passes for x in ms])
+                self.score("loaded", p.k_latency, passes[0][0])
+            self.recall(s, "loaded", skip=p.k_latency if plan.full else None)
+            if plan.full:
+                self.own_cost(s, "1M")
+                self.settle(s)
+            peaks = [self.delete(s, plan.deleted)]  # ids = rows, as count_ok checked
+            self.m["rss deleted"] = self.settle(s)
+            self.recall(s, "deleted")
+            for _ in range(p.delete_rounds - 1 if plan.full else 0):  # Target 4: the spread
+                ids = self.reinsert(s, plan.deleted)
+                self.settle(s)
+                peaks.append(self.delete(s, ids))
+                self.settle(s)
+            self.m["delete peaks"] = peaks
+            if plan.full:
+                self.after(s)
+        finally:
+            s.stop()
+
+    def after(self, s: Server) -> None:
+        """The writes after the last recall: Target 2's p99.9, Target 3's p99, Constraint 17."""
+        p, plan = self.p, self.plan
+        big, rows = plan.pool[: plan.big], plan.pool[plan.big : plan.big + plan.writer]
+        pool = iter(plan.pool[plan.big + plan.writer :])
+        reader = Reader(s.port, self.knn_texts(p.k_latency))
+        index_stats(s.r, reset=True)
+        t0 = time.monotonic()
+        self.paced(s, rows, rate=p.write_rate)
+        end = time.monotonic()
+        counts = index_stats(s.r)  # at the window's end: a merge after it does not count
+        self.m["reads under one writer"] = reader.during(t0, end)
+        self.m["one writer"] = {"rate": len(rows) / (end - t0), "stats": counts}
+        self.settle(s)
+        budget = self.plan.single_cap
+        live = self.plan.live["deleted"]
+        targets = np.random.default_rng(SEED).choice(live[live < self.plan.n], budget)
+        for name, write in (
+            ("single writes", lambda i: self.write_one(s, next(pool))),
+            ("single sets", lambda i: self.write_set(s, int(targets[i]), next(pool))),
+        ):
+            ms, end = [], time.monotonic() + p.full_speed_s
+            while time.monotonic() < end and len(ms) < budget:
+                ms.append(write(len(ms)))
+            self.m[name] = stats(ms)
+        self.settle(s)
+        text = unwind(big, plan.all[big])  # built before the window opens
+        reader = Reader(s.port, self.knn_texts(p.k_latency))
+        t0 = time.monotonic()
+        s.query(text)
+        self.m["big write s"] = time.monotonic() - t0
+        self.m["reads during big write"] = reader.during(t0, t0 + self.m["big write s"])
+
+    def sparse(self) -> None:
+        """Target 4's sparse cell, reported: 1 vector per 100 entities, with and without the index."""
+        n = self.plan.n // 100
+        for name, indexed in (("sparse no index", False), ("sparse index", True)):
+            s = self.server(name.replace(" ", "-"))
+            try:
+                if indexed:
+                    s.query(self.index())
+                text = "UNWIND range(0, size($vs) * 100 - 1) AS j CREATE (:V {v: CASE WHEN j % 100 = 0 THEN vecf32($vs[j / 100]) END})"
+                for start in range(0, n, 10):
+                    s.query(
+                        f"CYPHER vs=[{','.join(vec(r) for r in self.plan.all[start : start + 10])}] {text}"
+                    )
+                self.m[f"rss {name}"] = self.settle(s)
+            finally:
+                s.stop()
+        self.m["sparse vectors"] = n
+
+    # --- steps ---
+
+    def index(self) -> str:
+        p, dim = self.p, self.plan.all.shape[1]
+        options = f"dimension: {dim}, similarityFunction: '{self.plan.metric}', M: {p.m}, efConstruction: {p.ef_construction}, efRuntime: {p.ef_runtime}"
+        return f"CREATE VECTOR INDEX FOR (n:{LABEL}) ON (n.v) OPTIONS {{{options}}}"
+
+    def load(
+        self, s: Server, n: int, rows: np.ndarray | None = None, batch: int = BATCH
+    ) -> list[float]:
+        """Rows (default the first n of the dataset) in UNWIND writes, each row's i its number."""
+        rows = np.arange(n) if rows is None else rows
+        chunks = [rows[i : i + batch] for i in range(0, len(rows), batch)]
+        ms = []
+        for text in ahead(lambda c: unwind(c, self.plan.all[c]), chunks):
+            t0 = time.monotonic()
+            s.query(text)
+            ms.append((time.monotonic() - t0) * 1e3)
+        return ms
+
+    def write_one(self, s: Server, row: int) -> float:
+        text = (
+            f"CYPHER i={row} v={vec(self.plan.all[row])} CREATE (:{LABEL} {{i: $i, v: vecf32($v)}})"
+        )
+        t0 = time.monotonic()
+        s.query(text)
+        return (time.monotonic() - t0) * 1e3
+
+    def own_cost(self, s: Server, at: str) -> None:
+        """Target 3's own cost: paced single writes, then paced UNWINDs, so that none waits."""
+        plan = self.plan
+        index_stats(s.r, reset=True)
+        self.m[f"own {at}"] = stats(self.paced(s, np.arange(plan.n, plan.n + plan.paced)))
+        rows = np.arange(plan.n + plan.paced, plan.n + plan.own)
+        ms, t0 = [], time.monotonic()
+        for i, text in enumerate(unwind(c, plan.all[c]) for c in np.split(rows, plan.unwinds)):
+            time.sleep(max(0.0, t0 + i * self.p.paced_unwind_gap_s - time.monotonic()))
+            t1 = time.monotonic()
+            s.query(text)
+            ms.append((time.monotonic() - t1) * 1e3)
+        self.m[f"own unwind {at}"] = stats(ms)
+        self.m[f"own stats {at}"] = merged(s.r, self.p.settle_timeout_s)
+
+    def write_set(self, s: Server, node: int, row: int) -> float:
+        """One vector SET on a node loaded first (its id is its row, as count_ok checked)."""
+        text = f"CYPHER id={node} v={vec(self.plan.all[row])} MATCH (n) WHERE id(n) = $id SET n.v = vecf32($v)"
+        t0 = time.monotonic()
+        s.query(text)
+        return (time.monotonic() - t0) * 1e3
+
+    def paced(self, s: Server, rows, rate: float | None = None) -> list[float]:
+        """Single-vector writes at `rate` per second (default the paced rate), each on its slot."""
+        gap, ms, t0 = 1.0 / (rate or self.p.paced_rate), [], time.monotonic()
+        for i, row in enumerate(rows):
+            time.sleep(max(0.0, t0 + i * gap - time.monotonic()))
+            ms.append(self.write_one(s, int(row)))
+        return ms
+
+    def count_ok(self, s: Server) -> int:
+        """1 when the graph holds every row once with id(n) = n.i, and 64 rows read back bit for bit."""
+        text = f"MATCH (n:{LABEL}) RETURN count(n), count(CASE WHEN id(n) = n.i THEN 1 END)"
+        nodes, matched = s.query(text, True)[0]
+        rows = np.random.default_rng(SEED).choice(self.plan.n, min(64, self.plan.n), replace=False)
+        reply = s.r.execute_command(
+            "GRAPH.RO_QUERY",
+            GRAPH,
+            f"MATCH (n) WHERE id(n) IN {rows.tolist()} RETURN n.i, n.v",
+            "--compact",
+        )
+        same = all(
+            np.array_equal(np.array(v[1], dtype=np.float64), self.plan.all[i[1]].astype(np.float64))
+            for i, v in reply[1]
+        )
+        return int(nodes == matched == self.plan.n and same and len(reply[1]) == len(rows))
+
+    def delete(self, s: Server, ids: np.ndarray) -> int:
+        """Delete these nodes in UNWINDs of 1,000: peak RSS from the first delete until the index
+        is one graph again (where it says; else until the last delete), sampled at 10 Hz."""
+        with PeakRss(s.port) as peak:
+            for start in range(0, len(ids), BATCH):
+                batch = ids[start : start + BATCH].tolist()
+                s.query(f"CYPHER ids={batch} UNWIND $ids AS x MATCH (n) WHERE id(n) = x DELETE n")
+            merged(s.r, self.p.settle_timeout_s)
+        return peak.peak
+
+    def reinsert(self, s: Server, rows: np.ndarray) -> np.ndarray:
+        """These rows written again, in UNWINDs of 1,000; their new nodes' ids."""
+        chunks = [rows[i : i + BATCH] for i in range(0, len(rows), BATCH)]
+        return np.array(
+            [row[0] for c in chunks for row in s.query(unwind(c, self.plan.all[c], ids=True))]
+        )
+
+    def knn_texts(self, k: int) -> list[str]:
+        return [knn(q, k) for q in self.plan.vectors.queries]
+
+    def knn_pass(self, s: Server, k: int) -> tuple[list[list[int]], list[float]]:
+        found, ms = [], []
+        for text in self.knn_texts(k):
+            t0 = time.monotonic()
+            rows = s.query(text, read_only=True)
+            ms.append((time.monotonic() - t0) * 1e3)
+            found.append([r[0] for r in rows])
+        return found, ms
+
+    def recall(self, s: Server, state: str, skip: int | None = None) -> None:
+        for k in self.p.ks:
+            if k != skip:
+                found, ms = self.knn_pass(s, k)
+                self.score(state, k, found)
+                self.m[f"knn {state} k{k}"] = stats(ms)  # information beside k 40
+
+    def score(self, state: str, k: int, found: list[list[int]]) -> None:
+        plan = self.plan
+        h = truth.hits(plan.metric, plan.vectors.queries, plan.all, plan.truth(state), found)
+        self.hits[f"{state} k{k}"] = h
+        self.m[f"recall {state} k{k}"] = float(h.mean() / truth.K)
+
+    def ready(self, s: Server, timeout_s: float = 7200.0) -> None:
+        """The index answers: OPERATIONAL in db.indexes(), and a KNN not under construction."""
+        deadline, probe = time.monotonic() + timeout_s, knn(self.plan.vectors.queries[0], 1)
+        while time.monotonic() < deadline:
+            status = s.query(
+                f"CALL db.indexes() YIELD label, status WHERE label = '{LABEL}' RETURN status", True
+            )
+            if status and all(row[0] == "OPERATIONAL" for row in status):
+                try:
+                    s.query(probe, read_only=True)
+                    return
+                except redis.ResponseError as exc:
+                    if "under construction" not in str(exc):
+                        raise
+            time.sleep(1.0)
+        raise RuntimeError(f"the index did not finish building in {timeout_s:.0f} s")
+
+    def settle(self, s: Server) -> int:
+        """Settled RSS: the server under settle_cpu cores, RSS within 1%, settle_samples 1 s samples in a row."""
+        p, window, last = self.p, [], None
+        merged(s.r, p.settle_timeout_s)  # one graph first, where the index merges
+        deadline = time.monotonic() + p.settle_timeout_s
+        while time.monotonic() < deadline:
+            (cpu, rss), now = sample(s.r), time.monotonic()
+            if last:
+                window = [*window, ((cpu - last[1]) / (now - last[0]), rss)][-p.settle_samples :]
+            last = (now, cpu)
+            rsses = [r for _, r in window]
+            if (
+                len(window) == p.settle_samples
+                and max(c for c, _ in window) < p.settle_cpu
+                and max(rsses) - min(rsses) <= max(rsses) / 100
+            ):
+                return rss
+            time.sleep(1.0)
+        raise RuntimeError(f"the server did not settle in {p.settle_timeout_s:.0f} s")
+
+
+# --- judging ------------------------------------------------------------------
+
+
+def latency(
+    name: str, metric: str, c: float | None, b: float | None, threshold: float, floor: float
+) -> dict:
+    status = {1: "regression", -1: "improvement", 0: "ok"}[kit.crossed(c, b, threshold, floor)]
+    if c is None or b is None:  # a phase that did not run: the run is an error, said there
+        status = "info"
+    return kit.finding(name, metric, c, b, status, threshold=threshold)
+
+
+def recall(name: str, c: np.ndarray, b: np.ndarray, margin: float, se: float) -> dict:
+    """Paired over the same queries: a gap counts past `se` standard errors and `margin`."""
+    gap = (c - b) / truth.K
+    bar = max(margin, se * gap.std(ddof=1) / np.sqrt(len(gap))) if len(gap) > 1 else margin
+    status = "regression" if gap.mean() < -bar else "improvement" if gap.mean() > bar else "ok"
+    found = kit.finding(
+        name, "recall", c.mean() / truth.K, b.mean() / truth.K, status, direction="lower_is_worse"
+    )
+    return {**found, BAR: float(bar)}
+
+
+def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
+    """Every target's finding (bench/README.md, "Vector scenario", the rules). Against another
+    baseline than v6.4.0 each is a regression check: memory per vector no higher, not lower."""
+    p, cm, bm = plan.params, c.m, b.m
+    found = [held("load: every row once, read back bit for bit", cm, bm, loads)]
+    for state in STATES:
+        for k in p.ks:
+            key = f"{state} k{k}"
+            if key in c.hits and key in b.hits:
+                name = f"Target 1 recall@{truth.K}, {state}, ef {k}"
+                found.append(recall(name, c.hits[key], b.hits[key], p.recall_margin, p.recall_se))
+    if not plan.full:
+        return found
+
+    def both(*path):
+        return get(cm, *path), get(bm, *path)
+
+    k, tail, unwind_floor = p.k_latency, p.tail_floor_ms, p.unwind_floor_ms
+    # (name, metric, measure, its key, ratio, floor); "k" rows compare KNN at k 40
+    rows = [
+        ("k", "Target 2 KNN p50, one graph", "p50_ms", "idle", "p50", p.knn_ratio, p.knn_floor_ms),
+        ("k", "Target 2 KNN p99, one graph", "p99_ms", "idle", "p99", p.knn_ratio, p.knn_floor_ms),
+        (
+            "k",
+            "Target 2 KNN p99.9 under one writer",
+            "p999_ms",
+            "reads under one writer",
+            "p999",
+            p.writer_ratio,
+            tail,
+        ),
+        (
+            "",
+            f"Target 3 write p99, UNWIND of {BATCH:,}, during the load",
+            "p99_ms",
+            "writes of 1000",
+            "p99",
+            p.knn_ratio,
+            unwind_floor,
+        ),
+        (
+            "",
+            "Target 3 write p99, one vector CREATE",
+            "p99_ms",
+            "single writes",
+            "p99",
+            p.knn_ratio,
+            tail,
+        ),
+        (
+            "",
+            "Target 3 write p99, one vector SET",
+            "p99_ms",
+            "single sets",
+            "p99",
+            p.knn_ratio,
+            tail,
+        ),
+        ("k", "Target 5 KNN p99 during the load", "p99_ms", "reads during load", "p99", 1.0, tail),
+        (
+            "k",
+            "Target 5 KNN p99.9 during the load",
+            "p999_ms",
+            "reads during load",
+            "p999",
+            1.0,
+            p.load_p999_floor_ms,
+        ),
+    ]
+    at_k = [f for f in found if f["name"] == f"Target 1 recall@{truth.K}, loaded, ef {k}"]
+    fair = not at_k or at_k[0]["candidate"] >= at_k[0]["baseline"]  # equal ef = equal recall
+    for kind, name, metric, measure, q, ratio, floor in rows:
+        row = latency(f"{name}, k {k}" if kind else name, metric, *both(measure, q), ratio, floor)
+        found.append(row if fair or not kind else unfair(row, k))
+    found.append(
+        {
+            **latency(
+                f"Target 5 KNN p50 during the load, k {k} (a higher p50 is accepted)",
+                "p50_ms",
+                *both("reads during load", "p50"),
+                1.0,
+                0.0,
+            ),
+            "status": "info",
+        }
+    )
+    for shape, key, floor in (
+        ("one vector", "own", p.growth_floor_ms),
+        (f"UNWIND of {BATCH:,}", "own unwind", unwind_floor),
+    ):
+        full, fifth = get(cm, f"{key} 1M", "p50"), get(cm, f"{key} 200k", "p50")
+        grew = kit.crossed(full, fifth, p.growth_ratio, floor) == 1
+        ratios = [
+            get(m, f"{key} 1M", "p50") / get(m, f"{key} 200k", "p50")
+            if get(m, f"{key} 200k", "p50") and get(m, f"{key} 1M", "p50") is not None
+            else None
+            for m in (cm, bm)
+        ]
+        status = "info" if ratios[0] is None else "regression" if grew else "ok"
+        found.append(
+            kit.finding(
+                f"Target 3 a write's own cost (p50), {shape}, the full load over a fifth of it",
+                "growth_ratio",
+                *ratios,
+                status,
+                threshold=p.growth_ratio,
+                ratio=ratios[0],
+            )
+        )
+    for at in ("200k", "1M"):
+        found.append(
+            held(
+                f"Target 3 own cost at {at}: no paced write waited",
+                cm,
+                bm,
+                lambda m, at=at: waited(get(m, f"own stats {at}"), 0),
+            )
+        )
+    found.append(
+        held(
+            f"Target 2 load: {p.min_merges} merges or more published, no write waited",
+            cm,
+            bm,
+            lambda m: waited(get(m, "one writer", "stats"), p.min_merges),
+        )
+    )
+    if waited(get(cm, "one writer", "stats"), p.min_merges) == 0:  # not the target's load
+        found = [
+            {**f, "name": f"{f['name']} (not judged: not the target's load)", "status": "info"}
+            if f["name"].startswith("Target 2 KNN p99.9 under one writer")
+            else f
+            for f in found
+        ]
+    windows = ("reads during load", "reads under one writer", "reads during big write")
+    found.append(
+        held(
+            "KNN reads in each window: some, and none failed",
+            cm,
+            bm,
+            lambda m: (
+                int(all(get(m, w, "n") and not get(m, w, "errors") for w in windows))
+                if any(w in m for w in windows)
+                else None
+            ),
+        )
+    )
+    per = [
+        (m["rss index"] - m["rss no index"]) / plan.n
+        if "rss index" in m and "rss no index" in m
+        else None
+        for m in (cm, bm)
+    ]
+    if None not in per and v640:  # the target: lower than v6.4.0's
+        status = "improvement" if per[0] < per[1] * (1 - p.lower_by) else "regression"
+        name, threshold = (
+            "Target 4 memory per vector, dense ids (lower than the baseline's)",
+            1 - p.lower_by,
+        )
+    elif None not in per:  # a regression check: no higher than the baseline's
+        status = {1: "regression", -1: "improvement", 0: "ok"}[kit.crossed(*per, 1 + p.lower_by, 0)]
+        name, threshold = (
+            "Target 4 memory per vector, dense ids (no higher than the baseline's)",
+            1 + p.lower_by,
+        )
+    if None not in per:
+        found.append(kit.finding(name, "bytes_per_vector", *per, status, threshold=threshold))
+    found.append(
+        kit.finding(
+            "Target 4 peak RSS during the load (reported)", "rss_bytes", *both("load peak"), "info"
+        )
+    )
+    sparse = [
+        (m["rss sparse index"] - m["rss sparse no index"]) / m["sparse vectors"]
+        if "rss sparse index" in m and "sparse vectors" in m
+        else None
+        for m in (cm, bm)
+    ]
+    found.append(
+        kit.finding(
+            "Target 4 memory per vector, 1 vector per 100 ids (reported)",
+            "bytes_per_vector",
+            *sparse,
+            "info",
+        )
+    )
+    found.append(
+        peak(
+            f"Target 4 peak RSS while {p.deleted:.0%} deletes merge, {p.delete_rounds} rounds",
+            get(cm, "delete peaks"),
+            get(bm, "delete peaks"),
+            p.peak_spreads,
+        )
+    )
+    # Constraint 17's bar is Target 2's: 1.2x the baseline's p99.9 under one writer
+    cv, bar = get(cm, "reads during big write", "p999"), get(bm, "reads under one writer", "p999")
+    row = latency(
+        f"Constraint 17 KNN p99.9 during a {plan.big:,}-vector write (bar: Target 2's), k {k}",
+        "p999_ms",
+        cv,
+        bar,
+        p.writer_ratio,
+        tail,
+    )
+    found.append(row if fair else unfair(row, k))
+    return found
+
+
+def peak(name: str, c: list | None, b: list | None, spreads: float) -> dict:
+    """Mean peak against mean peak, past `spreads` times the larger spread between rounds."""
+    if not c or not b or len(c) < 2 or len(b) < 2:
+        return kit.finding(
+            name, "rss_bytes", np.mean(c) if c else None, np.mean(b) if b else None, "info"
+        )
+    gap, tolerance = np.mean(c) - np.mean(b), spreads * max(np.ptp(c), np.ptp(b))
+    status = "regression" if gap > tolerance else "improvement" if gap < -tolerance else "ok"
+    return kit.finding(name, "rss_bytes", np.mean(c), np.mean(b), status)
+
+
+def get(m: dict, *path):
+    for key in path:
+        m = m.get(key) if isinstance(m, dict) else None
+    return m
+
+
+def held(name: str, cm: dict, bm: dict, measure) -> dict:
+    """A pass/fail row (1 held, 0 broken, None not measured), judged on the candidate."""
+    cv, bv = measure(cm), measure(bm)
+    status = kit.correctness_status(cv, bv)
+    suffix = " (not reported)" if cv is None else ""
+    return kit.finding(name + suffix, "invariant", cv, bv, status, direction="lower_is_worse")
+
+
+def waited(counts: dict | None, merges: int) -> int | None:
+    """1 when no write waited and at least `merges` merges published; None: not reported."""
+    if counts is None:
+        return None
+    return int(counts["vector_write_wait"] == 0 and counts["vector_merge_publish"] >= merges)
+
+
+def unfair(row: dict, k: int) -> dict:
+    """#4030: equal parameters are equal recall only where the candidate's is not lower."""
+    return {
+        **row,
+        "name": f"{row['name']} (not judged: the candidate's recall at ef {k} is lower)",
+        "status": "info",
+    }
+
+
+def summary(plan: Plan | None, sides: dict, found: list[dict], v640: bool) -> str:
+    """The method and its limits in one line: scale, rounds, spread, the baseline's standing."""
+    if plan is None:
+        return "no measurement: the datasets or the flags failed (see the error)"
+    p, held = plan.params, sum(f["status"] in ("ok", "improvement") for f in found)
+    bars = [f[BAR] for f in found if BAR in f]
+    text = (
+        f"{plan.dataset} {plan.metric}, {plan.n:,} vectors, {len(plan.vectors.queries):,} queries, "
+        f"M {p.m} efConstruction {p.ef_construction} efRuntime {p.ef_runtime}, on {kit.machine()['type']}: "
+        f"{held} of {len(found)} rows held. One run per side, a fresh server per phase"
+    )
+    if bars:
+        text += f"; recall gaps count past {max(bars):.4f} at most (2 SE of the paired gap, or {p.recall_margin:g})"
+    idle = [[x["p99"] for x in sides[w].m.get("idle passes", [])] for w in kit.SIDES if w in sides]
+    if all(idle) and len(idle) == 2:
+        text += f"; idle KNN p99 over {p.idle_passes} passes: candidate {min(idle[0]):.2f}-{max(idle[0]):.2f} ms, baseline {min(idle[1]):.2f}-{max(idle[1]):.2f} ms"
+    return text + (
+        "; the targets judged against v6.4.0."
+        if v640
+        else "; baseline not v6.4.0: a regression check against it, not the targets."
+    )
+
+
+def loads(m: dict) -> int | None:
+    """1 when both loads held every row once with id(n) = n.i, read back bit for bit."""
+    counts = [m[k] for k in ("load count", "load count loaded") if k in m]
+    return min(counts) if counts else None
+
+
+def rank(findings: list[dict]) -> list[dict]:
+    """Regressions worst first (furthest past their threshold), then the rest as judged."""
+
+    def worse(f):
+        r, t = f.get("ratio"), f.get("threshold") or 1.0
+        if r is None:
+            return 0.0
+        return -(t / r if f["direction"] == "lower_is_worse" and r else r / t)
+
+    return sorted(findings, key=worse)
+
+
+# --- the check ----------------------------------------------------------------
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="bench vector", description=__doc__.splitlines()[0])
+    kit.add_args(parser)
+    parser.add_argument(
+        "--check", required=True, choices=sorted(CHECKS), help="which dataset and metric"
+    )
+    parser.add_argument(
+        "--vectors", type=int, default=VECTORS, help="vectors loaded (fewer for a local try)"
+    )
+    parser.add_argument(
+        "--memory", default=None, help="docker --memory for each server (a local try, e.g. 4g)"
+    )
+    parser.add_argument(
+        "--queries", type=int, default=None, help="queries used (default every one)"
+    )
+    parser.add_argument(
+        "--cache",
+        default=os.environ.get(
+            "FALKORBENCH_VECTOR_CACHE", str(Path.home() / ".cache/falkorbench/vector")
+        ),
+        help="dataset downloads",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    dataset, metric, full = CHECKS[args.check]
+    params, sides, errors, plan = Params(), {}, [], None
+    client_cpus = cpus(os.environ.get("PERF_CLIENT_CPUS"))
+    if client_cpus and hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(0, client_cpus)  # the readers inherit it
+
+    def work():
+        nonlocal plan
+        if kit.input_errors(args):
+            return
+        raw = Path(args.out) / "raw"
+        vectors = data.load(dataset, Path(args.cache).expanduser())
+        if args.queries:
+            vectors.queries = vectors.queries[: args.queries]
+        plan = Plan(dataset, metric, full, min(args.vectors, len(vectors.base)), params, vectors)
+        for which in kit.SIDES:
+            sides[which] = Side(which, getattr(args, which), plan, raw, args.memory)
+            sides[which].run()
+
+    def build(error):
+        if error:
+            errors.append(error)
+        v640 = args.baseline.endswith(V640_DIGEST)
+        found = []
+        if plan and len(sides) == 2:
+            found = judge(plan, sides["candidate"], sides["baseline"], v640)
+        raw = Path(args.out) / "raw"
+        measures = {w: s.m for w, s in sides.items()}
+        (raw / "measures.json").write_text(
+            json.dumps({"params": asdict(params), "sides": measures}, indent=1, default=str)
+        )
+        with (raw / "rows.csv").open("w", newline="") as f:
+            fields = [*kit.finding("", "recall", 0, 0, "ok"), BAR]
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(found)
+        return kit.result(
+            args.check,
+            args,
+            started=started,
+            findings=[{k: v for k, v in f.items() if k != BAR} for f in rank(found)],
+            summary=summary(plan, sides, found, v640),
+            errors=errors,
+            artifacts=["raw/measures.json", "raw/rows.csv"],
+        )
+
+    started = kit.utc_now()
+    kit.run_check(
+        args.check,
+        args,
+        work,
+        build,
+        cleanup=lambda: kit.remove_labelled(f"falkorbench-vector={os.getpid()}"),
+    )
+    return 0

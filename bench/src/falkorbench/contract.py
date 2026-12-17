@@ -24,7 +24,7 @@ VERDICTS = ("pass", "regression", "error")
 METRICS = (
     "instructions", "cycles", "branch_misses", "cache_misses", "l2_misses", "alloc_bytes",
     "p50_ms", "p95_ms", "p99_ms", "throughput", "ping_max_ms", "rows", "growth_ratio",
-    "completed", "invariant",
+    "completed", "invariant", "recall", "p999_ms", "bytes_per_vector", "rss_bytes",
 )
 FINDING_STATUSES = ("regression", "improvement", "ok", "info")
 # The pass/fail metrics (1 held, 0 broken): judged on the candidate alone (v1.14).
