@@ -83,7 +83,11 @@ static bool _extractArgs
 	//     arg[2] - k:3
 	//     arg[3] - query: vector32f([1,2])
 
-	ASSERT(arr_len((SIValue*)args) == 4);
+	uint32_t argc = arr_len((SIValue *)args);
+	if(argc != 4) {
+		ErrorCtx_SetError(EMSG_PROCEDURE_INVALID_ARGUMENTS, proc, 4, argc);
+		return false;
+	}
 
 	SIValue v;  // current argument
 
