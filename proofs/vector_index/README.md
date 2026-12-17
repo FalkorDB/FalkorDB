@@ -38,7 +38,7 @@ Pointwise:
 - `storeSet_replaced`: `set` returns the vector it replaced.
 - `storeGet_remove_self`, `storeGet_remove_other`, `storeRemove_removed`: the same for `remove`.
 - `storeFetch_length`, `storeFetch_getElem`: `fetch` returns one entry per id, in order, each that id's vector.
-- `fetchUnder_prefix`, `fetchUnder_suffix`: `fetch_under` keeps what `out` held and appends those entries; `fetch` clears `out` first (`fetchUnder_nil`).
+- `fetchUnder_prefix`, `fetchUnder_suffix`: extending `out` keeps what it held and appends those entries; `fetch` clears `out` first (`fetchUnder_nil`).
 
 **2. Does the tree keep its shape?**
 
@@ -64,7 +64,7 @@ No:
 
 - `getAt_above` and `getAt_grow`: every id reads the same under the new root.
 - `spans_heightFor`: `height_for(id)` gives a height whose root spans `id`.
-- `heightFor_le_eight`: every `u64` fits under height 8, the Rust's tallest `Root`.
+- `heightFor_le_eight`: every `u64` fits under height 8, so the root's height never passes 8 and `index` never shifts by 64 bits or more.
 
 **4. Does the directory walk find the read's directory?**
 
