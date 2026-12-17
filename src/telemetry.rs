@@ -4,6 +4,7 @@
 //! named `telemetry{graph_name}`. The GRAPH.INFO command reads the global
 //! query registry to report currently running and waiting queries.
 
+use crate::log::warning as log_warning;
 use crossfire::mpmc::{self, List};
 use crossfire::{MRx, MTx};
 use parking_lot::{Mutex, RwLock};
@@ -14,7 +15,6 @@ use std::sync::mpsc;
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use valkey_module::logging::log_warning;
 use valkey_module::{Context, ValkeyString, ValkeyValue, raw};
 
 use crate::config::{CONFIGURATION_CMD_INFO, MAX_INFO_QUERIES};
