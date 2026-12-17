@@ -38,6 +38,7 @@ Pointwise:
 - `storeSet_replaced`: `set` returns the vector it replaced.
 - `storeGet_remove_self`, `storeGet_remove_other`, `storeRemove_removed`: the same for `remove`.
 - `storeFetch_length`, `storeFetch_getElem`: `fetch` returns one entry per id, in order, each that id's vector.
+- `fetchUnder_prefix`, `fetchUnder_suffix`: `fetch_under` keeps what `out` held and appends those entries; `fetch` clears `out` first (`fetchUnder_nil`).
 
 **2. Does the tree keep its shape?**
 
@@ -65,9 +66,9 @@ No:
 - `spans_heightFor`: `height_for(id)` gives a height whose root spans `id`.
 - `heightFor_le_eight`: every `u64` fits under height 8, the Rust's tallest `Root`.
 
-**4. Does the directory walk reach the read's leaf?**
+**4. Does the directory walk find the read's directory?**
 
-`get_directory` proves that walking to the directory and then one slot down reaches the leaf a read does.
+`get_directory_span` proves the directory a walk finds for `id` serves its whole span of 8,192 ids: through it, then one slot down, each id reads what a read does. A tree keeps no empty node, so a present directory holds some vector, and a walk that missed it would break the theorem for that vector's id. `get_directory` is the case of `id` itself.
 
 ### What the model does not cover
 
@@ -95,7 +96,9 @@ The row gives, in order:
 
 Put the row above the Lean definition that models the function. A function with no Lean of its own goes in the block at the end of its file.
 
-A later pull request that adds code under `graph/src/graph/` for this index follows four steps:
+Each Task of #4030's build plan asks its pull request to prove its own functions here, so these steps are for those pull requests. A change to this code outside that plan leaves the proofs to CI's proof bot, as `CLAUDE.md` says.
+
+Such a pull request follows four steps:
 
 1. Put its model in a new file under `VectorIndex/`, for example `VectorIndex/Graph.lean`.
 2. Import that file from `VectorIndex.lean`.

@@ -60,7 +60,9 @@
 //! Redis's (Constraint 20). Each version keeps the bytes it reaches: its nodes,
 //! with their `Arc` counts, and its vectors' allocations, all as requested from
 //! the allocator. [`VectorStore::memory_usage`] returns that count, so it costs
-//! nothing to ask. A vector shared between versions counts in each.
+//! nothing to ask. A vector counts once per id that holds it: a vector shared
+//! between versions counts in each, and one allocation set under two ids of a
+//! version counts twice. The count is exact when each id has its own vector.
 
 #![cfg_attr(not(test), expect(dead_code, reason = "no caller until #4309"))]
 
@@ -822,8 +824,9 @@ impl VectorStore {
 
     /// Bytes this version reaches, as requested from the allocator: its nodes
     /// and its vectors' allocations (Constraint 20). A node or vector another
-    /// version shares counts in each. The store's own struct is not included:
-    /// it lives inside its owner.
+    /// version shares counts in each, and a vector counts once per id that
+    /// holds it. The store's own struct is not included: it lives inside its
+    /// owner.
     #[must_use]
     pub const fn memory_usage(&self) -> usize {
         self.bytes
@@ -1367,13 +1370,7 @@ mod tests {
                     );
                 }
             }
-            let checked = if step % 500 == 0 {
-                0..versions.len()
-            } else {
-                let w = which.min(versions.len() - 1);
-                w..w + 1
-            };
-            for (store, model) in &versions[checked] {
+            for (store, model) in &versions {
                 let walked = store.walked();
                 assert!(
                     walked
@@ -1436,6 +1433,18 @@ mod tests {
         );
         drop(newer);
         assert_eq!(count.live_bytes(), 0, "everything returned");
+
+        // One allocation under two ids counts once per id.
+        let mut twice = VectorStore::new();
+        let shared = vector(1, 16);
+        twice.set(0, shared.clone());
+        twice.set(1, shared);
+        assert_eq!(
+            twice.memory_usage(),
+            Leaf::BYTES + 2 * SharedVector::allocation_bytes_for(16),
+            "per id"
+        );
+        drop(twice);
 
         let mut stores = VectorStores::default();
         assert_eq!(stores.memory_usage(), 0);

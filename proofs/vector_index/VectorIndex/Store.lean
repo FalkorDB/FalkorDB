@@ -527,9 +527,9 @@ theorem wf_remove (h : Nat) (t : Tree V h) (id : Nat) (hw : WF h t) :
 
 /-! ## The directory -/
 
--- RUST graph/src/graph/vector_store.rs `Node::directory` [PROVEN] get_directory
--- RUST graph/src/graph/vector_store.rs `<Leaf as Node>::directory` [PROVEN] get_directory
--- RUST graph/src/graph/vector_store.rs `<Inner<Child> as Node>::directory` [PROVEN] get_directory
+-- RUST graph/src/graph/vector_store.rs `Node::directory` [PROVEN] get_directory_span, get_directory
+-- RUST graph/src/graph/vector_store.rs `<Leaf as Node>::directory` [PROVEN] get_directory_span, get_directory
+-- RUST graph/src/graph/vector_store.rs `<Inner<Child> as Node>::directory` [PROVEN] get_directory_span, get_directory
 /-- `Node::directory`: the node one level above the leaves on `id`'s path, if there is one;
     none for a leaf. -/
 def directory : (h : Nat) → Tree V h → Nat → Option (Tree V 1)
@@ -563,6 +563,37 @@ theorem spanBits_eq (h : Nat) : spanBits h = 5 + 8 * h := by
   induction h with
   | zero => rfl
   | succ h ih => simp only [spanBits, ih]; omega
+
+/-- Ids in one directory's span, the same bits from 13 up, take the same child at every
+    level above it. -/
+theorem index_of_same_directory (h id id' : Nat)
+    (hs : id' / 2 ^ spanBits 1 = id / 2 ^ spanBits 1) : index (h + 1) id' = index (h + 1) id := by
+  have key : ∀ x, x / 2 ^ spanBits (h + 1) = x / 2 ^ spanBits 1 / 2 ^ (8 * h) := by
+    intro x
+    rw [Nat.div_div_eq_div_mul, ← Nat.pow_add, spanBits_eq, spanBits_eq]
+    congr 2
+    omega
+  simp only [index, key, hs]
+
+/-- The directory the walk finds for `id` serves every id of its span: through it, then one
+    slot down, each reads what a read does. A directory the walk missed would break this
+    for any id of the span that holds a vector, and a well-formed tree keeps no empty
+    node. -/
+theorem get_directory_span (h : Nat) (t : Tree V (h + 1)) (id id' : Nat)
+    (hs : id' / 2 ^ spanBits 1 = id / 2 ^ spanBits 1) :
+    get (h + 1) t id' =
+      match directory (h + 1) t id with
+      | none => none
+      | some d => get 1 d id' := by
+  induction h with
+  | zero => rfl
+  | succ h ih =>
+    change Inner (Tree V (h + 1)) at t
+    obtain ⟨ch, live⟩ := t
+    simp only [get, directory, index_of_same_directory h id id' hs]
+    cases ch (index (h + 1) id) with
+    | none => rfl
+    | some c => exact ih c
 
 -- RUST graph/src/graph/vector_store.rs `Root::height` [PROVEN] height_of_spanBits
 -- RUST graph/src/graph/vector_store.rs `Root::height::of` [PROVEN] height_of_spanBits
@@ -842,8 +873,7 @@ theorem storeWF_remove (s : Store V) (id : Nat) (hw : StoreWF s) :
       · rw [ite_eq_right ho]
         exact ⟨wf_remove _ _ id hwf, remove_live_pos _ _ id hpos (by simpa using ho)⟩
 
--- RUST graph/src/graph/vector_store.rs `VectorStore::fetch` [PROVEN] storeFetch_length, storeFetch_getElem
--- RUST graph/src/graph/vector_store.rs `fetch_under` [PROVEN] storeFetch_length, storeFetch_getElem
+-- RUST graph/src/graph/vector_store.rs `VectorStore::fetch` [PROVEN] storeFetch_length, storeFetch_getElem, fetchUnder_nil
 /-- `VectorStore::fetch`: each id's vector at this version, in order. That each is the
     version's own allocation, not a copy, is the Rust's borrow, which the model leaves to
     its types and tests. -/
@@ -856,6 +886,23 @@ theorem storeFetch_getElem (s : Store V) (ids : List Nat) (k : Nat)
     (hk : k < (storeFetch s ids).length) :
     (storeFetch s ids)[k] = storeGet s (ids[k]'(by simpa [storeFetch] using hk)) :=
   List.getElem_map ..
+
+-- RUST graph/src/graph/vector_store.rs `fetch_under` [PROVEN] fetchUnder_prefix, fetchUnder_suffix
+/-- `fetch_under`: appends each id's vector to what `out` holds. `VectorStore::fetch` clears
+    `out` first. -/
+def fetchUnder (s : Store V) (out : List (Option V)) (ids : List Nat) : List (Option V) :=
+  out ++ storeFetch s ids
+
+theorem fetchUnder_prefix (s : Store V) (out : List (Option V)) (ids : List Nat) :
+    (fetchUnder s out ids).take out.length = out := by
+  simp [fetchUnder]
+
+theorem fetchUnder_suffix (s : Store V) (out : List (Option V)) (ids : List Nat) :
+    (fetchUnder s out ids).drop out.length = storeFetch s ids := by
+  simp [fetchUnder]
+
+/-- `VectorStore::fetch`: clear `out`, then `fetch_under`. -/
+theorem fetchUnder_nil (s : Store V) (ids : List Nat) : fetchUnder s [] ids = storeFetch s ids := rfl
 
 /-! ## The store is a map
 
