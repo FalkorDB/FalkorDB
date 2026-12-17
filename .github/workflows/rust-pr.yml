@@ -660,18 +660,29 @@ jobs:
           # By digest, so the base cannot move between this build and its tag.
           base=$(docker buildx imagetools inspect "$repo:rc-$CI_KEY-valkey" --format '{{.Manifest.Digest}}')
           [[ "$base" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image $repo:rc-$CI_KEY-valkey ($base)"; exit 1; }
+          image=$repo:rc-$CI_KEY-vector-index-valkey
+          # An artifact loses the execute bit, and a server refuses a module without it.
           cat > Dockerfile <<'EOF'
           ARG BASE
           FROM ${BASE}
           COPY libfalkordb.so /tmp/falkordb.so
           # The base's own check (build/runtime/Dockerfile): the module resolves every library and symbol.
-          RUN mv /tmp/falkordb.so "$FALKORDB_BIN_PATH/falkordb.so" && \
+          RUN install -m 755 /tmp/falkordb.so "$FALKORDB_BIN_PATH/falkordb.so" && rm /tmp/falkordb.so && \
               lddr="$(ldd -r "$FALKORDB_BIN_PATH/falkordb.so" 2>&1)" && echo "$lddr" && \
               ! echo "$lddr" | grep -E 'undefined symbol|not found'
           EOF
-          docker buildx build --platform linux/amd64 --build-arg "BASE=$repo@$base" \
-            --tag "$repo:rc-$CI_KEY-vector-index-valkey" --push .
-          echo "pushed $repo:rc-$CI_KEY-vector-index-valkey, from $repo:rc-$CI_KEY-valkey@$base" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker buildx build --platform linux/amd64 --build-arg "BASE=$repo@$base" --tag "$image" --load .
+          # Pushed only once it serves a query: the image's own entrypoint loads the module.
+          docker run -d --name vector-index-smoke -e BROWSER=0 "$image"
+          for _ in $(seq 1 60); do
+            docker exec vector-index-smoke sh -c '"$FALKORDB_SERVER-cli" PING' 2>/dev/null | grep -q PONG && break
+            sleep 1
+          done
+          docker exec vector-index-smoke sh -c '"$FALKORDB_SERVER-cli" GRAPH.QUERY smoke "RETURN 1"' | tee smoke.txt
+          grep -q 'Query internal execution time' smoke.txt || { docker logs vector-index-smoke; exit 1; }
+          docker rm -f vector-index-smoke
+          docker push "$image"
+          echo "pushed $image, from $repo:rc-$CI_KEY-valkey@$base" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # One Chat line per merge-queue run in which the bundled browser failed: the
   # image legs' browser-check cells (_image-leg.yml) each record a result.
