@@ -199,7 +199,7 @@ def stats(ms) -> dict:
 
 def _reader(port, texts, stop, out) -> None:
     """KNN reads back to back until `stop`: each read's start (monotonic s) and ms, and each
-    failed read's start."""
+    failed read's start and end."""
     r, starts, ms, errors, i = client(port), [], [], [], 0
     r.execute_command("GRAPH.RO_QUERY", GRAPH, texts[0])
     out.put("reading")
@@ -210,7 +210,7 @@ def _reader(port, texts, stop, out) -> None:
             starts.append(t0)
             ms.append((time.monotonic() - t0) * 1e3)
         except redis.ResponseError:
-            errors.append(t0)
+            errors.append((t0, time.monotonic()))
         i += 1
     out.put((starts, ms, errors))
 
@@ -234,12 +234,13 @@ class Reader:
             raise RuntimeError(f"the reader did not start (exit code {self.proc.exitcode})")
 
     def during(self, start: float, end: float) -> dict:
-        """Stop; the reads, and the failed reads, that started inside [start, end]."""
+        """Stop; the reads, and the failed reads, in flight at some time inside [start, end]: a
+        read that began before a write and was held until after it counts."""
         self.stop.set()
         starts, ms, errors = self.out.get(timeout=600)
         self.proc.join(60)
-        inside = [m for s, m in zip(starts, ms, strict=True) if start <= s <= end]
-        return {**stats(inside), "errors": sum(start <= t <= end for t in errors)}
+        inside = [m for s, m in zip(starts, ms, strict=True) if s <= end and s + m / 1e3 >= start]
+        return {**stats(inside), "errors": sum(s <= end and e >= start for s, e in errors)}
 
 
 class PeakRss:
@@ -517,10 +518,9 @@ class Side:
                 if indexed:
                     s.query(self.index())
                 text = "UNWIND range(0, size($vs) * 100 - 1) AS j CREATE (:V {v: CASE WHEN j % 100 = 0 THEN vecf32($vs[j / 100]) END})"
-                for start in range(0, n, 10):
-                    s.query(
-                        f"CYPHER vs=[{','.join(vec(r) for r in self.plan.all[start : start + 10])}] {text}"
-                    )
+                for start in range(0, n, 10):  # n vectors, the last batch cut at n
+                    rows = self.plan.all[start : min(start + 10, n)]
+                    s.query(f"CYPHER vs=[{','.join(vec(r) for r in rows)}] {text}")
                 self.m[f"rss {name}"] = self.settle(s)
             finally:
                 s.stop()

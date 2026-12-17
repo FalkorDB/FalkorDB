@@ -357,14 +357,34 @@ class Queue:
         return self.reply
 
 
-def test_a_read_window_counts_the_failed_reads_that_started_inside_it():
+def test_a_read_window_counts_the_reads_in_flight_inside_it():
+    """A read held across the window's start counts, as does one still running at its end."""
+    starts = [5.0, 9.0, 15.0, 19.9, 20.5]
+    ms = [6000.0, 500.0, 1.0, 3000.0, 1.0]  # ends 11, 9.5, 15.001, 22.9, 20.501
+    errors = [(5.0, 12.0), (8.0, 9.0), (21.0, 22.0)]
     me = SimpleNamespace(
         stop=SimpleNamespace(set=lambda: None),
         proc=SimpleNamespace(join=lambda t: None),
-        out=Queue(([1.0, 2.0, 3.0], [1.0, 1.0, 1.0], [0.5, 2.5, 9.0])),
+        out=Queue((starts, ms, errors)),
     )
-    window = check.Reader.during(me, 1.0, 3.0)
-    assert window["n"] == 3 and window["errors"] == 1
+    window = check.Reader.during(me, 10.0, 20.0)
+    assert window["n"] == 3 and window["max"] == 6000.0 and window["errors"] == 1
+
+
+def test_a_sparse_cell_writes_exactly_its_vectors(monkeypatch):
+    sent = []
+    server = SimpleNamespace(query=lambda text: sent.append(text), stop=lambda: None)
+    me = SimpleNamespace(
+        plan=SimpleNamespace(n=2500, all=np.zeros((3000, 2), dtype=np.float32)),
+        server=lambda name: server,
+        index=lambda: "INDEX",
+        settle=lambda s: 0,
+        m={},
+    )
+    monkeypatch.setattr(check, "vec", lambda row: "v")
+    check.Side.sparse(me)
+    batches = [t.split("vs=[", 1)[1].split("]", 1)[0].count("v") for t in sent if "vs=[" in t]
+    assert sum(batches) == 2 * 25 and me.m["sparse vectors"] == 25  # with and without the index
 
 
 def test_an_rss_sampler_that_stopped_early_fails_the_phase(monkeypatch):

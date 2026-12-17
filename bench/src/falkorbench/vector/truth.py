@@ -77,9 +77,10 @@ def hits(
     the state does not hold (a deleted one) is never a hit, however near it is."""
     k = truth.rows.shape[1]
     out = np.zeros(len(queries), dtype=np.int64)
+    held = np.zeros(len(vectors), dtype=bool)  # built once: a lookup per returned row
+    held[live] = True
     for i, rows in enumerate(found):
-        first = list(dict.fromkeys(rows[:k]))
-        rows = [r for r, held in zip(first, np.isin(first, live), strict=True) if held]
+        rows = [r for r in dict.fromkeys(rows[:k]) if 0 <= r < len(held) and held[r]]
         if rows:
             d = distances(metric, queries[i : i + 1], vectors[np.asarray(rows, dtype=np.int64)])[0]
             out[i] = int((d <= truth.kth[i] + TIE * max(1.0, abs(truth.kth[i]))).sum())
