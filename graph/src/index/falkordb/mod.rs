@@ -34,4 +34,6 @@ pub mod tuples;
 
 pub mod unique;
 
+pub mod vector;
+
 pub mod versioned;
