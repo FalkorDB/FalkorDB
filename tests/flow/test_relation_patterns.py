@@ -490,7 +490,38 @@ class testLargeScans(FlowTestsBase):
         assert g.query("MATCH ()-[e:R2]->() RETURN count(e)").result_set[0][0] == 5000
         g.delete()
 
-    def test05_top_k_is_a_prefix_of_the_full_sort(self):
+    def test05_label_removed_after_it_was_read(self):
+        """Nodes reached over and over, one of which loses its label half way"""
+        g = self.db.select_graph(SCAN_GRAPH_ID + "_shared")
+        # every source points at the same few nodes, so by the time the label
+        # goes the scan has long stopped looking each of them up
+        sources, shared = 2000, 20
+        g.query(
+            f"""UNWIND range(0, {shared - 1}) AS i CREATE (:D {{i: i}})
+                WITH count(*) AS _
+                UNWIND range(0, {sources - 1}) AS i CREATE (s:S {{i: i}})
+                WITH s MATCH (d:D) CREATE (s)-[:R]->(d)""")
+        res = g.query(
+            f"""MATCH (s:S) WITH s
+                MATCH (s)-[e:R]->(d:D)
+                CALL {{
+                    WITH s, d
+                    WITH s, d WHERE s.i = {sources // 2} AND d.i = 7
+                    REMOVE d:D
+                    RETURN count(*) AS removed
+                }}
+                RETURN d.i, count(e), sum(removed) ORDER BY d.i""").result_set
+        assert [r[0] for r in res] == list(range(shared))
+        for i, rows, removed in res:
+            if i == 7:
+                # at most the batch the removal was in still has the node
+                assert removed == 1
+                assert sources // 2 < rows < sources * 3 // 4
+            else:
+                assert (rows, removed) == (sources, 0)
+        g.delete()
+
+    def test06_top_k_is_a_prefix_of_the_full_sort(self):
         """LIMIT picks the rows, in the order, that sorting everything does"""
         # each key has many ties, and the last ones mix types and nulls
         keys = [
@@ -514,7 +545,7 @@ class testLargeScans(FlowTestsBase):
                 assert self.graph.query(
                     f"{q} SKIP 20 LIMIT 10").result_set == full[20:30], order
 
-    def test06_order_by_rand(self):
+    def test07_order_by_rand(self):
         """One draw for each row, and any row can be the one picked"""
         res = self.graph.query(
             "UNWIND range(1, 5000) AS i WITH rand() AS r RETURN count(DISTINCT r), min(r), max(r), avg(r)")
@@ -529,7 +560,7 @@ class testLargeScans(FlowTestsBase):
         assert len(picked) > 10
         assert picked <= set(self.edges)
 
-    def test07_passthrough_projection(self):
+    def test08_passthrough_projection(self):
         """Columns a projection only renames keep their values and nulls"""
         res = self.graph.query(
             """MATCH (a:N) WHERE a.id < 2000

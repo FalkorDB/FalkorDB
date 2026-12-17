@@ -12,21 +12,24 @@
 
 use crate::graph::graph::{Graph, LabelId, NodeId};
 
-/// Lookups between two looks at whether the bitmap has become worth building.
+/// Label checks between two looks at whether the bitmap has become worth building.
 /// Asking how large a label is costs a few GraphBLAS calls, so a short traverse
 /// should not ask at all.
-const PROBES_PER_CHECK: u64 = 1024;
+const CHECKS_PER_LOOK: u64 = 1024;
 
-/// What one lookup costs, with a matrix row stepped over as the unit. A lookup
-/// is a search in up to three matrices.
-const PROBE_COST: u64 = 32;
+/// What checking a node for one label costs, with a matrix row stepped over as
+/// the unit. A check is a search in up to three matrices.
+const CHECK_COST: u64 = 32;
 /// What it costs to read one node of the label, in the same unit.
 const NODE_COST: u64 = 4;
 
 pub(super) struct LabelProbe {
     labels: Vec<LabelId>,
-    /// Point lookups done since the graph last changed.
-    probes: u64,
+    /// Labels looked up since the graph last changed. A node is not looked up
+    /// in the labels after the first it does not have.
+    checks: u64,
+    /// The `checks` at which to look again at whether to build the bitmap.
+    next_look: u64,
     /// Bit `i` is set when node `i` has every label. Nodes past the end have not.
     bitmap: Option<Vec<u64>>,
     /// The [`Runtime::mutation_epoch`](crate::runtime::runtime::Runtime::mutation_epoch)
@@ -41,7 +44,8 @@ impl LabelProbe {
     ) -> Self {
         Self {
             labels,
-            probes: 0,
+            checks: 0,
+            next_look: CHECKS_PER_LOOK,
             bitmap: None,
             epoch,
         }
@@ -55,7 +59,8 @@ impl LabelProbe {
     ) {
         if self.epoch != epoch {
             self.epoch = epoch;
-            self.probes = 0;
+            self.checks = 0;
+            self.next_look = CHECKS_PER_LOOK;
             self.bitmap = None;
         }
     }
@@ -85,16 +90,21 @@ impl LabelProbe {
         g: &Graph,
         node: NodeId,
     ) -> bool {
-        self.probes += 1;
-        if self.probes.is_multiple_of(PROBES_PER_CHECK) {
+        if self.checks >= self.next_look {
+            self.next_look = self.checks + CHECKS_PER_LOOK;
             self.build_if_worth_it(g);
         }
-        self.labels.iter().all(|&l| g.node_has_label_id(node, l))
+        let checks = &mut self.checks;
+        self.labels.iter().all(|&l| {
+            *checks += 1;
+            g.node_has_label_id(node, l)
+        })
     }
 
-    /// Read the smallest label into the bitmap once the lookups done cost as much
+    /// Read the smallest label into the bitmap once the checks done cost as much
     /// as that would. The read passes a matrix row for every node the graph has
-    /// room for, so a small label in a huge graph is not a cheap one.
+    /// room for, so a small label in a huge graph is not a cheap one. It also
+    /// checks each node of the label for all the other labels.
     fn build_if_worth_it(
         &mut self,
         g: &Graph,
@@ -108,7 +118,8 @@ impl LabelProbe {
             return;
         };
         let rows = g.node_cap();
-        if self.probes * PROBE_COST < rows + count * NODE_COST {
+        let others = self.labels.len() as u64 - 1;
+        if self.checks * CHECK_COST < rows + count * (NODE_COST + others * CHECK_COST) {
             return;
         }
         let mut bitmap = vec![0u64; rows.div_ceil(64) as usize];

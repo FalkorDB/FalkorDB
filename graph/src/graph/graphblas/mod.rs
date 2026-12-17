@@ -44,18 +44,20 @@
 // regeneration; everything below it is bindgen output. Regenerate against the
 // installed GraphBLAS headers with:
 //
-// bindgen --default-enum-style=rust --allowlist-file /usr/local/include/suitesparse/GraphBLAS.h /usr/local/include/suitesparse/GraphBLAS.h -o /tmp/gb.rs
+// bindgen --default-enum-style=rust --opaque-type GB_Iterator_opaque --allowlist-file /usr/local/include/suitesparse/GraphBLAS.h /usr/local/include/suitesparse/GraphBLAS.h -o /tmp/gb.rs
 //
 // then splice /tmp/gb.rs in below this comment, dropping its own provenance
 // line, and run `cargo fmt` — bindgen does not know about this repo's
 // `fn_params_layout = "Vertical"`, so raw output fails the format gate.
 //
-// Check that `GB_Iterator_opaque` comes out with its fields, because `matrix.rs`
-// reads them the way the header's row-iterator macros do. The header declares
-// the struct in a typedef before it defines it, and with some libclang versions
-// (Homebrew's 23.1) bindgen then emits a one-byte `_address` placeholder that
-// fails its own size check. Point `LIBCLANG_PATH` at another libclang if so;
-// Apple's 21.0 (`/Library/Developer/CommandLineTools/usr/lib`) works.
+// `--opaque-type GB_Iterator_opaque` is required, not cosmetic: bindgen
+// declines to render that struct field-by-field and emits a one-byte
+// `_address` placeholder *together with* a layout test asserting the real
+// 224 bytes, which fails to compile. Asking for it as an opaque blob makes
+// the two agree. Nothing is lost — GraphBLAS documents the iterator's
+// contents as off-limits to applications ("must not use `iterator->`
+// directly"), the fast field access is via C macros Rust cannot call anyway,
+// and no code here touches a field.
 
 #![allow(unused)]
 #![allow(non_snake_case)]
@@ -198,10 +200,10 @@ pub struct __BindgenComplex<T> {
 }
 pub const GB_HAS_CMPLX_MACROS: u32 = 1;
 pub const GxB_IMPLEMENTATION_NAME: &[u8; 22] = b"SuiteSparse:GraphBLAS\0";
-pub const GxB_IMPLEMENTATION_DATE: &[u8; 13] = b"Nov 16, 2026\0";
+pub const GxB_IMPLEMENTATION_DATE: &[u8; 13] = b"Aug 12, 2026\0";
 pub const GxB_IMPLEMENTATION_MAJOR: u32 = 10;
 pub const GxB_IMPLEMENTATION_MINOR: u32 = 5;
-pub const GxB_IMPLEMENTATION_SUB: u32 = 3;
+pub const GxB_IMPLEMENTATION_SUB: u32 = 0;
 pub const GxB_SPEC_DATE: &[u8; 13] = b"Dec 22, 2023\0";
 pub const GxB_SPEC_MAJOR: u32 = 2;
 pub const GxB_SPEC_MINOR: u32 = 1;
@@ -214,8 +216,6 @@ pub const GxB_GPU_IDS: u32 = 7101;
 pub const GxB_NGPUS: u32 = 7102;
 pub const GxB_ARENA_DATA: u32 = 7105;
 pub const GxB_ARENA_HEADER: u32 = 7106;
-pub const GxB_NARENAS_GPU: u32 = 64;
-pub const GxB_NARENAS: u32 = 8;
 pub const GxB_MAX_NAME_LEN: u32 = 128;
 pub const GxB_HYPERSPARSE: u32 = 1;
 pub const GxB_SPARSE: u32 = 2;
@@ -235,6 +235,7 @@ pub const GxB_COMPRESSION_DEFAULT: u32 = 0;
 pub const GxB_COMPRESSION_LZ4: u32 = 1000;
 pub const GxB_COMPRESSION_LZ4HC: u32 = 2000;
 pub const GxB_COMPRESSION_ZSTD: u32 = 3000;
+pub const GxB_NARENAS: u32 = 8;
 pub type __int64_t = ::std::os::raw::c_longlong;
 pub type __darwin_off_t = __int64_t;
 pub type fpos_t = __darwin_off_t;
@@ -359,6 +360,8 @@ pub enum GrB_Info {
 pub enum GrB_Mode {
     GrB_NONBLOCKING = 0,
     GrB_BLOCKING = 1,
+    GxB_NONBLOCKING_GPU = 7099,
+    GxB_BLOCKING_GPU = 7098,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -14892,85 +14895,15 @@ unsafe extern "C" {
     ) -> GrB_Info;
 }
 #[repr(C)]
+#[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct GB_Iterator_opaque {
-    pub pstart: i64,
-    pub pend: i64,
-    pub p: i64,
-    pub k: i64,
-    pub header_size: usize,
-    pub pmax: i64,
-    pub avlen: i64,
-    pub avdim: i64,
-    pub anvec: i64,
-    pub Ap32: *const u32,
-    pub Ap64: *const u64,
-    pub Ah32: *const u32,
-    pub Ah64: *const u64,
-    pub Ai32: *const u32,
-    pub Ai64: *const u64,
-    pub Ab: *const i8,
-    pub Ax: *const ::std::os::raw::c_void,
-    pub type_size: usize,
-    pub A_sparsity: i32,
-    pub iso: bool,
-    pub by_col: bool,
-    pub reserved_bool: [bool; 2usize],
-    pub header_arena: i32,
-    pub reserved: [u64; 8usize],
+    pub _bindgen_opaque_blob: [u64; 28usize],
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of GB_Iterator_opaque"][::std::mem::size_of::<GB_Iterator_opaque>() - 224usize];
     ["Alignment of GB_Iterator_opaque"][::std::mem::align_of::<GB_Iterator_opaque>() - 8usize];
-    ["Offset of field: GB_Iterator_opaque::pstart"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, pstart) - 0usize];
-    ["Offset of field: GB_Iterator_opaque::pend"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, pend) - 8usize];
-    ["Offset of field: GB_Iterator_opaque::p"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, p) - 16usize];
-    ["Offset of field: GB_Iterator_opaque::k"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, k) - 24usize];
-    ["Offset of field: GB_Iterator_opaque::header_size"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, header_size) - 32usize];
-    ["Offset of field: GB_Iterator_opaque::pmax"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, pmax) - 40usize];
-    ["Offset of field: GB_Iterator_opaque::avlen"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, avlen) - 48usize];
-    ["Offset of field: GB_Iterator_opaque::avdim"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, avdim) - 56usize];
-    ["Offset of field: GB_Iterator_opaque::anvec"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, anvec) - 64usize];
-    ["Offset of field: GB_Iterator_opaque::Ap32"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, Ap32) - 72usize];
-    ["Offset of field: GB_Iterator_opaque::Ap64"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, Ap64) - 80usize];
-    ["Offset of field: GB_Iterator_opaque::Ah32"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, Ah32) - 88usize];
-    ["Offset of field: GB_Iterator_opaque::Ah64"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, Ah64) - 96usize];
-    ["Offset of field: GB_Iterator_opaque::Ai32"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, Ai32) - 104usize];
-    ["Offset of field: GB_Iterator_opaque::Ai64"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, Ai64) - 112usize];
-    ["Offset of field: GB_Iterator_opaque::Ab"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, Ab) - 120usize];
-    ["Offset of field: GB_Iterator_opaque::Ax"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, Ax) - 128usize];
-    ["Offset of field: GB_Iterator_opaque::type_size"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, type_size) - 136usize];
-    ["Offset of field: GB_Iterator_opaque::A_sparsity"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, A_sparsity) - 144usize];
-    ["Offset of field: GB_Iterator_opaque::iso"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, iso) - 148usize];
-    ["Offset of field: GB_Iterator_opaque::by_col"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, by_col) - 149usize];
-    ["Offset of field: GB_Iterator_opaque::reserved_bool"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, reserved_bool) - 150usize];
-    ["Offset of field: GB_Iterator_opaque::header_arena"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, header_arena) - 152usize];
-    ["Offset of field: GB_Iterator_opaque::reserved"]
-        [::std::mem::offset_of!(GB_Iterator_opaque, reserved) - 160usize];
 };
 unsafe extern "C" {
     pub fn GxB_Iterator_new(iterator: *mut GxB_Iterator) -> GrB_Info;
