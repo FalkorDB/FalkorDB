@@ -955,8 +955,8 @@ theorem fresh_refines (ops : List (Op V)) :
 -- RUST graph/src/graph/vector_store.rs `chain_bytes` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `VectorStore::memory_usage` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `VectorStores::memory_usage` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
--- RUST graph/src/graph/vector_store.rs `VectorStore::len` [NOT COVERED] the vector count is outside the model; every test checks it against a walk of the tree
--- RUST graph/src/graph/vector_store.rs `VectorStore::is_empty` [NOT COVERED] the vector count is outside the model; every test checks it against a walk of the tree
+-- RUST graph/src/graph/vector_store.rs `VectorStore::len` [NOT COVERED] the vector count is outside the model; checked against a walk of the tree by every_height_reads_its_own_ids_and_no_others, versions_match_a_model_under_random_writes and a_write_changes_nothing_an_older_version_fetches, and against literal counts by vector_stores_find_each_attribute_and_copy_on_write
+-- RUST graph/src/graph/vector_store.rs `VectorStore::is_empty` [NOT COVERED] the vector count is outside the model; every_height_reads_its_own_ids_and_no_others checks it once every id is removed
 -- RUST graph/src/graph/vector_store.rs `VectorStores::attribute` [NOT COVERED] binary search over the attributes, outside the model; tested by vector_stores_find_each_attribute_and_copy_on_write
 -- RUST graph/src/graph/vector_store.rs `VectorStores::attribute_mut` [NOT COVERED] sorted insert and copy-on-write of the attribute table, outside the model; tested by vector_stores_find_each_attribute_and_copy_on_write
 

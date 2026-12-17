@@ -13,7 +13,7 @@ A version of the store maps an entity id to its vector. The Rust keeps it as a r
 
 - leaves of 32 vectors;
 - inner nodes of 256 children above them;
-- a root whose height grows with the largest id held.
+- a root whose height grows to fit the largest id set, and keeps that height until the store is empty, when the root is freed.
 
 A write copies only its own path, so other versions keep theirs.
 
@@ -73,7 +73,7 @@ No:
 ### What the model does not cover
 
 - **The allocation of a vector and its holder count.** That `fetch` borrows a version's own allocation and never copies it (Constraint 1) is raw memory. The Rust unit tests check it; they also ran clean under Miri, run by hand and not in CI.
-- **Bytes and counts.** `memory_usage` and `len` are tested against a counting allocator and a walk of the tree.
+- **Bytes and counts.** `memory_usage` is tested against a counting allocator and a walk of the tree; `len` against the walk.
 - **Copy-on-write.** Versions are values here, so an older version is unchanged by construction. In the Rust, `Arc::make_mut` provides it. A test checks it, with a control that writes into a shared leaf and must fail.
 - **`VectorStores`.** Its binary search over the attribute table is not modelled.
 
@@ -96,7 +96,7 @@ The row gives, in order:
 
 Put the row above the Lean definition that models the function. A function with no Lean of its own goes in the block at the end of its file.
 
-Each Task of #4030's build plan asks its pull request to prove its own functions here, so these steps are for those pull requests. A change to this code outside that plan leaves the proofs to CI's proof bot, as `CLAUDE.md` says.
+Each Task of #4030's build plan asks its pull request to prove its own functions here, so these steps are for those pull requests. A change to this code outside that plan leaves the proofs to CI's proof bot, as `CLAUDE.md` says. For a pull request from a fork, the bot only reports which verified functions changed; a maintainer updates their proofs by hand or from a branch of this repository.
 
 Such a pull request follows four steps:
 
