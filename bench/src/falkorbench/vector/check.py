@@ -454,8 +454,9 @@ class Side:
             reader = Reader(s.port, self.knn_texts(p.k_latency)) if plan.full else None
             with PeakRss(s.port) as load:
                 t0 = time.monotonic()
-                self.m["writes of 1000"] = stats(self.load(s, plan.n))
+                writes = self.load(s, plan.n)
                 end = time.monotonic()
+            self.m["writes of 1000"] = stats(writes)
             self.m["load s"], self.m["load peak"] = end - t0, load.peak
             if reader:
                 self.m["reads during load"] = reader.during(t0, end)
