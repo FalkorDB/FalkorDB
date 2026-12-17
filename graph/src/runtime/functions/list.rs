@@ -531,8 +531,12 @@ mod tests {
             shared = Value::List(Arc::new(thin_vec![shared.clone(), shared]));
         }
         let mut values = vec![Value::Bool(false); DEDUP_LINEAR_LIMIT];
-        values.push(shared);
+        values.extend([shared.clone(), shared.clone()]);
         assert_eq!(distinct_from(&[], &values).len(), 2);
+        assert!(distinct_from(&values, &[]).is_empty());
+        // in two lists of one, so that only what they hold is shared
+        let wrap = |v: &Value| Value::List(Arc::new(thin_vec![v.clone()]));
+        assert_eq!(distinct_from(&[], &[wrap(&shared), wrap(&shared)]).len(), 1);
     }
 
     #[test]

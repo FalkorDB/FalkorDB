@@ -1522,6 +1522,11 @@ class testList(FlowTestsBase):
                           size(list.insertListElements(range(1, 20), [x], 0, false))"""
         assert self.graph.query(query).result_set[0] == [2, 21]
 
+        query = """WITH reduce(x = [1], i IN range(1, 40) | [x, x]) AS x
+                   RETURN size(list.dedup([x, x] + range(1, 20))),
+                          size(list.insertListElements([x, x] + range(1, 20), [], 0, false))"""
+        assert self.graph.query(query).result_set[0] == [21, 22]
+
         # large elements are still told apart
         query = """WITH [i IN range(1, 20) | range(i % 2, 5000)] AS l
                    RETURN size(list.dedup(l))"""
