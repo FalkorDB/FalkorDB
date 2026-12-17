@@ -168,10 +168,13 @@ where
 
 /-! ## `Rank` (`order.rs`) -/
 
+-- RUST graph/src/index/falkordb/cch/order.rs `Rank::new` [PROVEN] CchOrder.lean rankStore/rankIndex: rank_roundtrip (stores index+1 as a NonZero), rank_order
 /-- `Rank::new(index)` stores `index + 1` (a `NonZeroUsize`); `Rank::index` subtracts it again. -/
 def rankStore (index : Nat) : Nat := index + 1
 def rankIndex (stored : Nat) : Nat := stored - 1
 
+-- RUST graph/src/index/falkordb/cch/order.rs `Rank::index` [PROVEN] CchOrder.lean rank_roundtrip
+-- RUST graph/src/index/falkordb/cch/order.rs `<Rank as fmt::Debug>::fmt` [PROVEN] CchOrder.lean rank_roundtrip (prints `index()`, the stored value minus one)
 theorem rank_roundtrip (index : Nat) : rankIndex (rankStore index) = index ∧ rankStore index ≠ 0 := by
   simp [rankIndex, rankStore]
 
@@ -222,6 +225,7 @@ theorem row_complete (adj : Nat → List Nat) (hs : ∀ u v, v ∈ adj u → u �
     (p : Pth adj r r w) : w ∈ rowOf adj r :=
   row_complete_aux adj hs r r w (Nat.le_refl _) hrw p
 
+-- RUST graph/src/index/falkordb/cch/order.rs `chordal_supergraph` [PROVEN] CchOrder.lean row_iff (= row_sound + row_complete: up(r) is exactly the fill-in), CchTopo.lean csRun_rows (the loop WITH first_child/next_sibling linked lists builds buildRows; child walk = children set), flatRows_eq (offsets/neighbours)
 /-- **`chordal_supergraph` computes exactly the fill-in** (the elimination game's graph): `w` is in rank `r`'s upward
     row iff `w > r` and `w` is reachable from `r` through ranks below `r` (`row_sound` and `row_complete`). -/
 theorem row_iff (adj : Nat → List Nat) (hs : ∀ u v, v ∈ adj u → u ∈ adj v) (r w : Nat) :

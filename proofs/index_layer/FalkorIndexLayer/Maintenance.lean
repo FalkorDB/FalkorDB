@@ -26,6 +26,7 @@ theorem foldl_del_lookup : ∀ (removes : List Nat) (t : Table) (j : Nat),
       · subst h2; simp [Table.del, h1]
       · simp [Table.del, h1, h2]
 
+-- RUST graph/src/index/indexer.rs `Indexer::commit` [PROVEN] Maintenance.commit_lookup, commit_preserves_inv
 /-- What `Indexer::commit` leaves for one id: removed ids have no document
 (removes run after adds, `indexer.rs`), otherwise an added id has the
 freshly built document (`ADD_REPLACE`), otherwise the old one. -/

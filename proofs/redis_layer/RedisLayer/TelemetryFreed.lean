@@ -18,6 +18,7 @@ namespace RedisLayer.Telemetry
 inductive SOp | openRead | openWrite | delete | close
   deriving DecidableEq, Repr
 
+-- RUST src/telemetry.rs `strip_stream` [PROVEN] Telemetry.stripOps/stripStream (key API calls recorded): strip_deletes_iff, strip_write_open_iff, stripStream_iff
 /-- The key-API calls on `telemetry{g}`: a read-only open first (a null handle for a missing
 key), a write open and `DeleteKey` only for a stream. -/
 def stripOps : KeyType → List SOp
@@ -47,12 +48,16 @@ structure FQ where
   names : List (List Char)
   pending : Bool
 
+-- RUST src/telemetry.rs `FreedGraphStreams::new` [PROVEN] Telemetry.FQ.new: FQ.new_inv
 /-- `FreedGraphStreams::new`. -/
 def FQ.new : FQ := ⟨[], false⟩
+-- RUST src/telemetry.rs `FreedGraphStreams::push` [PROVEN] Telemetry.FQ.push: FQ.push_inv, FQ.isPending_push
 /-- `push`: extend the list, then raise the flag. -/
 def FQ.push (q : FQ) (ns : List (List Char)) : FQ := ⟨q.names ++ ns, true⟩
+-- RUST src/telemetry.rs `FreedGraphStreams::is_pending` [PROVEN] Telemetry.FQ.isPending: FQ.isPending_push
 /-- `is_pending`. -/
 def FQ.isPending (q : FQ) : Bool := q.pending
+-- RUST src/telemetry.rs `FreedGraphStreams::take` [PROVEN] Telemetry.FQ.take: FQ.take_inv, FQ.take_all
 /-- `take`: `swap(false)`; empty if it was not raised, else the whole list. -/
 def FQ.take (q : FQ) : List (List Char) × FQ :=
   if !q.pending then ([], q) else (q.names, ⟨[], false⟩)
@@ -79,9 +84,11 @@ theorem FQ.isPending_push (q : FQ) (ns : List (List Char)) : (q.push ns).isPendi
 
 /-! ## `set_flush_in_progress`, `queue_streams_of_freed_graph`, `delete_streams_of_freed_graphs` -/
 
+-- RUST src/telemetry.rs `set_flush_in_progress` [PROVEN] Telemetry.setFlush: setFlush_eq
 def setFlush (_old b : Bool) : Bool := b
 theorem setFlush_eq (o b : Bool) : setFlush o b = b := rfl
 
+-- RUST src/telemetry.rs `queue_streams_of_freed_graph` [PROVEN] Telemetry.queueFreed: queue_flushing, queue_no_gil, queue_inv, queue_pushes
 /-- Nothing for no names, off the GIL (the lazy-free thread) or during a flush. -/
 def queueFreed (q : FQ) (ns : List (List Char)) (holdsGil flushing : Bool) : FQ :=
   if ns.isEmpty || !holdsGil || flushing then q else q.push ns
@@ -103,6 +110,7 @@ theorem queue_pushes (q : FQ) (ns : List (List Char)) (n : List Char) (hn : n �
     subst this; simpa using hn
   · simp [FQ.push]; exact hn.symm
 
+-- RUST src/telemetry.rs `delete_streams_of_freed_graphs` [PROVEN] Telemetry.deleteFreed: deleteFreed_all
 /-- `delete_streams_of_freed_graphs`: the names whose stream `strip_stream` is called on. -/
 def deleteFreed (q : FQ) : List (List Char) × FQ := q.take
 
@@ -111,6 +119,7 @@ theorem deleteFreed_all (q : FQ) (h : q.Inv) :
 
 /-! ## `strip_telemetry_streams` (`redis_type.rs`) -/
 
+-- RUST src/redis_type.rs `strip_telemetry_streams` [PROVEN] Telemetry.stripAll: stripAll_covers, stripAll_empties, freed_stream_stripped
 /-- Queued freed graphs first, then every registered key; returns the names stripped. -/
 def stripAll (q : FQ) (reg : GraphCore.Reg) : List (List Char) × FQ :=
   ((deleteFreed q).1 ++ reg.map (·.1), (deleteFreed q).2)

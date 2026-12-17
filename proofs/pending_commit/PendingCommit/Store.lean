@@ -29,6 +29,7 @@ def emptyB : CB := ⟨[], [], 0, 0⟩
 /-- `DataBlock::locate` (:933): shift / mask with `BLOCK_SHIFT = 6`. -/
 def locate (id : Nat) : Nat × Nat := (id >>> 6, id &&& 63)
 
+-- RUST graph/src/graph/attribute_store.rs `DataBlock::locate` [PROVEN] Content.locate_eq
 theorem locate_eq (id : Nat) : locate id = (id / 64, id % 64) ∧ id = 64 * (id / 64) + id % 64 := by
   refine ⟨?_, by omega⟩
   simp only [locate, Nat.shiftRight_eq_div_pow]
@@ -69,6 +70,9 @@ theorem pageOf_eq (d : D) (di : Nat) :
     ((d.root ++ List.replicate (di + 1 - d.root.length) none).getD di none).getD (List.replicate 64 none) =
       (d.root.getD di none).getD (List.replicate 64 none) := by rw [getD_pad]
 
+-- RUST graph/src/graph/attribute_store.rs `<DirPage as Default>::default` [PROVEN] Content.blockAt_set (fresh page = 64 None)
+-- RUST graph/src/graph/attribute_store.rs `DataBlock::block` [PROVEN] Content.blockAt_set
+-- RUST graph/src/graph/attribute_store.rs `DataBlock::block_mut` [PROVEN] Content.blockAt_set (blockSet/blockOf)
 theorem blockAt_set (d : D) (h : DInv d) (bi bj : Nat) (B : CB) :
     DInv (blockSet d bi B) ∧ blockAt (blockSet d bi B) bj = if bj = bi then some B else blockAt d bj := by
   have hdi : bi / 64 < (d.root ++ List.replicate (bi / 64 + 1 - d.root.length) none).length := by simp; omega
@@ -157,6 +161,7 @@ theorem blockOf_inv (d : D) (h : SInv d) (bi : Nat) : CInv (blockOf d bi) := by
   | none => exact emptyB_inv
   | some b => exact h.2 bi b e
 
+-- RUST graph/src/graph/attribute_store.rs `DataBlock::get` [PROVEN] Content.dget_eq
 theorem dget_eq (d : D) (h : SInv d) (id : Nat) : dget d id = if dread d id = [] then none else some (dread d id) := by
   have := nonempty_iff_cap _ (blockOf_inv d h (id / 64)) (id % 64)
   unfold dget; simp only [dslot, dread] at *
@@ -185,6 +190,7 @@ theorem write_frame (d : D) (h : SInv d) (id : Nat) (B : CB) (hB : CInv B)
       rw [hb]; apply hother; omega
     · rw [ite_eq_right hb]
 
+-- RUST graph/src/graph/attribute_store.rs `DataBlock::remove` [PROVEN] Content.dremove_ok
 /-- **`dremove_ok`**. -/
 theorem dremove_ok (d : D) (h : SInv d) (id : Nat) :
     SInv (dremove d id) ∧ dread (dremove d id) id = [] ∧ ∀ id', id' ≠ id → dread (dremove d id) id' = dread d id' := by
@@ -207,6 +213,7 @@ theorem dremove_ok (d : D) (h : SInv d) (id : Nat) :
     unfold dslot at hc
     exact Classical.byContradiction fun hn => hc (this.1 hn)
 
+-- RUST graph/src/graph/attribute_store.rs `DataBlock::set_span` [PROVEN] Content.dsetSpan_ok
 /-- **`dsetSpan_ok`**: after `DataBlock::set_span`, `id` reads `pairs` and
 nothing else changes. -/
 theorem dsetSpan_ok (d : D) (h : SInv d) (id : Nat) (pairs : List Entry) (hn : pairs.length ≤ 65535) :
@@ -227,6 +234,7 @@ theorem mergeGen_allNull : ∀ (ps : List Entry), allNull ps = true → mergeGen
     simp only [allNull, List.all_cons, Bool.and_eq_true] at h
     simp only [mergeGen, h.1, ite_true]; exact mergeGen_allNull ps h.2
 
+-- RUST graph/src/graph/attribute_store.rs `DataBlock::merge_span` [PROVEN] Content.dmergeSpan_ok
 /-- **`dmergeSpan_ok`**: `DataBlock::merge_span` makes `id` read
 `Span.mergeSpan (old span) pairs`, returns its counts, and changes nothing else
 (including the early return). -/

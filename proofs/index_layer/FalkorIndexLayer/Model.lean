@@ -181,6 +181,7 @@ def tagEnc : Bytes → Bytes
   | b :: bs => if escaped b then 0x5f :: hexDigit (b / 16) :: hexDigit (b % 16) :: tagEnc bs
                else b :: tagEnc bs
 
+-- RUST graph/src/index/mod.rs `hex_nibble` [PROVEN] hexNibble; nib_digit, hex_roundtrip_byte
 /-- `hex_nibble` (`mod.rs`). -/
 def hexNibble (c : Nat) : Nat :=
   if 48 ≤ c ∧ c ≤ 57 then c - 48 else if 97 ≤ c ∧ c ≤ 102 then c - 97 + 10 else 0
@@ -199,6 +200,7 @@ def leBytesN : Nat → Nat → List Nat
   | n + 1, id => id % 256 :: leBytesN n (id / 256)
 def leBytes (id : Nat) : List Nat := leBytesN 8 id
 
+-- RUST graph/src/index/mod.rs `hex_encode_into` [PROVEN] hexEncode; hexDecode_hexEncode, decodeId_nodeKey
 def hexEncode : List Nat → List Nat
   | [] => []
   | b :: bs => hexDigit (b / 16) :: hexDigit (b % 16) :: hexEncode bs
@@ -213,14 +215,19 @@ def fromLe : List Nat → Nat
   | [] => 0
   | b :: bs => b + 256 * fromLe bs
 
+-- RUST graph/src/index/mod.rs `Document::new` [PROVEN] nodeKey; decodeId_nodeKey, nodeKey_injective, nodeKey_length
 def nodeKey (id : Nat) : List Nat := hexEncode (leBytes id)
+-- RUST graph/src/index/mod.rs `decode_id` [PROVEN] decodeId; decodeId_nodeKey, nodeKey_injective
 def decodeId (key : List Nat) : Nat := fromLe (hexDecode key)
+-- RUST graph/src/index/mod.rs `Document::new_edge` [PROVEN] edgeKey; decode_edgeKey, Iter.edgeKey_length
 def edgeKey (src dst eid : Nat) : List Nat := nodeKey src ++ nodeKey dst ++ nodeKey eid
 
 /-! ## `int_loses_f64_precision` (`mod.rs`) -/
 
-def MASK : Nat := 0x7FF0000000000000
-/-- `i.unsigned_abs() & 0x7FF0_0000_0000_0000 != 0`. -/
+def MASK : Nat := 0xFFF0000000000000
+-- RUST graph/src/index/mod.rs `Index::int_loses_f64_precision` [PROVEN] intLosesPrecision; intLosesPrecision_sound, intLosesPrecision_exact (#4198: on every i64, passes iff |i| < 2^52), intLosesPrecision_i64_min
+/-- `i.unsigned_abs() & 0xFFF0_0000_0000_0000 != 0` (bit 63 joined the mask with #4198, so
+`i64::MIN` is rejected too). -/
 def intLosesPrecision (i : Int) : Bool := i.natAbs &&& MASK != 0
 
 /-! ## RediSearch documents and queries (the axiomatised boundary) -/
@@ -414,19 +421,29 @@ structure Slots where
   stale : Int
   deriving DecidableEq, Repr
 
+-- RUST graph/src/index/mod.rs `Index::increment_pending_for_generation` [PROVEN] Slots.inc; inc_dec_cur, inc_dec_stale, ok_inc, inc_stale_keeps_current
+-- RUST graph/src/index/indexer.rs `Indexer::acquire_population_ticket` [PROVEN] Slots.inc; inc_dec_cur, ok_inc
+-- RUST graph/src/index/indexer.rs `Indexer::acquire_population_snapshots` [PROVEN] Slots.inc per label; inc_dec_cur
 /-- `increment_pending_for_generation` (`mod.rs`). -/
 def Slots.inc (s : Slots) (g : Nat) : Slots :=
   if g = s.gen then { s with cur := s.cur + 1 } else { s with stale := s.stale + 1 }
 
+-- RUST graph/src/index/mod.rs `Index::try_decrement_pending_for_generation` [PROVEN] Slots.dec; ok_dec, dec_stale_keeps_current
+-- RUST graph/src/index/indexer.rs `Indexer::release_population_ticket` [PROVEN] Slots.dec; inc_dec_cur, inc_dec_stale, dec_stale_keeps_current
 /-- `try_decrement_pending_for_generation` (`mod.rs`). -/
 def Slots.dec (s : Slots) (g : Nat) : Slots :=
   if g = s.gen then (if s.cur > 0 then { s with cur := s.cur - 1 } else s)
   else (if s.stale > 0 then { s with stale := s.stale - 1 } else s)
 
+-- RUST graph/src/index/mod.rs `Index::bump_id` [PROVEN] Slots.bump; bump_total, bump_fresh, ok_bump; Meta.Idx.bumpId via Idx.forkForDdl (forkForDdl_spec; Ixr.createIndex_regen)
 /-- `bump_id` (`mod.rs`): new generation, current work becomes stale. -/
 def Slots.bump (s : Slots) (g' : Nat) : Slots :=
   { gen := g', cur := 0, stale := s.stale + s.cur }
 
+-- RUST graph/src/index/mod.rs `Index::is_operational` [PROVEN] Slots.countFor s.gen = 0; bump_fresh, dec_stale_keeps_current
+-- RUST graph/src/index/mod.rs `Index::pending_count_for_generation` [PROVEN] Slots.countFor; bump_fresh
+-- RUST graph/src/index/mod.rs `Index::pending_count` [PROVEN] Slots.countFor s.gen; bump_fresh
+-- RUST graph/src/index/indexer.rs `Indexer::enabled` [PROVEN] Slots.countFor s.gen = 0; bump_fresh
 /-- `pending_count_for_generation` (`mod.rs`). -/
 def Slots.countFor (s : Slots) (g : Nat) : Int := if g = s.gen then s.cur else s.stale
 

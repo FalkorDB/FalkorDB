@@ -40,6 +40,8 @@ def Packed.unpack : Packed F → V F
   | .null => .null
   | .other v => v
 
+-- RUST graph/src/graph/graph.rs `Graph::get_node_int_attributes_by_idx` [PROVEN] IntLane.intBatch (forward of get_int_attrs_by_idx_batch_into, NodeId as u64): intBatch_sound, matNodeExact_eq (#3437)
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::get_int_attrs_by_idx_batch_into` [PROVEN] IntLane.intBatch (Tag::Int payload, Tag::Null/absent = on_null + 0, other tag = false): intBatch_sound (= classify_numeric int lane + NullBitmap::from_values of the get_attrs_by_idx_batch_into values; #3437)
 /-- `get_int_attrs_by_idx_batch_into` (attribute_store.rs), one entry per key. -/
 def intBatch : List (Option (Packed F)) → Option (List Int × Bits)
   | [] => some ([], [])
@@ -88,6 +90,7 @@ theorem intBatch_sound : ∀ {es : List (Option (Packed F))} {is : List Int} {ns
       · simp [Bits.ofValues, readE, Packed.unpack, V.isNull, ← h2]
     | some (.other _), h => simp [intBatch] at h
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::materialize_node_property_exact` [CONDITIONAL] IntLane.matNodeExact: matNodeExact_eq (= classify_exact_column(materialize_node_property_values(..)) on every state; #3437); CONDITIONAL on hlook: the committed value lookup byIdxN equals unpacking the packed lookup (look id i).map Packed.unpack; no theorem here proves that agreement from a shared store model
 /-- `materialize_node_property_exact` (runtime.rs). -/
 def matNodeExact [FloatModel F] (s : St F) (look : Nat → Nat → Option (Packed F))
     (ids : List Nat) (a : String) : Column F × Bits :=

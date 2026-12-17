@@ -22,11 +22,13 @@ inductive Res where
 
 /-! ## internal.rs -/
 
+-- RUST graph/src/runtime/functions/internal.rs `register::internal_ends_with` [PROVEN] Misc.internalEndsWith: internalEndsWith_spec, internal_null
 /-- `ends_with` / `contains` (internal.rs): `Null` unless both are strings. -/
 def internalEndsWith : List SV → Res
   | .str s :: .str t :: _ => .ok (.bool (t.isSuffixOf s))
   | _ => .ok .null
 
+-- RUST graph/src/runtime/functions/internal.rs `register::internal_contains` [PROVEN] Misc.internalContains: internalContains_spec, internal_null
 def internalContains : List SV → Res
   | .str s :: .str t :: _ => .ok (.bool (decide (t <:+: s)))
   | _ => .ok .null
@@ -50,6 +52,7 @@ def SV.isNull : SV → Bool
   | .null => true
   | _ => false
 
+-- RUST graph/src/runtime/functions/internal.rs `register::internal_is_null` [PROVEN] Misc.internalIsNull: internalIsNull_spec
 /-- `is_null` (internal.rs): `x IS NULL` is `is_null(false, x)`, `IS NOT NULL` is
 `is_null(true, x)`. -/
 def internalIsNull : List SV → Res
@@ -62,8 +65,10 @@ theorem internalIsNull_spec (isNot : Bool) (v : SV) :
       .ok (.bool (if isNot then !v.isNull else v.isNull)) := by
   cases v <;> cases isNot <;> rfl
 
+-- RUST graph/src/runtime/functions/internal.rs `register::internal_case` [PROVEN] Misc.internalCase: internal_stubs
 /-- `case` / `add` (internal.rs): enumeration-only stubs that always fail. -/
 def internalCase (_ : List SV) : Res := .err "Internal function 'case' should not be called directly"
+-- RUST graph/src/runtime/functions/internal.rs `register::internal_add` [PROVEN] Misc.internalAdd: internal_stubs
 def internalAdd (_ : List SV) : Res := .err "Internal function 'add' should not be called directly"
 
 theorem internal_stubs (a b : List SV) :
@@ -71,6 +76,7 @@ theorem internal_stubs (a b : List SV) :
     (∀ v, internalCase a ≠ .ok v) ∧ (∀ v, internalAdd a ≠ .ok v) := by
   simp [internalCase, internalAdd]
 
+-- RUST graph/src/runtime/functions/internal.rs `register` [PROVEN] Misc.internalRegistered: internalRegistered_nodup
 /-- `register` (internal.rs): names, all flagged `internal`. -/
 def internalRegistered : List String :=
   ["starts_with", "ends_with", "contains", "is_null", "regex_matches", "case", "add"]
@@ -84,6 +90,7 @@ structure Pool where
   intern : List Char → List Char
   intern_eq : ∀ s, intern s = s
 
+-- RUST graph/src/runtime/functions/string.rs `register::intern` [PROVEN] Misc.intern (Pool structure): intern_id || Pool.intern_eq discharged: rustPool (StringPool::intern by-content lookup), intern_id_rust
 /-- `intern` (string.rs). -/
 def intern (P : Pool) : List SV → Res
   | .str s :: _ => .ok (.str (P.intern s))
@@ -171,6 +178,7 @@ theorem strReplace_self (s pat : List Char) : strReplace s pat pat = s := by
     | cons c cs ih => simp [replaceEmpty, ih]
   · exact replaceNE_self _ _ s
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_replace` [PROVEN] Misc.stringReplace/strReplace/replaceNE: strReplace_self, replaceNE_self, stringReplace_null; earlier: replaceRust, replace_examples, cReplace_empty_breaks_utf8
 /-- `replace` (string.rs): strings only, any `null` argument gives `null`. -/
 def stringReplace : List SV → Res
   | [.str s, .str p, .str r] => .ok (.str (strReplace s p r))
@@ -182,6 +190,7 @@ theorem stringReplace_null (a b : SV) :
     stringReplace [a, b, .null] = .ok .null := by
   refine ⟨rfl, ?_, ?_⟩ <;> cases a <;> cases b <;> rfl
 
+-- RUST graph/src/runtime/functions/string.rs `register::to_string_vec` [PROVEN] Misc.toStringVec: toStringVec_strs, toStringVec_err
 /-- `to_string_vec` (string.rs), the `string.join` argument check. -/
 def toStringVec : List SV → Except String (List (List Char))
   | [] => .ok []
@@ -208,6 +217,7 @@ structure Rx (R : Type) where
 
 variable {R : Type} (X : Rx R)
 
+-- RUST graph/src/runtime/functions/string.rs `regex_captures_list` [PROVEN] Misc.capturesList: capturesList_shape
 /-- `regex_captures_list` (string.rs). -/
 def capturesList (re : R) (text : List Char) : SV :=
   .list ((X.captures re text).map fun caps =>
@@ -220,6 +230,7 @@ theorem capturesList_shape (re : R) (text : List Char) :
       .list (caps.map fun c => c.elim .null .str)) := by
   simp only [capturesList]; congr; funext caps; congr; funext c; cases c <;> rfl
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_match_reg_ex` [PROVEN] Misc.matchRegEx (Rx structure): matchRegEx_null, capturesList_shape
 /-- `string.matchRegEx` (string.rs). -/
 def matchRegEx : List SV → Res
   | [.str t, .str p] => match X.compile p with
@@ -232,6 +243,7 @@ theorem matchRegEx_null (v : SV) : matchRegEx X [.null, v] = .ok (.list []) ∧
     matchRegEx X [v, .null] = .ok (.list []) := by
   constructor <;> cases v <;> rfl
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_replace_reg_ex` [PROVEN] Misc.replaceRegEx: replaceRegEx_default, replaceRegEx_null; replaceRegex_literal, spliceLit_single (BUG E fixed, #3604)
 /-- `string.replaceRegEx` (string.rs). -/
 def replaceRegEx (args : List SV) : Res :=
   match args with
@@ -255,6 +267,7 @@ theorem replaceRegEx_default (t p : List Char) :
 theorem replaceRegEx_null (t p : List Char) (re : R) (h : X.compile p = .ok re) :
     replaceRegEx X [.str t, .str p, .null] = .ok .null := by simp [replaceRegEx, h]
 
+-- RUST graph/src/runtime/functions/string.rs `register` [PROVEN] Misc.stringRegistered: stringRegistered_nodup
 /-- `register` (string.rs). -/
 def stringRegistered : List String :=
   ["intern", "substring", "split", "tolower", "toupper", "replace", "left", "ltrim", "rtrim", "trim",
@@ -269,6 +282,7 @@ structure Sorter where
   sortBy : (SV → SV → Ordering) → List SV → List SV
   perm : ∀ c l, (sortBy c l).Perm l
 
+-- RUST graph/src/runtime/functions/list.rs `register::list_sort` [PROVEN] Misc.listSort (Sorter structure: permutation law): listSort_perm, listSort_default, listSort_badAsc; comparator sort_cmp (#2912): listSort_float_cmp_antisymmetric (+ value_order Main.scMain_total); BUG A fixed
 /-- `list.sort` (list.rs); `cmp` is `Value::sort_cmp` on main (#2912). -/
 def listSort (S : Sorter) (cmp : SV → SV → Ordering) : List SV → Res
   | .null :: _ => .ok .null
@@ -305,6 +319,7 @@ def dedupLoop (eq : SV → SV → Bool) : List SV → List SV → List SV
   | [], seen => seen
   | v :: vs, seen => dedupLoop eq vs (if seen.any (fun s => eq s v) then seen else seen ++ [v])
 
+-- RUST graph/src/runtime/functions/list.rs `register::list_dedup` [PROVEN] Misc.listDedup/dedupLoop (= the linear path, and the whole fn before #4236): listDedup_spec (sublist + pairwise not =); since #4236 the body is dedup_list, proven equal to that loop on every path for every hasher in value_order Dedup.dedupList_eq_linLoop, Dedup.dedupList_spec
 def listDedup (eq : SV → SV → Bool) : List SV → Res
   | .null :: _ => .ok .null
   | .list vs :: _ => .ok (.list (dedupLoop eq vs []))
@@ -352,6 +367,7 @@ theorem listDedup_spec (eq : SV → SV → Bool) (vs : List SV) :
   obtain ⟨ks, h1, h2⟩ := dedupLoop_sublist eq vs []
   refine ⟨dedupLoop eq vs [], rfl, by simpa [h1] using h2, dedupLoop_pairwise eq vs [] (by simp)⟩
 
+-- RUST graph/src/runtime/functions/list.rs `register` [PROVEN] Misc.listRegistered: listRegistered_nodup
 /-- `register` (list.rs). -/
 def listRegistered : List String :=
   ["size", "head", "last", "tail", "reverse", "list.remove", "list.sort", "list.insert",

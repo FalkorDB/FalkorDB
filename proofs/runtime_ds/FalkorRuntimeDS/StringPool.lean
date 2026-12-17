@@ -43,6 +43,7 @@ def intern (P : Pool) (s : String) : Pool × Nat :=
 /-- string_pool.rs -/
 def isInterned (P : Pool) (p : Nat) (s : String) : Bool := lookup P.entries s == some p
 
+-- RUST graph/src/runtime/string_pool.rs `StringPool::stats` [PROVEN] prune (retain strong_count > 1; statics are never entries: noEmpty_prune): prune_keeps_held, wf_prune; counting part not modelled
 /-- string_pool.rs -/
 def prune (P : Pool) : Pool := { P with entries := P.entries.filter (fun e => decide (P.ext e.2 > 0)) }
 
@@ -197,11 +198,13 @@ theorem reintern_fresh {P : Pool} (hP : WF P) (s : String) (h : lookup P.entries
 
 /-! ## The whole `intern` (#3966): the static empty string is never pooled -/
 
+-- RUST graph/src/runtime/string_pool.rs `StringPool::intern` [PROVEN] internArc (static early return since #3966; pool path: intern): internArc_isInterned (non-empty), internArc_empty_not_interned / internArc_isInterned_fails (counterexample to intern_isInterned for the whole fn, #3966), internArc_idem, internArc_injective, wf_internArc, noEmpty_internArc; pool path: intern_isInterned, intern_idem, intern_injective, reintern_fresh, wf_intern
 /-- string_pool.rs `StringPool::intern`: `none` is the static `ArcStr` handed back
 as is (`ArcStr::is_static`), `some p` a pool pointer. -/
 def internArc (P : Pool) (s : String) : Pool × Option Nat :=
   if s = "" then (P, none) else let r := intern P s; (r.1, some r.2)
 
+-- RUST graph/src/runtime/string_pool.rs `StringPool::is_interned` [PROVEN] isInternedArc/isInterned: intern_isInterned, internArc_isInterned, internArc_empty_not_interned, prune_keeps_held
 /-- string_pool.rs `StringPool::is_interned`: a static is never `ptr_eq` to a pool
 entry (every entry is a heap `ArcStr::from`). -/
 def isInternedArc (P : Pool) : Option Nat → String → Bool

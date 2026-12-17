@@ -47,6 +47,7 @@ structure RT where
   delNodes : Nat → Option DelNode
   delRels : Nat → Option DelRel
 
+-- RUST graph/src/runtime/functions/entity.rs `register::labels` [PROVEN] Entity.labels/RT.labels: deleteNode_labels_preserved, staged_set_kept_after_delete, staged_remove_kept_after_delete (fixed by #3288), deleteNode_preserves_all, entity_null
 /-- `get_node_labels` (runtime.rs). -/
 def RT.labels (r : RT) (id : Nat) : List String :=
   match r.delNodes id with
@@ -124,6 +125,7 @@ def typeName : EV → String
   | .rel _ => "Edge" | .path _ => "Path" | .vecf32 => "Vectorf32" | .point => "Point"
   | .datetime => "Datetime" | .date => "Date" | .time => "Time" | .duration => "Duration"
 
+-- RUST graph/src/runtime/functions/entity.rs `register::type_of` [PROVEN] Entity.typeOf/typeName: typeOf_total, typeName_eq_valueName (#2954: type_of returns Value::name)
 def typeOf : List EV → Res
   | v :: _ => .ok (.str (typeName v))
   | [] => .unreachable
@@ -179,6 +181,7 @@ def hasLabelsLoop (r : RT) (id : Nat) : List EV → Bool → Res
   | .bool _ :: _, _ => .err "Type mismatch: expected String but was Boolean"
   | v :: _, _ => .err s!"Type mismatch: expected String but was {valueName v}"
 
+-- RUST graph/src/runtime/functions/entity.rs `register::has_labels` [PROVEN] Entity.hasLabels/hasLabelsLoop/valueName: hasLabels_all, hasLabels_typecheck, hasLabels_mismatch_names, hasLabels_null_label (#3127), deleteNode_preserves_all
 def hasLabels (r : RT) : List EV → Res
   | [.node id, .list ls] => hasLabelsLoop r id ls true
   | [.null, _] | [_, .null] => .ok .null
@@ -187,12 +190,14 @@ def hasLabels (r : RT) : List EV → Res
 /-- `u64 as i64` -/
 def asI64 (n : Nat) : Int := if n < 2^63 then n else (n : Int) - 2^64
 
+-- RUST graph/src/runtime/functions/entity.rs `register::id` [PROVEN] Entity.id: id_small, deleteNode_preserves
 /-- `id` (entity.rs). -/
 def id : List EV → Res
   | .node n :: _ | .rel n :: _ => .ok (.int (asI64 n))
   | .null :: _ => .ok .null
   | _ => .unreachable
 
+-- RUST graph/src/runtime/functions/entity.rs `register::properties` [PROVEN] Entity.properties: deleteNode_preserves, deleteRel_preserves, keys_eq_props_keys
 /-- `properties` (entity.rs). -/
 def properties (r : RT) : List EV → Res
   | .map m :: _ => .ok (.map m)
@@ -201,23 +206,27 @@ def properties (r : RT) : List EV → Res
   | .null :: _ => .ok .null
   | _ => .unreachable
 
+-- RUST graph/src/runtime/functions/entity.rs `register::start_node` [PROVEN] Entity.startNode: deleteRel_preserves, startEndNode_null, startEndNode_total (#3132 58d7c2c49)
 /-- `startNode` / `endNode` (entity.rs). Since #3132 (`58d7c2c49`) the
 declared argument is `Relationship | Null` and `Null` maps to `Null` (entity.rs). -/
 def startNode (r : RT) : List EV → Res
   | .rel e :: _ => .ok (.node (r.getRelEnds e).1)
   | .null :: _ => .ok .null
   | _ => .unreachable
+-- RUST graph/src/runtime/functions/entity.rs `register::end_node` [PROVEN] Entity.endNode: deleteRel_preserves, startEndNode_null, startEndNode_total (#3132 58d7c2c49)
 def endNode (r : RT) : List EV → Res
   | .rel e :: _ => .ok (.node (r.getRelEnds e).2)
   | .null :: _ => .ok .null
   | _ => .unreachable
 
+-- RUST graph/src/runtime/functions/entity.rs `register::length` [PROVEN] Entity.length: length_path, entity_null
 /-- `length` (entity.rs): `path.len() / 2`. -/
 def length : List EV → Res
   | .path p :: _ => .ok (.int (p.length / 2 : Nat))
   | .null :: _ => .ok .null
   | _ => .unreachable
 
+-- RUST graph/src/runtime/functions/entity.rs `register::keys` [PROVEN] Entity.keys: deleteNode_preserves, deleteRel_preserves, keys_eq_props_keys
 /-- `keys` (entity.rs). -/
 def keys (r : RT) : List EV → Res
   | .map m :: _ => .ok (.list (m.map fun kv => .str kv.1))
@@ -226,6 +235,7 @@ def keys (r : RT) : List EV → Res
   | .null :: _ => .ok .null
   | _ => .unreachable
 
+-- RUST graph/src/runtime/functions/entity.rs `register::relationship_type` [PROVEN] Entity.relationshipType: deleteRel_preserves, entity_null
 /-- `type` (entity.rs). -/
 def relationshipType (r : RT) : List EV → Res
   | .rel e :: _ => match r.getRelType e with
@@ -246,6 +256,7 @@ def collectTypes : List EV → List String → Except String (List String)
   | .str s :: vs, acc => collectTypes vs (if acc.contains s then acc else acc ++ [s])
   | v :: _, _ => .error s!"Type mismatch: expected String but was {tyDisp v}"
 
+-- RUST graph/src/runtime/functions/entity.rs `parse_degree_args` [PROVEN] Entity.parseDegreeArgs/collectTypes/tyDisp: parseDegreeArgs_forms, collectTypes_strs, parseDegreeArgs_mismatch_names, parseDegreeArgs_examples (#3127 d739765e1)
 /-- `parse_degree_args` (entity.rs). Since #3127 (`d739765e1`) the received type is
 printed with `{}` (`Display for Type`, `tyDisp`) instead of `{:?}`. -/
 def parseDegreeArgs (fn : String) (args : List EV) :
@@ -274,7 +285,9 @@ def degree (deg : RT → Nat → List String → Nat) (fn : String) (r : RT)
   | .ok (none, _) => .ok .null
   | .ok (some n, ts) => .ok (.int (deg r n ts))   -- `count as i64`; counts ≪ 2^63
 
+-- RUST graph/src/runtime/functions/entity.rs `register::indegree` [PROVEN] Entity.indegree/degree: degree_null, degree_deleted
 def indegree := degree RT.inDegree
+-- RUST graph/src/runtime/functions/entity.rs `register::outdegree` [PROVEN] Entity.outdegree/degree: degree_null, degree_deleted
 def outdegree := degree RT.outDegree
 
 /-! ## Theorems -/
@@ -370,7 +383,9 @@ theorem hasLabels_mismatch_names (r : RT) (n : Nat) (v : EV) (rest : List EV) (a
   cases v <;> simp_all [hasLabelsLoop, valueName] <;> rfl
 
 theorem hasLabels_null_label (r : RT) (n : Nat) :
-    hasLabels r [.node n, .list [.str "A", .null]] = .err "Type mismatch: expected String but was Null" := rfl
+    hasLabels r [.node n, .list [.str "A", .null]] = .err "Type mismatch: expected String but was Null" := by
+  simp only [hasLabels, hasLabelsLoop]
+  rfl
 
 /-- **#3132** (`58d7c2c49`): `startNode(null)` / `endNode(null)` return `null` (previously
 the argument type rejected `null`). -/
@@ -386,6 +401,7 @@ theorem startEndNode_total (r : RT) (v : EV) (hv : v = .null ∨ ∃ e, v = .rel
 /-- `typeOf` never hits `unreachable!()` (its argument type is `Any`, arity 1). -/
 theorem typeOf_total (v : EV) (rest : List EV) : typeOf (v :: rest) = .ok (.str (typeName v)) := rfl
 
+-- RUST graph/src/runtime/functions/entity.rs `register::exists` [PROVEN] Entity.exists: exists_spec
 theorem exists_spec (v : EV) : «exists» [v] = .ok (.bool (match v with | .null => false | _ => true)) := by
   cases v <;> rfl
 
@@ -452,6 +468,7 @@ theorem degree_deleted (r : RT) (n : Nat) :
     outdegree "outdegree" (deleteNode r n) [.node n] = .ok (.int 0) := by
   simp [indegree, outdegree, degree, parseDegreeArgs, RT.inDegree, RT.outDegree, deleteNode]
 
+-- RUST graph/src/runtime/functions/entity.rs `register` [PROVEN] Entity.registered: register_nodup
 /-- `register` (entity.rs): the names, in order; all distinct. -/
 def registered : List String :=
   ["labels", "typeOf", "hasLabels", "id", "properties", "startnode", "endnode", "length", "keys",

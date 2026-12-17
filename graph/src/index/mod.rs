@@ -68,23 +68,28 @@ use std::{
 
 use parking_lot::Mutex;
 
-use crate::runtime::value::Value;
+use crate::{
+    mvcc_stats::{self, Event},
+    runtime::value::Value,
+};
 
 use redisearch::{
     DEFAULT_BLOCK_SIZE, GC_POLICY_FORK, HNSW_DEFAULT_EPSILON, HNSWParams, REDISEARCH_ADD_REPLACE,
-    RSDoc, RSFLDOPT_NONE, RSFLDOPT_TXTNOSTEM, RSFLDOPT_TXTPHONETIC, RSFLDTYPE_FULLTEXT,
-    RSFLDTYPE_TAG, RSFLDTYPE_VECTOR, RSIndex, RSResultsIterator, RediSearch_CreateDocument2,
-    RediSearch_CreateField, RediSearch_CreateIndex, RediSearch_CreateIndexOptions,
-    RediSearch_CreateVecSimNode, RediSearch_DeleteDocument, RediSearch_DocumentAddFieldString,
-    RediSearch_DocumentAddFieldVector, RediSearch_DropIndex, RediSearch_FreeDocument,
-    RediSearch_FreeIndexOptions, RediSearch_GetResultsIterator, RediSearch_IndexAddDocument,
-    RediSearch_IndexClone, RediSearch_IndexOptionsSetGCPolicy, RediSearch_IndexOptionsSetLanguage,
-    RediSearch_IndexOptionsSetStopwords, RediSearch_IndexRelease, RediSearch_IterateQuery,
-    RediSearch_MemUsage, RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
+    RSDoc, RSFIELD_INVALID, RSFLDOPT_NONE, RSFLDOPT_TXTNOSTEM, RSFLDOPT_TXTPHONETIC,
+    RSFLDTYPE_FULLTEXT, RSFLDTYPE_TAG, RSFLDTYPE_VECTOR, RSIDXOPT_WIDE_SCHEMA, RSIndex,
+    RSResultsIterator, RediSearch_CreateDocument2, RediSearch_CreateField, RediSearch_CreateIndex,
+    RediSearch_CreateIndexOptions, RediSearch_CreateVecSimNode, RediSearch_DeleteDocument,
+    RediSearch_DocumentAddFieldString, RediSearch_DocumentAddFieldVector, RediSearch_DropIndex,
+    RediSearch_FreeDocument, RediSearch_FreeIndexOptions, RediSearch_GetResultsIterator,
+    RediSearch_IndexAddDocument, RediSearch_IndexClone, RediSearch_IndexHasWideSchema,
+    RediSearch_IndexOptionsSetFlags, RediSearch_IndexOptionsSetGCPolicy,
+    RediSearch_IndexOptionsSetLanguage, RediSearch_IndexOptionsSetStopwords,
+    RediSearch_IndexRelease, RediSearch_IterateQuery, RediSearch_MemUsage,
+    RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
     RediSearch_ResultsIteratorNext, RediSearch_TagFieldSetCaseSensitive,
     RediSearch_TagFieldSetSeparator, RediSearch_TextFieldSetWeight,
-    RediSearch_VecSimTieredParams_Init, RediSearch_VectorFieldSetParams, VecSimAlgo, VecSimMetric,
-    VecSimParams, VecSimType,
+    RediSearch_VecSimTieredParams_Init, RediSearch_VectorFieldSetParams, SPEC_MAX_FIELD_ID,
+    SPEC_WIDEFIELD_THRESHOLD, VecSimAlgo, VecSimMetric, VecSimParams, VecSimType,
 };
 
 /// Type of index for a property.
@@ -183,7 +188,7 @@ pub struct IndexInfo {
     pub entity_type: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum IndexQuery<T> {
     Equal {
         key: ArcStr,
@@ -244,6 +249,65 @@ impl<T> IndexQuery<T> {
 }
 
 impl IndexQuery<Value> {
+    /// Whether the index can return rows this query rejects. The native index folds `true`/`false`
+    /// into the numeric key space (`1`/`0`), so an `IN` list holding a `Bool`, or a `0` or `1`,
+    /// also returns the entities holding the other kind. [`Self::confirms_hit`] weeds those out.
+    #[must_use]
+    pub fn may_return_false_hits(&self) -> bool {
+        match self {
+            Self::InList {
+                list: Value::List(items),
+                ..
+            } => items
+                .iter()
+                .any(|v| matches!(v, Value::Bool(_)) || Self::shares_bool_key(v)),
+            Self::And(children) | Self::Or(children) => {
+                children.iter().any(Self::may_return_false_hits)
+            }
+            _ => false,
+        }
+    }
+
+    /// A number whose key is the one `false` or `true` has.
+    fn shares_bool_key(v: &Value) -> bool {
+        match v {
+            Value::Int(i) => matches!(i, 0 | 1),
+            Value::Float(f) => *f == 0.0 || *f == 1.0,
+            _ => false,
+        }
+    }
+
+    /// Whether a hit of the index, whose attributes `get` reads, is one this query keeps.
+    ///
+    /// The index answers from the committed graph, by key. A hit is a false one when the entity
+    /// holds a value that shares a key with a `Bool` (see [`Self::may_return_false_hits`]), or
+    /// when a write staged earlier in this query changed an attribute the query reads (`staged`):
+    /// the index still holds the old key, and the `Filter` that used to sit above the scan is
+    /// what read the new value. Every other hit passes without reading the list, so a list of 40k
+    /// keys is not re-read for each row.
+    ///
+    /// `may_return_false_hits` is [`Self::may_return_false_hits`], which the caller computes once
+    /// per query: it walks the whole list, so asking it per hit would make a scan O(rows × keys).
+    pub fn confirms_hit(
+        &self,
+        staged: bool,
+        may_return_false_hits: bool,
+        get: &mut impl FnMut(&ArcStr) -> Option<Value>,
+    ) -> bool {
+        if staged {
+            return self.holds(get);
+        }
+        if !may_return_false_hits {
+            return true;
+        }
+        let mut keys = Vec::new();
+        self.keys(&mut keys);
+        let ambiguous = keys.iter().any(|k| {
+            get(k).is_some_and(|v| matches!(v, Value::Bool(_)) || Self::shares_bool_key(&v))
+        });
+        !ambiguous || self.holds(get)
+    }
+
     /// Whether an entity whose attributes `get` reads satisfies this query, by the same rules the
     /// `Filter` it was pushed down from applies: Cypher `=`, `<`/`<=`, `IN` and `distance()`. A
     /// comparison that is `null` (a missing attribute, disjoint types, NaN) does not hold.
@@ -782,24 +846,42 @@ pub struct Index {
     /// CREATE round-trip, so they don't decrement the wrong counter.
     id: u64,
     /// The RediSearch index spec. `None` until `create_rs_index` runs (the
-    /// former `null` sentinel). Shared across `Index` generations produced by
-    /// [`Index::clone_for_update`]; the creation reference is dropped (via
-    /// `RediSearch_DropIndex` in [`SpecHandle::drop`]) when the last
-    /// generation holding it goes away.
+    /// former `null` sentinel). A DDL statement builds a new `Index` with a new
+    /// spec ([`Index::fork_for_ddl`]), except one that only adds fields, whose `Index`
+    /// shares the previous one's spec (the fields are registered in it at publish).
+    /// The creation reference is dropped (via `RediSearch_DropIndex` in
+    /// [`SpecHandle::drop`]) when the last `Index` holding it goes away; for an
+    /// `Index` no version published, that is the version that built it.
     spec: Option<Arc<SpecHandle>>,
     fields: HashMap<ArcStr, Vec<Arc<Field>>>,
     /// Attribute keys in insertion order. Tracked alongside `fields` so
     /// `CALL db.indexes()` can return `properties` in declaration order.
     field_order: Vec<ArcStr>,
-    /// Shared across `clone_for_update` generations so population tickets
-    /// acquired against an older published generation are released against
-    /// the same counters.
+    /// One per DDL-built generation ([`Index::fork_for_ddl`]): tickets of an
+    /// older generation release into `stale_pending`, never into this one's
+    /// current count.
     pending_slots: Arc<Mutex<PendingSlots>>,
     progress: AtomicU64,
     total: AtomicU64,
     language: Option<ArcStr>,
     stopwords: Option<Vec<ArcStr>>,
+    /// Set on an `Index` that a DDL statement built and that still owes its
+    /// first population: the statement acquired the ticket (so the index reports
+    /// UNDER CONSTRUCTION from the start) but cannot start the job, because the
+    /// version carrying it may yet be discarded. The publish of that version starts
+    /// the job. It stays set: later versions share this `Index`'s `Arc`, and
+    /// `Indexer::changes_since` reports only an `Index` the published version lacks.
+    population_owed: bool,
+    /// Fields added to a spec this `Index` shares with the published one
+    /// ([`Self::fork_for_ddl`] with `share_spec`), not yet registered in it.
+    /// Registering is a change to the spec the published version reads, so it waits
+    /// for the publish ([`Self::register_deferred_fields`]): a version that is rolled
+    /// back must leave the spec as it was. Until then the fields exist here only.
+    deferred_fields: Mutex<Vec<DeferredFields>>,
 }
+
+/// Fields to register in a live spec once the version that added them is published.
+type DeferredFields = (HashMap<ArcStr, Vec<Arc<Field>>>, Option<TextIndexOptions>);
 
 #[derive(Debug, Default)]
 struct PendingSlots {
@@ -870,10 +952,10 @@ impl Drop for OwnedIndex {
 
 /// Shared owner of the *creation* reference to a RediSearch index spec.
 ///
-/// Wrapped in an `Arc` and shared across `Index` generations produced by
-/// [`Index::clone_for_update`], so replacing the published `Index` (add
-/// field, progress bump, ...) does not drop the live spec. When the last
-/// generation releases its `Arc`, `Drop` runs `RediSearch_DropIndex`, which
+/// Wrapped in an `Arc`, held by the `Index` that built it and by the copies of it that
+/// add-field statements make ([`Index::fork_for_ddl`]). When the last holder releases its
+/// `Arc` (an `Index` of a version that is gone, or one a rolled-back version never
+/// published), `Drop` runs `RediSearch_DropIndex`, which
 /// both invalidates the spec and releases the creation ref (outstanding
 /// `OwnedIndex` clones held by in-flight read iterators keep the memory
 /// alive until they are released).
@@ -903,11 +985,15 @@ impl Drop for SpecHandle {
         // stops a timer on this thread (`RediSearch_DropIndex` hands the GC stop to
         // the main thread) or touches a shared Redis object. Load-bearing too — a
         // reader holding the per-graph read lock can be the last holder of the spec
-        // (a concurrent `drop_index_bg` swaps the index map under it), and taking
-        // the global lock there is the #726 inversion.
+        // (the version it reads was replaced by one that dropped or rebuilt the
+        // index), and taking the global lock there is the #726 inversion.
+        //
+        // The index's data is freed on RediSearch's own clean-up thread, not here
+        // (`IndexSpec_Free` hands it to `cleanPool`).
         //
         // `DropIndex` invalidates the spec *and* releases the creation ref, so pass
         // the raw pointer via `into_raw` to avoid a second release from `OwnedIndex`.
+        mvcc_stats::record(Event::IndexSpecRetired);
         unsafe {
             let owned = std::mem::ManuallyDrop::take(&mut self.0);
             RediSearch_DropIndex(owned.into_raw());
@@ -933,6 +1019,8 @@ impl Default for Index {
             total: AtomicU64::new(0),
             language: None,
             stopwords: None,
+            population_owed: false,
+            deferred_fields: Mutex::new(Vec::new()),
         }
     }
 }
@@ -962,26 +1050,87 @@ impl Index {
         slots.current_pending = 0;
     }
 
-    /// Copy this `Index` for a clone-and-swap schema update.
+    /// Copy this `Index` for a DDL statement run in an unpublished version.
     ///
-    /// The copy shares the RediSearch spec handle and the pending-ticket
-    /// counters with `self` (so tickets acquired against the currently
-    /// published generation stay balanced), while the Rust-side metadata
-    /// (fields, language, ...) is deep-cloned so the copy can be mutated
-    /// freely before being published.
+    /// The copy has its own counters (a new generation id, fresh pending tickets), and
+    /// deep-cloned Rust-side metadata (fields, language, ...); `self` belongs to the
+    /// published version and stays exactly as it was, so a version that is rolled back
+    /// leaves no trace on it.
+    ///
+    /// The RediSearch spec is either not carried (`share_spec == false`: the statement
+    /// builds a fresh spec, see [`Self::recreate_index`] and `Indexer::create_index`) or
+    /// shared, for a statement that only adds fields: the copy points at the same spec,
+    /// which keeps answering queries on the fields it has while the new ones are
+    /// populated, and the new fields are registered in it when the version is published
+    /// ([`Self::defer_fields`]).
     #[must_use]
-    pub fn clone_for_update(&self) -> Self {
-        Self {
+    pub fn fork_for_ddl(
+        &self,
+        share_spec: bool,
+    ) -> Self {
+        let mut copy = Self {
             id: self.id,
-            spec: self.spec.clone(),
+            spec: if share_spec { self.spec.clone() } else { None },
             fields: self.fields.clone(),
             field_order: self.field_order.clone(),
-            pending_slots: self.pending_slots.clone(),
+            pending_slots: Arc::new(Mutex::new(PendingSlots {
+                current_generation: self.id,
+                current_pending: 0,
+                stale_pending: 0,
+            })),
             progress: AtomicU64::new(self.progress.load(Ordering::Relaxed)),
             total: AtomicU64::new(self.total.load(Ordering::Relaxed)),
             language: self.language.clone(),
             stopwords: self.stopwords.clone(),
+            population_owed: false,
+            deferred_fields: Mutex::new(if share_spec {
+                self.deferred_fields.lock().clone()
+            } else {
+                Vec::new()
+            }),
+        };
+        copy.bump_id();
+        copy
+    }
+
+    /// Record fields this `Index` adds to the spec it shares: they are registered in it
+    /// by [`Self::register_deferred_fields`] once the version is published.
+    pub fn defer_fields(
+        &self,
+        fields: HashMap<ArcStr, Vec<Arc<Field>>>,
+        options: Option<TextIndexOptions>,
+    ) {
+        self.deferred_fields.lock().push((fields, options));
+    }
+
+    /// Register in the spec the fields [`Self::defer_fields`] recorded, in order. For the
+    /// publisher, before it starts the population that fills them.
+    pub fn register_deferred_fields(&self) {
+        let deferred = std::mem::take(&mut *self.deferred_fields.lock());
+        for (fields, options) in deferred {
+            // Fails for a vector field with an unknown similarity function, or a fulltext
+            // field the spec refuses. Neither reaches here: a vector field is never added
+            // to a shared spec (it rebuilds one), the options of every other kind are
+            // validated when the statement runs, and `Indexer::create_index` shares a
+            // spec only when it can take the fulltext fields added to it.
+            let _ = self.register_fields(&fields, options.as_ref());
         }
+    }
+
+    /// Mark this `Index`, built by a DDL statement, as owing its first population:
+    /// it reports UNDER CONSTRUCTION (one pending ticket) until the job the
+    /// publisher starts finishes.
+    pub fn owe_population(&mut self) {
+        self.increment_pending_for_generation(self.id);
+        self.population_owed = true;
+    }
+
+    /// Whether this `Index` was built owing the population [`Self::owe_population`]
+    /// recorded. The publish of the version that first carries it starts the job,
+    /// which takes over the ticket the statement acquired.
+    #[must_use]
+    pub const fn owes_population(&self) -> bool {
+        self.population_owed
     }
 }
 
@@ -992,6 +1141,17 @@ impl Index {
     #[must_use]
     pub const fn has_rs_index(&self) -> bool {
         self.spec.is_some()
+    }
+
+    /// Whether the RediSearch spec was created wide, so it can take fulltext fields
+    /// past [`SPEC_WIDEFIELD_THRESHOLD`]. `false` if there is no spec.
+    #[must_use]
+    pub fn has_wide_spec(&self) -> bool {
+        // The flag is set when the spec is created and never changes, so reading it
+        // needs no lock.
+        self.spec
+            .as_ref()
+            .is_some_and(|h| unsafe { RediSearch_IndexHasWideSchema(h.as_ptr()) } != 0)
     }
 
     /// Raw spec handle for an FFI call (null if no index yet). Transient — the
@@ -1025,6 +1185,14 @@ impl Index {
         // outlive that call.
         // (Bug uncovered by ASAN: heap-use-after-free in `RSLanguage_Find`
         // when the inner `c_lang` was dropped at end of its if-let block.)
+        //
+        // English is RediSearch's own default, so it is not passed: a spec created
+        // with *any* language option carries a schema rule, and documents of a spec
+        // with a rule lose the numeric value 0 from their range field (a `n.x = 0`
+        // lookup finds nothing, and `n.x >= 0` skips it). `index.language()` reports
+        // "english" for every fulltext index with no language of its own, and a
+        // rebuilt spec (`recreate_index`, and now every DDL) is created with it.
+        let language = language.filter(|l| !l.eq_ignore_ascii_case("english"));
         let c_lang: Option<CString> = language
             .map(|lang| CString::new(lang.as_str()).map_err(|e| e.to_string()))
             .transpose()?;
@@ -1038,6 +1206,14 @@ impl Index {
             // RDB-load and replica-`GRAPH.EFFECT` paths — so it is not taken here.
             let options = RediSearch_CreateIndexOptions();
             RediSearch_IndexOptionsSetGCPolicy(options, GC_POLICY_FORK as _);
+            // A spec past 32 fulltext fields needs the wide encoding, and has to have
+            // it from its creation. Every field this spec holds is in `self.fields` by
+            // now, and a statement never adds fulltext fields beyond 32 to a shared
+            // narrow spec: it builds a fresh one (`Indexer::create_index`). Up to 32
+            // the spec stays narrow, its postings byte for byte what they were.
+            if self.fulltext_field_count() > SPEC_WIDEFIELD_THRESHOLD {
+                RediSearch_IndexOptionsSetFlags(options, RSIDXOPT_WIDE_SCHEMA);
+            }
 
             // `RediSearch_IndexOptionsSetStopwords` deep-copies via
             // `rm_strdup`, so our CStrings can drop as soon as the call
@@ -1088,6 +1264,19 @@ impl Index {
         Ok(())
     }
 
+    /// Register every field, attribute by attribute in declaration order
+    /// ([`Self::field_order`]), each with the options it carries. Must be called after
+    /// `create_rs_index`.
+    pub fn register_all_fields(&self) -> Result<(), String> {
+        for attr in &self.field_order {
+            if let Some(fields) = self.fields.get(attr) {
+                let one = HashMap::from([(attr.clone(), fields.clone())]);
+                self.register_fields(&one, None)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Register fields in the RediSearch index. Must be called after `create_rs_index`.
     pub fn register_fields(
         &self,
@@ -1128,6 +1317,15 @@ impl Index {
                             RSFLDTYPE_FULLTEXT,
                             field_options_flag,
                         );
+                        // Refused past the spec's fulltext field limit. `create_index`
+                        // refuses such a field first, so this is a backstop that keeps
+                        // the weight setter from asserting on the invalid id.
+                        if field_id == RSFIELD_INVALID {
+                            return Err(format!(
+                                "Fulltext field '{}' exceeds the limit of {SPEC_MAX_FIELD_ID} fulltext fields",
+                                field.name.to_string_lossy()
+                            ));
+                        }
 
                         RediSearch_TextFieldSetWeight(self.rs_ptr(), field_id, weight);
                     }
@@ -1221,12 +1419,17 @@ impl Index {
     }
 
     /// Check if an Int value would lose precision when cast to f64.
-    /// Uses the same bitmask as C FalkorDB's RediSearch INT64 workaround,
+    /// Uses C FalkorDB's RediSearch INT64 workaround bitmask (`0x7FF0...`),
     /// applied to the value's magnitude so negative integers are handled
-    /// correctly.
+    /// correctly, and extended to bit 63.
+    ///
+    /// The mask covers bit 63 as well: `i64::MIN`'s magnitude is `1 << 63`, whose only set bit
+    /// sits above C's `0x7FF0...` mask. It round-trips through `f64` exactly, but its neighbours
+    /// up to `i64::MIN + 512` collapse onto the same `f64`, so a lookup for it needs the exact
+    /// check a scan gives.
     #[must_use]
     pub const fn int_loses_f64_precision(i: i64) -> bool {
-        i.unsigned_abs() & 0x7FF0_0000_0000_0000 != 0
+        i.unsigned_abs() & 0xFFF0_0000_0000_0000 != 0
     }
 
     /// Execute a fulltext query and return matching entity IDs with scores.
@@ -1491,6 +1694,17 @@ impl Index {
         self.fields
             .values()
             .any(|fields| fields.iter().any(|f| f.ty == IndexType::Fulltext))
+    }
+
+    /// Number of fulltext fields, one per attribute with a fulltext index: each takes
+    /// one of the spec's fulltext field ids.
+    #[must_use]
+    pub fn fulltext_field_count(&self) -> usize {
+        self.fields
+            .values()
+            .flatten()
+            .filter(|f| f.ty == IndexType::Fulltext)
+            .count()
     }
 
     /// Check if a specific attribute is indexed.
@@ -1759,7 +1973,7 @@ impl Index {
             let stopwords = self.stopwords.clone();
             let language = self.language.clone();
             self.create_rs_index(label, stopwords.as_ref(), language.as_ref())?;
-            self.register_fields(self.fields(), None)?;
+            self.register_all_fields()?;
         }
         // Bump id so any background populate still running against the
         // previous rs_idx detects the recreation and bails out. Pending is

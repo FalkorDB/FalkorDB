@@ -53,10 +53,12 @@ def Tree.withParentL (par : Tag) : List Tree → List (Option Tag × Tag)
   | c :: cs => c.withParent (some par) ++ Tree.withParentL par cs
 end
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `has_non_deterministic` [PROVEN] SeekSyntax.hasNonDet: hasNonDet_iff
 /-- `has_non_deterministic`: a `FuncInvocation` whose function is not deterministic. -/
 def hasNonDet (t : Tree) : Bool :=
   t.tags.any fun | .func false => true | _ => false
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `may_fail` [PROVEN] SeekSyntax.mayFail: mayFail_iff; mayFail_noErr (an And-free expression it rejects raises no error)
 /-- `may_fail`: arithmetic, a call, an element access. -/
 def mayFail (t : Tree) : Bool :=
   t.tags.any fun
@@ -64,10 +66,12 @@ def mayFail (t : Tree) : Bool :=
     | .func _ => true
     | _ => false
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `reads_node_bare` [PROVEN] SeekSyntax.readsBare: readsBare_iff, readsBare_examples
 /-- `reads_node_bare`: a `Variable(p)` node whose parent is not a `Property`. -/
 def readsBare (t : Tree) (p : Nat) : Bool :=
   (t.withParent none).any fun (par, tag) => tag == .variable p && !(par == some .property)
 
+-- RUST graph/src/planner/optimizer/mod.rs `conjuncts` [PROVEN] SeekSyntax.conjuncts: conjuncts_and, conjuncts_other, conjuncts_ne_nil
 /-- `conjuncts` (`optimizer/mod.rs`): the children of an `And`, else the expression itself. -/
 def conjuncts : Tree → List Tree
   | .node .and cs => cs
@@ -125,6 +129,7 @@ theorem conjuncts_ne_nil (t : Tree) (h : t ≠ .node .and []) : conjuncts t ≠ 
 
 /-! ### `min_label_count` -/
 
+-- RUST graph/src/planner/optimizer/mod.rs `min_label_count` [PROVEN] SeekSyntax.minLabelCount: minLabelCount_none, minLabelCount_spec
 /-- `min_label_count`: the node count of the smallest of the node's labels. -/
 def minLabelCount (labels : List Nat) (count : Nat → Nat) : Option Nat :=
   (labels.map count).min?

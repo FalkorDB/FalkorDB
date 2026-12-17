@@ -86,7 +86,7 @@ Since then:
 
 - the float model has NaN sign and payload and `-0.0`;
 - the assumption is the proven theorem `main_hash_consistent`;
-- results that still rest on an unproven assumption are tagged **CONDITIONAL** in `COVERAGE.tsv` across the repo.
+- results that still rest on an unproven assumption are tagged **CONDITIONAL** in the coverage rows across the repo.
 
 ## Files
 
@@ -98,15 +98,13 @@ Since then:
 | `Dedup.lean` | `list.dedup`'s `hash_dedup_value` (`dwords`) and `dedup_list` (linear / all-`Int` / hashed paths) in `functions/list.rs` |
 | `Glue.lean` | Small `value.rs` glue: `clone`, `get_type`, `name`, `DeletedNode::new`, the deduper |
 | `Json.lean` | JSON output of values (`toJsonString`, node/relationship JSON) |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Shared foundations (the float model `F`, `fpcmp`, i64 helpers, comparator laws `Lw`/`thn`/`lexA`) come from [`../core`](../core).
 
 ## Coverage
 
-Line numbers (`COVERAGE.tsv` and the mapping tables in the Lean headers) are re-pinned to main 5c7af54f2 by function name.
-
-`COVERAGE.tsv` has 41 rows, mostly `value.rs` (plus `batch.rs`'s row compare and `list.rs`'s `hash_dedup_value`/`dedup_list`), all PROVEN. `compare_vecf32` and `first_difference` are modelled here and their chunked scan is proven in `value_math` (`chunked_eq_firstDiff`); geometry and accessors (`Point::distance`, `get_numeric`, …) are proven in other projects.
+The project has 41 coverage rows, mostly `value.rs` (plus `batch.rs`'s row compare and `list.rs`'s `hash_dedup_value`/`dedup_list`), all PROVEN. `compare_vecf32` and `first_difference` are modelled here and their chunked scan is proven in `value_math` (`chunked_eq_firstDiff`); geometry and accessors (`Point::distance`, `get_numeric`, …) are proven in other projects.
 
 ## What the model does not cover
 
@@ -125,7 +123,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `value.rs`, `ops/sort.rs`, `batch.rs` or `vectorized.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

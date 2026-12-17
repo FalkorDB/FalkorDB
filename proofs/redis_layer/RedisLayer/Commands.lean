@@ -19,30 +19,35 @@ inductive Res | int (i : Int) | ok | err (s : String) | wrongArity | noReply
 `Event::ALL` in order with `Event::name`; the counts are a list in that order (`COUNTS`, one relaxed
 atomic each: a `record` is one indivisible add, so the list is the state between any two calls). -/
 
+-- RUST graph/src/mvcc_stats.rs `Event::name` [PROVEN] Commands.eventNames (#4133, over Event::ALL): eventNames_nodup, eventNames_length
 /-- `Event::name` over `Event::ALL` (the `Event` discriminant is its index). -/
 def eventNames : List String :=
   ["stale_rerun", "stale_rerun_as_writer", "locked_escalation", "concurrent_writer",
    "concurrent_publish", "concurrent_publish_refused", "batch_same", "batch_swap",
    "batch_catch_up_refresh", "batch_catch_up_insert", "batch_gone", "batch_another_batch",
-   "batch_too_large", "batch_failed", "building_index_scan", "building_index_plan"]
+   "batch_too_large", "batch_failed", "building_index_scan", "building_index_plan",
+   "index_ddl_publish", "index_population_started", "index_population_stale", "index_spec_retired"]
 
 /-- `COUNTS`. -/
 abbrev Counts := List Nat
 
 def countsZero : Counts := List.replicate eventNames.length 0
 
+-- RUST graph/src/mvcc_stats.rs `record` [PROVEN] Commands.statsRecord (one relaxed fetch_add): statsRecord_get
 /-- `record(event)`: `fetch_add(1)` on the event's counter (#4133, in every build). -/
 def statsRecord (e : Nat) (c : Counts) : Counts := c.modify e (· + 1)
 
+-- RUST graph/src/mvcc_stats.rs `reset` [PROVEN] Commands.statsReset: statsReset_snapshot
 /-- `reset`: every count stored 0. -/
 def statsReset (c : Counts) : Counts := c.map (fun _ => 0)
 
+-- RUST graph/src/mvcc_stats.rs `snapshot` [PROVEN] Commands.statsSnapshot: statsSnapshot_names
 /-- `snapshot`: `(name, count)` for every event, in `Event::ALL` order. -/
 def statsSnapshot (c : Counts) : List (String × Nat) := eventNames.zip c
 
 theorem eventNames_nodup : eventNames.Nodup := by decide
 
-theorem eventNames_length : eventNames.length = 16 := rfl
+theorem eventNames_length : eventNames.length = 20 := rfl
 
 /-- A `record` adds one to its own event's count and changes no other. -/
 theorem statsRecord_get (e i : Nat) (c : Counts) :
@@ -63,6 +68,7 @@ theorem statsSnapshot_names (c : Counts) (hc : c.length = eventNames.length) :
     (statsSnapshot c).map (·.1) = eventNames := by
   simp [statsSnapshot, List.map_fst_zip, hc]
 
+-- RUST src/commands/debug.rs `debug_mvcc_stats` [PROVEN] Commands.debugMvccStats (#4133): debug_mvcc_stats_read, debug_mvcc_stats_reset, debug_mvcc_stats_bad
 /-- `debug_mvcc_stats` (`GRAPH.DEBUG MVCC_STATS [RESET]`) on the arguments after the subcommand:
 the reply and the counters after. `RESET` is matched with `eq_ignore_ascii_case` (= `up`, ASCII). -/
 def debugMvccStats (rest : List String) (c : Counts) : Res × Counts :=
@@ -88,6 +94,7 @@ def debugIndexBuildBatchErr : String := "INDEX_BUILD batch is at most 4000000"
 
 def debugIndexBuildDelayErr : String := "INDEX_BUILD delay_ms is at most 1000"
 
+-- RUST src/commands/debug.rs `debug_index_build` [PROVEN] Commands.debugIndexBuild (#4133; parse_unsigned_integer a parameter; batch capped at online_build::MAX_TEST_BATCH = 4000000, then delay_ms at MAX_BUILD_DELAY_MS = 1000, each with its own error): debug_index_build_ok, debug_index_build_bad, debug_index_build_batch_capped, debug_index_build_delay_capped, debug_index_build_delay_le
 def debugIndexBuild (parseU : String → Option Nat) (rest : List String) : Res × Option (Nat × Nat) :=
   match rest with
   | [b, d] => match parseU b, parseU d with
@@ -97,6 +104,8 @@ def debugIndexBuild (parseU : String → Option Nat) (rest : List String) : Res 
     | _, _ => (.err debugIndexBuildUsage, none)
   | _ => (.err debugIndexBuildUsage, none)
 
+-- RUST src/commands/debug.rs `graph_debug` [PROVEN] Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated; MVCC_STATS and INDEX_BUILD in every build (test_hooks dropped): debug_mvcc_stats_dispatched, debug_index_build_dispatched
+-- RUST src/commands/debug.rs `debug_aux` [PROVEN] Commands.debugCmd: debug_bad_action_replicated
 /-- `graph_debug`: result and whether the command is replicated (`debug_aux` replicates verbatim on
 every path past its action, the unknown-action error included; `next_str` with no action is
 `WrongArity`, before the replicate). Since #4133 the arity floor is 2 and `MVCC_STATS` /
@@ -219,6 +228,7 @@ theorem delete_nongraph (n : List Char) : deleteCmd 2 false n = none := rfl
 inductive EffOut | okNoop | okApplied | failed
   deriving DecidableEq, Repr
 
+-- RUST src/commands/effect.rs `graph_effect` [PROVEN] Commands.effectCmd: effect_replicates_iff; #4133 off the main thread the effects run beside the readers unless they change shared state (apply_beside_readers, then apply_locked): Commands.effectCmd2: effectCmd2_eq, effect2_replicates_iff, effect2_needs_lock, effect2_stale
 /-- `graph_effect`: an empty payload is a no-op; otherwise fork (nothing to take since #3657),
 apply, commit and replicate, or drop the version and report through the divergence guard. Since
 #2846 the commit is folded into the result (effect.rs): a version `Graph::validate`
@@ -248,9 +258,11 @@ Vector index (`rs`) or the buffer meets an index or constraint record (`NeedsWri
 record is `(shared, applies)`: whether `changes_shared_state` holds for it, and whether
 `apply_record` accepts it. -/
 
+-- RUST src/commands/effect.rs `apply_locked` [PROVEN] Commands.lockedApply = the pre-#4133 effectCmd body: effect_replicates_iff, effect_refused_resyncs, effectCmd2_eq
 /-- The locked apply: every record applies. -/
 def lockedApply (recs : List (Bool × Bool)) : Bool := recs.all (·.2)
 
+-- RUST src/commands/effect.rs `apply_beside_readers` [PROVEN] Commands.besideApply/effectCmd2 (#4133): besideApply_some, effectCmd2_eq, effect2_stale, effect2_needs_lock
 /-- `apply_effects_beside_readers` on the record stream: `none` is `NeedsWriteLock` (a shared
 record met before any refusal), `some ok` the apply's own verdict. -/
 def besideApply : List (Bool × Bool) → Option Bool
@@ -321,6 +333,7 @@ theorem effect2_stale (v : Bool) (recs : List (Bool × Bool)) (h : besideApply r
 
 /-! ## GRAPH.EXPLAIN -/
 
+-- RUST src/commands/explain.rs `explain` [PROVEN] Commands.explainLine: explainLine_indent
 /-- One plan line: four spaces per depth. -/
 def explainLine (depth : Nat) (op : String) : String := String.ofList (List.replicate (depth * 4) ' ') ++ op
 
@@ -331,6 +344,7 @@ theorem explainLine_indent (d : Nat) (op : String) :
 /-- `graph_explain`: missing graph → empty-key error; inline → reply now; else spawn. -/
 inductive ExOut | emptyKey | inline | spawned
   deriving DecidableEq
+-- RUST src/commands/explain.rs `graph_explain` [PROVEN] Commands.explainCmd/explainCmdA: explain_missing, explain_inline, explain_flags_first, explain_flags_ok; QueryArgs.explainFront (parse_query_flags, explain.rs:65): four_commands_share
 def explainCmd (isGraph inline : Bool) : ExOut :=
   if !isGraph then .emptyKey else if inline then .inline else .spawned
 
@@ -341,6 +355,7 @@ theorem explain_inline : explainCmd true true = .inline := rfl
 
 def lower (s : String) : String := String.ofList (s.toList.map Char.toLower)
 
+-- RUST src/commands/info.rs `graph_info` [PROVEN] Commands.infoSections: info_all, info_unknown_only, info_case
 /-- Which sections are requested: none named → all; unknown names ignored. -/
 def infoSections (args : List String) : Bool × Bool × Bool :=
   let all := args.isEmpty
@@ -351,6 +366,7 @@ theorem info_all : infoSections [] = (true, true, true) := rfl
 theorem info_unknown_only : infoSections ["foo"] = (false, false, false) := by decide
 theorem info_case : infoSections ["RunningQueries"] = (true, false, false) := by decide
 
+-- RUST src/commands/info.rs `format_avg` [PROVEN] Commands.formatAvg: formatAvg_int
 /-- `format_avg`: an integral average prints as an integer. -/
 def formatAvg {F : Type} (fract : F → Bool) (asInt : F → Int) (show_ : F → String) (x : F) : String :=
   if fract x then toString (asInt x) else show_ x
@@ -360,6 +376,7 @@ theorem formatAvg_int {F : Type} (fr : F → Bool) (ai : F → Int) (sh : F → 
 
 /-! ## GRAPH.LIST -/
 
+-- RUST src/commands/list.rs `c_reply_name` [PROVEN] Commands.cReplyName: cReplyName_nonul
 /-- `c_reply_name`: graph names are cut at the first NUL (C's `graph_name`). -/
 def cReplyName : List Nat → List Nat
   | [] => []
@@ -375,6 +392,7 @@ necessarily UTF-8), another reply type, or an error. -/
 inductive ScanElem | str (b : List Nat) | other | err
   deriving DecidableEq, Repr
 
+-- RUST src/commands/list.rs `reply_bytes` [PROVEN] Commands.replyBytes: replyBytes_str, replyBytes_nonstr (CallReply string bytes = FFI input)
 /-- `reply_bytes`: a string element's bytes, unconverted; anything else is `None`, which
 `graph_list` turns into `ERR Failed to list graphs` instead of a panic. -/
 def replyBytes : ScanElem → Option (List Nat)
@@ -395,6 +413,7 @@ def scanPage : List ScanElem → Option (List (List Nat))
   | [] => some []
   | e :: es => (replyBytes e).bind fun b => (scanPage es).map (cReplyName b :: ·)
 
+-- RUST src/commands/list.rs `graph_list` [PROVEN] Commands.scanLoop (each element through replyBytes): scanLoop_nonul, scanLoop_strs, scanPage_nonstr, scanLoop_page_none
 /-- `graph_list`'s `SCAN … TYPE graphdata` loop over a finite cursor chain: the names of
 every page, in order, or `none` as soon as a page has an element that is not a string.
 
@@ -502,6 +521,7 @@ def MB : Nat := 2^20
 /-- `up_to_nul` (`graph_core.rs`): the text before the first NUL, as C's `%s` prints it. -/
 def upToNul (s : String) : String := String.ofList (s.toList.takeWhile (· ≠ '\x00'))
 
+-- RUST src/commands/memory.rs `graph_memory` [PROVEN] Commands.memArgs: memArgs_default, memArgs_samples (SAMPLES 0 accepted, #3053), memArgs_samples_err, memArgs_subcmd_err, memArgs_kw_err (C error texts, PR #3257)
 /-- `graph_memory` argument handling (`memory.rs`): arity 2 or 4, `USAGE`, optional
 `SAMPLES n` with any non-negative `n` (#3053, `fe619ac5f`: `parse::<u64>`, `try_into` →
 `unwrap_or(usize::MAX)`, the identity on 64-bit), default 100. `parse` is `str::parse::<u64>`.
@@ -581,6 +601,7 @@ def memFields (m : Mem) : List Nat :=
   [m.labels / MB, m.rels / MB, m.nodeBlock / MB, m.unlabeled / MB, m.edgeBlock / MB, m.indices / MB]
     ++ m.byLabel.map (· / MB) ++ m.byType.map (· / MB)
 
+-- RUST src/commands/memory.rs `memory_report` [PROVEN] Commands.memTotal/memFields: memTotal_sum
 def memTotal (m : Mem) : Nat :=
   m.indices / MB + m.nodeBlock / MB + m.unlabeled / MB + m.edgeBlock / MB + m.labels / MB
     + (m.byLabel.map (· / MB)).sum + (m.byType.map (· / MB)).sum + m.rels / MB
@@ -589,6 +610,7 @@ def memTotal (m : Mem) : Nat :=
 theorem memTotal_sum (m : Mem) : memTotal m = (memFields m).sum := by
   simp [memTotal, memFields]; omega
 
+-- RUST src/commands/memory.rs `c_schema_name` [PROVEN] Commands.cSchemaName = cReplyName: cReplyName_nonul
 /-- `c_schema_name`: schema names cut at NUL, like `c_reply_name`. -/
 def cSchemaName (b : List Nat) : List Nat := cReplyName b
 
@@ -597,6 +619,7 @@ def cSchemaName (b : List Nat) : List Nat := cReplyName b
 inductive SlOut | wrongArity | emptyKey | reset | unknownSub | reply
   deriving DecidableEq
 
+-- RUST src/commands/slowlog.rs `graph_slowlog` [PROVEN] Commands.slowlogCmd: slowlog_reset_ci
 def slowlogCmd (args : List String) (isGraph : Bool) : SlOut :=
   if args.length < 1 ∨ args.length > 2 then .wrongArity
   else if !isGraph then .emptyKey
@@ -636,10 +659,12 @@ def udfLoadCheck : Udf → Except String Udf
     else .ok (.load r lib code)
   | u => .ok u
 
+-- RUST src/commands/udf.rs `udf_load` [PROVEN] Commands.udfLoadArgs: udf_load_plain, udf_load_replace
 /-- `udf_load`'s argument handling (udf.rs). -/
 def udfLoadArgs (args : List String) : Except String Udf :=
   (udfLoadParse args).bind udfLoadCheck
 
+-- RUST src/commands/udf.rs `udf_list` [PROVEN] Commands.udfListArgs: udf_list_two_filters, udf_list_withcode_anywhere
 def udfListArgs : List String → Option String → Bool → Except String Udf
   | [], f, w => .ok (.list f w)
   | s :: rest, f, w =>
@@ -648,6 +673,9 @@ def udfListArgs : List String → Option String → Bool → Except String Udf
       | some _ => .error ("Unknown option given: '" ++ s ++ "'")
       | none => udfListArgs rest (some s) w
 
+-- RUST src/commands/udf.rs `graph_udf` [PROVEN] Commands.udfCmd: udf_unknown
+-- RUST src/commands/udf.rs `udf_delete` [PROVEN] Commands.udfCmd DELETE: udf_delete_one, udf_delete_extra
+-- RUST src/commands/udf.rs `udf_flush` [PROVEN] Commands.udfCmd FLUSH: udf_flush_noargs
 def udfCmd (args : List String) : Except String Udf :=
   match args with
   | [] | [_] => .error "wrong arity"
@@ -744,6 +772,7 @@ def exitCode (s : Nat) : Nat := (s / 256) % 256
 inductive RsOut | wrongArity | notUtf8 | exists_ | decodeErr | ok
   deriving DecidableEq
 
+-- RUST src/commands/restore.rs `graph_restore` [PROVEN] Commands.restoreCmd: restore_no_overwrite; #4120 on_failure on the decode Err only: restoreGuarded, restore_guard_iff_decodeErr (replication Guard.onFailure); payload via BufferedIO.vec_roundtrip/from_slice_past_end_err, Stream.stream_roundtrip/isTagged_vecWrite/stream_cut_vecWrite_err
 def restoreCmd (argc : Nat) (utf8 keyTaken decodes : Bool) : RsOut :=
   if argc ≠ 3 then .wrongArity else if !utf8 then .notUtf8
   else if keyTaken then .exists_ else if !decodes then .decodeErr else .ok
@@ -751,6 +780,19 @@ def restoreCmd (argc : Nat) (utf8 keyTaken decodes : Bool) : RsOut :=
 /-- A restore never overwrites a key. -/
 theorem restore_no_overwrite (u d : Bool) : restoreCmd 3 u true d ≠ .ok := by
   cases u <;> cases d <;> decide
+
+/-- Whether `graph_restore` calls `divergence_guard::on_failure` (#4120): only in the `Err` arm
+of `vec_load_graph`, after the arity, UTF-8 and existing-key checks passed (replication
+`Guard.onFailure`: a full resync when replicated or replayed, nothing for a client). -/
+def restoreGuarded (argc : Nat) (utf8 keyTaken decodes : Bool) : Bool :=
+  if argc ≠ 3 then false else if !utf8 then false else if keyTaken then false else !decodes
+
+/-- The guard runs exactly when the reply is the decode error: never on a refused key or a
+bad argument, never on success. -/
+theorem restore_guard_iff_decodeErr (a : Nat) (u k d : Bool) :
+    restoreGuarded a u k d = true ↔ restoreCmd a u k d = .decodeErr := by
+  unfold restoreGuarded restoreCmd
+  by_cases ha : a ≠ 3 <;> cases u <;> cases k <;> cases d <;> simp [ha]
 
 /-! ## GRAPH.BULK reply text -/
 

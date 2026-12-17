@@ -82,6 +82,7 @@ inductive CStatus where | underConstruction | operational | failed
 inductive EntityType where | node | relationship
   deriving DecidableEq
 
+-- RUST graph/src/entity_type.rs `<EntityType as std::fmt::Display>::fmt` [PROVEN] Procedures EntityType.fmt: entityType_fmt_inj, entityType_fmt_values (= C spellings, live)
 /-- `Display for EntityType` (entity_type.rs). -/
 def EntityType.fmt : EntityType → String
   | .node => "NODE"
@@ -114,9 +115,12 @@ structure GraphView where
 
 def strs (l : List String) : List (V F) := l.map .str
 
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_labels` [PROVEN] Procedures dbLabels: yields_labels, dbLabels_rows; live = C (empty+populated)
 /-- `db_labels` (:47), `db_types` (:64), `db_properties` (:81). -/
 def dbLabels (g : GraphView) : Cols F := [strs g.labels]
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_types` [PROVEN] Procedures dbTypes: yields_types; live = C
 def dbTypes (g : GraphView) : Cols F := [strs g.types]
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_properties` [PROVEN] Procedures dbProps: yields_props; live = C
 def dbProps (g : GraphView) : Cols F := [strs g.attrs]
 
 /-- `HashMap` index `fields[attr]` (:127): panics (`none`) on a missing key. -/
@@ -138,7 +142,8 @@ def typesOf (i : IndexInfo) : Option (List (String × V F)) :=
   i.fieldOrder.foldlM (fun m a => (flookup i.fields a).map fun fs =>
     omInsert m a (.list (strs (typesOfFields fs)))) []
 
-/-- `i64::try_from(u64).unwrap_or(i64::MAX)` (:170). -/
+/-- `i64::try_from(u64).unwrap_or(i64::MAX)` (:170; since #3643 also `M`, `efConstruction`,
+`efRuntime`, :183-191). -/
 def i64Max : Nat := 2 ^ 63 - 1
 def dimToI64 (d : Nat) : Int := if d ≤ i64Max then d else i64Max
 
@@ -150,9 +155,9 @@ def attrOpts (fs : Option (List Field)) : List (String × V F) :=
     omInsert (omInsert (omInsert (omInsert (omInsert []
       "dimension" (.int (dimToI64 v.dimension)))
       "similarityFunction" (.str (v.similarity.getD "euclidean")))
-      "M" (.int (v.m.getD 16)))
-      "efConstruction" (.int (v.efConstruction.getD 200)))
-      "efRuntime" (.int (v.efRuntime.getD 10))
+      "M" (.int (dimToI64 (v.m.getD 16))))
+      "efConstruction" (.int (dimToI64 (v.efConstruction.getD 200))))
+      "efRuntime" (.int (dimToI64 (v.efRuntime.getD 10)))
 
 def optionsOf (i : IndexInfo) : List (String × V F) :=
   i.fieldOrder.foldl (fun m a => omInsert m a (.map (attrOpts (flookup i.fields a)))) []
@@ -196,10 +201,12 @@ def indexRow (i : IndexInfo) : Option (List (V F)) :=
      .str (i.language.getD "english"), .list (strs (i.stopwords.getD [])),
      .str i.entityType, .str (statusOf i), infoOf i]
 
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_indexes` [PROVEN] Procedures dbIndexes: yields_indexes, typesOfFields_spec/_sublist, typesOf_isSome, attrOpts_defaults/_novec, dimToI64_le, statusOf_spec, infoNames_last; #3751: fieldNames_spec, fieldNames_empty (a range field also lists name:numeric:arr and name:string:arr); #3643: attrOpts_saturates (M/efConstruction/efRuntime reported via i64::try_from(..).unwrap_or(i64::MAX))
 /-- `db_indexes` (:97): nine columns, column `k` = the `k`-th value of every row. -/
 def dbIndexes (g : GraphView) : Option (Cols F) :=
   (g.indexes.mapM indexRow).map fun rows => (List.range 9).map fun k => rows.map (·.getD k .null)
 
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_meta_stats` [PROVEN] Procedures dbMetaStats: yields_meta, metaStats_labels (map = label->count, no key overwritten); live = C
 /-- `db_meta_stats` (:292): one row; maps built by `OrderMap::insert` in label/type order. -/
 def dbMetaStats (g : GraphView) : Cols F :=
   let lm := (g.labels.zipIdx).foldl (fun m (n, i) => omInsert m n (.int (g.labelCount i))) []
@@ -207,18 +214,25 @@ def dbMetaStats (g : GraphView) : Cols F :=
   [[.map lm], [.map tm], [.int g.relCount], [.int g.nodeCount], [.int g.labels.length],
    [.int g.types.length], [.int g.propKeyCount]]
 
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_constraints` [PROVEN] Procedures dbConstraints: yields_constraints; live vs C (same rows, order differs)
 /-- `db_constraints` (:403): one row per constraint, in `g.constraints()` order. -/
 def dbConstraints (g : GraphView) : Cols F :=
   [g.constraints.map (fun c => .str c.ct.fmt), g.constraints.map (fun c => .str c.label),
    g.constraints.map (fun c => .list (strs c.properties)),
    g.constraints.map (fun c => .str c.entityType.fmt), g.constraints.map (fun c => .str c.status.fmt)]
 
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_fulltext_create_node_index` [PROVEN] Procedures ftCreate: stubs (zero-row batch; known stub, live C creates index)
 /-- The stubs. `empty_procedure_batch` = a batch with no rows (zero columns here). -/
 def ftCreate : Except String (Cols F) := .ok []
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_fulltext_query_nodes` [PROVEN] Procedures ftQueryNodes: stubs (planner-rewritten)
 def ftQueryNodes : Except String (Cols F) := .error "db.idx.fulltext.queryNodes() is not supported in this version"
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_fulltext_query_relationships` [PROVEN] Procedures ftQueryRels: stubs
 def ftQueryRels : Except String (Cols F) := .error "db.idx.fulltext.queryRelationships() is not supported in this version"
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_fulltext_drop` [PROVEN] Procedures ftDrop: stubs
 def ftDrop : Except String (Cols F) := .error "db.idx.fulltext.drop() is not supported in this version"
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_vector_query_nodes` [PROVEN] Procedures vecQueryNodes: stubs
 def vecQueryNodes : Except String (Cols F) := .error "db.idx.vector.queryNodes() is rewritten by the planner"
+-- RUST graph/src/runtime/functions/procedures.rs `register::db_vector_query_relationships` [PROVEN] Procedures vecQueryRels: stubs
 def vecQueryRels : Except String (Cols F) := .error "db.idx.vector.queryRelationships() is rewritten by the planner"
 
 /-! ## Registry procedures -/
@@ -244,11 +258,13 @@ def nameLe (a b : Ent) : Bool := decide (a.name ≤ b.name)
 /-- `sort_by(|a, b| a.name.cmp(&b.name))`. -/
 def sortByName (l : List Ent) : List Ent := l.mergeSort nameLe
 
+-- RUST graph/src/runtime/functions/procedures.rs `register::dbms_procedures` [PROVEN] Procedures dbmsProcedures: yields_procedures, dbmsProcedures_sorted (sorted + permutation); live = C
 /-- `dbms_procedures` (:437). -/
 def dbmsProcedures (fns : List Ent) : Cols F :=
   let ps := sortByName (fns.filter isProc)
   [ps.map (fun f => .str f.name), ps.map (fun f => .str (if f.write then "WRITE" else "READ"))]
 
+-- RUST graph/src/runtime/functions/procedures.rs `format_union` [PROVEN] Procedures formatUnion: any_string, examples
 /-- `format_union` (:717) / `format_union_strings` (:729): the same text. -/
 def formatUnion : List String → String
   | [] => ""
@@ -271,6 +287,7 @@ def leafString : Ty → String
   | .any | .union _ | .optional _ => ""
 
 mutual
+-- RUST graph/src/runtime/functions/procedures.rs `collect_dbms_types` [PROVEN] Procedures collectTys/collectTysL: collectTys_mem (members in the 17 C names), union_nested, union_any
 /-- `collect_dbms_types` (:705): the spellings a type stands for, nested unions / `Optional` /
 `Any` flattened (`Any` = all of `DBMS_TYPE_ORDER`). -/
 def collectTys : Ty → List String
@@ -297,6 +314,7 @@ def dedupAdj : List String → List String
 /-- The union branch of `type_to_dbms_string` (:662-675): collect, sort by C order, dedup. -/
 def canonTypes (l : List String) : List String := dedupAdj (sortByPos l)
 
+-- RUST graph/src/runtime/functions/procedures.rs `type_to_dbms_string` [PROVEN] Procedures tyString: any_string (= C byte for byte), union_order_is_c (#3280: strictly C-ordered, same members), canon_eq_of, union_perm_invariant, union_point_null, union_tofloat, union_nested, union_any
 /-- `type_to_dbms_string` (:646). -/
 def tyString : Ty → String
   | .any => formatUnion anyNames
@@ -304,6 +322,7 @@ def tyString : Ty → String
   | .optional t => tyString t
   | t => leafString t
 
+-- RUST graph/src/runtime/functions/procedures.rs `type_to_dbms_value` [PROVEN] Procedures tyValue: tyValue_eq (interning invisible), any_string
 /-- `type_to_dbms_value` (:613): interned spellings; `Union` built; `Optional` unwraps. -/
 def tyValue : Ty → V F
   | .any => .str (formatUnion anyNames)          -- ANY_UNION (:607)
@@ -322,6 +341,7 @@ def buildRow (f : Ent) : List (V F) :=
    .bool (isInternal f), .bool (!f.nonDet && !isAgg f && !isProc f), .bool (isAgg f),
    .bool (match f.args with | .varLength _ => true | _ => false), .bool (isUdf f)]
 
+-- RUST graph/src/runtime/functions/procedures.rs `build_columns` [PROVEN] Procedures buildColumns: yields_buildColumns, buildRow_reducible
 def buildColumns (es : List Ent) : Cols F :=
   (List.range 8).map fun k => es.map fun e => (buildRow e).getD k .null
 
@@ -338,6 +358,7 @@ binary search on the sorted name list is membership. -/
 def keepUdf (lower : String → String) (bs : List Ent) (u : Ent) : Bool :=
   !((bs.map fun b => lower b.name).contains (lower u.name))
 
+-- RUST graph/src/runtime/functions/procedures.rs `register::dbms_functions` [PROVEN] Procedures dbmsFunctions/mergePicks: mergePicks_eq (= List.merge), dbmsFunctions_merge_sorted, mergePicks_nil, keepUdf_spec
 /-- `dbms_functions` (:469): built-ins = non-procedures sorted; UDFs whose lowercase name is
 not a built-in's lowercase name (binary search in `BUILTIN_LOWER_NAMES`), sorted; merged.
 The early return (:485) is the `udfs = []` case of the merge. -/
@@ -348,6 +369,7 @@ def dbmsFunctions (lower : String → String) (fns udfReg : List Ent) : Cols F :
 
 /-! ## `register` (:41): name, yields, write -/
 
+-- RUST graph/src/runtime/functions/procedures.rs `register` [PROVEN] Procedures procRegs: procRegs_nodup; yields_* (one column per declared YIELD name, rectangular); #3751: the db.indexes registration carries the per-field `vec` column
 def procRegs : List (String × List String × Bool) :=
   [("db.labels", ["label"], false), ("db.relationshipTypes", ["relationshipType"], false),
    ("db.propertyKeys", ["propertyKey"], false),
@@ -463,10 +485,20 @@ theorem attrOpts_defaults (fs : List Field) (v : VecOpts) (hv : fs.findSome? (·
       ("similarityFunction", .str "euclidean"), ("M", .int 16), ("efConstruction", .int 200),
       ("efRuntime", .int 10)] := by
   obtain ⟨h1, h2, h3, h4⟩ := h
-  simp [attrOpts, hv, h1, h2, h3, h4, omInsert]
+  simp [attrOpts, hv, h1, h2, h3, h4, omInsert, dimToI64, i64Max]
 
 theorem dimToI64_le (d : Nat) : dimToI64 d ≤ i64Max ∧ (d ≤ i64Max → dimToI64 d = d) := by
   unfold dimToI64; split <;> omega
+
+/-- **`attrOpts_saturates`** (#3643): every integer vector option is reported in `0..=i64::MAX`,
+and exactly when it fits; an `M` of `2^64 - 1` (restored from a payload) is `i64::MAX`, not `-1`. -/
+theorem attrOpts_saturates (fs : List Field) (v : VecOpts) (hv : fs.findSome? (·.vec) = some v) :
+    attrOpts (F := F) (some fs) = [("dimension", .int (dimToI64 v.dimension)),
+      ("similarityFunction", .str (v.similarity.getD "euclidean")), ("M", .int (dimToI64 (v.m.getD 16))),
+      ("efConstruction", .int (dimToI64 (v.efConstruction.getD 200))),
+      ("efRuntime", .int (dimToI64 (v.efRuntime.getD 10)))] ∧
+    dimToI64 (2 ^ 64 - 1) = i64Max := by
+  refine ⟨by simp [attrOpts, hv, omInsert], by simp [dimToI64, i64Max]⟩
 
 /-- A non-vector attribute's options are `{}` (parity with C, live). -/
 theorem attrOpts_novec (fs : List Field) (h : ∀ f ∈ fs, f.vec = none) : attrOpts (F := F) (some fs) = [] := by
@@ -567,6 +599,7 @@ theorem tyValue_eq : (t : Ty) → tyValue (F := F) t = .str (tyString t)
   | .any | .null | .bool | .int | .float | .string | .list _ | .map | .node | .rel | .path
   | .vecf32 | .point | .datetime | .date | .time | .duration => rfl
 
+-- RUST graph/src/runtime/functions/procedures.rs `format_union_strings` [PROVEN] Procedures formatUnion_strings_eq
 /-- `format_union_strings` and `format_union` agree (two copies of one function). -/
 theorem formatUnion_strings_eq (l : List String) : formatUnionStrings l = formatUnion l := rfl
 
@@ -725,16 +758,19 @@ theorem union_any : tyString (.union [.int, .any]) = tyString .any :=
 
 /-! ## path.rs -/
 
+-- RUST graph/src/runtime/functions/path.rs `register::nodes` [PROVEN] Procedures pathNodes: path_split, path_lengths, path_null, path_no_panic
 /-- `nodes` (:29) / `relationships` (:52): filter the flat path; `none` = `unreachable!()`. -/
 def pathNodes : List (V F) → Option (V F)
   | .path vs :: _ => some (.list (vs.filter fun v => match v with | .node _ => true | _ => false))
   | .null :: _ => some .null
   | _ => none
+-- RUST graph/src/runtime/functions/path.rs `register::relationships` [PROVEN] Procedures pathRels: path_split, path_lengths, path_null, path_no_panic
 def pathRels : List (V F) → Option (V F)
   | .path vs :: _ => some (.list (vs.filter fun v => match v with | .rel _ => true | _ => false))
   | .null :: _ => some .null
   | _ => none
 
+-- RUST graph/src/runtime/functions/path.rs `register` [PROVEN] Procedures pathSigs + path_no_panic (validated Path|Null never hits unreachable!)
 /-- `register` (path.rs). -/
 def pathSigs : List (String × List Ty × Ty) :=
   [("nodes", [.union [.path, .null]], .union [.list .node, .null]),

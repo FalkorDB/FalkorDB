@@ -48,6 +48,8 @@ No:
 
 - `decode_reach`: whatever the input, the RDB/`RESTORE` decoder never recurses deeper than `MAX_VALUE_NESTING + 1`;
 - `decodeValue_agrees`: below the cap, the decoder accepts exactly what the uncapped decoder accepted;
+- `decodeValueG_agrees`, `decode_value_guarded`: the list-length guard added in #4120 (`check_count_fits` at 8 bytes an element, then a reservation capped at 1024 slots) refuses only lengths the input cannot hold, on any input, so it changes neither of the above;
+- `vecForEntries_none_iff`, `vecForEntries_bounded`: `vec_for_entries`, which sizes the other restore decoders' vectors, refuses exactly the counts `check_count_fits` refuses and never reserves more memory than the payload has bytes left;
 - `validateProperty_depth`: every value a property write accepts is within the cap;
 - `stored_roundtrip`: every accepted value saves and loads back unchanged, for vectors under 2³² dimensions.
 
@@ -73,6 +75,7 @@ The divergences that remain are listed under [Bugs found](#bugs-found).
 | `mayFail_sound` | The `may_fail_self_match` pre-filter is sound: when it says "can't fail", `v = v` is conclusively true | `SelfCompare.lean` |
 | `chunked_eq_firstDiff` | The 16-lane vector comparison finds the same first difference as an element-by-element scan | `SelfCompare.lean` |
 | `decode_reach`, `decodeValue_agrees`, `stored_roundtrip` | Decoding is depth-bounded, unchanged below the cap, and every accepted property round-trips | `Nesting.lean` |
+| `decodeValueG_agrees`, `decode_value_guarded` | The list-length guard refuses no list the input holds: decoding still round-trips exactly the values within the cap | `NestingGuard.lean` |
 | `heap_le_amortized` | For unshared values, the amortized memory figure is at least the plain heap size | `Misc.lean` |
 | `arcstrShare_le`, `concatStr_eq` | An `ArcStr`'s holders are charged at most its one allocation (a static string nothing); `concat_str` is concatenation | `Misc.lean` |
 | `registerAll_ok` | Registering the built-ins never panics when the lowered names are distinct | `Registry.lean` |
@@ -132,7 +135,7 @@ This project has no CONDITIONAL rows.
 | `AggScalar.lean` | The scalar aggregation bodies (`count`, `sum`, `avg`, `collect`, `stDev`, `percentile*`) and `rand` |
 | `Procedures.lean` | `procedures.rs`, `path.rs` and `entity_type.rs`: YIELD shapes, `db.indexes` field names for the native range index (`fieldNames_spec`), `dbms.procedures`/`dbms.functions` ordering, `db.meta.stats` |
 | `IndexDdl.lean` | `index_ddl.rs` (stats and effects bookkeeping) |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Shared foundations (the engine `Value` as `V F`, `wrap` and the `wrapping_*` helpers, `InI64`) come from [`../core`](../core) through a Lake path dependency.
 
@@ -140,7 +143,7 @@ Shared foundations (the engine `Value` as `V F`, `wrap` and the `wrapping_*` hel
 
 Line numbers are pinned to main add693e1a.
 
-`COVERAGE.tsv` has 130 rows, all PROVEN: 36 in `functions/mod.rs`, 21 in `procedures.rs`, 16 in `math.rs`, 15 in `value.rs`, 14 in `trig.rs`, 12 in `conversion.rs`, 9 in `aggregation.rs`, 3 each in `path.rs` and `index_ddl.rs`, and 1 in `entity_type.rs`. The other `value.rs` functions have their single row in the project that proves them (one row per function, see `value_order`, `functions_temporal` and `expr_semantics`).
+The project has 130 coverage rows, all PROVEN: 36 in `functions/mod.rs`, 21 in `procedures.rs`, 16 in `math.rs`, 15 in `value.rs`, 14 in `trig.rs`, 12 in `conversion.rs`, 9 in `aggregation.rs`, 3 each in `path.rs` and `index_ddl.rs`, and 1 in `entity_type.rs`. The other `value.rs` functions have their single row in the project that proves them (one row per function, see `value_order`, `functions_temporal` and `expr_semantics`).
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across all projects.
 
@@ -163,7 +166,7 @@ bash proofs/coverage.sh               # repo-wide coverage report
 
 **When you change the `Value` operators, the codec or the formatting in `value.rs`, or anything under `runtime/functions/`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

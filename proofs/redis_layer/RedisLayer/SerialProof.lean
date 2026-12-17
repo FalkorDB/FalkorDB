@@ -3,7 +3,7 @@ import RedisLayer.SerialEntry
 namespace RedisLayer.Serial
 open RedisLayer.BufferedIO (W Bytes)
 
-variable (U : Utf8) (one : Nat) (simCode : Option Bytes → Nat)
+variable (U : Utf8) (one : Nat) (simCode : Option Bytes → Fin 3)
 
 theorem pos_some (l : List Bytes) (p : Bytes) (h : p ∈ l) :
     ∃ k, pos l p = some k ∧ l[k]? = some p := by
@@ -235,6 +235,7 @@ theorem decSchema_encSchema (s : Schema) (hw : WF U s) (ts : List W) :
   rw [e1, e1, e2, e2, e3, e3]
   rfl
 
+-- RUST src/serializers/mod.rs `Schema::from_graph` [PROVEN] Serial.schemaFromGraph: schemaFromGraph_fields
 /-- `Schema::from_graph`: the four graph lists and the caller's attribute
 table, unchanged. -/
 def schemaFromGraph (attrs labels types : List Bytes) (infos : List Info) (cons : List Cons) : Schema :=

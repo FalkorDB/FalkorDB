@@ -26,10 +26,12 @@ def MAX_DATE_YEAR : Int := 2147481647
 def minDateDays : Int := daysFromCivil (-MAX_DATE_YEAR) 1 1
 def maxDateDays : Int := daysFromCivil MAX_DATE_YEAR 12 31
 
+-- RUST graph/src/runtime/functions/temporal.rs `check_date_range` [PROVEN] Duration.checkDateRange: checkDateRange_iff (accepts exactly years within +-MAX_DATE_YEAR), checkDateRange_boundary, minDateDays_val, maxDateDays_val
 /-- `check_date_range` (`temporal.rs`): `Err("Date out of range")` ↦ `none`. -/
 def checkDateRange (ts : Int) : Option Int :=
   if minDateDays ≤ ts / 86400 ∧ ts / 86400 ≤ maxDateDays then some ts else none
 
+-- RUST graph/src/runtime/functions/temporal.rs `construct_duration_secs` [PROVEN] constructDuration (ends in checkDateRange since #2746): construct_decompose, construct_ym_s
 /-- `construct_duration_secs` (`temporal.rs`), `Err` ↦ `none`; ends with `check_date_range`. -/
 def constructDuration (years months weeks days hours minutes seconds : Int) : Option Int := do
   let tmo ← chkMul years 12 >>= fun y => chkAdd y months
@@ -56,6 +58,7 @@ theorem construct_ym_s (Y M S : Int) (h1 : I64 (Y * 12)) (h2 : I64 (Y * 12 + M))
   simp only [Int.zero_mul, Int.zero_add, chk_of _ h1, chk_of _ h2, chk32_of _ h3,
     chk32_of _ h4, chk_of _ z, chk_of _ h5, daysFromCivilT_eq, chk_of _ h6, bind, Option.bind, checkDateRange, h7, and_self, ite_true]
 
+-- RUST graph/src/runtime/functions/temporal.rs `decompose_duration` [PROVEN] decomposeDuration: construct_decompose, decompose_monthsDur, neg_days_encoding
 /-- `decompose_duration` (`temporal.rs`) as built in release (i32 wrap). -/
 def decomposeDuration (dur : Int) : Int × Int × Int :=
   let days := dur / 86400
@@ -104,7 +107,7 @@ theorem construct_decompose (dur : Int) (hd : I64 dur)
 returning (days since epoch, time of day). A day past the end of the target month rolls
 over into the next month (`2020-03-31` minus one month is `2020-03-02`), as C's `timegm`
 does. Int arithmetic: the i32 `y + years` / `-years` overflow is out of scope here (see
-`COVERAGE.tsv`, "Suspected" in `FalkorTemporal.lean`). -/
+the coverage rows, "Suspected" in `FalkorTemporal.lean`). -/
 def shiftMonths (ts years months : Int) : Int × Int :=
   let days := ts / 86400
   let tod := ts % 86400
@@ -314,6 +317,7 @@ theorem MAX_DATE_YEAR_margin : MAX_DATE_YEAR + 2000 < 2 ^ 31 := by decide
 def adjYear (ts years months : Int) : Int :=
   (civilFromDays (ts / 86400)).1 + years + ((civilFromDays (ts / 86400)).2.1 + months - 1) / 12
 
+-- RUST graph/src/runtime/value.rs `shift_months` [PROVEN] Duration.shiftMonthsR (guard |adj_year| <= MAX_DATE_YEAR+1): shiftMonthsR_eq, shiftMonthsR_out_of_range, shiftMonthsR_no_wrap, shift_past_limit_errors; arithmetic shiftMonths: shiftMonths_total
 /-- `shift_months` (`value.rs`, since #2746): the arithmetic above, behind the guard
 `adj_year.abs() > MAX_DATE_YEAR + 1 → Err("Date out of range")`. -/
 def shiftMonthsR (ts years months : Int) : Option (Int × Int) :=
@@ -342,12 +346,14 @@ theorem shiftMonthsR_no_wrap (ts years months : Int) (r : Int × Int)
   · cases h
   · unfold I32 MAX_DATE_YEAR at *; omega
 
+-- RUST graph/src/runtime/value.rs `add_duration_to_timestamp` [PROVEN] addDur (shiftMonthsR then checkDateRange): addDur_eq_raw, addDur_in_range; unchecked arithmetic addDurRaw: add_sub_months, sub_eq_add_neg_months, sub_vs_add_neg, neg_days_encoding, timeAddDur_eq_tod
 /-- `add_duration_to_timestamp` (`value.rs`, since #2746): `shift_months`, then
 `check_date_range` on the sum. `decompose_duration` is modelled as total. -/
 def addDur (ts dur : Int) : Option Int :=
   let (years, months, rem) := decomposeDuration dur
   (shiftMonthsR ts years months).bind fun (days, tod) => checkDateRange (days * 86400 + tod + rem)
 
+-- RUST graph/src/runtime/value.rs `sub_duration_from_timestamp` [PROVEN] subDur (shiftMonthsR with -years/-months, checkDateRange): subDur_in_range; arithmetic subDurRaw: subDur_eq_shift, add_sub_months, sub_eq_add_neg_months, sub_vs_add_neg
 /-- `sub_duration_from_timestamp` (`value.rs`, since #2746). -/
 def subDur (ts dur : Int) : Option Int :=
   let (years, months, rem) := decomposeDuration dur
@@ -451,7 +457,9 @@ theorem neg_days_encoding :
 with a positive divisor is `rem_euclid`. Both sides lie in `[0, 86400)` and their sum or
 difference in `(-86400, 172800)`, so the i64 arithmetic cannot overflow. -/
 
+-- RUST graph/src/runtime/value.rs `Value::add_slow` [PROVEN] Duration.timeAddDur (arm at value.rs:1086, #2985): timeAddDur_eq_tod, timeAddDur_range, timeAddDur_eq, time_normalised
 def timeAddDur (t dur : Int) : Int := (t % 86400 + dur % 86400) % 86400
+-- RUST graph/src/runtime/value.rs `<Value as Sub>::sub` [PROVEN] Duration.timeSubDur (arm at value.rs:1111, #2985): timeSubDur_range, timeSubDur_eq, timeSub_timeAdd, time_normalised
 def timeSubDur (t dur : Int) : Int := (t % 86400 - dur % 86400) % 86400
 
 /-- A `Time ± Duration` result is always a time of day. -/

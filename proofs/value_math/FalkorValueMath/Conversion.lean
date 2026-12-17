@@ -213,6 +213,7 @@ theorem parseI64_none_out (c : Char) (rest : List Char) (hd : allDigits (stripSi
     · simp [stripSign, hm, hpl] at hd; simp [parseI64, hm, hpl, hd] at hp; simp [hm, hpl] at hin
       exact hp hin
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::value_to_integer` [PROVEN] toInteger_int_literal_agrees_c (all signed-digit strings = C strtoll), toInteger_neg_overflow_null (#2955 fixed ac5c27b76), toInteger_int_literals_agree, toInteger_pos_overflow, leading_space, exp_literal, toInteger_nonfinite_diverges
 /-- **Correctness (#2989)**: on every integer literal — an optional `+`/`-` followed by
 ≥ 1 ASCII digits, any length — Rust's `toInteger` equals C's `strtoll` branch, for every
 `f64` parser: in range both give the value, out of range both give null. -/
@@ -286,6 +287,7 @@ def toBooleanStr (s : List Char) : Option Bool :=
   else if eqIgnoreAsciiCase s ['f', 'a', 'l', 's', 'e'] then some false
   else none
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::to_boolean` [PROVEN] toBoolean_roundtrip, toBooleanStr examples
 theorem toBoolean_roundtrip (b : Bool) : toBooleanStr (boolStr b).toList = some b := by
   cases b <;> decide
 
@@ -368,6 +370,7 @@ def listFn (elem : V F → V F) : V F → V F
   | .list vs => .list (vs.map elem)
   | _ => .null
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::to_boolean_list` [PROVEN] toBooleanList_eq
 /-- The list conversions are exactly the element-wise `...OrNull` scalar conversions. -/
 theorem toBooleanList_eq (v : V F) : listFn toBooleanElem v = listFn toBooleanV v := by
   cases v with
@@ -383,6 +386,7 @@ theorem toBooleanList_eq (v : V F) : listFn toBooleanElem v = listFn toBooleanV 
     | _ => rfl
   | _ => rfl
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::to_float_list` [PROVEN] toFloatList_eq
 theorem toFloatList_eq (v : V F) : listFn (toFloatElem c) v = listFn (toFloat c) v := by
   cases v with
   | list vs =>
@@ -391,12 +395,14 @@ theorem toFloatList_eq (v : V F) : listFn (toFloatElem c) v = listFn (toFloat c)
     intro x _; cases x <;> rfl
   | _ => rfl
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::to_integer_list` [PROVEN] toIntegerList_eq
 /-- `toIntegerList` calls `value_to_integer(..).unwrap_or(Null)`; since
 `value_to_integer` never returns `Err`, that is the plain map (and inherits every scalar
 divergence above, e.g. `toIntegerList([' 3'])` = `[null]`, C `[3]`, live). -/
 theorem toIntegerList_eq (vs : List (V F)) :
     listFn (toInteger c) (.list vs) = .list (vs.map (toInteger c)) := rfl
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::to_string_list` [PROVEN] toStringList_eq
 theorem toStringList_eq (vs : List (V F)) :
     listFn (toStr c) (.list vs) = .list (vs.map (toStr c)) := rfl
 
@@ -414,6 +420,7 @@ def isEmpty : V F → Option (V F)
   | .map m => some (.bool m.isEmpty)
   | _ => none     -- unreachable!()
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::is_empty` [PROVEN] isEmpty_no_panic
 theorem isEmpty_no_panic (v : V F) (h : Accepts v (.union [.map, .list .any, .string, .null])) :
     (isEmpty v).isSome := by
   rw [← valueOfType_none_iff] at h

@@ -50,6 +50,7 @@ def entriesOf : Option (List (Option Bytes)) → List Bytes
   | none => []
   | some a => (a.take (scanLen a)).filterMap id
 
+-- RUST graph/src/env_snapshot.rs `leak_deep_copy` [PROVEN] EnvBuild.leakDeepCopy: copy_null_src, copy_length, copy_terminated (len+1 cells, last NULL), copy_read_back (the copy reads back exactly the source's entries in order), copy_fresh (every string cell allocated fresh), copy_indep (depends on the entries' bytes only, so a later setenv/putenv/free of the source cannot change it); the unsafe pointer reads are the `# Safety` contract (NULL-terminated source)
 /-- `leak_deep_copy`: one fresh `(address, bytes)` cell per entry, then the terminating NULL. -/
 def leakDeepCopy (src : Option (List (Option Bytes))) (next : Nat) : List (Option (Nat × Bytes)) :=
   (entriesOf src).mapIdx (fun i e => some (next + i, e)) ++ [none]
@@ -127,6 +128,7 @@ structure Ld where
   /-- `&raw mut environ`: this module's own `environ` variable. -/
   ours : Nat
 
+-- RUST src/module_init.rs `sync_deepbind_environ` [PROVEN] EnvBuild.syncDeepbind: sync_unchanged (NULL dlopen handle, NULL dlsym, or the symbol is this module's own environ: environ untouched, the path CI reaches), sync_installs (otherwise environ becomes a NULL-terminated snapshot of the live array's strings); dlopen/dlsym/dlclose results are the inputs of `Ld`, the libc side being FFI
 /-- What this module's `environ` holds after the call, given what it held before. -/
 def syncDeepbind (ld : Ld) (oursVal : Option (List (Option Bytes))) (next : Nat) :
     Option (List (Option Bytes)) :=
@@ -152,6 +154,7 @@ theorem sync_installs (ld : Ld) (o : Option (List (Option Bytes))) (n l : Nat)
 
 /-! ### `RedisBuildHost` -/
 
+-- RUST src/graph_core.rs `<RedisBuildHost as BuildHost>::publish` [PROVEN] EnvBuild.publish: publish_holds (the GIL is held while f runs), publish_nested (already holding: no lock events), publish_log (else gilLock, f's events, gilUnlock and no context left)
 /-- `RedisBuildHost::publish`: `let _gil = hold_gil(); f();` — the guard drops after `f`. -/
 def publish (f : Th → Th) (t : Th) : Th :=
   let (nr, t1) := gilAcquire t
@@ -173,6 +176,7 @@ theorem publish_log (f : Th → Th) (extra : List Ev) (t : Th) (hm : t.main = fa
   obtain ⟨_, h2, h3⟩ := hf ⟨false, true, t.log ++ [Ev.gilLock]⟩
   simp [publish, gilAcquire, holdsGil, hm, hc, gilDrop, h2, h3]
 
+-- RUST src/graph_core.rs `<RedisBuildHost as BuildHost>::warn` [PROVEN] EnvBuild.warn: warn_appends (log_warning appends exactly the message)
 /-- `RedisBuildHost::warn`: `log_warning(message)` appends the message to the server log. -/
 def warn (serverLog : List String) (message : String) : List String := serverLog ++ [message]
 

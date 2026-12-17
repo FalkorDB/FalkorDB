@@ -65,6 +65,7 @@ theorem keysList_prefix {V : Type} : ∀ (cs : List (Q V)) (out : List String), 
 end
 
 mutual
+-- RUST graph/src/index/mod.rs `IndexQuery::keys` [PROVEN] Holds.Q.mem_keys (exactly the named attributes), Q.nodup_keys (once each), Q.keys_prefix (first-occurrence order)
 /-- **`keys` adds exactly the attributes the query names** (each once), after those already in `out`. -/
 theorem Q.mem_keys {V : Type} : ∀ (q : Q V) (out : List String) (x : String),
     x ∈ q.keys out ↔ x ∈ out ∨ x ∈ q.attrs
@@ -127,6 +128,7 @@ variable {V P R : Type}
 
 -- `raises` (`mod.rs`): an operand `distance()` or `value IN property` would reject with a type error.
 mutual
+-- RUST graph/src/index/mod.rs `IndexQuery::raises` [PROVEN] Holds.Q.raises; raises_and/_or (any member), raises_point, raises_arrayContains, arrayContains_scalar_kept
 def Q.raises (ev : Ev V P R) (get : String → Option V) : Q V → Bool
   | .and cs | .or cs => raisesAny ev get cs
   | .point k p _ =>
@@ -142,6 +144,7 @@ end
 
 -- `holds_values` (`mod.rs`).
 mutual
+-- RUST graph/src/index/mod.rs `IndexQuery::holds_values` [PROVEN] Holds.Q.holdsValues; holdsValues_and (all)/_or (any), _missing, _equal, _inList, _range_open/_range_unordered_min/_range_min_eq, _arrayContains, _point, _point_null (eval primitives are universally quantified)
 def Q.holdsValues (ev : Ev V P R) (get : String → Option V) : Q V → Bool
   | .equal k value => (get k).any (fun v => ev.eqTrue v value)
   | .range k min max incMin incMax =>
@@ -174,6 +177,7 @@ def holdsSome (ev : Ev V P R) (get : String → Option V) : List (Q V) → Bool
   | c :: cs => c.holdsValues ev get || holdsSome ev get cs
 end
 
+-- RUST graph/src/index/mod.rs `IndexQuery::holds` [PROVEN] Holds.Q.holds; holds_raises, holds_of_not_raises, holds_and_raises
 /-- `holds` (`mod.rs`): an entity some conjunct or disjunct would raise a type error on is kept
 whatever the others say; otherwise the Cypher predicate. -/
 def Q.holds (ev : Ev V P R) (get : String → Option V) (q : Q V) : Bool :=

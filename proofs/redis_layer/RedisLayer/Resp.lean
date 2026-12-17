@@ -199,6 +199,7 @@ def respT : T → String
   | .r x => resp x
   | .err s => "-" ++ s ++ crlf
 
+-- RUST src/serializers/buffered_io.rs `<StreamReader as Reader>::remaining` [NOT COVERED] (#4120): Some(bytes left); only feeds check_count_fits/capacity_to_reserve/vec_for_entries, which refuse only a count the input cannot hold (value_math Rem.bytes, countFits, arrGuard_sound, vecForEntries_none_iff); the stream model has no length query
 /-- The bytes Redis writes to the client for a call sequence (`none`: protocol error). -/
 def bytes (cs : List (Call F)) : Option String :=
   (run dfmt cs ⟨[], []⟩).bind fun s =>

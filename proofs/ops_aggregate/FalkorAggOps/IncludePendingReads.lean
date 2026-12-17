@@ -43,6 +43,7 @@ def committedReads (numChildren : Nat) (child : Option Child) : CR :=
     | some .labelScan | some .allNodeScan => .nothing
     | _ => .indexedColumns
 
+-- RUST graph/src/runtime/ops/include_pending.rs `IncludePendingOp::committed_reads` [PROVEN] IncludePendingReads.committedReads_spec (nothing / keys / unnamed from the child scan), attrMatters_nothing/_keys/_unnamed, updatedNodes_mem/_nodup/_nothing (#3751)
 theorem committedReads_spec (n : Nat) (c : Option Child) :
     (n ≠ 1 → committedReads n c = .indexedColumns) ∧
     (∀ ks, committedReads 1 (some (.indexScan ks)) = .keys ks) ∧

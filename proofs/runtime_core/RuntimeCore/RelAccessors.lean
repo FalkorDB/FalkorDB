@@ -26,6 +26,7 @@ import RuntimeCore.Accessors
 namespace RuntimeCore.RelAccessors
 open RuntimeCore.Accessors
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_relationship_attribute_no_delete_check` [PROVEN] RelAccessors.relNoDelete: relNoDelete_eq, relNoDelete_spec
 /-- `get_relationship_attribute_no_delete_check` (`runtime.rs`): resolve the id
 (memo = table, `Accessors.attrIdM_correct`), pending first, else committed by index. -/
 def relNoDelete (w : W) (id : Nat) (name : String) : Option Val :=
@@ -50,6 +51,7 @@ theorem relNoDelete_spec (w : W) (id : Nat) (name : String) :
   | none => rfl
   | some a => cases h : pendingGet w id a <;> simp [h, Option.or]
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_relationship_attribute` [PROVEN] RelAccessors.getRelAttribute: getRelAttribute_eq; Discharge.getRelAttribute_discharged (hName proved: Discharge.hName_of_reach, from the model of the name-table fns getOrCreate/nmInsert and the u16 id read; copied from graph_queries Attrs)
 /-- `get_relationship_attribute` (`runtime.rs`). `byName` is
 `Graph::get_relationship_attribute(id, attr)`. -/
 def getRelAttribute (w : W) (byName : Nat → String → Option Val) (id : Nat) (name : String) :
@@ -78,6 +80,7 @@ theorem getRelAttribute_eq (w : W) (byName : Nat → String → Option Val)
     | none => rfl
     | some a => simp only [Option.bind_some]; cases pendingGet w id a <;> rfl
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::materialize_relationship_property_values` [PROVEN] RelAccessors.materializeRel: materializeRel_eq; Discharge.materializeRel_discharged (hName: Discharge.hName_of_reach, hbg: Discharge.hbg_rfl)
 /-- `materialize_relationship_property_values` (`runtime.rs`): the same code as
 the node one over the relationship maps and batched
 `get_relationship_attributes_by_idx`. -/
@@ -113,12 +116,14 @@ theorem materializeRel_eq (w : W) (byName : Nat → String → Option Val)
   intro id _
   rw [getRelAttribute_eq w byName hName]
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::materialize_node_property` [PROVEN] RelAccessors.materializeNodeProp: materializeNodeProp_eq; Discharge.materializeNodeProp_discharged (hbg proved: Discharge.hbg_rfl, get_node_attributes_by_idx is the per-id read)
 /-- `materialize_node_property` (`runtime.rs`): `classify_column` of the values
 (`classify` abstract; its spec is `proofs/columnar` `classifyColumn_*`). -/
 def materializeNodeProp {C : Type} (classify : List Val → C) (w : W)
     (bg : List Nat → Nat → List Val) (ids : List Nat) (name : String) : C :=
   classify (materialize w bg ids name)
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::materialize_relationship_property` [PROVEN] RelAccessors.materializeRelProp: materializeRelProp_eq; Discharge.materializeRelProp_discharged (hName: Discharge.hName_of_reach, hbg: Discharge.hbg_rfl)
 /-- `materialize_relationship_property` (`runtime.rs`). -/
 def materializeRelProp {C : Type} (classify : List Val → C) (w : W)
     (bg : List Nat → Nat → List Val) (ids : List Nat) (name : String) : C :=
@@ -145,6 +150,7 @@ theorem materializeRelProp_eq {C : Type} (classify : List Val → C) (w : W)
       classify (ids.map (fun id => (getRelAttribute w byName id name).getD .null)) := by
   simp only [materializeRelProp, materializeRel_eq w byName hName bg hbg hd]
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_relationship_attrs` [CONDITIONAL] RelAccessors.getRelAttrs: relAttrs_agree; Discharge.relAttrs_agree_discharged (nameOk, hc, hName proved) || hdisj/huniq are proved for every reachable Pending state in proofs/pending_commit (PendingCommit/AttrInv.lean PA.inv_hdisj, PA.inv_huniq; AccessorBridge.lean attrs_agree_pending, relAttrs_agree_pending, *_discharged_pending; caller premises in AttrCallers.lean, AttrAlloc.lean), and AttrAlloc.exLive_stageEx's premise (SET/REMOVE stage attributes only on a live entity) is discharged from ops_apply's SetRemove model (guard side) in PendingCommit/AttrLive.lean: exLive_setStage, exLive_removeStage (the deleted-entity guard of set.rs/remove.rs, set_guard_skips, removeItem_gone_noop; bound ids stay live-or-freed: liveOrFreed_del, liveOrFreed_create). W2-pending-3 (write to a deleted/DETACH-cascaded relationship) does not break it: exLive_stageEx_freed, a cascade victim is still live when the write is staged. CONDITIONAL on hbound only: AttrLive.exLive_setStage / exLive_removeStage take that the entity ids a row carries are live or freed this segment (needed where set.rs skip_delete_checks is true and in remove.rs's unguarded relationship arm); that is a fact about the read pipeline (scans, traversals, procedures, UDF returns, id seek), not proved; liveOrFreed_del/liveOrFreed_create show only that DELETE and CREATE preserve it
 /-- `get_relationship_attrs` (`runtime.rs`): deleted snapshot, else the
 committed listing overlaid by `update_relationship_attrs` (one pending map). -/
 def getRelAttrs (w : W) (id : Nat) : OM :=
@@ -172,6 +178,7 @@ structure DelRel where
   dst : Nat
   ty : String
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_relationship_endpoints` [PROVEN] RelAccessors.relEndpoints: relEndpoints_spec
 /-- `get_relationship_endpoints` (`runtime.rs`). -/
 def relEndpoints (del : Nat → Option DelRel) (pend : Nat → Option (Nat × Nat))
     (com : Nat → Nat × Nat) (id : Nat) : Nat × Nat :=
@@ -182,6 +189,7 @@ def relEndpoints (del : Nat → Option DelRel) (pend : Nat → Option (Nat × Na
     | some e => e
     | none => com id
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_relationship_type` [PROVEN] RelAccessors.relType: relType_spec
 /-- `get_relationship_type` (`runtime.rs`); `com` = `g.get_type(g.get_relationship_type_id(id))`. -/
 def relType (del : Nat → Option DelRel) (pend : Nat → Option String)
     (com : Nat → Option String) (id : Nat) : Option String :=
@@ -212,6 +220,7 @@ theorem relType_spec (del : Nat → Option DelRel) (pend : Nat → Option String
 
 /-! ### `label_id` -/
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::label_id` [PROVEN] RelAccessors.labelIdOf: labelIdOf_spec
 /-- `Runtime::label_id` (`runtime.rs`): the graph's label-name table. -/
 def labelIdOf (w : W) (name : String) : Option Nat := w.labelId name
 
@@ -229,6 +238,8 @@ theorem labelIdOf_spec (w : W) (id : Nat) (name : String) :
 /-- `identifier_limits.rs`. -/
 def MAX_IDENTIFIER_LEN : Nat := 512
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::set_pending_node_attr` [PROVEN] RelAccessors.setPendingAttr: setPendingAttr_spec
+-- RUST graph/src/runtime/runtime.rs `Runtime::set_pending_relationship_attr` [PROVEN] RelAccessors.setPendingAttr (rel tables): setPendingAttr_spec
 /-- `set_pending_node_attr` (`runtime.rs`) / `set_pending_relationship_attr`, generic over the name table `Tb` (node or relationship attribute names),
 its `get_or_create_*_attr_id` (`goc`), and the pending setter `setP`
 (`Pending::set_{node,relationship}_attribute`). `maxLen` is `MAX_IDENTIFIER_LEN`

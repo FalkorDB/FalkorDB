@@ -4,7 +4,7 @@
 Pending mutations, `Commit` and the attribute store: `graph/src/runtime/pending.rs`,
 `graph/src/graph/attribute_store.rs`, deleted-entity snapshots, unique-constraint checks and the
 SAVE encoder.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 import PendingCommit.Span
 import PendingCommit.Arena

@@ -77,6 +77,7 @@ unnamed one, `alias.name()` = `None`, is skipped). -/
 def defRels (scope : List Alias) (p : List Elem) : List Alias :=
   ((split p).2.filter (fun e => e.alias.isNamed)).foldl (fun s e => grow s e.alias) scope
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_graph` [PROVEN] rustBind vs specBind: agree_on_outer_refs, node_attr_on_rel_rust_accepts, node_attr_on_own_rel_accepts, node_attr_later_rel, node_attr_later_node_rejected, foldGrow_mono, q2923_fixed, defRels_named_only (#2981 defRels: named relationship aliases defined first; Elem aliases are Table.Alias), rel_attr_forward_node, self_reference_ok; defineName_ignores_parent; merged_occurrences (endpoint shares the node's merged attrs) abstracted: Elem.node carries every occurrence's attrs
 /-- `bind_graph` (binder.rs): named relationship aliases, then nodes, then
 relationships (#2981; before it, nodes then relationships). A node `Elem`'s attrs are
 those of every occurrence of its alias (`Parser::add_pattern_node` merges them for MATCH), so

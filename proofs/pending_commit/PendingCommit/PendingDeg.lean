@@ -54,6 +54,8 @@ theorem pendingDegRaw_spec (p : P) (sel : Nat × Nat × Nat → Bool) (types : L
     | none => simp [ih]
     | some es => simp [List.countP_append, ih]
 
+-- RUST graph/src/runtime/pending.rs `Pending::pending_indegree` [PROVEN] PS.pendingDeg_spec, pendingDeg_skips_deleted (#3520: an edge created and deleted since the last commit is not counted)
+-- RUST graph/src/runtime/pending.rs `Pending::pending_outdegree` [PROVEN] PS.pendingDeg_spec, pendingDeg_skips_deleted (#3520: an edge created and deleted since the last commit is not counted)
 /-- **`pendingDeg_spec`**. -/
 theorem pendingDeg_spec (p : P) (sel : Nat × Nat × Nat → Bool) (types : List Nat) (h : types ≠ []) :
     pendingDeg p sel types = (types.map (fun t => (grp p t).countP (liveSel p sel))).sum :=
@@ -106,6 +108,8 @@ theorem deletedDeg_aux (ep : Nat → Option (Nat × Nat)) (ty : Nat → Nat) (ty
         · simp only [hc, ite_false, decide_false]; simp
       · simp [hall]
 
+-- RUST graph/src/runtime/pending.rs `Pending::pending_deleted_indegree` [PROVEN] PS.deletedDeg_some, deletedDeg_none (only an id neither created here nor committed), deletedDeg_skips_created, fixed2769_created_deleted (#2769 fixed by #3520: created edges are skipped, no panic)
+-- RUST graph/src/runtime/pending.rs `Pending::pending_deleted_outdegree` [PROVEN] PS.deletedDeg_some, deletedDeg_none (only an id neither created here nor committed), deletedDeg_skips_created, fixed2769_created_deleted (#2769 fixed by #3520: created edges are skipped, no panic)
 /-- **`deletedDeg_some`**: when every committed deleted edge has endpoints, the count is that of the
 matching ones among them. -/
 theorem deletedDeg_some (p : P) (ep : Nat → Option (Nat × Nat)) (ty : Nat → Nat) (types : List Nat)
@@ -229,6 +233,7 @@ def hasLabelsUpd (p : P) (C : Nat → Nat → Bool) (ls : List Nat) (n : Nat) : 
   ls.all (fun l => decide (l ∈ (fget p.setL n).getD []) ||
     (!((fget p.remL n).any (fun r => decide (l ∈ r))) && C n l))
 
+-- RUST graph/src/runtime/pending.rs `Pending::get_pending_nodes_with_labels` [PROVEN] PS.pendingWithLabelsA (the first loop PS.pendingWithLabels, then the attribute-updated candidates from existing_nodes_by_attr under `attr_matters`): pendingWithLabelsA_spec, pendingWithLabelsA_none (attr_matters = false is the first loop alone), pendingWithLabelsA_staged (a staged attribute that matters on a live node carrying every pattern label is listed, given ByAttrInv), pendingWithLabelsA_live; first loop: PS.pendingWithLabels_spec (#3467: takes the graph; live nodes gaining a pattern label, committed labels from the graph, empty list = created); StagedBugs.pendingWithLabels_live, fixed3453_deleted_not_pending, fixed3453_resets_committed_label, fixed3453_split_multilabel (#3453 fixed); composed IncludePendingExact proven in proofs/ops_aggregate
 /-- `get_pending_nodes_with_labels(label_ids, g, attr_matters)` (#3751): `pendingWithLabels`, then every
 committed node whose attributes were set in this segment on an attribute that `attr_matters` (found per
 attribute in `existing_nodes_by_attr`), that is not deleted, not already listed, still has a staged
@@ -302,6 +307,7 @@ theorem pendingWithLabelsA_live (p : P) (C : Nat → Nat → Bool) (hk : (p.setL
     · exact hd
   · exact hd
 
+-- RUST graph/src/runtime/pending.rs `Pending::nodes_with_pending_label_removes` [PROVEN] PS.withLabelRemoves_spec
 theorem withLabelRemoves_spec (p : P) (hk : (p.remL.map (·.1)).Nodup) (ls : List Nat) (n : Nat) :
     n ∈ withLabelRemoves p ls ↔ ls ≠ [] ∧ ∃ rem, fget p.remL n = some rem ∧ ∃ l ∈ ls, l ∈ rem := by
   unfold withLabelRemoves

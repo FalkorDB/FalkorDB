@@ -59,6 +59,7 @@ A plan is a membership test on nodes: each scan yields a node at most once, and 
 | `overPending_sound` | Over `IncludePending` the kept Filter makes the index scan exact for any set of pending writes | `Cleanup.lean` |
 | `prune_sound` | Dropping the AllNodeScan child of an edge index scan keeps the edges | `Cleanup.lean` |
 | `seek_sound` | NodeByIdSeek equals the id filter on every well-formed graph (empty included), for every bound | `IdSeek.lean` |
+| `utilize_param_sound`, `needsPost_param`, `needsPost_var`, `hitSel_inList`, `param_needs_confirm` | `n.k IN $p` drops its Filter (#4198) and still selects exactly what the filter does, for any parameter, because a served hit that only shares a `Bool` key is dropped by `confirms_hit` (`hitSel`); a variable bound elsewhere keeps its Filter | `IndexPipeline.lean`, `Index.lean` |
 | `needsPost_or_ac`, `tryPushdown_or_ac_keeps_filter` | An `OR` holding an array probe `x IN n.prop` keeps the Filter (`needs_post_filter`, #3751; W9-scan-1 fixed) | `IndexArray.lean`, `Index.lean` |
 | `firstIdGe_spec`, `lastIdLe_spec` | `first_id_ge` / `last_id_le`: `(i as f64) >= f ↔ first_id_ge(f) <= i` and `(i as f64) <= f ↔ i <= last_id_le(f)` for every `i64` id and every (non-NaN, for `last_id_le`) `f64`, fast path and search alike; the IEEE facts are the hypothesis structure `Ieee` | `FloatBounds.lean` |
 | `firstIdWhere_spec` | `first_id_where` finds the least id where a monotone predicate holds | `IdSeek.lean` |
@@ -109,13 +110,13 @@ There are no CONDITIONAL rows in this project.
 | `ScanOrder.lean` | Hop orientation and ordering, filter placement (`place`, `runScoped`), `reorder_labels`, the primary label |
 | `ScanTree.lean` | `select_scan_node` helpers on a path-addressed tree: endpoint scores, `make_scan_subtree`, `filters_of`, `select_var_len_scan_node` |
 | `repro.py` | Live repros for the index bugs, Rust vs C |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 75 rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs` and four functions of `runtime.rs` (`NodeByIndexScanOp` is covered by `ops_traverse`, `Index::query` by `index_layer`/`native_index`; their behaviour that the rewrites rely on is modelled here as `Plan.idxScan`, `canUtilize` and `qholds`, not as rows).
+The project has 75 coverage rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs` and four functions of `runtime.rs` (`NodeByIndexScanOp` is covered by `ops_traverse`, `Index::query` by `index_layer`/`native_index`; their behaviour that the rewrites rely on is modelled here as `Plan.idxScan`, `canUtilize` and `qholds`, not as rows).
 
 | Bucket | Rows |
 |---|---|
@@ -144,7 +145,7 @@ venv/bin/python proofs/optimizer_scan/repro.py   # live index repros (Rust on 18
 
 **When you change `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs`, `node_by_index_scan.rs`, `evaluate_id_filter` or `first_id_where`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

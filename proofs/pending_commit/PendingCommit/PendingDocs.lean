@@ -115,6 +115,7 @@ def Docs.empty : Docs := ⟨[], [], [], []⟩
 /-- `IndexDocs::is_empty` (:413). -/
 def Docs.isEmpty (d : Docs) : Bool := d.nodeAdds.isEmpty && d.nodeRemoves.isEmpty && d.edgeAdds.isEmpty && d.edgeRemoves.isEmpty
 
+-- RUST graph/src/runtime/pending.rs `IndexDocs::is_empty` [PROVEN] PD.isEmpty_spec
 theorem isEmpty_spec (d : Docs) : d.isEmpty = true ↔ d = Docs.empty := by
   cases d; simp [Docs.isEmpty, Docs.empty, and_assoc]
 
@@ -172,6 +173,8 @@ structure DocsWF (d : Docs) : Prop where
   er : (d.edgeRemoves.map (·.1)).Nodup
   eri : ∀ p ∈ d.edgeRemoves, (p.2.map (·.1)).Nodup
 
+-- RUST graph/src/runtime/pending.rs `IndexDocs::absorb` [PROVEN] PD.absorb_spec (the four RediSearch maps; `native` is only debug_assert!ed empty, applied first by Pending::commit, PD header)
+-- RUST graph/src/runtime/pending.rs `IndexDocs::merge` [PROVEN] PD.absorb_spec (merge = absorb.1)
 /-- **`absorb_spec`** (and `merge_spec`, its first component). -/
 theorem absorb_spec (self other : Docs) (ho : DocsWF other) (s x : Nat) :
     (memD (absorb self other).1.nodeAdds s x ↔ memD self.nodeAdds s x ∨ memD other.nodeAdds s x) ∧
@@ -190,6 +193,7 @@ def idsBySlot (d : Docs) : FMap (List Nat) × FMap (List Nat) :=
   (foldUni (foldUni [] d.nodeAdds) d.nodeRemoves,
    foldUni (foldUni [] d.edgeAdds) (d.edgeRemoves.map (fun p => (p.1, p.2.map (·.1)))))
 
+-- RUST graph/src/runtime/pending.rs `IndexDocs::ids_by_slot` [PROVEN] PD.ids_spec
 theorem ids_spec (d : Docs) (h : DocsWF d) (s x : Nat) :
     (memD (idsBySlot d).1 s x ↔ memD d.nodeAdds s x ∨ memD d.nodeRemoves s x) ∧
     (memD (idsBySlot d).2 s x ↔ memD d.edgeAdds s x ∨ (egetD d.edgeRemoves s x).isSome) := by
@@ -226,6 +230,7 @@ def commitDocs {G : Type} (ci : G → FMap (List Nat) → FMap (List Nat) → G)
     (ce : G → FMap (List Nat) → FMap (FMap (Nat × Nat)) → G) (g : G) (d : Docs) : G :=
   ce (ci g d.nodeAdds d.nodeRemoves) d.edgeAdds d.edgeRemoves
 
+-- RUST graph/src/runtime/pending.rs `IndexDocs::commit` [PROVEN] PD.commitDocs_spec (graph index writers uninterpreted)
 theorem commitDocs_spec {G : Type} (ci : G → FMap (List Nat) → FMap (List Nat) → G)
     (ce : G → FMap (List Nat) → FMap (FMap (Nat × Nat)) → G) (g : G) (d : Docs) :
     commitDocs ci ce g d = ce (ci g d.nodeAdds d.nodeRemoves) d.edgeAdds d.edgeRemoves := rfl
@@ -246,6 +251,8 @@ def commitDeferred {G : Type} (ci : G → FMap (List Nat) → FMap (List Nat) �
   let (d, l1) := takeDeferred l
   ({ l1 with published := merge l1.published d }, commitDocs ci ce g d)
 
+-- RUST graph/src/runtime/pending.rs `Pending::take_deferred_indexes` [PROVEN] PD.commitDeferred_spec (takeDeferred)
+-- RUST graph/src/runtime/pending.rs `Pending::commit_deferred_indexes` [PROVEN] PD.commitDeferred_spec
 theorem commitDeferred_spec {G : Type} (ci : G → FMap (List Nat) → FMap (List Nat) → G)
     (ce : G → FMap (List Nat) → FMap (FMap (Nat × Nat)) → G) (l : Logs) (g : G) (hw : DocsWF l.deferred) (s x : Nat) :
     let r := commitDeferred ci ce l g
@@ -359,6 +366,9 @@ structure Full where
 /-- `Pending::new` / `Default`. -/
 def newFull : Full := ⟨PS.P0, ⟨Docs.empty, Docs.empty, Docs.empty⟩, [], [], (0, 0, 0, 0)⟩
 
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::new` [PROVEN] Content.new_spec
+-- RUST graph/src/runtime/pending.rs `<Pending as Default>::default` [PROVEN] PD.new_spec
+-- RUST graph/src/runtime/pending.rs `Pending::new` [PROVEN] PD.new_spec (incl. staged_labels_removed = 0 and existing_nodes_by_attr = [])
 theorem new_spec : newFull.st.created = [] ∧ newFull.st.relsByType = [] ∧ newFull.st.deletedN = [] ∧
     newFull.st.cancelledN = [] ∧ newFull.st.newN = [] ∧ newFull.st.setL = [] ∧ newFull.logs.published = Docs.empty ∧
     newFull.st.taken = [] ∧ newFull.schema = (0, 0, 0, 0) ∧ newFull.st.remL = [] ∧ newFull.st.stagedRem = 0 ∧
@@ -368,6 +378,7 @@ theorem new_spec : newFull.st.created = [] ∧ newFull.st.relsByType = [] ∧ ne
 /-- `set_schema_baseline` (:547): the four dictionary sizes. -/
 def setSchemaBaseline (f : Full) (labels types nattrs rattrs : Nat) : Full := { f with schema := (labels, types, nattrs, rattrs) }
 
+-- RUST graph/src/runtime/pending.rs `Pending::set_schema_baseline` [PROVEN] PD.accessors_spec
 theorem accessors_spec (f : Full) (a b c d : Nat) :
     (setSchemaBaseline f a b c d).schema = (a, b, c, d) ∧ (setSchemaBaseline f a b c d).st = f.st :=
   ⟨rfl, rfl⟩
@@ -393,6 +404,7 @@ def bigEntries (f : Full) : Nat :=
 
 def clear (f : Full) : Full := clearBranch f (decide (bigEntries f ≥ 4096))
 
+-- RUST graph/src/runtime/pending.rs `Pending::end_segment` [PROVEN] PD.clear_spec (incl. staged_labels_removed = 0, existing_nodes_by_attr = []), endSegment_spec; CommitOpNext.commitNext_endSegment_err
 /-- **`clear_spec`**: both branches agree; every per-commit field is empty
 and the per-query state (`published`, `deferred_docs`, schema baseline) is
 untouched. -/

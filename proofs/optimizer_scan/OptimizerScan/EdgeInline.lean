@@ -56,6 +56,15 @@ def eMatch : IRs → Option (QRel × Bool)
   | _ => none
 def eBuild (r : QRel) (q : IQ) (tr : Bool) : IRs := .edgeByIndexScan r q tr
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `IndexSubject::alias` [PROVEN] (edge impl of IndexSubject) EdgeInline.subject_accessors (eAlias)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `IndexSubject::all_labels` [PROVEN] (edge impl of IndexSubject) EdgeInline.subject_accessors (eLabels), eMatch_spec (exactly one type)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `IndexSubject::is_indexed` [PROVEN] (edge impl of IndexSubject) EdgeInline.subject_accessors (eIndexed)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryNode<ArcStr, Variable>> as IndexSubject>::alias` [PROVEN] (edge impl of IndexSubject) EdgeInline.subject_accessors (eAlias)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryNode<ArcStr, Variable>> as IndexSubject>::all_labels` [PROVEN] (edge impl of IndexSubject) EdgeInline.subject_accessors (eLabels), eMatch_spec (exactly one type)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryNode<ArcStr, Variable>> as IndexSubject>::is_indexed` [PROVEN] (edge impl of IndexSubject) EdgeInline.subject_accessors (eIndexed)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryRelationship<ArcStr, ArcStr, Variable>> as IndexSubject>::alias` [PROVEN] (edge impl of IndexSubject) EdgeInline.subject_accessors (eAlias)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryRelationship<ArcStr, ArcStr, Variable>> as IndexSubject>::all_labels` [PROVEN] (edge impl of IndexSubject) EdgeInline.subject_accessors (eLabels), eMatch_spec (exactly one type)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryRelationship<ArcStr, ArcStr, Variable>> as IndexSubject>::is_indexed` [PROVEN] (edge impl of IndexSubject) EdgeInline.subject_accessors (eIndexed)
 theorem subject_accessors (n : QNode) (r : QRel) (idx : Nat → List Nat) (L k : Nat) :
     nAlias n = n.alias ∧ nLabels n = n.labels ∧ (nIndexed idx L k = true ↔ k ∈ idx L) ∧
     eAlias r = r.alias ∧ eLabels r = r.types ∧ (eIndexed idx L k = true ↔ k ∈ idx L) ∧
@@ -70,6 +79,9 @@ theorem nMatch_spec (ir : IRs) (n : QNode) : nMatch ir = some n ↔ ir = .nodeBy
   · rintro ⟨h1, rfl⟩; exact ⟨rfl, h1⟩
   · rintro ⟨rfl, h1⟩; exact ⟨h1, rfl⟩
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `IndexSubject::match_scan_source` [PROVEN] (edge impl of IndexSubject) EdgeInline.eMatch_spec
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryNode<ArcStr, Variable>> as IndexSubject>::match_scan_source` [PROVEN] (edge impl of IndexSubject) EdgeInline.eMatch_spec
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryRelationship<ArcStr, ArcStr, Variable>> as IndexSubject>::match_scan_source` [PROVEN] (edge impl of IndexSubject) EdgeInline.eMatch_spec
 /-- `match_scan_source` (edge): exactly one relationship type and no uniqueness
 constraint on any other edge alias (C `reduce_cond_op` gate). -/
 theorem eMatch_spec (ir : IRs) (r : QRel) (tr : Bool) :
@@ -123,6 +135,9 @@ def edgeRefSel (eidx : Nat → List Nat) (opq : Nat → Node → Bool) (T' : Nat
     (bf bt : Option Nat) (tr same : Bool) (e : EdgeE) : Bool :=
   (reference [T'] f).sel eidx opq e.ent && endpointOK bf bt tr same e
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `IndexSubject::build_scan_ir` [PROVEN] (edge impl of IndexSubject) EdgeInline.edge_utilize_sound (eBuild)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryNode<ArcStr, Variable>> as IndexSubject>::build_scan_ir` [PROVEN] (edge impl of IndexSubject) EdgeInline.edge_utilize_sound (eBuild)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `<Arc<QueryRelationship<ArcStr, ArcStr, Variable>> as IndexSubject>::build_scan_ir` [PROVEN] (edge impl of IndexSubject) EdgeInline.edge_utilize_sound (eBuild)
 /-- **PROVEN** (edge headline): for every child row (bound endpoints `bf`/`bt`,
 `transposed`, self-loop pattern `same`) the edge-index plan emits exactly the
 edges `Filter → CondTraverse` emits, under the same hypotheses as the node
@@ -170,6 +185,7 @@ handed to RS is widened by a slack (`search_radius`), and a circle reaching past
 latitude limit is not sent to the index (`serves_radius`, ops_traverse `canUse_pt`). -/
 def pointSel (geoHit : Bool) (holds : Bool) : Bool := geoHit && holds
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_distance_index_scan` [PROVEN] EdgeInline.distance_sound, distScan_shapes; generic over the subject (nodes and edges) since #2527, and pushed only for the bare property: distScan_bare
 /-- **PROVEN**: every accepted `distance` shape implies `d ≤ r`, so with a
 complete GEO filter (`d ≤ r → geoHit`) and the Filter kept above (the attribute
 side is a `FuncInvocation`, so `needs_post_filter` is true), the scan selects
@@ -212,11 +228,12 @@ def evalIQE (q : IQ) : Except String Q :=
   | _ => .ok (evalIQ q)
 
 /-- One input row of `NodeByIndexScanOp::next` (`node_by_index_scan.rs`):
-the index when `can_utilize_index`, else `get_nodes(labels)` keeping the nodes the query holds on
+the index when `can_utilize_index` (its hits confirmed when `may_return_false_hits`, #4198), else
+`get_nodes(labels)` keeping the nodes the query holds on
 (`node_holds`), then the extra labels. -/
 def scanRow (idx : Nat → List Nat) (ls : List Nat) (L : Nat) (q : IQ) (n : Node) : Bool :=
   let qv := evalIQ q
-  (if canUtilize qv then idxSel idx L qv n else hasAll ls n && qholds qv n) &&
+  (if canUtilize qv then hitSel idx L qv n else hasAll ls n && qholds qv n) &&
   (match extraLabels ls with | some ex => ex.all (· ∈ n.labels) | none => true)
 
 theorem extraLabels_spec (L : Nat) (rest : List Nat) :

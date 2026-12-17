@@ -47,6 +47,7 @@ inductive CfgErr where
 /-- `JS_MIN_SIZE` (`config_cmd.rs`). -/
 def jsMinSize : Int := 1048576
 
+-- RUST src/commands/config_cmd.rs `validate_config_set` [PROVEN] Config.validate: vkey_ok_nonneg, jsheap_ok_ge, cmdinfo_ok_iff, fixed3021_counterexamples, maxinfo_clamped (subset of names)
 /-- `validate_config_set` (`config_cmd.rs`) since #3021: the parsed value, or
 the error. -/
 def validate (n : Name) (v : List Nat) : Except CfgErr Int :=
@@ -81,6 +82,7 @@ def validate (n : Name) (v : List Nat) : Except CfgErr Int :=
     else .error .failed
   | .cacheSize => .error .readOnly
 
+-- RUST src/commands/config_cmd.rs `apply_config_set` [PROVEN] Config.apply1 (used by rustSet_inv)
 def apply1 (c : Cfg) : Name × Int → Cfg
   | (.timeout, x) => { c with timeout := x }
   | (.timeoutDefault, x) => { c with timeoutDefault := x }
@@ -94,6 +96,7 @@ def apply1 (c : Cfg) : Name × Int → Cfg
   | (.cacheSize, _) => c
   | (.writeLockPoll, x) => { c with writeLockPoll := x }
 
+-- RUST src/commands/config_cmd.rs `validate_timeout_cross_constraints` [PROVEN] Config.cross = load + check_timeout_constraints (LoadArgs.cross_eq): rustSet_inv, rustSet_timeout_deprecated, c_breaks_inv
 /-- `validate_timeout_cross_constraints`: against the values *after* the whole batch. -/
 def cross (c : Cfg) (vs : List (Name × Int)) : Except CfgErr Unit :=
   let c' := vs.foldl apply1 c
@@ -287,6 +290,7 @@ inductive Dispatch where
   | wrongArity | get | set | unknownSub
   deriving DecidableEq, Repr
 
+-- RUST src/commands/config_cmd.rs `graph_config` [PROVEN] Config.dispatch: get_extra_wrong_arity, set_pairs_complete, dotless_i_not_folded; Config.rustSet (SET): rustSet_inv; Commands.getOne (GET)
 def dispatch (argc : Nat) (sub : List Nat) : Dispatch :=
   if argc < 3 then .wrongArity
   else if upA sub = b "GET" then (if argc ≠ 3 then .wrongArity else .get)

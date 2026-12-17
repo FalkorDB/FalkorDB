@@ -48,8 +48,10 @@ def PoolS.spawn (s : PoolS) (j : Nat) : PoolS :=
 
 def PoolS.shutdownSend (s : PoolS) : PoolS := { s with queue := s.queue ++ List.replicate s.size none }
 
+-- RUST graph/src/threadpool.rs `ThreadPool::new` [PROVEN] Pool.new_spec, shutdown_drains; PoolWithin.spawnNames_none (`with_names(size, None)`: unnamed workers); unbounded queue (#3014): Pool.spawn_never_blocks (counterexample removed in bbee75955; the last revision that has them is 17ccc5412)
 theorem new_spec (n : Nat) : (PoolS.new n).alive = n ∧ (PoolS.new n).queue = [] := ⟨rfl, rfl⟩
 
+-- RUST graph/src/threadpool.rs `ThreadPool::spawn` [PROVEN] Pool.spawn_never_blocks, spawn_after_exit; PoolWithin.late_job_lost (job sent after the sentinels is accepted and never runs); Locks.main_never_blocks, never_stuck_3014 (W3-conc-1 fixed by #3014)
 /-- **`spawn` never blocks** (#3014): with any worker alive, whatever is queued, the job
 is appended — there is no capacity to wait for. -/
 theorem spawn_never_blocks (s : PoolS) (j : Nat) (h : s.alive ≠ 0) :
@@ -77,6 +79,7 @@ theorem run_sentinels : ∀ (n : Nat) (e : List Nat) (sz : Nat),
     simp only [run, PoolS.step, List.replicate_succ, Nat.add_one_ne_zero, ite_false, Nat.add_sub_cancel]
     exact run_sentinels n e sz
 
+-- RUST graph/src/threadpool.rs `ThreadPool::shutdown` [PROVEN] Pool.shutdown_drains (all queued jobs run once, in order; all workers exit); PoolWithin.within_blocks_behind_shutdown / holdEnd_ge (holds the `workers` lock across every join: BUG, a concurrent shutdown_within is not bounded)
 /-- **PROVEN** (`shutdown` is clean): with every worker alive and `q` queued,
 sending one `None` per worker and letting the workers run executes every
 queued job exactly once, in queue order, then every worker exits (so each
@@ -104,6 +107,9 @@ def gSpawn (g : Global) (j : Nat) : Res Global :=
 /-- `shutdown`: a no-op when uninitialised. -/
 def gShutdown (g : Global) : Global := g.map PoolS.shutdownSend
 
+-- RUST graph/src/threadpool.rs `spawn` [PROVEN] Pool.global_spec (gSpawn: panics uninitialised, else ThreadPool::spawn)
+-- RUST graph/src/threadpool.rs `init_thread_pool` [PROVEN] Pool.global_spec (init: Ok once, then Err)
+-- RUST graph/src/threadpool.rs `shutdown` [PROVEN] Pool.global_spec (gShutdown no-op uninitialised), shutdown_drains
 theorem global_spec (n j : Nat) (p : PoolS) :
     init none n = .ok (some (PoolS.new n)) ∧ init (some p) n = .error () ∧
     (match gSpawn none j with | .panic => True | .ok _ => False) ∧
@@ -123,6 +129,9 @@ delays). `n` is the last value seen. -/
 inductive Acq | ok (newCount : Nat) | full | pending
   deriving DecidableEq, Repr
 
+-- RUST graph/src/threadpool.rs `QueueSlot::try_acquire` [PROVEN] Pool.acquireLoop on QUEUED_QUERIES: acquire_bounded, acquire_full; Locks.inv3014_step (count ≤ MAX_QUEUED_QUERIES)
+-- RUST graph/src/threadpool.rs `QueueSlot::try_acquire_in` [PROVEN] Pool.acquireLoop (CAS loop vs any interleaving): acquire_bounded (count after admission ≤ max), acquire_full (refusal writes nothing, never waits)
+-- RUST src/graph_core.rs `admit` [PROVEN] Pool.acquireLoop/acquire_bounded; Locks.succ3014 dispatch (reject, never wait): main_never_blocks, inv3014_step
 def acquireLoop (max : Nat) : Nat → List Nat → Acq
   | n, obs =>
     if n < max then
@@ -178,6 +187,7 @@ inductive SEv
   | dequeued       -- the drainer took it: `drop(slot)`
   deriving DecidableEq, Repr
 
+-- RUST graph/src/threadpool.rs `<QueueSlot as Drop>::drop` [PROVEN] Pool.tr/follow/Sys: release_exactly_once, paths_release_once (every #3014 path), count_eq_live (count = live slots ⇒ prev > 0)
 /-- One move of the slot: where it goes and how many releases (`fetch_sub`) that is. -/
 def tr : Loc → SEv → Option (Loc × Nat)
   | .main, .spawnOk => some (.job, 0)

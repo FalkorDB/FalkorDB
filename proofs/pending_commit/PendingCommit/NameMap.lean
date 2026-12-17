@@ -39,14 +39,23 @@ def asU16 (x : Nat) : Nat := x % 65536
 /-- `u16::try_from` (attribute_store.rs). -/
 def u16TryFrom (x : Nat) : Option Nat := if x < 65536 then some x else none
 
+-- RUST graph/src/graph/schema.rs `NameMap::len` [PROVEN] NameMap.len: accessors
 def len (m : M) : Nat := m.vec.length                      -- schema.rs
+-- RUST graph/src/graph/schema.rs `NameMap::is_empty` [PROVEN] NameMap.isEmpty: accessors
 def isEmpty (m : M) : Bool := m.vec.length == 0             -- :134
+-- RUST graph/src/graph/schema.rs `NameMap::names` [PROVEN] NameMap.names: accessors
 def names (m : M) : List String := m.vec                    -- :140
+-- RUST graph/src/graph/schema.rs `NameMap::get` [PROVEN] NameMap.get: accessors
 def get (m : M) (i : Nat) : Option String := m.vec[i]?      -- :146
+-- RUST graph/src/graph/schema.rs `NameMap::iter` [PROVEN] NameMap.iter: accessors
 def iter (m : M) : List String := m.vec                     -- :153
+-- RUST graph/src/graph/schema.rs `<&NameMap as IntoIterator>::into_iter` [PROVEN] NameMap.intoIter (= iter): accessors
 def intoIter (m : M) : List String := iter m                -- :209
+-- RUST graph/src/graph/schema.rs `NameMap::id_of` [PROVEN] NameMap.idOf: accessors; first position under FirstInv (wf_first, fromNames_first, getOrInsert_first)
 def idOf (m : M) (n : String) : Option Nat := m.index n     -- :159
+-- RUST graph/src/graph/attribute_store.rs `AttrNameMap::get_index_of` [PROVEN] NameMap.getIndexOf = idOf: accessors
 def getIndexOf (m : M) (n : String) : Option Nat := idOf m n  -- attribute_store.rs
+-- RUST graph/src/graph/schema.rs `<NameMap as Index<usize>>::index` [PROVEN] NameMap.idx (none = panic): accessors
 /-- `impl Index<usize>` (schema.rs): `&self.inner().names[id]`; `none` = panic. -/
 def idx (m : M) (i : Nat) : Option String := m.vec[i]?
 
@@ -55,15 +64,18 @@ def push (m : M) (n : String) : M × Nat :=
   let i := m.vec.length
   ({ vec := m.vec ++ [n], index := fun x => if x = n then some i else m.index x }, i)
 
+-- RUST graph/src/graph/schema.rs `NameMap::get_or_insert` [PROVEN] NameMap.getOrInsert/getOrInsertC: getOrInsert_spec, getOrInsert_first, getOrInsert_wf, getOrInsert_some, getOrInsertC_inv, getOrInsertC_model, uncapped_try_from_none
 /-- `get_or_insert` (schema.rs) on `names`/`ids`; `cap` is `capacity()`. -/
 def getOrInsert (cap : Nat) (m : M) (n : String) : M × Option Nat :=
   match m.index n with
   | some i => (m, some i)
   | none => if m.vec.length ≥ cap then (m, none) else let r := push m n; (r.1, some r.2)
 
+-- RUST graph/src/graph/attribute_store.rs `AttrNameMap::insert` [PROVEN] NameMap.insert (= getOrInsert MAX, #3757): insert_wf; schema-hash key chain: insertC_inv, insertC_model
 /-- `AttrNameMap::insert` (attribute_store.rs): `get_or_insert`, result dropped. -/
 def insert (m : M) (n : String) : M := (getOrInsert MAX m n).1
 
+-- RUST graph/src/graph/attribute_store.rs `AttrNameMap::get_or_create` [PROVEN] NameMap.getOrCreate (getOrInsert MAX, then u16::try_from, else NONE; #3757): getOrCreate_spec, getOrCreate_wf, getOrCreate_prefix, mint_cast_exact, uncapped_try_from_none; schema-hash key chain: getOrCreateC_inv, getOrCreateC_model
 /-- `AttrNameMap::get_or_create` (attribute_store.rs). -/
 def getOrCreate (m : M) (n : String) : M × Nat :=
   let r := getOrInsert MAX m n
@@ -328,6 +340,7 @@ inductive Kind where
   | propKeys
   deriving DecidableEq
 
+-- RUST graph/src/graph/schema.rs `NameMap::tag` [PROVEN] NameMap.Kind.tag: getOrInsertC_inv, fromNames_chainInv (labels 0, types 1, keys 2 = graph_queries SchemaHash.listsHash tags)
 /-- `NameMap::tag` (schema.rs). -/
 def Kind.tag : Kind → Nat
   | .labels => 0
@@ -336,11 +349,14 @@ def Kind.tag : Kind → Nat
 
 def USIZE_MAX : Nat := 2 ^ 64 - 1
 
+-- RUST graph/src/graph/schema.rs `NameMap::capacity` [PROVEN] NameMap.Kind.capacity (MAX for property keys, usize::MAX else): getOrInsert_spec, getOrInsert_some, getOrCreate_spec
 /-- `NameMap::capacity` (schema.rs). -/
 def Kind.capacity : Kind → Nat
   | .propKeys => MAX
   | .labels | .relTypes => USIZE_MAX
 
+-- RUST graph/src/graph/schema.rs `NameMap::inner` [PROVEN] NameMap.MC (the variant's NameList; Kind kept apart): accessors
+-- RUST graph/src/graph/schema.rs `NameMap::inner_mut` [PROVEN] NameMap.MC (the variant's NameList; Kind kept apart): getOrInsertC_model, fromNames_vec
 structure MC where
   m : M
   chain : Nat
@@ -358,12 +374,14 @@ def getOrInsertC (xc : Nat → Nat → String → Nat) (k : Kind) (c : MC) (n : 
   | none => if c.m.vec.length ≥ k.capacity then (c, none) else
       let r := push c.m n; (⟨r.1, xc k.tag c.chain n⟩, some r.2)
 
+-- RUST graph/src/graph/schema.rs `NameMap::from_names` [PROVEN] NameMap.fromNames (truncate to capacity, entry().or_insert = first position, chain_of): fromNames_first, fromNames_vec, fromNames_chainInv, fromNames_eq_inserts; graph_queries Ids.restore_LInv_any
 /-- `NameMap::from_names(list, names)` (schema.rs): truncate to the capacity,
 `ids` by `entry().or_insert` (first position wins), `chain = chain_of(tag, names)`. -/
 def fromNames (xc : Nat → Nat → String → Nat) (k : Kind) (names : List String) : MC :=
   let ns := names.take k.capacity
   ⟨⟨ns, fromIds ns 0 (fun _ => none)⟩, ns.foldl (xc k.tag) 0⟩
 
+-- RUST graph/src/graph/schema.rs `NameMap::chain` [PROVEN] NameMap.chain (getter): ChainInvT kept by getOrInsertC_inv, built by fromNames_chainInv; ChainInv by insertC_inv, getOrCreateC_inv, default_chainInv
 /-- `NameMap::chain` (schema.rs). -/
 def chain (c : MC) : Nat := c.chain
 
@@ -421,6 +439,7 @@ theorem getOrCreateC_model (cp : Nat → String → Nat) (c : MC) (n : String) :
   simp only [getOrCreateC, getOrCreate]
   exact ⟨this.1, by rw [this.2]; rfl⟩
 
+-- RUST graph/src/graph/schema.rs `<Schema as Default>::default` [PROVEN] NameMap.default_chainInv (empty lists, chains 0); graph_queries SchemaHash.newGC_inv, empty_hash
 theorem default_chainInv (cp : Nat → String → Nat) (idx : String → Option Nat) :
     ChainInv cp ⟨⟨[], idx⟩, 0⟩ := rfl
 

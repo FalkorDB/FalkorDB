@@ -27,6 +27,7 @@ def fzWord (bits : F → Nat) (f : F) : Nat :=
 def b64 (f : F) : Nat := (bits64 f).toNat
 
 mutual
+-- RUST graph/src/runtime/functions/list.rs `hash_dedup_value` [PROVEN] Dedup.dwords/fzWord: Dedup.dwords_consistent (Value::eq => equal hashed words, every modelled value: Int as f64, signed zeros, nested lists, maps by keys only), Dedup.dedup_pr_cases; Path/Rel/temporal arms not modelled (as Hash::hash)
 /-- `hash_dedup_value`: `Int(n)` hashes as `Float(n as f64)`; maps write only their
 length and sorted keys; every other variant writes `4` then `Hash for Value`. -/
 def dwords : V → List Nat
@@ -243,6 +244,7 @@ def bucketLoop (hf : List Nat → UInt64) : List V → List V → List V
       bucketLoop hf vs
         (if out.any (fun s => hf (dwords s) == hf (dwords v) && eqV s v) then out else out ++ [v])
 
+-- RUST graph/src/runtime/functions/list.rs `dedup_list` [PROVEN] Dedup.dedupList (linLoop/intLoop/bucketLoop, any hasher): Dedup.dedupList_eq_linLoop (= pre-#4236 list.dedup loop), Dedup.dedupList_spec (sublist + pairwise not =)
 /-- `dedup_list` (list.rs). -/
 def dedupList (hf : List Nat → UInt64) (vs : List V) : List V :=
   if vs.length ≤ LINEAR_LIMIT then linLoop vs []

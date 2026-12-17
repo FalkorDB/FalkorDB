@@ -67,6 +67,7 @@ def dijkLoop (o : FO F) (pop : List (Item F) → Option (Item F × List (Item F)
         if it.node == t then some (st2, true)
         else dijkLoop o pop step wf t n (relax o wf it.node it.weight (step it.node) st2)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `dijkstra_single_path` [PROVEN] Dijkstra.dijkstra (loop with lazy-deletion heap `pop`, labels as newest-first lists, settled list; fuelled, theorems cover finished runs): dijkstra_valid (any F, any heap with PopOk; popOk_popMax): `target != source`, a walk source->target over `node_successors` edges (direction/relTypes via AlgoSearch.stepOf, mem_stepOf), distinct nodes (settle order, loop_SI/chainD_ok), reported cost = left fold 0.0 + c e1 + ... in path order, weight finite; f64 optimality is not provable (non-associative +), so optimality is the separate exact-domain theorem DijkstraNat.dijkstraNat_spec (same algorithm at Nat: reported weight = sum of the path's weights and <= every walk's sum; cost sum; `some none` only when target = source or unreachable); maxCost/maxLen are not read (dispatch guard in run_path_algo only sends maxCost = none, maxLen = u32::MAX: RunAlgo.runAlgo_spec); popped-item = label weight is only proved for Nat; heap = popMax under DijkstraItem::cmp (std contract: pops a greatest); fuel exhaustion not bounded here
 /-- Outcome: `none` = out of fuel; `some none` = no path (or the `labels[&target]` panic);
 `some (some (edges, weight, cost))`. -/
 def dijkstra (o : FO F) (pop : List (Item F) → Option (Item F × List (Item F))) (step : Step ε)

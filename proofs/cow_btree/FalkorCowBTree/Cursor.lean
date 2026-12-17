@@ -301,6 +301,7 @@ theorem range_spec (c : Cfg) (h : Nat) (root : Node) (lo hi n : Nat) (hw : TreeW
   rw [ho]
   exact List.take_of_length_le (Nat.le_trans (List.length_filter_le _ _) hn)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `CowBTree::point` [PROVEN] point_spec, rangeDocs_spec (= range(k, k))
 /-- `CowBTree::point(k)` = `range(k, k)`: exactly the entries with key `k`. -/
 theorem point_spec (c : Cfg) (h : Nat) (root : Node) (k n : Nat) (hw : TreeWF c h root)
     (hn : (toList h root).length ≤ n) :

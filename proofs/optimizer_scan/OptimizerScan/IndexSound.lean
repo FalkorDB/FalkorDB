@@ -73,6 +73,7 @@ theorem sel_range (lo hi : Option V) (il ih : Bool)
 
 def qsem (q : IQ) (n : Node) : Bool := idxSel idx L (evalIQ q) n
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `build_op_query` [PROVEN] Index.sel_buildOp, flip_correct
 /-- **PROVEN**: `build_op_query` on a faithful literal is exact for every comparison. -/
 theorem sel_buildOp (op : Op) (c : V) (hc : goodV c = true) (hv : faithV (n.prop k) = true)
     (hk : k ∈ idx L) (hL : L ∈ n.labels) :
@@ -181,6 +182,7 @@ theorem sel_and2 (a b : IQ) : qsem idx L (.and [a, b]) n = (qsem idx L a n && qs
   cases h1 : build (idx L) (evalIQ a) <;> cases h2 : build (idx L) (evalIQ b) <;>
     by_cases hL : L ∈ n.labels <;> simp [hL]
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `merge_range_queries` [PROVEN] Index.sel_merge, rangeOK_merge, cu_merge; IndexCex C11 (string trap)
 /-- **PROVEN** (`merge_range_queries` is sound): merging two queries on the scanned node
 selects exactly the nodes both select, as long as both are well-formed ranges or not ranges
 at all; the merge result is again well-formed. -/
@@ -275,7 +277,7 @@ theorem trySingle_spec (opq : Nat → Node → Bool) (a : A) (L' : Nat) (q : IQ)
       simp only [nestedList, List.any_eq_false]
       intro t ht
       have := List.all_eq_true.mp hg t ht
-      rcases t with _ | ⟨_ | _ | _ | _ | _ | _⟩ | _ | _ | _ <;> simp_all [goodLitT, goodV]
+      rcases t with _ | ⟨_ | _ | _ | _ | _ | _⟩ | _ | _ | _ | _ <;> simp_all [goodLitT, goodV]
     simp only [trySingle, hasT, hasR, hnt, firstP, findLabel_single, Option.bind_eq_bind,
       anyPropR, hnest] at h
     by_cases hk : k ∈ idx L <;> simp [hk] at h

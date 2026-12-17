@@ -136,6 +136,7 @@ def propOf : D → Option Nat | .prop k => some k | _ => none
 /-- `extract_attribute_from_subtree`: the first `Property` in BFS order. -/
 def extractAttr (t : Ex) : Option Nat := (bfs [t]).findSome? propOf
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::extract_attribute_from_subtree` [PROVEN] Cleanup.extractAttr_some, extractAttr_none, mem_bfs
 theorem extractAttr_some (t : Ex) (k : Nat) (h : extractAttr t = some k) : D.prop k ∈ t.nodes := by
   obtain ⟨x, hx, hp⟩ := List.exists_of_findSome?_eq_some h
   have := (mem_bfs [t] x).mp hx
@@ -177,6 +178,7 @@ def hasAnyProp (t : Ex) : Bool := (bfs [t]).any (fun d => (propOf d).isSome)
 /-- `list_has_nested_list`: the root is a `List` with a direct `List` child. -/
 def nestedListE (t : Ex) : Bool := t.d == .list && t.cs.any (fun c => c.d == .list)
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::subtree_has_property_of` [PROVEN] Cleanup.hasPropOf_iff
 theorem hasPropOf_iff (t : Ex) (a : Nat) :
     hasPropOf t a = true ↔ ∃ k cs, Ex.node (.prop k) cs ∈ t.subtrees ∧ ∃ c ∈ cs, c.d = .var a := by
   unfold hasPropOf
@@ -190,6 +192,7 @@ theorem hasPropOf_iff (t : Ex) (a : Nat) :
   · rintro ⟨k, cs, hs, c, hc, hd⟩
     exact ⟨_, hs, by simp only [propOfAlias, List.any_eq_true, beq_iff_eq]; exact ⟨c, hc, hd⟩⟩
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::subtree_has_any_property` [PROVEN] Cleanup.hasAnyProp_iff
 theorem hasAnyProp_iff (t : Ex) : hasAnyProp t = true ↔ ∃ k, D.prop k ∈ t.nodes := by
   unfold hasAnyProp
   simp only [List.any_eq_true, Option.isSome_iff_exists]
@@ -201,6 +204,7 @@ theorem hasAnyProp_iff (t : Ex) : hasAnyProp t = true ↔ ∃ k, D.prop k ∈ t.
   · rintro ⟨k, hk⟩
     exact ⟨.prop k, (mem_bfs [t] _).mpr (by simp [Ex.nodesL, hk]), k, rfl⟩
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `list_has_nested_list` [PROVEN] Cleanup.nestedListE_iff
 theorem nestedListE_iff (d : D) (cs : List Ex) :
     nestedListE (.node d cs) = true ↔ d = .list ∧ ∃ c ∈ cs, c.d = .list := by
   simp [nestedListE, Ex.d, Ex.cs]
@@ -214,6 +218,7 @@ def nonIdxD (lossyI : Int → Bool) (scan : Option Nat) : D → Bool
   | .func _ => true
   | _ => false
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `is_non_indexable_subexpr` [PROVEN] Cleanup.nonIdxD_spec
 theorem nonIdxD_spec (lossyI : Int → Bool) (scan : Option Nat) (d : D) :
     nonIdxD lossyI scan d = true ↔
       (∃ v, d = .var v ∧ scan ≠ some v) ∨ d = .param ∨ (∃ v, d = .cint v ∧ lossyI v = true) ∨
@@ -268,6 +273,7 @@ theorem sum_ite_single (s c : Nat) : ∀ N : List Nat, N.Nodup →
     · subst h1; simp [hn.1]
     · by_cases h2 : s ∈ N <;> simp [h1, h2]
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::prune_all_node_scan_child` [PROVEN] Cleanup.prune_sound, prune_sound_rows (#3594: the scan's children are re-attached beneath the edge scan, lines 1113-1122); guard = references.rs index_query_references_variable by (id, scope) (proofs/optimizer_rewrites References.iqRefs_iff)
 /-- **PROVEN** (`prune_all_node_scan_child` is sound): dropping a leaf
 `AllNodeScan` child yields the same edge multiset — every index edge is emitted
 exactly once, by the row binding its `from` node — provided the node scan
@@ -315,6 +321,7 @@ theorem prune_sound_rows {R : Type} (rows : List R) (N : List Nat) (E : List Ed)
 
 /-! ## Endpoint label filter -/
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `build_has_labels_filter` [PROVEN] Cleanup.hasLabelsFilter, isHasLabelsFor_build, addToLabels_idem
 def hasLabelsFilter (v : Nat) (labels : List Nat) : Ex :=
   .node (.func "hasLabels") [.node (.var v) [], .node .list (labels.map (fun l => .node (.cstr l) []))]
 
@@ -330,9 +337,11 @@ def addToLabels (toAlias : Nat) (toLabels : List Nat) (parent : Option (Option E
   else if parent.any (fun p => p.any (isHasLabelsFor · toAlias)) then none
   else some (hasLabelsFilter toAlias toLabels)
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `is_has_labels_for` [PROVEN] Cleanup.isHasLabelsFor_build, addToLabels_idem
 theorem isHasLabelsFor_build (v : Nat) (ls : List Nat) : isHasLabelsFor (hasLabelsFilter v ls) v = true := by
   simp [isHasLabelsFor, hasLabelsFilter]
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::add_to_labels_filter` [PROVEN] Cleanup.addToLabels_idem, hasLabelsSem
 /-- **PROVEN**: the pass adds the `hasLabels(to, labels)` filter once, and the
 re-run of the driver over the new parent is a no-op (so `rewrite_until_stable`
 terminates on this pass). -/
@@ -360,6 +369,7 @@ def untilStable {Pl : Type} (positions : Pl → List Nat) (step : Pl → Nat →
     | none => p
     | some p' => untilStable positions step fuel p'
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::rewrite_until_stable` [PROVEN] Cleanup.untilStable_preserves, untilStable_stable
 /-- **PROVEN**: every invariant (e.g. "selects the same rows") preserved by a
 single rewrite is preserved by the driver. -/
 theorem untilStable_preserves {Pl : Type} (positions : Pl → List Nat) (step : Pl → Nat → Option Pl)
@@ -397,6 +407,7 @@ inductive Anc
   | pending (nchildren : Nat)
   | other
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `governing_filter` [PROVEN] Cleanup.governingFilter: governingFilter_spec (parent Filter, or grandparent across one single-child IncludePending ⇒ over_pending)
 /-- `governing_filter` (`utilize_index.rs`): the `Filter` directly above the scan, or above a
     single-child `IncludePending` above it. Returns the Filter's depth (its `NodeIdx`), the filter, and
     whether an `IncludePending` was skipped. -/
@@ -445,6 +456,7 @@ def matchScanWithFilter {S : Type} (src : Option S) (anc : List Anc) : Option (S
   | some s, some (d, f, op) => some (s, d, f, op)
   | _, _ => none
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `match_scan_with_filter` [PROVEN] Cleanup.matchScanWithFilter_spec
 theorem matchScanWithFilter_spec {S : Type} (src : Option S) (anc : List Anc) (s : S) (d : Nat) (f : F) (op : Bool) :
     matchScanWithFilter src anc = some (s, d, f, op) ↔ src = some s ∧ governingFilter anc = some (d, f, op) := by
   unfold matchScanWithFilter
@@ -491,7 +503,7 @@ theorem idxScan_labels (idx : Nat → List Nat) (opq : Nat → Node → Bool) (L
   by_cases hL : L' = L
   · subst hL
     split at h1
-    · simp only [idxSel, Bool.and_eq_true, decide_eq_true_eq] at h1; exact h1.1
+    · simp only [hitSel, idxSel, Bool.and_eq_true, decide_eq_true_eq] at h1; exact h1.1.1
     · simp only [Bool.and_eq_true] at h1; simpa [hasAll] using h1.1
   · have he : [L].erase L' = [L] := by
       rw [List.erase_cons]; simp [show ¬ L = L' from fun e => hL e.symm]
@@ -540,6 +552,7 @@ theorem overPending_needs_filter (idx : Nat → List Nat) (opq : Nat → Node �
     (X.sel idx opq p || pend p) = true ∧ pendingSel idx opq pend f (.labelScan []) p = false := by
   simp [pendingSel, hp, hfail]
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_index_rewrite` [PROVEN] Cleanup.tryIndexRewrite: tryIndexRewrite_sound, tryIndexRewrite_pending_sound (inline path removed by #2390)
 /-- `try_index_rewrite` (`utilize_index.rs`) for a single-label node scan: only the
     filter push-down path remains (#2390). -/
 def tryIndexRewrite (idx : Nat → List Nat) (L : Nat) (gov : Option (Nat × F × Bool)) : Option Plan :=
@@ -582,6 +595,7 @@ def utilizeIndex {Pl : Type} (positions : Pl → List Nat) (s1 s2 s3 s4 : Pl →
   untilStable positions s4 fuel (untilStable positions s3 fuel
     (untilStable positions s2 fuel (untilStable positions s1 fuel p)))
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::utilize_index` [PROVEN] Cleanup.utilizeIndex_sound (4 passes compose), Index.utilize_sound, Cleanup.tryIndexRewrite_sound/_pending_sound, EdgeInline.edge_utilize_sound
 theorem utilizeIndex_sound {Pl : Type} (positions : Pl → List Nat) (s1 s2 s3 s4 : Pl → Nat → Option Pl)
     (sem : Pl → Pl → Prop) (p0 : Pl) (htrans : ∀ a b, sem p0 a → sem a b → sem p0 b)
     (hrefl : sem p0 p0)

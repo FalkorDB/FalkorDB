@@ -31,7 +31,9 @@ their `sel` agree on every node of the graph.
 | `utilize`                  | `apply_filter_pushdown` + `try_index_rewrite`, `utilize_index.rs` |
 | `inListItems`              | the `IndexQuery::InList` arm of `NodeByIndexScanOp::evaluate_index_query`, `node_by_index_scan.rs` |
 | `qraises`, `qvalues`, `qholds` | `IndexQuery::{raises, holds_values, holds}` (`index/mod.rs`), what `Runtime::node_holds` / `relationship_holds` (`runtime.rs`) keep |
-| `Plan.idxScan` sel         | `NodeByIndexScanOp::next` / `EdgeByIndexScanOp::next`: the index's rows, or (when `can_utilize_index` refuses) the label scan keeping the entities the query holds on (`node_holds`), then the extra labels |
+| `boolKey`, `mayFalse`, `qkeys`, `confirmHit` | `shares_bool_key`, `may_return_false_hits`, `keys`, `confirms_hit` (`index/mod.rs`) |
+| `hitSel`                   | the served rows filtered by `node_hit_confirmed` / `relationship_hit_confirmed` (`runtime.rs`) when `may_return_false_hits` |
+| `Plan.idxScan` sel         | `NodeByIndexScanOp::next` / `EdgeByIndexScanOp::next`: the index's rows (`hitSel`), or (when `can_utilize_index` refuses) the label scan keeping the entities the query holds on (`node_holds`), then the extra labels |
 -/
 namespace OptimizerScan.Index
 
@@ -142,8 +144,9 @@ def valueToNumeric : V → Option Int
   | .b x => some (bI x)
   | _ => none
 
-/-- `int_loses_f64_precision`: `unsigned_abs & 0x7FF0_0000_0000_0000 != 0`. -/
-def lossy (x : Int) : Bool := (x.natAbs &&& 0x7FF0000000000000) != 0
+/-- `int_loses_f64_precision`: `unsigned_abs & 0xFFF0_0000_0000_0000 != 0` (#4198: `i64::MIN`
+included). -/
+def lossy (x : Int) : Bool := (x.natAbs &&& 0xFFF0000000000000) != 0
 
 def geB (x c : Int) (incl : Bool) : Bool := if incl then decide (c ≤ x) else decide (c < x)
 def leB (x c : Int) (incl : Bool) : Bool := if incl then decide (x ≤ c) else decide (x < c)
@@ -291,7 +294,8 @@ theorem canUtilize_inList_eq_or (k : Nat) (vs : List V) :
 inductive T
   | prop (k : Nat)              -- `n.k` on the scanned node
   | lit (v : V)                 -- a literal (after the planner's constant folding)
-  | param (v : V)               -- `$p`, or a variable bound by another operator
+  | param (v : V)               -- `$p` (`ExprIR::Parameter`)
+  | var (v : V)                 -- a variable bound by another operator
   | abs (t : T)                 -- a FuncInvocation (`abs(...)`, …)
   | add (a b : T)               -- `ExprIR::Add` (not a FuncInvocation!)
   deriving Repr
@@ -314,7 +318,7 @@ inductive F | atom (a : A) | and (as : List A) | or (as : List A)
 def evalT (n : Node) : T → V
   | .prop k => n.prop k
   | .lit v => v
-  | .param v => v
+  | .param v | .var v => v
   | .abs t => match evalT n t with
     | .i x => .i x.natAbs
     | _ => .null
@@ -358,7 +362,7 @@ def evalF (opq : Nat → Node → Bool) (n : Node) : F → Bool
 
 def hasT : T → Bool
   | .prop _ => true
-  | .lit _ | .param _ => false
+  | .lit _ | .param _ | .var _ => false
   | .abs t => hasT t
   | .add a b => hasT a || hasT b
 
@@ -370,7 +374,7 @@ def hasR : R → Bool
 agrees on every subtree with at most one property per depth — all shapes used below). -/
 def firstP : T → Option Nat
   | .prop k => some k
-  | .lit _ | .param _ => none
+  | .lit _ | .param _ | .var _ => none
   | .abs t => firstP t
   | .add a b => (firstP a).orElse (fun _ => firstP b)
 
@@ -386,7 +390,7 @@ def litFlag : V → Bool
 def nonIdxT : T → Bool
   | .prop _ => false
   | .lit v => litFlag v
-  | .param _ => true
+  | .param _ | .var _ => true
   | .abs _ => true
   | .add a b => nonIdxT a || nonIdxT b
 
@@ -420,10 +424,12 @@ def scalarLit : T → Bool
   | _ => false
 
 /-- The scalar-literal whitelist and the structural walk of `needs_post_filter`
-(`utilize_index.rs`): the part after the `OR` array-probe check. -/
+(`utilize_index.rs`): the part after the `OR` array-probe check. Since #4198 a bare `$param`
+right-hand side is whitelisted too (`rhs_is_param_list`): the scan checks its members at run time. -/
 def needsPostBase : F → Bool
   | .atom (.inn (.prop _) (.list ts)) =>
     if !ts.isEmpty && ts.all scalarLit then false else true
+  | .atom (.inn (.prop _) (.term (.param _))) => false
   | .atom a => nonIdxA a
   | .and as => as.any nonIdxA
   | .or as => as.any nonIdxA
@@ -458,6 +464,7 @@ def orProbe : F → Bool
   | .and as => as.any orA && as.any probeA
   | .or as => as.any probeA
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::needs_post_filter` [PROVEN] Index.needsPost = orProbe || needsPostBase (#3751: an OR holding an array probe `x IN n.prop` keeps the Filter): needsPost_false (unflagged ⇒ base walk unflagged: used by utilize_sound, ¬keep ⇒ canUtilize), needsPost_or_ac, tryPushdown_or_ac_keeps_filter (W9-scan-1 fixed); #4198 `n.k IN $param` whitelisted: needsPost_param, needsPost_var (a variable keeps its Filter), utilize_param_sound (exact for any parameter, with the hit confirmation hitSel), param_needs_confirm; IndexCex C4 (computed constant; fixed)
 /-- `needs_post_filter` (`utilize_index.rs`). -/
 def needsPost (f : F) : Bool := orProbe f || needsPostBase f
 
@@ -492,6 +499,10 @@ def nestedList : R → Bool
 
 def anyPropR : R → Bool := hasR
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::extract_attribute_and_expression_from_filter` [PROVEN] Index.trySingle cmp arm; trySingle_spec
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_in_filter_scan` [PROVEN] Index.trySingle inn arm (bare `n.k` side via bare_property_of, #3068); sel_inList, trySingle_spec, trySingle_inn_bare; IndexCex C7/C7'/C8 (fixed by #3068: now agree)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_single_filter_scan` [PROVEN] Index.trySingle; trySingle_spec
+-- RUST graph/src/planner/optimizer/utilize_index.rs `bare_property_of` [PROVEN] Index.trySingle inn arm (`match l with .prop k` / `match r with .term (.prop k)`; Paren unwrapping abstracted: the model has no Paren); trySingle_inn_bare; IndexCex C7/C7'/C8 agree
 /-- `try_single_filter_scan` / `try_in_filter_scan` (`utilize_index.rs`). Since #3068 the
 `IN` arm needs the index side to be the bare property (`bare_property_of`). -/
 def trySingle (idx : Nat → List Nat) (ls : List Nat) : A → Option (Nat × IQ)
@@ -546,6 +557,7 @@ def mergeInto (m : Option (Nat × IQ)) (L : Nat) (q : IQ) : Option (Nat × IQ) :
   | none => some (L, q)
   | some (L0, q0) => some (L0, mergeRange q0 q)
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::is_array_contains` [PROVEN] Index.isArrayContains: isArrayContains_good, isArrayContains_ac (IndexArray), tp_atom, pushAnd
 /-- `value IN n.prop` (array-contains): the index may answer it with false positives, so its
 filter is always kept (`is_array_contains`, `utilize_index.rs`). -/
 def isArrayContains : A → Bool
@@ -566,6 +578,7 @@ def iqKey : IQ → Option Nat
   | .eq k _ | .range k _ _ _ _ | .inList k _ | .contains k _ => some k
   | .and _ | .or _ => none
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::served_disjunction` [PROVEN] Index.servedDisj (#4101: none if a disjunct is array-contains; the OR's index query when every branch reads one attribute): IndexPipeline.servedDisj_spec (on L, selects exactly the disjunction, not a range, usable unless an IN), conjScan_spec; examples after tryPushdown_or_one_label (two attributes, another label, array-contains: not served)
 /-- `served_disjunction` (`utilize_index.rs`, #4101): the index query for an `OR` conjunct of an
 AND, `try_filter_pushdown` of the OR itself, only when no disjunct is an array-contains and every
 disjunct's query reads one attribute. -/
@@ -622,6 +635,7 @@ def sortPos : List (Nat × A) → List (Nat × A)
   | [] => []
   | p :: ps => insPos p (sortPos ps)
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_filter_pushdown` [PROVEN] Index.tryPushdown/pushAnd/pushOr/conjScan (#4101: AND conjuncts tagged with positions, ORs last, an OR conjunct served via servedDisj on the label already chosen, leftovers back in position order; an OR over two labels is not served); pushAnd_spec, pushOr_spec, conjScan_spec, utilize_sound (goodF admits OR conjuncts of covered atoms in an AND), tryPushdown_or_one_label (fixes C6) (an array-contains conjunct keeps its filter since #3736: C10 now states agreement); IndexArray.utilize_sound_ac for array-contains conjuncts (#3736); IndexHolds.tryPushdown_holds (IndexPipeline) with pushAnd_holds, pushOr_holds, servedDisj_holds, conjScan_holds, trySingle_holds, holds_merge: whatever is pushed is accepted by `IndexQuery::holds` on every node the filter accepts, so the declined-scan fallback never loses a row
 /-- `try_filter_pushdown` (`utilize_index.rs`). -/
 def tryPushdown (idx : Nat → List Nat) (ls : List Nat) : F → Option (Nat × IQ × List A)
   | .and as =>
@@ -637,6 +651,7 @@ def tryPushdown (idx : Nat → List Nat) (ls : List Nat) : F → Option (Nat × 
     | some (L, q) => some (L, q, if isArrayContains a then [a] else [])
     | none => none
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::can_seek_index` [PROVEN] Index.canSeek; canSeek_iff (true exactly when tryPushdown is some: the rewrite utilize applies)
 /-- `can_seek_index` (`utilize_index.rs`, #3889): `try_filter_pushdown(..).is_some()`. -/
 def canSeek (idx : Nat → List Nat) (ls : List Nat) (f : F) : Bool := (tryPushdown idx ls f).isSome
 
@@ -645,6 +660,7 @@ theorem canSeek_iff (idx : Nat → List Nat) (ls : List Nat) (f : F) :
     canSeek idx ls f = true ↔ ∃ r, tryPushdown idx ls f = some r := by
   unfold canSeek; cases tryPushdown idx ls f <;> simp
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::seek_index_label` [PROVEN] Index.seekLabel: seekLabel_sound (the label it reports is the one tryPushdown serves the filter from), seekLabel_canSeek, seekLabel_or_needs_one_label (an OR over two labels has none)
 /-- `seek_index_label` (`utilize_index.rs`, #3889): the label `try_filter_pushdown`
 serves `f` from; for an OR, every disjunct's label, which must all be the same
 (`labels.next()??`: an empty OR has none). -/
@@ -815,13 +831,72 @@ inductive Plan
 
 def hasAll (ls : List Nat) (n : Node) : Bool := ls.all (· ∈ n.labels)
 
+/-- A value whose index key is `false`'s or `true`'s (`Bool`, or `shares_bool_key`: `0`, `1`). -/
+def boolKey : V → Bool
+  | .b _ => true
+  | .i x => x == 0 || x == 1
+  | _ => false
+
+mutual
+/-- `IndexQuery::may_return_false_hits` (`index/mod.rs`, #4198): an `IN` list holding a `Bool`,
+`0` or `1`, anywhere under `And`/`Or`. -/
+def mayFalse : Q → Bool
+  | .inList _ vs => vs.any boolKey
+  | .and qs => mayFalseAny qs
+  | .or qs => mayFalseAny qs
+  | _ => false
+def mayFalseAny : List Q → Bool
+  | [] => false
+  | q :: qs => mayFalse q || mayFalseAny qs
+end
+
+mutual
+/-- `IndexQuery::keys`: the attributes the query reads. -/
+def qkeys : Q → List Nat
+  | .eq k _ | .range k .. | .inList k _ | .contains k _ => [k]
+  | .and qs => qkeysAll qs
+  | .or qs => qkeysAll qs
+def qkeysAll : List Q → List Nat
+  | [] => []
+  | q :: qs => qkeys q ++ qkeysAll qs
+end
+
+/-- `IndexQuery::confirms_hit` (`index/mod.rs`, #4198): a hit none of whose read attributes shares
+a key with a `Bool` passes; any other is kept iff the query `holds` on it. -/
+def confirmHit (q : Q) (n : Node) : Bool :=
+  !(qkeys q).any (fun k => boolKey (n.prop k)) || qholds q n
+
+/-- The rows a served query yields after #4198: the index's, filtered by `node_hit_confirmed`
+when `may_return_false_hits` (`node_by_index_scan.rs`, `edge_by_index_scan.rs`). A `Node` here is one
+snapshot (no attribute write staged by the query), so `has_staged_node_attrs` is false and
+`confirms_hit`'s `staged` branch never fires (native_index `scanOpH_staged`, `confirmsHit_staged`). -/
+def hitSel (idx : Nat → List Nat) (L : Nat) (q : Q) (n : Node) : Bool :=
+  idxSel idx L q n && (!mayFalse q || confirmHit q n)
+
+/-- The confirmation never drops a hit the query holds on. -/
+theorem hitSel_eq (idx : Nat → List Nat) (L : Nat) (q : Q) (n : Node)
+    (h : idxSel idx L q n = true → qholds q n = true) : hitSel idx L q n = idxSel idx L q n := by
+  unfold hitSel confirmHit
+  cases hs : idxSel idx L q n
+  · rfl
+  · simp [h hs]
+
+/-- …and drops every false hit of a query that may return them, on an entity whose read
+attributes share a key with a `Bool`. -/
+theorem hitSel_confirms (idx : Nat → List Nat) (L : Nat) (q : Q) (n : Node)
+    (hm : mayFalse q = true) (h : hitSel idx L q n = true)
+    (ha : (qkeys q).any (fun k => boolKey (n.prop k)) = true) : qholds q n = true := by
+  simp only [hitSel, confirmHit, hm, ha, Bool.not_true, Bool.false_or, Bool.and_eq_true] at h
+  exact h.2
+
 def Plan.sel (idx : Nat → List Nat) (opq : Nat → Node → Bool) : Plan → Node → Bool
   | .labelScan ls, n => hasAll ls n
   | .idxScan ls L q, n =>
     let qv := evalIQ q
-    (if canUtilize qv then idxSel idx L qv n else hasAll ls n && qholds qv n) && hasAll (ls.erase L) n
+    (if canUtilize qv then hitSel idx L qv n else hasAll ls n && qholds qv n) && hasAll (ls.erase L) n
   | .filter f p, n => Plan.sel idx opq p n && evalF opq n f
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::apply_filter_pushdown` [PROVEN] Index.utilize = Cleanup.utilizeP false (utilizeP_false); utilize_sound; over_pending: utilizeP_true, overPending_sound, overPending_needs_filter; the index scan the rewrite builds (`Plan.idxScan` sel) is the index's rows or, when `can_utilize_index` refuses, the label scan keeping `qholds` (`node_holds`): IndexHolds.idxScan_rows, idxScan_buildOp_rows; #3335: remaining conjuncts rebuilt with and_of (model .and rem; same verdict: optimizer_rewrites AndOf.flat_passes)
 /-- `apply_filter_pushdown` driven by `try_index_rewrite` (`utilize_index.rs`). -/
 def utilize (idx : Nat → List Nat) (ls : List Nat) (f : F) : Plan :=
   match tryPushdown idx ls f with

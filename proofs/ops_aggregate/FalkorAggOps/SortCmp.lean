@@ -24,9 +24,12 @@ def cmpKey (cv : V → V → Ordering) (a b : OKey V) : Ordering :=
   let o := cv a.value b.value
   if a.desc then o.swap else o
 
+-- RUST graph/src/runtime/ops/sort.rs `<OrderedKey as PartialEq>::eq` [PROVEN] SortCmp.okEq: cmpKey_spec
 /-- sort.rs -/
 def okEq (cv : V → V → Ordering) (a b : OKey V) : Bool := cmpKey cv a b == .eq
+-- RUST graph/src/runtime/ops/sort.rs `<OrderedKey as Ord>::cmp` [PROVEN] SortCmp.okCmp: cmpKey_spec, Discharge.cmpKey_lawful_main, Discharge.cmpKey_trans_main (Lawful sort_cmp discharged: Discharge.lawful_main)
 def okCmp (cv : V → V → Ordering) (a b : OKey V) : Ordering := cmpKey cv a b
+-- RUST graph/src/runtime/ops/sort.rs `<OrderedKey as PartialOrd>::partial_cmp` [PROVEN] SortCmp.okPartialCmp: cmpKey_spec
 def okPartialCmp (cv : V → V → Ordering) (a b : OKey V) : Option Ordering := some (okCmp cv a b)
 
 theorem swap_swap (o : Ordering) : o.swap.swap = o := by cases o <;> rfl
@@ -84,6 +87,7 @@ def rcLoop (cv : V → V → Ordering) (nul : V) (a b : List V) : List Nat → O
     let o := slotCmp cv nul a[id]? b[id]?
     if o != .eq then o else rcLoop cv nul a b ids
 
+-- RUST graph/src/runtime/ops/sort.rs `compare_row_content` [PROVEN] SortCmp.rowContent: rcLoop_eq_fold, rowContent_swap, rowContent_refl
 /-- sort.rs: `for id in 0..max(len a, len b)`, first non-Equal wins. -/
 def rowContent (cv : V → V → Ordering) (nul : V) (a b : List V) : Ordering :=
   rcLoop cv nul a b (List.range (max a.length b.length))
@@ -134,11 +138,14 @@ structure HEntry (V : Type) where
   seq : Nat
   row : List V
 
+-- RUST graph/src/runtime/ops/sort.rs `<HeapEntry as Ord>::cmp` [PROVEN] SortCmp.heapCmp: heapCmp_seq_strict, lexCmp_swap, Discharge.heapCmp_main (heapCmp_swap/heapCmp_refl with Lawful sort_cmp discharged: Discharge.lawful_main)
 /-- sort.rs — keys lexicographically, then row content, then `seq`. -/
 def heapCmp (cv : V → V → Ordering) (nul : V) (x y : HEntry V) : Ordering :=
   ((lexCmp (cmpKey cv) x.keys y.keys).then (rowContent cv nul x.row y.row)).then
     (compare x.seq y.seq)
+-- RUST graph/src/runtime/ops/sort.rs `<HeapEntry as PartialEq>::eq` [PROVEN] SortCmp.heEq: heEq_partial, heapCmp_seq_strict
 def heEq (cv : V → V → Ordering) (nul : V) (x y : HEntry V) : Bool := heapCmp cv nul x y == .eq
+-- RUST graph/src/runtime/ops/sort.rs `<HeapEntry as PartialOrd>::partial_cmp` [PROVEN] SortCmp.hePartialCmp: heEq_partial
 def hePartialCmp (cv : V → V → Ordering) (nul : V) (x y : HEntry V) : Option Ordering :=
   some (heapCmp cv nul x y)
 
@@ -204,6 +211,7 @@ def tbCols (cols : List (Nat → Nat → Ordering)) (a b : Nat) : Ordering :=
   | c :: cs => if c a b != .eq then c a b else tbCols cs a b
   | [] => compare a b
 
+-- RUST graph/src/runtime/ops/sort.rs `tiebreak` [PROVEN] SortCmp.tiebreak/tbCols: tiebreak_strict (distinct rows never tie), tiebreak_swap (antisymmetric given antisymmetric compare_at/compare_rows_at = sort_cmp: Discharge.lawful_main)
 /-- sort.rs: the remaining keys (`trees.iter().enumerate().skip(1)`, each
 `typed_keys[k].compare_at(a, b)`, reversed when `desc`), then `tbCols`. -/
 def tiebreak (keys : List ((Nat → Nat → Ordering) × Bool)) (cols : List (Nat → Nat → Ordering))

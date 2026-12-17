@@ -113,6 +113,7 @@ def resolveRefs (dict attrs : List Name) (label : Name) (fields : List Name) :
     | none => .error "field is not registered"
     | some fs => .ok (lid, fs)
 
+-- RUST graph/src/effects/v3/emit.rs `build_index_buffer` [PROVEN] EmitDDL.buildIndexRec/resolveRefs + encodeAll: buildIndexRec_verifies, encodeAll_ok
 /-- `build_index_buffer`: schema additions, then the record. -/
 def buildIndexRec (dict attrs : List Name) (create : Bool) (label : Name) (fields : List Name) (t : IdxType) :
     Except String (Bool × List (Nat × Name) × Nat × List (Nat × Name)) :=
