@@ -1208,7 +1208,7 @@ fn register_bfs(funcs: &mut Functions) {
                     compact_source,
                     max_level,
                     -1, // no specific destination
-                    false, // many_expected
+                    max_depth < 0, // unbounded BFS may visit a large part of the graph
                     msg.as_mut_ptr(),
                 );
 
@@ -3514,6 +3514,7 @@ fn register_maxflow(funcs: &mut Functions) {
                         GrB_MAX_FP64,
                     );
                 }
+
                 GrB_Matrix_wait(cap_mtx, GrB_WaitMode::GrB_COMPLETE as i32);
 
                 let mut lag_g = create_lagraph_graph(
@@ -3613,4 +3614,89 @@ fn register_maxflow(funcs: &mut Functions) {
             ]))
         }
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{graph::graph::Graph, locks::WriteEscalation, planner::IR};
+    use orx_tree::DynTree;
+    use roaring::RoaringTreemap;
+    use std::collections::HashMap;
+
+    struct ReadOnly;
+
+    impl WriteEscalation for ReadOnly {
+        fn upgrade_to_write(
+            &self,
+            _fork: &mut Graph,
+            _shared: bool,
+        ) -> Result<(), String> {
+            Err("a read query does not write".into())
+        }
+    }
+
+    fn bfs_nodes(batch: &Batch<'_>) -> Vec<NodeId> {
+        let Some(Value::List(values)) = batch.value_at(0, 0) else {
+            panic!("expected a node list in BFS result");
+        };
+        let mut nodes = values
+            .iter()
+            .map(|value| match value {
+                Value::Node(id) => *id,
+                other => panic!("expected a node in BFS result, got {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        nodes.sort_unstable();
+        nodes
+    }
+
+    #[test]
+    fn bfs_unbounded_hint_preserves_reachable_nodes() {
+        crate::graph::graphblas::test_init::ensure_init();
+        let mut graph = Graph::new(0, 0, 1, 0, "bfs-test");
+        graph
+            .create_nodes(&[0, 1, 2].into_iter().collect::<RoaringTreemap>())
+            .unwrap();
+        graph
+            .create_relationships_bulk(&ArcStr::from("E1"), &[0, 1], &[1, 2], &[0, 1])
+            .unwrap();
+
+        let runtime = Runtime::new(
+            Arc::new(graph),
+            HashMap::new(),
+            Arc::new(DynTree::new(IR::Argument(None))),
+            false,
+            String::new(),
+            -1,
+            false,
+            None,
+            0,
+            None,
+            &ReadOnly,
+        );
+        let mut functions = Functions::new();
+        register_bfs(&mut functions);
+        let procedure = functions
+            .get("algo.BFS", &FnType::Procedure(Vec::new()))
+            .unwrap();
+
+        let unbounded = procedure
+            .call_procedure_batch(
+                &runtime,
+                &[Value::Node(NodeId::from(0)), Value::Int(-1), Value::Null],
+                0b01,
+            )
+            .unwrap();
+        assert_eq!(bfs_nodes(&unbounded), [NodeId::from(1), NodeId::from(2)]);
+
+        let bounded = procedure
+            .call_procedure_batch(
+                &runtime,
+                &[Value::Node(NodeId::from(0)), Value::Int(1), Value::Null],
+                0b01,
+            )
+            .unwrap();
+        assert_eq!(bfs_nodes(&bounded), [NodeId::from(1)]);
+    }
 }
