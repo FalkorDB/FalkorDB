@@ -472,7 +472,6 @@ mod tests {
     use simsimd::capabilities;
 
     use super::*;
-    use crate::index::falkordb::vector::prefetch;
 
     const METRICS: [Metric; 3] = [Metric::Euclidean, Metric::Cosine, Metric::Ip];
 
@@ -737,16 +736,6 @@ mod tests {
         Kernel::new(Metric::Euclidean).many(&c, &[&c, &c], &mut [0.0]);
     }
 
-    /// Start loading the 4 candidates of `order` from `i`, as the search will before scoring them.
-    fn hint(
-        order: &[&[f32]],
-        i: usize,
-    ) {
-        for c in order.iter().skip(i).take(4) {
-            prefetch::range(c.as_ptr().cast(), size_of_val(*c));
-        }
-    }
-
     /// A call that scores every candidate into a buffer.
     type Score<'a> = Box<dyn FnMut(&mut [f32]) + 'a>;
 
@@ -801,8 +790,7 @@ mod tests {
     /// a time; each as the median of 7 rounds, with the slowest and fastest round. "hot"
     /// candidates fit in L2 (256 KiB); "cold" ones (128 MiB) are read in a shuffled order, from
     /// memory. `four/simsimd` includes `simsimd`'s per-call cost; `four/one` is what scoring 4 at
-    /// once adds at the same level; "hinted" runs prefetch the next 4 candidates first. Run it in
-    /// release:
+    /// once adds at the same level. Run it in release:
     ///
     /// `cargo test -p graph --release -- --ignored kernel_throughput --nocapture`
     #[test]
@@ -844,35 +832,14 @@ mod tests {
                         let four = move |out: &mut [f32]| kernel.many(q, order, out);
                         runs.push((format!("{level:?} four"), Box::new(four)));
                     }
-                    let one = move |out: &mut [f32]| {
-                        for (i, (o, c)) in out.iter_mut().zip(order).enumerate() {
-                            if i % 4 == 0 {
-                                hint(order, i + 4);
-                            }
-                            *o = simsimd_distance(metric, q, c);
-                        }
-                    };
-                    runs.push(("simsimd one hinted".to_string(), Box::new(one)));
-                    let best = Kernel::new(metric);
-                    let four = move |out: &mut [f32]| {
-                        for (i, (o, c)) in out.chunks_mut(4).zip(order.chunks(4)).enumerate() {
-                            hint(order, 4 * i + 4);
-                            best.many(q, c, o);
-                        }
-                    };
-                    runs.push((format!("{:?} four hinted", best.level()), Box::new(four)));
                     let rates = rates(n, &mut runs);
                     let mut row = format!("d{d} {set:4} {metric:9?}");
                     for ((name, _), [median, slowest, fastest]) in runs.iter().zip(&rates) {
                         write!(row, " | {name} {median:.1} ({slowest:.1}-{fastest:.1})").unwrap();
                     }
                     // Runs 1 and 2 are the fastest level's: `kernels` lists it first.
-                    let ratio = |a: usize, b: usize| rates[a][0] / rates[b][0];
-                    let hinted = rates.len() - 1;
-                    let ratios = (ratio(2, 0), ratio(2, 1), ratio(hinted, hinted - 1));
-                    let (simsimd, one, hinted) = ratios;
+                    let (simsimd, one) = (rates[2][0] / rates[0][0], rates[2][0] / rates[1][0]);
                     write!(row, " | four/simsimd {simsimd:.2}x four/one {one:.2}x").unwrap();
-                    write!(row, " hinted four/simsimd {hinted:.2}x").unwrap();
                     println!("{row}");
                 }
             }
