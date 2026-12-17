@@ -26,6 +26,7 @@ use crate::{
     graph_core::{
         BlockedClient, ThreadedGraph, c_graph_key, c_graph_name, ffi, register_graph, up_to_nul,
     },
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
     reply::reply_verbose_value,
 };
@@ -45,7 +46,7 @@ use valkey_module::{Context, NextArg, ValkeyError, ValkeyResult, ValkeyString, V
 fn record_mut(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     query: &str,
 ) -> ValkeyResult {
     // A recorded query may be a write, and it is a *real* write: run it under a real
@@ -217,11 +218,11 @@ pub fn graph_record(
     // `key_name` is the key the graph lives at, not C's name for it — see `graph_query`.
     // An existing graph is at the key the command named; one created here lands at the
     // key C rebuilds from the name.
-    let (graph, key_name): (Arc<RwLock<ThreadedGraph>>, Arc<str>) = if let Some(graph) = key
+    let (graph, key_name): (Arc<RwLock<ThreadedGraph>>, KeyName) = if let Some(graph) = key
         .get_value::<Arc<RwLock<ThreadedGraph>>>(&GRAPH_TYPE)
         .map_err(wrong_type_compat)?
     {
-        (graph.clone(), Arc::from(key_str.to_string()))
+        (graph.clone(), KeyName::new(key_str.as_slice()))
     } else {
         let name = c_graph_name(&key_str);
         let graph = Arc::new(RwLock::new(ThreadedGraph::new(
@@ -229,12 +230,13 @@ pub fn graph_record(
             &name,
         )));
         // Stored under C's key, as GRAPH.QUERY does — see `c_graph_key`.
-        let create_key = ctx.open_key_writable(&c_graph_key(ctx, &key_str))?;
+        let created_at = c_graph_key(ctx, &key_str);
+        let create_key = ctx.open_key_writable(&created_at)?;
         create_key
             .set_value(&GRAPH_TYPE, graph.clone())
             .map_err(wrong_type_compat)?;
-        let key_name: Arc<str> = Arc::from(name.as_str());
-        register_graph(ctx, name, graph.clone());
+        let key_name = KeyName::new(created_at.as_slice());
+        register_graph(ctx, key_name.clone(), graph.clone());
         (graph, key_name)
     };
 

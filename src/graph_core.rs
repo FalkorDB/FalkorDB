@@ -61,7 +61,6 @@ use graph::{
 use orx_tree::{Collection, Dfs, DynTree, NodeRef};
 use parking_lot::RwLock;
 use std::{
-    collections::HashMap,
     os::raw::{c_char, c_void},
     sync::{
         Arc,
@@ -79,6 +78,7 @@ use crate::allocator::{
 };
 use crate::dispatch::{logs_telemetry, must_run_inline};
 use crate::divergence_guard;
+use crate::graph_registry::{DbKey, GraphRegistry, KeyName};
 use crate::query_session::{QuerySession, WriteAbort, WriterGate};
 use crate::query_session::{hold_gil, holds_gil};
 use crate::redis_type::key_holds_graph;
@@ -95,6 +95,13 @@ use crate::redis_type::key_holds_graph;
 #[must_use]
 pub fn up_to_nul(s: &str) -> &str {
     s.find('\0').map_or(s, |end| &s[..end])
+}
+
+/// [`up_to_nul`] of a key's bytes, which need not be text.
+#[must_use]
+pub fn bytes_up_to_nul(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    &bytes[..end]
 }
 
 /// The graph name the C engine would see for `key`: [`up_to_nul`] of its bytes.
@@ -131,43 +138,36 @@ pub fn c_graph_key(
     // `\xc3\x28...`), so rebuilding it through a lossy `String` would replace those
     // bytes and store the graph under a key nobody can address. Truncation is the only
     // difference this is allowed to make.
-    let bytes = key.as_slice();
-    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-    ValkeyString::create_from_slice(ctx.get_raw(), &bytes[..end])
+    ValkeyString::create_from_slice(ctx.get_raw(), bytes_up_to_nul(key.as_slice()))
 }
 
-/// A graph in the keyspace, and where in the keyspace it is.
-pub struct RegisteredGraph {
-    pub graph: Arc<RwLock<ThreadedGraph>>,
-    /// The Redis logical database the graph's key is in.
-    pub db: i32,
-    /// The graph's Redis key, rendered lossily: a Redis key name is arbitrary bytes
-    /// and the module addresses graphs by `String`.
-    pub name: String,
-}
-
-/// The identity a graph is registered under: the address of its shared state,
-/// which no other live graph can have.
+/// The identity of a graph: the address of its shared state, which no other live
+/// graph can have.
 #[must_use]
 pub fn graph_id(arc: &Arc<RwLock<ThreadedGraph>>) -> usize {
     arc.data_ptr() as usize
 }
 
-/// Global registry of every graph in the keyspace, keyed by [`graph_id`].
+/// Global registry of every graph in the keyspace, by the key it is at.
 ///
 /// Used by the pthread_atfork prepare handler to sync all GraphBLAS matrices
 /// before fork, preventing deadlocks in the BGSAVE child process, as the writer
 /// guard ([`graph_is_registered`]), and as the module's index of where each graph
 /// lives (the RDB virtual-key builder, telemetry, constraint promotion).
 ///
-/// Keyed by identity, not by name, like C's `graphs_in_keyspace` pointer array: a
-/// name only identifies a key within one logical database, so two graphs at the
-/// same name in different databases displaced each other when the name was the
-/// key (#2782). The location is a property of the entry, kept current by
-/// `RENAME`, `MOVE` and `SWAPDB` notifications.
+/// Keyed by database and exact key bytes, as the keyspace is: a name alone only
+/// identifies a key within one database, so two graphs at the same name in different
+/// databases displaced each other when the name was the key (#2782). Kept current by
+/// the `RENAME`, `MOVE` and `SWAPDB` notifications, by `graph_free`, and by the
+/// `FlushDB` event ([`unregister_flushed_graphs`]).
+///
+/// It can still list a graph whose key is gone in one case: Redis deletes the keys of
+/// a hash slot that migrated away in the background, and frees their values when that
+/// gets to them, with no event before. So whatever must not act on such a graph asks
+/// the keyspace too, with [`key_holds_graph`].
 pub static GRAPH_REGISTRY: std::sync::LazyLock<
-    parking_lot::Mutex<HashMap<usize, RegisteredGraph>>,
-> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+    parking_lot::Mutex<GraphRegistry<Arc<RwLock<ThreadedGraph>>>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(GraphRegistry::default()));
 
 /// The logical database `ctx` has selected.
 #[must_use]
@@ -175,10 +175,56 @@ pub fn selected_db(ctx: &Context) -> i32 {
     unsafe { raw::RedisModule_GetSelectedDb.unwrap()(ctx.ctx) }
 }
 
+/// Select database `db` on `ctx`; whether the server accepted it. On a refusal `ctx`
+/// stays on the database it was on.
+///
+/// The selection outlives the call, which matters only on the context of a command:
+/// its client is the user's, and [`RestoreDb`] puts that back. Every other context has
+/// a client of its own that the server resets or frees with it, or, for a keyspace
+/// callback on Valkey, puts back itself (valkey-io/valkey#4024).
+///
+/// # Safety
+/// `ctx` must be a live module context, and the GIL must be held.
+#[must_use]
+pub unsafe fn select_db(
+    ctx: *mut raw::RedisModuleCtx,
+    db: i32,
+) -> bool {
+    unsafe { raw::RedisModule_SelectDb.unwrap()(ctx, db) == raw::REDISMODULE_OK as i32 }
+}
+
+/// Switches a context back to the database it had selected when this was made, when
+/// dropped: on every return path of the scope that holds it. (Not on a panic: the
+/// module's panic hook exits the process, so no unwinding reaches the guard.)
+///
+/// For code a command can reach, see [`select_db`].
+pub struct RestoreDb {
+    ctx: *mut raw::RedisModuleCtx,
+    db: i32,
+}
+
+impl RestoreDb {
+    /// # Safety
+    /// `ctx` must be a live module context for as long as the guard is.
+    pub unsafe fn of(ctx: *mut raw::RedisModuleCtx) -> Self {
+        Self {
+            ctx,
+            db: unsafe { raw::RedisModule_GetSelectedDb.unwrap()(ctx) },
+        }
+    }
+}
+
+impl Drop for RestoreDb {
+    fn drop(&mut self) {
+        // The database was selected before, so it exists.
+        let _ = unsafe { select_db(self.ctx, self.db) };
+    }
+}
+
 /// Record that `arc` now lives at key `name` of the database `ctx` has selected.
 pub fn register_graph(
     ctx: &Context,
-    name: String,
+    name: KeyName,
     arc: Arc<RwLock<ThreadedGraph>>,
 ) {
     register_graph_at(selected_db(ctx), name, arc);
@@ -186,26 +232,44 @@ pub fn register_graph(
 
 /// Record that `arc` now lives at key `name` of database `db`.
 ///
-/// Registering a graph that is already registered only moves it: no two graphs
-/// share an identity, so nothing can be displaced. `graph_free` removes the entry
-/// when Redis frees the value.
+/// A graph already registered is moved. One registered at that key before is no longer
+/// in the keyspace: the server has replaced it there, or is about to.
 pub fn register_graph_at(
     db: i32,
-    name: String,
+    name: KeyName,
     arc: Arc<RwLock<ThreadedGraph>>,
 ) {
-    GRAPH_REGISTRY
-        .lock()
-        .entry(graph_id(&arc))
-        .and_modify(|e| {
-            e.db = db;
-            e.name.clone_from(&name);
-        })
-        .or_insert(RegisteredGraph {
-            graph: arc,
-            db,
-            name,
-        });
+    let id = graph_id(&arc);
+    let displaced = GRAPH_REGISTRY.lock().insert((db, name), id, arc);
+    drop_elsewhere(displaced);
+}
+
+/// Drop graph handles on a thread of their own. Any of them can be the last one on its
+/// graph, and freeing a large graph and its indexes is slow.
+fn drop_elsewhere(graphs: impl IntoIterator<Item = Arc<RwLock<ThreadedGraph>>>) {
+    let last: Vec<_> = graphs
+        .into_iter()
+        .filter(|graph| Arc::strong_count(graph) == 1)
+        .collect();
+    if !last.is_empty() {
+        std::thread::spawn(move || drop(last));
+    }
+}
+
+/// A flush of database `db` (every one, for `None`) has started: its graphs have left
+/// the keyspace.
+///
+/// Not left to `graph_free`, which an asynchronous flush (`FLUSHALL ASYNC`, and a plain
+/// `FLUSHALL` on Valkey and Redis 8) calls on the lazy-free thread, when that gets to
+/// it. Until then the registry listed graphs no key held, beside the ones created at
+/// the same keys since.
+///
+/// Their telemetry streams are not queued for deletion: each is flushed with its graph,
+/// and a flush is how `DEBUG RELOAD` and a replica's full sync make room for the
+/// dataset they load next, whose keys have the same names.
+pub fn unregister_flushed_graphs(db: Option<i32>) {
+    let flushed = GRAPH_REGISTRY.lock().flush(db);
+    drop_elsewhere(flushed);
 }
 
 /// True if `arc` is still the graph registered under some Redis key.
@@ -226,7 +290,7 @@ pub fn register_graph_at(
 /// expiry) runs inline on the main thread, which cannot execute a command callback
 /// while this query holds the GIL.
 pub fn graph_is_registered(arc: &Arc<RwLock<ThreadedGraph>>) -> bool {
-    GRAPH_REGISTRY.lock().contains_key(&graph_id(arc))
+    GRAPH_REGISTRY.lock().key_of(graph_id(arc)).is_some()
 }
 
 /// The key a write on `graph` is published under, or why it must not be
@@ -234,11 +298,9 @@ pub fn graph_is_registered(arc: &Arc<RwLock<ThreadedGraph>>) -> bool {
 ///
 /// A queued write is admitted on the main thread under the key the client named,
 /// and commits later, from a worker. By then that key may no longer hold the graph,
-/// and [`graph_is_registered`] cannot tell: it asks the module's registry, which a
-/// `RENAME` re-keys but keeps, and which a background flush (`FLUSHALL ASYNC`, and a
-/// plain `FLUSHALL` on Valkey and Redis 8) empties only when the lazy-free thread
-/// gets to `graph_free`. So this asks the keyspace, under the GIL the write holds
-/// until it has committed and replicated:
+/// and [`graph_is_registered`] cannot tell where it went, nor that the server deleted
+/// it in the background (see [`GRAPH_REGISTRY`]). So this asks the keyspace, under the
+/// GIL the write holds until it has committed and replicated:
 ///
 /// * the admitted key still holds the graph: that key;
 /// * the graph was renamed: the key it lives at now. Replicated under the admitted
@@ -249,59 +311,51 @@ pub fn graph_is_registered(arc: &Arc<RwLock<ThreadedGraph>>) -> bool {
 ///   was answered OK into a graph no key held, and its payload resurrected the key
 ///   on the replica. C refuses it ("Encountered an empty key").
 ///
-/// A key that is not valid UTF-8 is the exception. `admitted` is the lossy rendering
-/// of its bytes, so nothing here can open it, and it is taken as it was before this
-/// check existed, on the registry's word.
-///
 /// `GRAPH.BULK` asks the same question of a batch it built on a worker, and of a
 /// failed `BEGIN` batch before taking its graph back out of the keyspace.
 pub fn key_of_write(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
-    admitted: &Arc<str>,
-) -> Result<Arc<str>, WriteAbort> {
+    admitted: &KeyName,
+) -> Result<KeyName, WriteAbort> {
     // An inline command runs in one main-thread turn, so nothing can have moved its
     // key — and a graph it is creating is stored at its key only after it returns.
     if is_main_thread() || key_holds_graph(ctx, admitted.as_bytes(), graph) {
-        return Ok(Arc::clone(admitted));
+        return Ok(admitted.clone());
     }
     // Only a key of the database `ctx` is in counts: the write is replicated into it,
     // so a graph that a `MOVE` or `SWAPDB` took to another database is not where this
-    // write can be published, whatever the registry says of its key.
-    let registered = GRAPH_REGISTRY
-        .lock()
-        .get(&graph_id(graph))
-        .map(|e| e.name.clone());
-    match registered {
-        Some(name) if key_holds_graph(ctx, name.as_bytes(), graph) => Ok(Arc::from(name)),
-        Some(_) if admitted.contains(char::REPLACEMENT_CHARACTER) => Ok(Arc::clone(admitted)),
+    // write can be published, whatever its key there is called.
+    match registered_location(graph) {
+        Some((db, name))
+            if db == selected_db(ctx) && key_holds_graph(ctx, name.as_bytes(), graph) =>
+        {
+            Ok(name)
+        }
         _ => Err(WriteAbort::GraphUnregistered),
     }
 }
 
-/// The database and key name `arc` is registered under, if it is registered.
-pub fn registered_location(arc: &Arc<RwLock<ThreadedGraph>>) -> Option<(i32, String)> {
-    GRAPH_REGISTRY
-        .lock()
-        .get(&graph_id(arc))
-        .map(|e| (e.db, e.name.clone()))
+/// The database and key `arc` is registered at, if it is registered.
+pub fn registered_location(arc: &Arc<RwLock<ThreadedGraph>>) -> Option<DbKey> {
+    GRAPH_REGISTRY.lock().key_of(graph_id(arc)).cloned()
 }
 
-/// Whether a registered graph of database `db` has the (lossy) name `name`.
+/// Whether a registered graph of database `db` has the telemetry stream a graph at key
+/// `name` has.
 ///
-/// A key name is arbitrary bytes and the registry renders it lossily, so two graphs
-/// (`b"g\xff"` and `g\u{fffd}`) can share a name and with it a telemetry stream name.
-/// A stream cannot be told to belong to the graph that moved rather than to the one
-/// that stayed, so cleanup leaves it. Names are compared as the stream is named, cut
-/// at the first NUL (`g` and `g\0tail`, which a `RENAME` can make, share `telemetry{g}`).
+/// A stream is named after the graph's key up to its first NUL, so `g` and `g\0tail`
+/// (which a `RENAME` can make) share `telemetry{g}`. A stream cannot be told to belong
+/// to the graph that moved rather than to the one that stayed, so cleanup leaves it.
 pub fn name_is_shared(
     db: i32,
-    name: &str,
+    name: &KeyName,
 ) -> bool {
+    let stem = bytes_up_to_nul(name.as_bytes());
     GRAPH_REGISTRY
         .lock()
-        .values()
-        .any(|e| e.db == db && up_to_nul(&e.name) == up_to_nul(name))
+        .iter()
+        .any(|((d, n), _)| *d == db && bytes_up_to_nul(n.as_bytes()) == stem)
 }
 
 /// Move the registry entry of the graph identified by `id` to key `name` of `db`,
@@ -309,13 +363,11 @@ pub fn name_is_shared(
 pub fn relocate_graph(
     id: usize,
     db: i32,
-    name: &str,
-) -> Option<(i32, String)> {
-    let mut reg = GRAPH_REGISTRY.lock();
-    let e = reg.get_mut(&id)?;
-    let old = (e.db, std::mem::take(&mut e.name));
-    e.db = db;
-    name.clone_into(&mut e.name);
+    name: KeyName,
+) -> Option<DbKey> {
+    let moved = GRAPH_REGISTRY.lock().relocate(id, (db, name));
+    let (old, displaced) = moved?;
+    drop_elsewhere(displaced);
     Some(old)
 }
 
@@ -324,13 +376,7 @@ pub fn swap_graph_dbs(
     a: i32,
     b: i32,
 ) {
-    for e in GRAPH_REGISTRY.lock().values_mut() {
-        if e.db == a {
-            e.db = b;
-        } else if e.db == b {
-            e.db = a;
-        }
-    }
+    GRAPH_REGISTRY.lock().swap_dbs(a, b);
 }
 
 pub struct WriteMessage {
@@ -338,7 +384,7 @@ pub struct WriteMessage {
     pub query: Arc<str>,
     pub format: ReplyFormat,
     pub cached: bool,
-    pub key_name: Arc<str>,
+    pub key_name: KeyName,
     pub timeout: Option<i64>,
     pub received_at: i64,
     pub enqueue_instant: Instant,
@@ -858,7 +904,7 @@ pub fn execute_profile(
 pub fn execute_query_write(
     session: QuerySession,
     ctx: &Context,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     query: &str,
     format: ReplyFormat,
     first_cached: bool,
@@ -968,7 +1014,7 @@ enum WriteTimeout {
 fn try_query_write(
     session: QuerySession,
     ctx: &Context,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     query: &str,
     format: ReplyFormat,
     first_cached: bool,
@@ -1234,7 +1280,7 @@ pub fn query_mut(
     format: ReplyFormat,
     write: bool,
     track_mem: bool,
-    key_name: Arc<str>,
+    key_name: KeyName,
     per_query_timeout: Option<i64>,
     version_check: Option<u64>,
 ) -> ValkeyResult {
@@ -1285,7 +1331,7 @@ pub fn query_mut(
     // down, and a worker can panic before promoting. Either would leave the
     // query in `GRAPH.INFO WaitingQueries` forever, so the entry's lifetime is
     // tied to the closure that owns it.
-    let mut pool_waiting = telemetry::WaitingEntry::register(received_at, &key_name, &query);
+    let mut pool_waiting = telemetry::WaitingEntry::register(received_at, key_name.text(), &query);
     spawn(
         move || {
             let mut slot = Some(slot);
@@ -1318,7 +1364,7 @@ pub fn query_mut(
             // fallback cannot normally happen (only this worker consumes the id);
             // it keeps the running report correct rather than silently empty.
             let running_id = pool_waiting.promote().unwrap_or_else(|| {
-                telemetry::register_running(received_at, &key_name, &query, false)
+                telemetry::register_running(received_at, key_name.text(), &query, false)
             });
             let wall_start = Instant::now();
             // Time spent waiting in the thread pool before this worker started.
@@ -1358,7 +1404,7 @@ pub fn query_mut(
                 Ok(read_result) => {
                     if read_result.is_write {
                         let waiting_id =
-                            telemetry::register_waiting(received_at, &key_name, &query);
+                            telemetry::register_waiting(received_at, key_name.text(), &query);
                         let msg = Box::new(WriteMessage {
                             bc,
                             query,
@@ -1437,7 +1483,7 @@ fn query_sync(
     query: &str,
     format: ReplyFormat,
     write: bool,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     per_query_timeout: Option<i64>,
 ) -> ValkeyResult {
     // First pass: parse + detect if write, execute reads inline.
@@ -1464,7 +1510,7 @@ fn query_sync(
     // Telemetry stores the query as an `Arc<str>`; build it once and share it
     // across the running-registry registrations on this (rare) sync path.
     let query_arc: Arc<str> = Arc::from(query);
-    let running_id = telemetry::register_running(received_at, key_name, &query_arc, false);
+    let running_id = telemetry::register_running(received_at, key_name.text(), &query_arc, false);
     let res = {
         let session = QuerySession::begin(graph);
         execute_query(
@@ -1489,7 +1535,7 @@ fn query_sync(
                 // server — does not wait for the reads running on the graph.
                 let write_start = Instant::now();
                 let running_id2 =
-                    telemetry::register_running(received_at, key_name, &query_arc, false);
+                    telemetry::register_running(received_at, key_name.text(), &query_arc, false);
                 let res = execute_query_write(
                     QuerySession::begin(graph),
                     ctx,
@@ -1533,7 +1579,13 @@ fn query_sync(
                         // Unless it was the master's write: the master only
                         // replicates a query that already succeeded there, so
                         // this failing means the two have diverged.
-                        divergence_guard::on_failure(ctx, key_name, "GRAPH.QUERY", &err, None);
+                        divergence_guard::on_failure(
+                            ctx,
+                            key_name.text(),
+                            "GRAPH.QUERY",
+                            &err,
+                            None,
+                        );
                         return Err(ValkeyError::String(err));
                     }
                 }
@@ -1572,7 +1624,7 @@ pub fn profile_mut(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
     query: &str,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     per_query_timeout: Option<i64>,
 ) -> ValkeyResult {
     // Contexts that cannot block run inline (see `query_mut` for the rationale, and
@@ -1624,7 +1676,8 @@ pub fn profile_mut(
                 // the write loop; `execute_query_write` in profile mode replies with
                 // the profile tree instead of the result set.
                 Ok(ProfileDetect::Write) => {
-                    let waiting_id = telemetry::register_waiting(received_at, &key_name, &query);
+                    let waiting_id =
+                        telemetry::register_waiting(received_at, key_name.text(), &query);
                     let msg = Box::new(WriteMessage {
                         bc,
                         query,
@@ -1673,7 +1726,7 @@ fn profile_sync(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
     query: &str,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     per_query_timeout: Option<i64>,
 ) -> ValkeyResult {
     let mem_capacity = QUERY_MEM_CAPACITY.load(Ordering::Relaxed);
@@ -1718,7 +1771,7 @@ fn profile_sync(
                 disable_tracking();
             }
             // See `query_sync`: a replayed command failing is divergence.
-            divergence_guard::on_failure(ctx, key_name, "GRAPH.PROFILE", &err, None);
+            divergence_guard::on_failure(ctx, key_name.text(), "GRAPH.PROFILE", &err, None);
             return Err(ValkeyError::String(err));
         }
     }
@@ -1742,7 +1795,7 @@ fn profile_sync(
 pub fn finish_write(
     session: &QuerySession,
     ctx: &Context,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     runtime: &Runtime<'_>,
     stats: &QueryStatistics,
 ) -> Result<(), WriteAbort> {
@@ -1806,7 +1859,7 @@ pub fn abandon_write(
 fn commit_and_replicate(
     g: &ThreadedGraph,
     ctx: &Context,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     runtime: &Runtime,
     wq: WriteQueryOk,
     concurrent: bool,
@@ -2065,18 +2118,19 @@ pub unsafe extern "C" fn graph_free(value: *mut c_void) {
         // ArcInner. Compare against the boxed Arc's `data_ptr()` so the
         // registry entry whose clone shares this inner allocation is removed.
         let boxed = Box::from_raw(value.cast::<Arc<RwLock<ThreadedGraph>>>());
-        let removed = GRAPH_REGISTRY.lock().remove(&graph_id(&boxed));
+        let removed = GRAPH_REGISTRY.lock().remove(graph_id(&boxed));
         // The graph has just left the registry, and the registry is what the
         // persistence strip walks: its telemetry stream is queued for deletion
         // now, in the same callback, or a save could persist a stream nothing
         // will strip again. Queued, not deleted: the server is part-way through
         // removing this graph's key.
-        // Unless another graph of its database still has that stream: two keys whose
-        // bytes differ can share a lossy name, and the stream is then the survivor's.
-        if let Some(e) = &removed
-            && !name_is_shared(e.db, &e.name)
+        // Unless another graph of its database still has that stream: the stream is
+        // then the survivor's. A graph already unregistered, by a flush or by the one
+        // that replaced it at its key, leaves no stream of its own.
+        if let Some(((db, name), _)) = &removed
+            && !name_is_shared(*db, name)
         {
-            telemetry::queue_streams_of_freed_graph(vec![(e.db, e.name.clone())]);
+            telemetry::queue_streams_of_freed_graph(vec![(*db, name.clone())]);
         }
         // Drop off the main Redis thread, without the GIL: `SpecHandle::drop`
         // calls `RediSearch_DropIndex` without it (#726), so that call must not

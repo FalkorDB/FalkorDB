@@ -33,8 +33,9 @@ use crate::config::{
 use crate::graph_core::RedisBuildHost;
 use crate::graph_core::{
     GRAPH_REGISTRY, ThreadedGraph, graph_id, name_is_shared, relocate_graph, selected_db,
-    swap_graph_dbs,
+    swap_graph_dbs, unregister_flushed_graphs,
 };
+use crate::graph_registry::{DbKey, KeyName};
 use crate::redis_type::{GRAPH_TYPE, on_persistence};
 use crate::telemetry;
 use arcstr::ArcStr;
@@ -137,8 +138,8 @@ unsafe extern "C" fn on_fork_child() {
     }
 
     let registry = GRAPH_REGISTRY.lock();
-    for entry in registry.values() {
-        let tg: &ThreadedGraph = unsafe { &*entry.graph.data_ptr() };
+    for (_, graph) in registry.iter() {
+        let tg: &ThreadedGraph = unsafe { &*graph.data_ptr() };
         let graph = tg.graph.read();
         if !graph.is_synced() {
             std::process::abort();
@@ -527,15 +528,20 @@ extern "C" fn info_func(
     }
 }
 
-/// Flush event callback. Tells telemetry a flush is under way, so that a graph freed
-/// by it queues no stream deletion (see `telemetry::queue_streams_of_freed_graph`).
+/// Flush event callback: the graphs of a flushed database leave the registry as its
+/// flush starts, see [`unregister_flushed_graphs`].
 unsafe extern "C" fn on_flush(
     _ctx: *mut RedisModuleCtx,
     _eid: RedisModuleEvent,
     subevent: u64,
-    _data: *mut c_void,
+    data: *mut c_void,
 ) {
-    telemetry::set_flush_in_progress(subevent == raw::REDISMODULE_SUBEVENT_FLUSHDB_START);
+    if subevent != raw::REDISMODULE_SUBEVENT_FLUSHDB_START || data.is_null() {
+        return;
+    }
+    let info = unsafe { &*data.cast::<raw::RedisModuleFlushInfo>() };
+    // -1: every database.
+    unregister_flushed_graphs((info.dbnum != -1).then_some(info.dbnum));
 }
 
 /// Shutdown event handler — runs only under `RS_GLOBAL_DTORS` (sanitizer
@@ -596,10 +602,10 @@ unsafe extern "C" fn on_role_change(
 fn enforce_pending_constraints_after_promotion() {
     // Name and graph both: re-announcing needs the key to replicate under, and
     // the registry is the only place the two are paired.
-    let graphs: Vec<(String, _)> = GRAPH_REGISTRY
+    let graphs: Vec<(KeyName, _)> = GRAPH_REGISTRY
         .lock()
-        .values()
-        .map(|e| (e.name.clone(), e.graph.clone()))
+        .iter()
+        .map(|((_, name), graph)| (name.clone(), graph.clone()))
         .collect();
     if graphs.is_empty() {
         return;
@@ -646,13 +652,6 @@ fn enforce_pending_constraints_after_promotion() {
             // `was_replicated: false` — this node is the master now, so the
             // settled status is its to announce, into the graph's own database
             // (`attempt_settle` selects it from the registry).
-            // `GRAPH_REGISTRY` names the Redis key rendered through
-            // `String::from_utf8_lossy`, so these bytes are exact for every key
-            // that is valid UTF-8 -- which includes a key holding a NUL, since
-            // NUL round-trips. A genuinely non-UTF-8 key is the one case the
-            // registry cannot give back verbatim, and that limitation is the
-            // registry's rather than this path's: telemetry, the RDB save and
-            // the virtual-key builder all read the same lossy index.
             settle_constraint(&tg, &pending, key.as_bytes(), false);
         }
     });
@@ -694,8 +693,7 @@ unsafe extern "C" fn on_loading(
 unsafe fn relocate_graph_at_key(
     ctx: *mut RedisModuleCtx,
     key: *mut raw::RedisModuleString,
-    key_name: &str,
-) -> Option<(i32, String)> {
+) -> Option<DbKey> {
     unsafe {
         let k = raw::RedisModule_OpenKey.unwrap()(
             ctx,
@@ -710,7 +708,10 @@ unsafe fn relocate_graph_at_key(
             let value = raw::RedisModule_ModuleTypeGetValue.unwrap()(k);
             if !value.is_null() {
                 let graph = &*value.cast::<Arc<parking_lot::RwLock<ThreadedGraph>>>();
-                old = relocate_graph(graph_id(graph), selected_db(&Context::new(ctx)), key_name);
+                let mut len: usize = 0;
+                let ptr = raw::RedisModule_StringPtrLen.unwrap()(key, &raw mut len);
+                let name = KeyName::new(std::slice::from_raw_parts(ptr.cast(), len));
+                old = relocate_graph(graph_id(graph), selected_db(&Context::new(ctx)), name);
             }
         }
         raw::RedisModule_CloseKey.unwrap()(k);
@@ -748,30 +749,16 @@ unsafe extern "C" fn on_keyspace_event(
         .to_str()
         .unwrap_or("");
 
-    let mut key_len: usize = 0;
-    let key_ptr = unsafe { raw::RedisModule_StringPtrLen.unwrap()(key, &raw mut key_len) };
-    let key_bytes = unsafe { std::slice::from_raw_parts(key_ptr.cast(), key_len) };
-    // Lossy rather than rejected: a Redis key name is arbitrary bytes, and every other
-    // producer of a registry name converts the same lossy way — `register_graph` off
-    // `ValkeyString::to_string`, the virtual-key builder and `graph_rdb_save` off
-    // `String::from_utf8_lossy`. Bailing out here left a renamed non-UTF-8 graph
-    // (`test_binary_key_name_scan_skip` keeps one under `\xc3\x28...`) with a stale
-    // registry entry under the key it no longer occupies.
-    let key_name = String::from_utf8_lossy(key_bytes);
-
     match event_str {
         // Nothing to do on `rename_from`: the old name comes from the registry entry
-        // `rename_to` finds by the renamed value, exact where the key name is lossy.
+        // `rename_to` finds by the renamed value.
         #[allow(
             clippy::match_same_arms,
             reason = "the arm documents why these events are deliberately ignored"
         )]
         "rename_from" | "move_from" => {
             // (`move_from`: the event reaches every key that moves, and whether the key
-            // is a graph is decided by its value, which `move_to` can open. Matching
-            // `key_name` against the registry here compared two lossy renderings, so a
-            // plain key whose lossy name equalled a graph's — `b"g\xff"` and the graph
-            // `g\u{fffd}` — deleted that graph's telemetry stream.)
+            // is a graph is decided by its value, which `move_to` can open.)
         }
         "rename_to" => {
             // Keys, not names: the registry entry is the module's record of where
@@ -785,7 +772,7 @@ unsafe extern "C" fn on_keyspace_event(
             // `telemetry::stream_name` truncates to it. Only a graph has one: the event
             // reaches every key that is renamed, and `telemetry{k}` of a plain key `k`
             // is nobody's history.
-            if let Some((db, old_name)) = unsafe { relocate_graph_at_key(ctx, key, &key_name) }
+            if let Some((db, old_name)) = unsafe { relocate_graph_at_key(ctx, key) }
                 && !name_is_shared(db, &old_name)
             {
                 telemetry::delete_stream_if_stream(&Context::new(ctx), &old_name);
@@ -799,8 +786,7 @@ unsafe extern "C" fn on_keyspace_event(
             // by the value now at the destination, says exactly where the graph
             // was; a plain key, or a graph the registry does not know, has no
             // entry and nothing is deleted.
-            if let Some((src_db, src_name)) = unsafe { relocate_graph_at_key(ctx, key, &key_name) }
-            {
+            if let Some((src_db, src_name)) = unsafe { relocate_graph_at_key(ctx, key) } {
                 let context = Context::new(ctx);
                 let dst_db = selected_db(&context);
                 if src_db != dst_db && !name_is_shared(src_db, &src_name) {

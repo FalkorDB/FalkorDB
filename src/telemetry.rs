@@ -18,7 +18,8 @@ use valkey_module::logging::log_warning;
 use valkey_module::{Context, ValkeyString, ValkeyValue, raw};
 
 use crate::config::{CONFIGURATION_CMD_INFO, MAX_INFO_QUERIES};
-use crate::graph_core::{GRAPH_REGISTRY, ThreadedGraph, graph_id, up_to_nul};
+use crate::graph_core::{GRAPH_REGISTRY, ThreadedGraph, bytes_up_to_nul, graph_id, select_db};
+use crate::graph_registry::{DbKey, KeyName};
 use crate::query_session::{hold_gil, holds_gil};
 use crate::redis_type::key_holds_graph;
 
@@ -63,13 +64,21 @@ fn truncate_arc(s: &Arc<str>) -> Arc<str> {
 // ---------------------------------------------------------------------------
 
 /// Build the Redis stream key name for a graph's telemetry.
-pub fn stream_name(graph_name: &str) -> String {
+pub fn stream_name(graph_name: &KeyName) -> Vec<u8> {
     // Named after the graph, not after the key it lives at: C builds this with
     // `RM_CreateStringPrintf(NULL, "telemetry{%s}", gc->graph_name)`, so a graph whose
     // key holds an interior NUL — which a `RENAME` can leave behind — streams under the
     // part before it. Truncating here rather than at the call sites keeps the callers
     // free to pass the key, which is what the rest of the flush path addresses Redis by.
-    format!("telemetry{{{}}}", up_to_nul(graph_name))
+    //
+    // From the key's exact bytes, as C's is: two graphs whose keys only look the same as
+    // text have a stream each.
+    [
+        b"telemetry{".as_slice(),
+        bytes_up_to_nul(graph_name.as_bytes()),
+        b"}",
+    ]
+    .concat()
 }
 
 /// Data for one telemetry stream entry (10 fields).
@@ -269,7 +278,7 @@ fn free_detached_string(s: *mut raw::RedisModuleString) {
 fn stream_entries(
     ctx: *mut raw::RedisModuleCtx,
     template: &mut StreamTemplate,
-    graph_name: &str,
+    graph_name: &KeyName,
     entries: &[PendingEntry],
     max_len: i64,
 ) {
@@ -277,8 +286,7 @@ fn stream_entries(
     // `Drop` — `ValkeyString` is the same NULL-context, binary-safe string
     // `create_detached_string` builds, minus the frees this function would otherwise
     // have to place on each of its three exits.
-    let key_name =
-        ValkeyString::create_from_slice(ptr::null_mut(), stream_name(graph_name).as_bytes());
+    let key_name = ValkeyString::create_from_slice(ptr::null_mut(), &stream_name(graph_name));
     let key = unsafe {
         let f = raw::RedisModule_OpenKey.expect("RedisModule_OpenKey");
         f(ctx, key_name.inner, raw::REDISMODULE_WRITE as c_int)
@@ -298,7 +306,7 @@ fn stream_entries(
         for entry in entries {
             template.add(key, entry);
         }
-        template.report_failures(graph_name);
+        template.report_failures(graph_name.text());
         // Unconditionally, `max_len` of 0 included, which is what C does:
         // `CronTask_streamFinishedQueries` passes `Config_CMD_INFO_MAX_QUERY_COUNT`
         // straight to `RedisModule_StreamTrimByLength`. Skipping the call for 0 turns
@@ -349,10 +357,9 @@ fn stream_entries(
 /// this module's.
 pub fn strip_stream(
     ctx: *mut raw::RedisModuleCtx,
-    graph_name: &str,
+    graph_name: &KeyName,
 ) -> bool {
-    let key_name =
-        ValkeyString::create_from_slice(ptr::null_mut(), stream_name(graph_name).as_bytes());
+    let key_name = ValkeyString::create_from_slice(ptr::null_mut(), &stream_name(graph_name));
     unsafe {
         let open_key = raw::RedisModule_OpenKey.expect("RedisModule_OpenKey");
         let key_type = raw::RedisModule_KeyType.expect("RedisModule_KeyType");
@@ -383,16 +390,18 @@ pub fn strip_stream(
     }
 }
 
-/// [`strip_stream`] in database `db`, leaving `ctx`'s selected database as it was.
+/// [`strip_stream`] in database `db`, which `ctx` is left on.
 ///
 /// A graph's stream lives next to it, and a context starts out in whichever database
-/// its caller selected (#2782). The same constraints as [`strip_stream`].
+/// its caller selected (#2782). The same constraints as [`strip_stream`], and `ctx`
+/// must not be a command's: see [`select_db`].
 pub fn strip_stream_in_db(
     ctx: *mut raw::RedisModuleCtx,
     db: i32,
-    graph_name: &str,
+    graph_name: &KeyName,
 ) -> bool {
-    RestoreSelectedDb::select(ctx, db).is_some_and(|_restore| strip_stream(ctx, graph_name))
+    let selected = unsafe { select_db(ctx, db) };
+    selected && strip_stream(ctx, graph_name)
 }
 
 /// Keys of graphs that have been freed and whose telemetry streams are still to be
@@ -405,7 +414,7 @@ pub fn strip_stream_in_db(
 /// The lock is taken only on the main thread or under the GIL, so it is never held
 /// across a fork: [`delete_streams_of_freed_graphs`] takes it in a fork child.
 struct FreedGraphStreams {
-    names: Mutex<Vec<(i32, String)>>,
+    names: Mutex<Vec<DbKey>>,
     pending: AtomicBool,
 }
 
@@ -422,7 +431,7 @@ impl FreedGraphStreams {
     /// [`Self::take`].
     fn push(
         &self,
-        names: Vec<(i32, String)>,
+        names: Vec<DbKey>,
     ) {
         self.names.lock().extend(names);
         self.pending.store(true, Ordering::Release);
@@ -451,7 +460,7 @@ impl FreedGraphStreams {
 
     /// Remove and return every queued name, empty when there is none. The lock is
     /// released before this returns, so the caller deletes keys without it.
-    fn take(&self) -> Vec<(i32, String)> {
+    fn take(&self) -> Vec<DbKey> {
         if !self.pending.swap(false, Ordering::AcqRel) {
             return Vec::new();
         }
@@ -460,15 +469,6 @@ impl FreedGraphStreams {
 }
 
 static FREED_GRAPH_STREAMS: FreedGraphStreams = FreedGraphStreams::new();
-
-/// Set between the start and the end of a database flush, see
-/// [`queue_streams_of_freed_graph`].
-static FLUSH_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-
-/// Record that a flush has started or ended. Called from the `FlushDB` server event.
-pub fn set_flush_in_progress(in_progress: bool) {
-    FLUSH_IN_PROGRESS.store(in_progress, Ordering::Relaxed);
-}
 
 /// Queue the telemetry streams of a graph that has just been freed for deletion,
 /// given the keys it was registered under. Called from the graph type's free
@@ -491,17 +491,14 @@ pub fn set_flush_in_progress(in_progress: bool) {
 /// a worker whose key lookup made the server expire the graph there and then (the
 /// flusher's own `key_holds_graph` can). The one caller without the GIL is the
 /// server's lazy-free thread: the graph type reports no free effort, so `UNLINK`
-/// frees inline like `DEL`, and the only values freed lazily are those of a
-/// database flushed asynchronously — whose streams went with it.
+/// frees inline like `DEL`, and the only values freed lazily are those of a flushed
+/// database or of a hash slot that migrated away — whose streams went with them.
 ///
-/// Not during a flush either, synchronous as it may be. The stream is flushed with
-/// its graph, so there is nothing to delete; and a flush is how `DEBUG RELOAD` and a
-/// replica's full sync make room for the dataset they load next, whose keys have
-/// the same names. A name queued here would be deleted out of *that* dataset: a
-/// snapshot that wrongly carried a telemetry stream would have it quietly removed
-/// on load, which is exactly what the tests of the persistence strip look for.
-pub fn queue_streams_of_freed_graph(names: Vec<(i32, String)>) {
-    if names.is_empty() || !holds_gil() || FLUSH_IN_PROGRESS.load(Ordering::Relaxed) {
+/// Not for a graph that a flush takes, synchronous as it may be: that one has left the
+/// registry before it is freed, see
+/// [`unregister_flushed_graphs`](crate::graph_core::unregister_flushed_graphs).
+pub fn queue_streams_of_freed_graph(names: Vec<DbKey>) {
+    if names.is_empty() || !holds_gil() {
         return;
     }
     FREED_GRAPH_STREAMS.push(names);
@@ -529,20 +526,17 @@ pub fn delete_streams_of_freed_graphs(ctx: *mut raw::RedisModuleCtx) {
 
 /// Delete the telemetry stream for a graph.
 ///
-/// `graph_name` may be either the graph's name or the key it lives at; [`stream_name`]
-/// truncates, so both name the same stream. The key is built from ptr+len rather than
+/// `graph_name` may be either C's name for the graph or the key it lives at;
+/// [`stream_name`] truncates, so both name the same stream. The key is built from ptr+len rather than
 /// through `create_string`, whose `CString::new(..).unwrap()` is what made a stray NUL
 /// abort the process (#2490) — this path should not be one caller's mistake away from
 /// that again.
 pub fn delete_stream(
     ctx: &Context,
-    graph_name: &str,
+    graph_name: &KeyName,
 ) {
     let key = stream_name(graph_name);
-    let args = [ValkeyString::create_from_slice(
-        ctx.get_raw(),
-        key.as_bytes(),
-    )];
+    let args = [ValkeyString::create_from_slice(ctx.get_raw(), &key)];
     let _ = ctx.call("DEL", args.iter().collect::<Vec<_>>().as_slice());
 }
 
@@ -552,13 +546,10 @@ pub fn delete_stream(
 /// live at: another value of the same name (`SET telemetry{g} keep`) is not that history.
 pub fn delete_stream_if_stream(
     ctx: &Context,
-    graph_name: &str,
+    graph_name: &KeyName,
 ) {
     let key = stream_name(graph_name);
-    let args = [ValkeyString::create_from_slice(
-        ctx.get_raw(),
-        key.as_bytes(),
-    )];
+    let args = [ValkeyString::create_from_slice(ctx.get_raw(), &key)];
     let args = args.iter().collect::<Vec<_>>();
     let is_stream = matches!(
         ctx.call("TYPE", args.as_slice()),
@@ -569,41 +560,16 @@ pub fn delete_stream_if_stream(
     }
 }
 
-/// Puts `ctx` back on the database it had selected when this was made, when dropped.
-struct RestoreSelectedDb(*mut raw::RedisModuleCtx, i32);
-
-impl RestoreSelectedDb {
-    /// Select `db` on `ctx`, or `None` when the server refuses it (the context is
-    /// then still on its own database, and nothing is to be restored).
-    fn select(
-        ctx: *mut raw::RedisModuleCtx,
-        db: i32,
-    ) -> Option<Self> {
-        unsafe {
-            let orig = raw::RedisModule_GetSelectedDb.expect("RedisModule_GetSelectedDb")(ctx);
-            (raw::RedisModule_SelectDb.expect("RedisModule_SelectDb")(ctx, db)
-                == raw::REDISMODULE_OK as i32)
-                .then_some(Self(ctx, orig))
-        }
-    }
-}
-
-impl Drop for RestoreSelectedDb {
-    fn drop(&mut self) {
-        unsafe { raw::RedisModule_SelectDb.expect("RedisModule_SelectDb")(self.0, self.1) };
-    }
-}
-
-/// [`delete_stream_if_stream`] in database `db`, leaving `ctx`'s selected database as it was.
+/// [`delete_stream_if_stream`] in database `db`, which `ctx` is left on.
 ///
 /// # Safety
-/// `ctx` must be a live module context.
+/// `ctx` must be a live module context, and not a command's: see [`select_db`].
 pub unsafe fn delete_stream_in_db(
     ctx: &Context,
     db: i32,
-    graph_name: &str,
+    graph_name: &KeyName,
 ) {
-    if let Some(_restore) = RestoreSelectedDb::select(ctx.get_raw(), db) {
+    if unsafe { select_db(ctx.get_raw(), db) } {
         delete_stream_if_stream(ctx, graph_name);
     }
 }
@@ -900,7 +866,7 @@ const FLUSHER_STOP_GRACE: Duration = Duration::from_millis(500);
 struct PendingEntry {
     /// The Redis key this query addressed — replaced by the key the graph is
     /// registered under *now* just before the write, see `resolve_current_names`.
-    graph_name: Arc<str>,
+    graph_name: KeyName,
     /// The database the graph is registered in, set alongside `graph_name` by
     /// `resolve_current_names`: the stream lives next to the graph.
     db: i32,
@@ -924,11 +890,8 @@ struct BatchGraph {
     /// being freed and its address reused by another between resolution and the write.
     /// `Arc::as_ptr` of this is also what the batch's entries are matched against.
     graph: Arc<RwLock<ThreadedGraph>>,
-    /// The key this batch's entries addressed. Reused as the resolved name when the
-    /// registry still agrees, which it does for every graph whose key has not moved.
-    captured: Arc<str>,
     /// The database and key the graph is registered under *now*, once resolved.
-    current: Option<(i32, Arc<str>)>,
+    current: Option<DbKey>,
 }
 
 /// Re-key every entry to the Redis key its graph is registered under *now*, dropping
@@ -957,18 +920,11 @@ fn resolve_current_names(
     graphs: &mut [BatchGraph],
 ) {
     if !graphs.is_empty() {
-        // The registry is keyed by graph identity, so this is one hash lookup per
-        // distinct graph of the batch whatever happened to its key since.
+        // One hash lookup per distinct graph of the batch, whatever happened to its key
+        // since.
         let registry = GRAPH_REGISTRY.lock();
         for b in &mut *graphs {
-            b.current = registry.get(&graph_id(&b.graph)).map(|e| {
-                let name = if *b.captured == *e.name {
-                    Arc::clone(&b.captured)
-                } else {
-                    Arc::from(e.name.as_str())
-                };
-                (e.db, name)
-            });
+            b.current = registry.key_of(graph_id(&b.graph)).cloned();
         }
     }
     batch.retain_mut(|pe| {
@@ -988,7 +944,7 @@ fn resolve_current_names(
             return false;
         };
         if pe.graph_name != *name {
-            pe.graph_name = Arc::clone(name);
+            pe.graph_name = name.clone();
         }
         pe.db = *db;
         true
@@ -1025,7 +981,6 @@ fn hold_batch_graphs(batch: &[PendingEntry]) -> Vec<BatchGraph> {
         if let Some(graph) = pe.graph.upgrade() {
             graphs.push(BatchGraph {
                 graph,
-                captured: Arc::clone(&pe.graph_name),
                 current: None,
             });
         }
@@ -1118,7 +1073,7 @@ const QUEUE_MAX: usize = 4 * FLUSH_BATCH_MAX;
 /// the push and nothing else — the entry's real cost (formatting, string creation,
 /// the stream write) is all on the flusher.
 pub fn enqueue_entry(
-    graph_name: &Arc<str>,
+    graph_name: &KeyName,
     graph: &Arc<RwLock<ThreadedGraph>>,
     entry: TelemetryEntry,
 ) {
@@ -1147,7 +1102,7 @@ pub fn enqueue_entry(
         QUEUED.fetch_add(1, Ordering::Relaxed);
         if tx
             .send(PendingEntry {
-                graph_name: Arc::clone(graph_name),
+                graph_name: graph_name.clone(),
                 db: 0,
                 graph: Arc::downgrade(graph),
                 entry,
@@ -1404,22 +1359,17 @@ fn flusher_loop() {
             // rather than once per entry. Sorting is enough: entries of one graph end
             // up in one run, and being stable it keeps arrival order within a graph,
             // which is the order consumers read.
-            // By database too: two databases can each hold a graph of one name.
-            // And by graph: two keys whose bytes differ can share a lossy name.
-            let identity = |e: &PendingEntry| (e.db, e.graph.as_ptr() as usize);
-            batch.sort_by(|a, b| (identity(a), &a.graph_name).cmp(&(identity(b), &b.graph_name)));
-            for run in
-                batch.chunk_by(|a, b| identity(a) == identity(b) && a.graph_name == b.graph_name)
-            {
+            // The graph is enough to group by: every entry of one was just given the same
+            // database and key.
+            let graph = |e: &PendingEntry| e.graph.as_ptr() as usize;
+            batch.sort_by_key(graph);
+            for run in batch.chunk_by(|a, b| graph(a) == graph(b)) {
                 let name = &run[0].graph_name;
                 // The stream is written into the graph's database; this context is
                 // detached, so it is selected per run. Not written anywhere else: a
                 // stream in whatever database the detached context happens to have
                 // selected would be another graph's history.
-                if unsafe {
-                    raw::RedisModule_SelectDb.expect("RedisModule_SelectDb")(tsc, run[0].db)
-                } != raw::REDISMODULE_OK as i32
-                {
+                if !unsafe { select_db(tsc, run[0].db) } {
                     continue;
                 }
                 // The registry named this key; Redis has to agree that it still

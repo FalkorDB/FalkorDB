@@ -20,6 +20,7 @@ use super::Schema;
 use super::buffered_io::{BufferedReader, StreamReader, is_tagged_restore_payload};
 use super::{DECODE_MIN_VERSION, ENCODING_VERSION};
 use super::{DECODE_STATE, PendingGraph};
+use crate::graph_registry::KeyName;
 
 pub(super) mod validate;
 use validate::{check_assembled, check_directory, check_header, label_matrix_count, tensor_count};
@@ -147,7 +148,7 @@ pub fn rdb_load_graph(
     rdb: *mut RedisModuleIO,
     db: i32,
     encver: i32,
-    key_name: &str,
+    key_name: &KeyName,
     cache_size: usize,
 ) -> Result<LoadedKey, String> {
     check_encoding_version(encver)?;
@@ -175,8 +176,8 @@ pub fn rdb_load_graph(
         // `hdr.graph_name`, and the finished graph is installed under that
         // name, so any other key holding a slice of it is a virtual key and
         // has to be deleted once the load ends.
-        if key_name != hdr.graph_name {
-            decode_state.meta_keys.push((db, key_name.to_string()));
+        if *key_name != hdr.graph_name {
+            decode_state.meta_keys.push((db, key_name.clone()));
         }
 
         // A graph's virtual keys are always in its own database, so the db
@@ -272,7 +273,7 @@ pub fn rdb_load_graph(
         }
 
         return Ok(LoadedKey::Partial {
-            is_virtual: key_name != hdr.graph_name,
+            is_virtual: *key_name != hdr.graph_name,
         });
     }
 
@@ -340,7 +341,7 @@ pub fn rdb_load_graph(
     )?;
 
     let mut graph = Graph::restore(
-        &hdr.graph_name,
+        hdr.graph_name.text(),
         cache_size,
         hdr.node_count,
         hdr.edge_count,
@@ -432,7 +433,7 @@ pub fn finalize_pending_graph(pg: PendingGraph) -> Result<Graph, String> {
     let rel_attrs = pg.rel_attrs;
 
     let mut graph = Graph::restore(
-        &pg.header.graph_name,
+        pg.header.graph_name.text(),
         pg.cache_size,
         pg.header.node_count,
         pg.header.edge_count,
@@ -756,7 +757,7 @@ mod tests {
         let mut w = VecWriter::new();
         Encode::<19>::encode(
             &Header {
-                graph_name: "g".to_string(),
+                graph_name: KeyName::new(b"g"),
                 node_count: 2,
                 edge_count: 1,
                 deleted_node_count: 0,

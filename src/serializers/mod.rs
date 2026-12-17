@@ -22,6 +22,7 @@ use parking_lot::{Mutex, RwLock};
 use roaring::RoaringTreemap;
 
 use crate::graph_core::ThreadedGraph;
+use crate::graph_registry::{DbKey, KeyName};
 
 /// RDB encoding version written, and the newest one the decoder loads: C FalkorDB's v20.
 ///
@@ -39,28 +40,23 @@ pub const DECODE_MIN_VERSION: i32 = 19;
 pub static VKEY_STATE: std::sync::LazyLock<Mutex<VirtualKeyState>> =
     std::sync::LazyLock::new(|| Mutex::new(VirtualKeyState::new()));
 
-/// A Redis key: the logical database it is in, and its (lossily rendered) name.
-///
-/// Graphs are only unique per database, so the RDB bookkeeping that tracks a
-/// graph by name across several callbacks qualifies the name with the database
-/// (#2782): a save or load can hold two graphs of the same name at once.
-pub type DbKey = (i32, String);
-
 /// One key's slice of a multi-key graph being saved.
 pub struct KeySlice {
-    /// The graph's [`graph_id`](crate::graph_core::graph_id) in `GRAPH_REGISTRY`.
-    pub graph_id: usize,
-    /// The graph's name, written into every key's header.
-    pub graph_name: String,
+    /// The graph's own key, in the database the slice's key is in. Written into every
+    /// key's header.
+    pub graph_name: KeyName,
     pub payloads: Vec<PayloadEntry>,
 }
 
+/// Graphs are only unique per database, so the RDB bookkeeping that tracks a graph by
+/// name across several callbacks qualifies the name with the database, here and in
+/// [`DecodeState`] (#2782): a save or load can hold two graphs of the same name at once.
 pub struct VirtualKeyState {
     /// (db, key name) → the slice this save assigned that key: the graph's own
     /// key carries slice 0, each virtual key one of the rest.
     pub vkey_map: HashMap<DbKey, KeySlice>,
     /// (db, graph name) → the graph's virtual key names, all in that db.
-    pub graph_vkeys: HashMap<DbKey, Vec<String>>,
+    pub graph_vkeys: HashMap<DbKey, Vec<KeyName>>,
 }
 
 impl VirtualKeyState {
@@ -151,7 +147,7 @@ pub use graph::graph::graphblas::serialization::{EncodeState, PayloadEntry};
 
 /// Graph header — shared between RDB encode and decode.
 pub struct Header {
-    pub graph_name: String,
+    pub graph_name: KeyName,
     pub node_count: u64,
     pub edge_count: u64,
     pub deleted_node_count: u64,
@@ -167,15 +163,11 @@ impl Encode<19> for Header {
         &self,
         w: &mut dyn Writer,
     ) {
-        fn null_terminated(s: &str) -> Vec<u8> {
-            s.as_bytes()
-                .iter()
-                .copied()
-                .chain(std::iter::once(0))
-                .collect()
+        fn null_terminated(s: &[u8]) -> Vec<u8> {
+            s.iter().copied().chain(std::iter::once(0)).collect()
         }
 
-        w.write_buffer(&null_terminated(&self.graph_name));
+        w.write_buffer(&null_terminated(self.graph_name.as_bytes()));
         w.write_unsigned(self.node_count);
         w.write_unsigned(self.edge_count);
         w.write_unsigned(self.deleted_node_count);
@@ -194,11 +186,7 @@ impl Encode<19> for Header {
 impl Decode<19> for Header {
     fn decode(r: &mut dyn Reader) -> Result<Self, String> {
         let name_bytes = r.read_buffer()?;
-        let graph_name = if name_bytes.last() == Some(&0) {
-            String::from_utf8_lossy(&name_bytes[..name_bytes.len() - 1]).to_string()
-        } else {
-            String::from_utf8_lossy(&name_bytes).to_string()
-        };
+        let graph_name = KeyName::new(name_bytes.strip_suffix(&[0u8]).unwrap_or(&name_bytes));
 
         let node_count = r.read_unsigned()?;
         let edge_count = r.read_unsigned()?;
@@ -244,11 +232,11 @@ impl Header {
     /// nobody looked up — it came back empty and its key was gone.
     pub fn from_graph(
         graph: &Graph,
-        graph_name: &str,
+        graph_name: &KeyName,
         key_count: u64,
     ) -> Self {
         Self {
-            graph_name: graph_name.to_string(),
+            graph_name: graph_name.clone(),
             node_count: graph.node_count(),
             edge_count: graph.relationship_count(),
             deleted_node_count: graph.deleted_nodes().len(),

@@ -25,6 +25,7 @@ use crate::{
         ThreadedGraph, c_graph_key, c_graph_name, query_mut, register_graph,
         reply_invalid_graph_version, up_to_nul,
     },
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
 };
 use parking_lot::RwLock;
@@ -69,7 +70,7 @@ pub fn graph_query(
     // named, NUL and all — a `RENAME` can leave a graph sitting at such a key. A graph
     // this query *creates* lands elsewhere, and rebinds `key_name` below.
     let read_key = ctx.open_key(&key_str);
-    let key_name: Arc<str> = Arc::from(key_str.to_string());
+    let key_name = KeyName::new(key_str.as_slice());
 
     if let Some(graph) = read_key
         .get_value::<Arc<RwLock<ThreadedGraph>>>(&GRAPH_TYPE)
@@ -116,7 +117,8 @@ pub fn graph_query(
     // from C's name rather than at the addressed one, so that truncated key — which is
     // the name — is the key this graph lives at.
     let name = c_graph_name(&key_str);
-    let key_name: Arc<str> = Arc::from(name.as_str());
+    let created_at = c_graph_key(ctx, &key_str);
+    let key_name = KeyName::new(created_at.as_slice());
     let graph = Arc::new(RwLock::new(ThreadedGraph::new(
         *CONFIGURATION_CACHE_SIZE.lock(ctx) as usize,
         &name,
@@ -136,7 +138,7 @@ pub fn graph_query(
     // `a`, replacing whatever graph was there. Opened before the query runs: once
     // `query_mut` has replied or blocked the client, a refused open could no longer
     // be reported without a second reply.
-    let create_key = ctx.open_key_writable(&c_graph_key(ctx, &key_str))?;
+    let create_key = ctx.open_key_writable(&created_at)?;
     let result = query_mut(
         ctx,
         &graph,
@@ -144,7 +146,7 @@ pub fn graph_query(
         format,
         true,
         track_memory,
-        key_name,
+        key_name.clone(),
         timeout,
         None,
     );
@@ -153,6 +155,6 @@ pub fn graph_query(
     create_key
         .set_value(&GRAPH_TYPE, graph.clone())
         .map_err(wrong_type_compat)?;
-    register_graph(ctx, name, graph);
+    register_graph(ctx, key_name, graph);
     result
 }

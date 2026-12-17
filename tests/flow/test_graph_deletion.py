@@ -1,4 +1,5 @@
 import re
+import threading
 import time
 
 import redis
@@ -1681,19 +1682,21 @@ class testMultiDb:
         assert con.get(stream) == b"keep"
         self.assert_alive()
 
-    def test09b_move_of_a_graph_with_a_lossy_twin_leaves_the_twins_stream(self):
-        # Two graphs whose key names render to the same lossy name share a telemetry
-        # stream name. Moving the binary-keyed one must not delete the stream of the
-        # graph that stayed.
+    def test09b_move_of_a_graph_with_a_lossy_twin_takes_only_its_own_stream(self):
+        # Two keys that differ in bytes can look the same once rendered as text. Each
+        # graph's stream is named after its exact key bytes, so moving the
+        # binary-keyed graph removes its stream and leaves the other's.
         con = self.con(0)
         graph_key, twin_key = "t\ufffd".encode(), b"t\xfe"
         con.execute_command("GRAPH.QUERY", graph_key, "CREATE (:T)")
         con.execute_command("GRAPH.QUERY", twin_key, "CREATE (:T)")
-        stream = "telemetry{t\ufffd}".encode()
+        stream, twin_stream = b"telemetry{" + graph_key + b"}", b"telemetry{" + twin_key + b"}"
         self.wait_for_key(con, stream)
-        assert con.exists(stream) == 1
+        self.wait_for_key(con, twin_stream)
+        assert con.exists(stream, twin_stream) == 2
         assert con.move(twin_key, 1) is True
         assert con.exists(stream) == 1
+        assert con.exists(twin_stream) == 0
         self.assert_alive()
 
     def test09c_move_of_a_graph_with_a_nul_prefix_twin_leaves_the_twins_stream(self):
@@ -1712,19 +1715,21 @@ class testMultiDb:
         assert con.exists(stream) == 1
         self.assert_alive()
 
-    def test09d_del_of_a_graph_with_a_lossy_twin_leaves_the_twins_stream(self):
-        # The stream of a freed graph is queued for deletion by name, and two keys
-        # that differ in bytes can share a lossy name: freeing the binary-keyed graph
-        # must not take the stream of the UTF-8 one that stays.
+    def test09d_del_of_a_graph_with_a_lossy_twin_takes_only_its_own_stream(self):
+        # As test09b, for the deletion `DEL` queues.
         con = self.con(0)
         graph_key, twin_key = "d\ufffd".encode(), b"d\xfe"
         con.execute_command("GRAPH.QUERY", graph_key, "CREATE (:T)")
         con.execute_command("GRAPH.QUERY", twin_key, "CREATE (:T)")
-        stream = "telemetry{d\ufffd}".encode()
+        stream, twin_stream = b"telemetry{" + graph_key + b"}", b"telemetry{" + twin_key + b"}"
         self.wait_for_key(con, stream)
-        assert con.exists(stream) == 1
+        self.wait_for_key(con, twin_stream)
+        assert con.exists(stream, twin_stream) == 2
         assert con.delete(twin_key) == 1
-        time.sleep(0.5)  # the flusher drains the queue within milliseconds
+        deadline = time.time() + 10
+        while con.exists(twin_stream) and time.time() < deadline:
+            time.sleep(0.05)
+        assert con.exists(twin_stream) == 0
         assert con.exists(stream) == 1
         self.assert_alive()
 
@@ -1787,43 +1792,189 @@ class testMultiDb:
         self.assert_writable(0, "new", "R")
         self.assert_alive()
 
-    def test12_settled_constraint_is_not_announced_to_a_key_that_does_not_hold_the_graph(self):
-        # A constraint settles on a background thread and announces its final
-        # status under the key holding the graph. A RENAME to a name that is not
-        # valid UTF-8 leaves no key the registry can name, and the key the command
-        # captured no longer holds the graph: replicating there would reach an
-        # absent or unrelated key on the replica. Not announcing is the safe
-        # outcome, and the primary still settles.
+    def test12_save_reload_multi_key_binary_names(self):
+        # Two split graphs whose keys differ only in bytes that are not valid UTF-8:
+        # their virtual keys and RDB headers carry the exact names, so each loads
+        # back whole, under its own key.
+        if SANITIZER:
+            self.env.skip()
+
         con = self.con(1)
-        key = "settling"
-        self.query(1, key, "CREATE INDEX FOR (p:P) ON (p.id)")
+        names = [b"b\xfe", b"b\xff", "b\ufffd".encode()]
+        vkey_max = self.conn.execute_command("GRAPH.CONFIG", "GET", "VKEY_MAX_ENTITY_COUNT")[1]
+        self.conn.execute_command("GRAPH.CONFIG", "SET", "VKEY_MAX_ENTITY_COUNT", 10)
+        try:
+            for i, name in enumerate(names, 1):
+                self.query(1, name, f"UNWIND range(1, {i * 20}) AS x CREATE (:N {{v: {i}}})")
+
+            def check():
+                for i, name in enumerate(names, 1):
+                    assert self.scalar(1, name, "MATCH (n:N) RETURN count(n)") == i * 20
+                    assert self.scalar(1, name, "MATCH (n:N) RETURN sum(n.v)") == i * i * 20
+                left = [k for k in con.keys("*") if not k.startswith(b"telemetry{")]
+                assert sorted(left) == sorted(names)
+
+            check()
+            self.conn.execute_command("SAVE")
+            check()
+            self.conn.execute_command("DEBUG", "RELOAD")
+            check()
+            for name in names:
+                self.assert_writable(1, name, "N")
+        finally:
+            self.conn.execute_command("GRAPH.CONFIG", "SET", "VKEY_MAX_ENTITY_COUNT", vkey_max)
+
+    def test13_restore_replace_over_a_graph(self):
+        # RESTORE loads the new value, which registers it at the key, before it frees
+        # the old one: that free must not unregister the new graph.
+        con = self.con(1)
+        self.query(1, "src", "CREATE (:New)")
+        payload = con.dump("src")
+        self.query(1, "dst", "CREATE (:Old)")
+        for _ in range(2):
+            con.restore("dst", 0, payload, replace=True)
+            assert self.scalar(1, "dst", "MATCH (n:Old) RETURN count(n)") == 0
+            self.assert_writable(1, "dst", "New")
+        self.assert_writable(1, "src", "New")
+        self.assert_alive()
+
+    def test14_flush_then_recreate_in_one_transaction(self):
+        # An asynchronous flush frees the old graph later, on another thread. The new
+        # graph at the same key must be the only one the module knows there: renaming
+        # it takes its own telemetry stream along whenever the old one is freed.
+        stream = "telemetry{fl}"
+        self.query(1, "fl", "CREATE (:Old)")
+        self.query(0, "fl", "CREATE (:Kept)")
+        con = self.con(1)
+        # One thread frees flushed databases, in order: a million keys ahead of the
+        # graph keep it alive past the RENAME below.
+        self.con(5).execute_command("DEBUG", "POPULATE", 1000000)
+        pipe = con.pipeline(transaction=True)
+        pipe.execute_command("SELECT", 5)
+        pipe.execute_command("FLUSHDB", "ASYNC")
+        pipe.execute_command("SELECT", 1)
+        pipe.execute_command("FLUSHDB", "ASYNC")
+        pipe.execute_command("GRAPH.QUERY", "fl", "CREATE (:New)")
+        pipe.xadd(stream, {"a": 1})
+        pipe.rename("fl", "fl2")
+        pipe.exists(stream)
+        assert pipe.execute()[-1] == 0
+        assert self.scalar(1, "fl2", "MATCH (n) RETURN count(n)") == 1
+        self.assert_writable(1, "fl2", "New")
+        # a flush of one database leaves the graphs of the others alone
+        self.assert_writable(0, "fl", "Kept")
+        self.assert_alive()
+
+    def test15_debug_aux_leaves_the_client_on_its_database(self):
+        # GRAPH.DEBUG AUX visits every database on the client's own connection.
+        self.query(0, "aux", "CREATE (:A)")
+        self.query(2, "aux", "CREATE (:A)")
+        with self.con(1).client() as con:
+            con.execute_command("GRAPH.DEBUG", "AUX", "START")
+            assert con.client_info()["db"] == 1
+            con.execute_command("GRAPH.DEBUG", "AUX", "END")
+            assert con.client_info()["db"] == 1
+        self.assert_alive()
+
+
+class testMultiDbReplication:
+    """What a graph's writes are replicated under: the exact bytes of the key that
+    holds it, in its own database."""
+    @classmethod
+    def setup_class(cls):
+        if SANITIZER:
+            pytest.skip("sanitizer is not working correctly with replication")
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
+        cls.conn = cls.env.getConnection()
+        cls.replica = cls.env.getSlaveConnection()
+
+    @staticmethod
+    def in_db(conn, db):
+        kwargs = {**conn.connection_pool.connection_kwargs, "db": db, "decode_responses": False}
+        return redis.Redis(connection_pool=redis.ConnectionPool(
+            connection_class=conn.connection_pool.connection_class, **kwargs))
+
+    @staticmethod
+    def poll(f, expected, timeout=60):
+        deadline = time.time() + timeout
+        while True:
+            try:
+                got = f()
+            except redis.exceptions.ResponseError as e:
+                got = e
+            if got == expected or time.time() > deadline:
+                return got
+            time.sleep(0.05)
+
+    @staticmethod
+    def graph_keys(con):
+        return sorted(k for k in con.keys("*") if not k.startswith(b"telemetry{"))
+
+    def test01_write_to_a_binary_key(self):
+        master, replica = self.in_db(self.conn, 1), self.in_db(self.replica, 1)
+        key = b"w\xc3("
+        master.execute_command("GRAPH.QUERY", key, "CREATE (:N)")
+        master.execute_command("GRAPH.QUERY", key, "CREATE (:N)")
+        count = lambda: replica.execute_command("GRAPH.RO_QUERY", key, "MATCH (n:N) RETURN count(n)")[1]
+        assert self.poll(count, [[2]]) == [[2]]
+        assert self.graph_keys(replica) == [key]
+
+    def test02_write_in_flight_across_a_move_and_recreate(self):
+        # The write is running when its graph moves to another database and a new graph
+        # takes the key. No key of the client's database holds the graph any more, so
+        # the write is refused; published under the name, it would reach the new graph
+        # on the replica. The key is valid UTF-8 and holds U+FFFD, which once read as
+        # "a name that could not be rendered" and let the write through.
+        master, replica = self.in_db(self.conn, 2), self.in_db(self.replica, 2)
+        key = "mv\ufffd".encode()
+        master.execute_command("GRAPH.QUERY", key, "CREATE (:First)")
+        outcome = []
+
+        def write():
+            try:
+                outcome.append(self.in_db(self.conn, 2).execute_command(
+                    "GRAPH.QUERY", key, "UNWIND range(1, 1000000) AS x CREATE (:Late {v: x})"))
+            except redis.exceptions.ResponseError as e:
+                outcome.append(e)
+
+        t = threading.Thread(target=write)
+        t.start()
+        running = lambda: any(b":Late" in str(q).encode() for q in
+                              self.conn.execute_command("GRAPH.INFO", "RunningQueries"))
+        assert self.poll(running, True) is True
+        time.sleep(0.05)
+        pipe = master.pipeline(transaction=True)
+        pipe.move(key, 3)
+        pipe.execute_command("GRAPH.QUERY", key, "CREATE (:Second)")
+        assert pipe.execute()[0] in (1, True)
+        t.join()
+        assert isinstance(outcome[0], redis.exceptions.ResponseError), outcome
+
+        q = "MATCH (n) RETURN labels(n)[0], count(n)"
+        for con in (master, replica):
+            rows = lambda: con.execute_command("GRAPH.RO_QUERY", key, q)[1]
+            assert self.poll(rows, [[b"Second", 1]]) == [[b"Second", 1]]
+
+    def test03_settled_constraint_of_a_graph_renamed_to_a_binary_key(self):
+        # A constraint settles on a background thread and announces its final status
+        # under the key that holds the graph by then, whatever bytes it is made of.
+        master, replica = self.in_db(self.conn, 4), self.in_db(self.replica, 4)
+        key, renamed = "settling", b"settling\xff"
+        master.execute_command("GRAPH.QUERY", key, "CREATE INDEX FOR (p:P) ON (p.id)")
         # Above the 10,000-entity threshold, so validation runs in the background;
         # in batches so that a slow (coverage) build stays under the client timeout.
         for start in range(0, 300000, 50000):
-            self.query(1, key, f"UNWIND range({start}, {start + 49999}) AS x CREATE (:P {{id: x}})")
-        renamed = b"settling\xff"
+            master.execute_command("GRAPH.QUERY", key,
+                                   f"UNWIND range({start}, {start + 49999}) AS x CREATE (:P {{id: x}})")
         # One transaction: the settle thread cannot take the GIL until the RENAME
         # has run, so it never settles before the key has moved.
-        pipe = con.pipeline(transaction=True)
+        pipe = master.pipeline(transaction=True)
         pipe.execute_command("GRAPH.CONSTRAINT", "CREATE", key, "UNIQUE", "NODE", "P", "PROPERTIES", "1", "id")
         pipe.rename(key, renamed)
-        created, moved = pipe.execute()
-        assert moved is True
-
-        deadline = time.time() + 120
-        status = None
-        while time.time() < deadline:
-            rows = con.execute_command("GRAPH.QUERY", renamed, "CALL db.constraints()")[1]
-            status = rows[0][4] if rows else None
-            if status == b"OPERATIONAL":
-                break
-            time.sleep(0.2)
-        assert status == b"OPERATIONAL"
-
-        # CI's services mode has no log the test process can read (log_path is
-        # None), so there only the outcome above is checked.
-        if self.env.log_path is not None:
-            with open(self.env.log_path) as f:
-                log = f.read()
-            assert "no key holding graph" in log
-        self.assert_alive()
+        assert pipe.execute()[1] is True
+        for con in (master, replica):
+            def status():
+                rows = con.execute_command("GRAPH.RO_QUERY", renamed, "CALL db.constraints()")[1]
+                return rows[0][4] if rows else None
+            assert self.poll(status, b"OPERATIONAL", 120) == b"OPERATIONAL"
+        assert self.graph_keys(replica) == [renamed]

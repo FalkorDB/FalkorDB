@@ -41,11 +41,14 @@
 //! ```
 
 use crate::config::{CONFIGURATION_CACHE_SIZE, CONFIGURATION_VKEY_MAX_ENTITY_COUNT};
-use crate::graph_core::{GRAPH_REGISTRY, ThreadedGraph, graph_free, graph_id, register_graph_at};
+use crate::graph_core::{
+    GRAPH_REGISTRY, RestoreDb, ThreadedGraph, graph_free, register_graph_at, select_db,
+};
+use crate::graph_registry::{DbKey, KeyName};
 use crate::serializers;
 use crate::serializers::decoder::LoadedKey;
 use crate::serializers::encoder::build_multi_key_payloads;
-use crate::serializers::{DECODE_STATE, DbKey, KeySlice, VKEY_STATE};
+use crate::serializers::{DECODE_STATE, KeySlice, VKEY_STATE};
 use crate::telemetry;
 use graph::graph::mvcc_graph::MvccGraph;
 use graph::runtime::functions::{GraphFn, register_udf};
@@ -80,20 +83,6 @@ unsafe fn io_db(rdb: *mut RedisModuleIO) -> i32 {
     unsafe { raw::RedisModule_GetDbIdFromIO.unwrap()(rdb) }
 }
 
-/// Switches `ctx` back to the database it had selected when dropped, on every return
-/// path of the scope that holds it. (Not on a panic: the module's panic hook exits the
-/// process, so no unwinding reaches the guard.)
-struct RestoreDb {
-    ctx: *mut RedisModuleCtx,
-    db: i32,
-}
-
-impl Drop for RestoreDb {
-    fn drop(&mut self) {
-        unsafe { raw::RedisModule_SelectDb.unwrap()(self.ctx, self.db) };
-    }
-}
-
 /// Run `f` with `ctx` switched to database `db`, then switch back. `None` when
 /// `db` does not exist.
 unsafe fn in_db<R>(
@@ -102,14 +91,8 @@ unsafe fn in_db<R>(
     f: impl FnOnce() -> R,
 ) -> Option<R> {
     unsafe {
-        let _restore = RestoreDb {
-            ctx,
-            db: raw::RedisModule_GetSelectedDb.unwrap()(ctx),
-        };
-        if raw::RedisModule_SelectDb.unwrap()(ctx, db) != raw::REDISMODULE_OK as i32 {
-            return None;
-        }
-        Some(f())
+        let _restore = RestoreDb::of(ctx);
+        select_db(ctx, db).then(f)
     }
 }
 
@@ -119,12 +102,9 @@ unsafe fn for_each_db(
     mut f: impl FnMut(),
 ) {
     unsafe {
-        let _restore = RestoreDb {
-            ctx,
-            db: raw::RedisModule_GetSelectedDb.unwrap()(ctx),
-        };
+        let _restore = RestoreDb::of(ctx);
         let mut db = 0;
-        while raw::RedisModule_SelectDb.unwrap()(ctx, db) == raw::REDISMODULE_OK as i32 {
+        while select_db(ctx, db) {
             if raw::RedisModule_DbSize.unwrap()(ctx) > 0 {
                 f();
             }
@@ -138,19 +118,15 @@ unsafe fn for_each_db(
 // ---------------------------------------------------------------------------
 
 /// The Redis key name an RDB callback was invoked for.
-///
-/// Lossy, like every other producer of a key string in this module
-/// (`register_graph`, the virtual-key builder): a Redis key name is arbitrary
-/// bytes and the module indexes graphs by `String`.
-unsafe fn io_key_name(rdb: *mut RedisModuleIO) -> String {
+unsafe fn io_key_name(rdb: *mut RedisModuleIO) -> KeyName {
     unsafe {
         let rm_key_name = raw::RedisModule_GetKeyNameFromIO.unwrap()(rdb);
         if rm_key_name.is_null() {
-            return String::new();
+            return KeyName::new(b"");
         }
         let mut len: usize = 0;
         let ptr = raw::RedisModule_StringPtrLen.unwrap()(rm_key_name, &raw mut len);
-        String::from_utf8_lossy(std::slice::from_raw_parts(ptr.cast(), len)).to_string()
+        KeyName::new(std::slice::from_raw_parts(ptr.cast(), len))
     }
 }
 
@@ -255,9 +231,8 @@ unsafe extern "C" fn graph_rdb_save(
         let key_name = io_key_name(rdb);
 
         let graph_arc = &*(value.cast::<Arc<RwLock<ThreadedGraph>>>());
-        // The graph's own key of a multi-key save carries key 0's slice -- of the
-        // graph this key holds: a key of another graph can have the same lossy name.
-        if save_key_slice(rdb, io_db(rdb), &key_name, Some(graph_id(graph_arc))) {
+        // The graph's own key of a multi-key save carries key 0's slice.
+        if save_key_slice(rdb, io_db(rdb), &key_name) {
             return;
         }
 
@@ -271,14 +246,11 @@ unsafe extern "C" fn graph_rdb_save(
 
 /// Encode the slice of a multi-key graph `create_virtual_keys` assigned to
 /// key `key_name` of database `db` -- the graph's own key or one of its virtual
-/// keys. Returns `false` when this save assigned that key no slice, or when
-/// `owner` -- the graph the key holds, for a graph's own key -- is not the graph
-/// the slice belongs to.
+/// keys. Returns `false` when this save assigned that key no slice.
 unsafe fn save_key_slice(
     rdb: *mut RedisModuleIO,
     db: i32,
-    key_name: &str,
-    owner: Option<usize>,
+    key_name: &KeyName,
 ) -> bool {
     unsafe {
         let vkey_state = VKEY_STATE.lock();
@@ -287,22 +259,19 @@ unsafe fn save_key_slice(
         if vkey_state.vkey_map.is_empty() {
             return false;
         }
-        let Some(slice) = vkey_state.vkey_map.get(&(db, key_name.to_owned())) else {
+        let Some(slice) = vkey_state.vkey_map.get(&(db, key_name.clone())) else {
             return false;
         };
-        if owner.is_some_and(|id| id != slice.graph_id) {
-            return false;
-        }
+        let graph_key: DbKey = (db, slice.graph_name.clone());
         let key_count = 1 + vkey_state
             .graph_vkeys
-            .get(&(db, slice.graph_name.clone()))
+            .get(&graph_key)
             .map_or(0, std::vec::Vec::len) as u64;
-        // The graph by identity: the registry is not keyed by name.
         let registry = GRAPH_REGISTRY.lock();
-        let Some(entry) = registry.get(&slice.graph_id) else {
+        let Some(graph) = registry.at(&graph_key) else {
             return false;
         };
-        let tg: &ThreadedGraph = &*entry.graph.data_ptr();
+        let tg: &ThreadedGraph = &*graph.data_ptr();
         let graph = tg.graph.read();
         serializers::encoder::rdb_save_graph_key(
             rdb,
@@ -441,8 +410,8 @@ pub unsafe extern "C" fn pre_fork_prepare() {
         return;
     }
     let registry = GRAPH_REGISTRY.lock();
-    for entry in registry.values() {
-        let tg: &ThreadedGraph = unsafe { &*entry.graph.data_ptr() };
+    for (_, graph) in registry.iter() {
+        let tg: &ThreadedGraph = unsafe { &*graph.data_ptr() };
         let graph = tg.graph.read();
         graph.wait_all();
     }
@@ -502,10 +471,10 @@ unsafe fn strip_telemetry_streams(ctx: *mut RedisModuleCtx) {
     // Names copied out and the lock released before any key is touched: deleting a
     // key calls back into the module (keyspace events), and nothing done under the
     // registry lock should be able to come back for it.
-    let names: Vec<(i32, String)> = GRAPH_REGISTRY
+    let names: Vec<DbKey> = GRAPH_REGISTRY
         .lock()
-        .values()
-        .map(|e| (e.db, e.name.clone()))
+        .iter()
+        .map(|(key, _)| key.clone())
         .collect();
     for (db, name) in &names {
         telemetry::strip_stream_in_db(ctx, *db, name);
@@ -538,10 +507,10 @@ pub unsafe fn create_virtual_keys(ctx: *mut RedisModuleCtx) {
         // Delete stale graphmeta keys (virtual keys left by an earlier load or save).
         delete_stale_graphmeta_keys(ctx);
 
-        let graphs: Vec<(usize, i32, String, Arc<RwLock<ThreadedGraph>>)> = GRAPH_REGISTRY
+        let graphs: Vec<(DbKey, Arc<RwLock<ThreadedGraph>>)> = GRAPH_REGISTRY
             .lock()
             .iter()
-            .map(|(id, e)| (*id, e.db, e.name.clone(), e.graph.clone()))
+            .map(|(key, graph)| (key.clone(), graph.clone()))
             .collect();
 
         let mut vkey_state = VKEY_STATE.lock();
@@ -550,14 +519,9 @@ pub unsafe fn create_virtual_keys(ctx: *mut RedisModuleCtx) {
         let context = Context::new(ctx);
         let vkey_max = *CONFIGURATION_VKEY_MAX_ENTITY_COUNT.lock(&context);
 
-        for (graph_id, db, graph_name, graph_ref) in &graphs {
-            let _ = in_db(ctx, *db, || {
-                create_graph_virtual_keys(
-                    ctx,
-                    &mut vkey_state,
-                    vkey_max,
-                    (*graph_id, *db, graph_name, graph_ref),
-                );
+        for (key, graph) in &graphs {
+            let _ = in_db(ctx, key.0, || {
+                create_graph_virtual_keys(ctx, &mut vkey_state, vkey_max, key, graph);
             });
         }
     }
@@ -568,17 +532,14 @@ unsafe fn create_graph_virtual_keys(
     ctx: *mut RedisModuleCtx,
     vkey_state: &mut serializers::VirtualKeyState,
     vkey_max: i64,
-    (graph_id, db, graph_name, graph_ref): (usize, i32, &String, &Arc<RwLock<ThreadedGraph>>),
+    graph_key: &DbKey,
+    graph_ref: &Arc<RwLock<ThreadedGraph>>,
 ) {
+    let (db, graph_name) = graph_key;
     unsafe {
-        // The registry names a graph's key by a lossy `String` rendering
-        // of it, so an entry does not prove a key of that name holds this
-        // graph: a graph kept under a non-UTF-8 key (`GRAPH.QUERY "\xc3("`)
-        // is indexed under a name that addresses nothing. Splitting such a
-        // graph would scatter its payload across virtual keys named after
-        // a key it does not occupy, and the graph's own key -- which Redis
-        // does save -- would carry only a slice of it. Leave it whole
-        // instead; `graph_rdb_save` writes a single-key graph unaided.
+        // A key the server deleted in the background is not saved, though the
+        // registry still lists its graph (see `GRAPH_REGISTRY`): virtual keys
+        // alone would load as slices of a graph that never completes.
         if !key_holds_graph(&Context::new(ctx), graph_name.as_bytes(), graph_ref) {
             return;
         }
@@ -608,9 +569,8 @@ unsafe fn create_graph_virtual_keys(
 
         // Store key 0's payloads under the graph name.
         vkey_state.vkey_map.insert(
-            (db, graph_name.clone()),
+            graph_key.clone(),
             KeySlice {
-                graph_id,
                 graph_name: graph_name.clone(),
                 payloads: multi_payloads[0].clone(),
             },
@@ -619,16 +579,17 @@ unsafe fn create_graph_virtual_keys(
         // Create virtual keys for keys 1..N.
         for payloads in multi_payloads.iter().skip(1) {
             let uuid = uuid_v4();
-            let vkey_name = if graph_name.contains('{') {
-                format!("{graph_name}_{uuid}")
+            let name = graph_name.as_bytes();
+            let vkey_name = if name.contains(&b'{') {
+                [name, b"_", uuid.as_bytes()].concat()
             } else {
-                format!("{{{graph_name}}}{graph_name}_{uuid}")
+                [b"{", name, b"}", name, b"_", uuid.as_bytes()].concat()
             };
+            let vkey_name = KeyName::new(&vkey_name);
 
             vkey_state.vkey_map.insert(
-                (db, vkey_name.clone()),
+                (*db, vkey_name.clone()),
                 KeySlice {
-                    graph_id,
                     graph_name: graph_name.clone(),
                     payloads: payloads.clone(),
                 },
@@ -637,8 +598,8 @@ unsafe fn create_graph_virtual_keys(
             // Create the Redis key.
             let rm_str = raw::RedisModule_CreateString.unwrap()(
                 ctx,
-                vkey_name.as_ptr().cast(),
-                vkey_name.len(),
+                vkey_name.as_bytes().as_ptr().cast(),
+                vkey_name.as_bytes().len(),
             );
             let key = raw::RedisModule_OpenKey.unwrap()(ctx, rm_str, raw::KeyMode::WRITE.bits());
             // Must pass a non-null value; Redis skips keys with null values during RDB save.
@@ -657,9 +618,7 @@ unsafe fn create_graph_virtual_keys(
             vkey_names.push(vkey_name);
         }
 
-        vkey_state
-            .graph_vkeys
-            .insert((db, graph_name.clone()), vkey_names);
+        vkey_state.graph_vkeys.insert(graph_key.clone(), vkey_names);
 
         log_notice(format!(
             "Created {virtual_key_count} virtual keys for graph {graph_name}"
@@ -695,9 +654,10 @@ pub unsafe fn delete_virtual_keys(ctx: *mut RedisModuleCtx) {
 /// Delete one Redis key by name.
 unsafe fn delete_key(
     ctx: *mut RedisModuleCtx,
-    key_name: &str,
+    key_name: &KeyName,
 ) {
     unsafe {
+        let key_name = key_name.as_bytes();
         let rm_str =
             raw::RedisModule_CreateString.unwrap()(ctx, key_name.as_ptr().cast(), key_name.len());
         let key = raw::RedisModule_OpenKey.unwrap()(ctx, rm_str, raw::KeyMode::WRITE.bits());
@@ -709,19 +669,13 @@ unsafe fn delete_key(
 
 /// Whether the Redis key `key_name` currently holds exactly `graph`.
 ///
-/// Compares the stored value's inner allocation rather than any name, so a
-/// registry entry naming a key that no longer exists -- or that never
-/// addressed this graph, because the real key name is not valid UTF-8 -- is
-/// rejected.
+/// Compares the stored value's inner allocation rather than any name, so a key that
+/// is gone, or that another graph has taken, is rejected, and so is a key of another
+/// type, or holding another module's value.
 ///
 /// This asks the server's keyspace, not the registry
-/// [`graph_is_registered`](crate::graph_core::graph_is_registered) asks, and the
-/// two can disagree in other ways too. `graph_free` is the module type's free
-/// callback, so when a flushed database is freed in the background (`FLUSHALL
-/// ASYNC`, and a plain `FLUSHALL` on Valkey and Redis 8, #3792) it runs on the
-/// lazyfree thread, arbitrarily later than the key left the keyspace. `MOVE` and
-/// `SWAPDB` never reach the registry. A key of another type, or holding another
-/// module's value, is rejected too. The GIL must be held. Opened `NOTOUCH`, so the
+/// [`graph_is_registered`](crate::graph_core::graph_is_registered) asks. The two can
+/// disagree: see [`GRAPH_REGISTRY`]. The GIL must be held. Opened `NOTOUCH`, so the
 /// check does not update the key's LRU/LFU.
 pub fn key_holds_graph(
     ctx: &Context,
@@ -794,7 +748,7 @@ unsafe fn scan_keys_by_type(
     type_arg: &CStr,
     type_name: &CStr,
     fmt: &CStr,
-    out: &mut Vec<String>,
+    out: &mut Vec<KeyName>,
 ) {
     unsafe {
         let mut cursor_val = c"0".to_owned();
@@ -841,20 +795,10 @@ unsafe fn scan_keys_by_type(
                 let elem = raw::call_reply_array_element(arr_reply, i);
                 let mut name_len: usize = 0;
                 let kptr = raw::RedisModule_CallReplyStringPtr.unwrap()(elem, &raw mut name_len);
-                // Key names are binary-safe; skip any non-UTF-8 name rather than
-                // decoding it lossily. `out` names are round-tripped back through
-                // `RedisModule_CreateString`/`OpenKey` for deletion, so a lossy name
-                // would target the wrong key; and `from_utf8_unchecked` on non-UTF-8
-                // bytes is UB (see scan_and_clean_graphdata_keys above).
-                let key_bytes = std::slice::from_raw_parts(kptr.cast::<u8>(), name_len);
-                let Ok(key_name) = std::str::from_utf8(key_bytes) else {
-                    log_warning(format!(
-                        "Skipping key with non-UTF-8 name during type scan (lossy display: {})",
-                        String::from_utf8_lossy(key_bytes)
-                    ));
-                    continue;
-                };
-                out.push(key_name.to_string());
+                out.push(KeyName::new(std::slice::from_raw_parts(
+                    kptr.cast::<u8>(),
+                    name_len,
+                )));
             }
 
             cursor_val = CString::new(new_cursor).unwrap();
@@ -883,7 +827,7 @@ pub fn finalize_pending_graphs() {
     for graph_name in &finalized_names {
         if let Some(graph) = decode_state.finalized.remove(graph_name) {
             let placeholder = decode_state.placeholders.remove(graph_name);
-            install_graph(&graph_name.1, graph, placeholder);
+            install_graph(graph_name.1.text(), graph, placeholder);
         }
     }
 
@@ -900,7 +844,7 @@ pub fn finalize_pending_graphs() {
         let placeholder = decode_state.placeholders.remove(graph_name);
 
         match serializers::decoder::finalize_pending_graph(pg) {
-            Ok(graph) => install_graph(&graph_name.1, graph, placeholder),
+            Ok(graph) => install_graph(graph_name.1.text(), graph, placeholder),
             Err(e) => log_warning(format!(
                 "FalkorDB: failed to finalize graph '{}' in database {}: {e}",
                 graph_name.1, graph_name.0
@@ -1135,7 +1079,7 @@ unsafe extern "C" fn graphmeta_rdb_save(
 ) {
     unsafe {
         let key_name = io_key_name(rdb);
-        save_key_slice(rdb, io_db(rdb), &key_name, None);
+        save_key_slice(rdb, io_db(rdb), &key_name);
     }
 }
 

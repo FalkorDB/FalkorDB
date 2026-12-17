@@ -4,8 +4,9 @@ use crate::{
     config::CONFIGURATION_CACHE_SIZE,
     graph_core::{
         BlockedClient, CtxSink, ThreadedGraph, c_graph_key, c_graph_name, ffi, register_graph,
-        registered_location, selected_db,
+        registered_location, select_db,
     },
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, key_holds_graph, wrong_type_compat},
 };
 use arcstr::ArcStr;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use valkey_module::logging::{log_notice, log_warning};
 use valkey_module::{
-    Context, ContextFlags, NextArg, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue, raw,
+    Context, ContextFlags, NextArg, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue,
 };
 
 /// Validate that a name is a valid identifier: starts with a letter or underscore,
@@ -183,12 +184,8 @@ pub fn settle_constraint(
     key: &[u8],
     was_replicated: bool,
 ) {
-    // Bytes, because this is what the announcement is addressed to. A Redis key
-    // is binary and need not be UTF-8 — `test_binary_key_name_scan_skip` keeps a
-    // graph under `\xc3\x28` — so rendering it through a `String` first and
-    // replicating `as_bytes()` of that would announce the settled constraint
-    // under a key holding U+FFFD instead, which is a key nothing else addresses.
-    // Rendered lossily below for the log lines, where it is only being read.
+    // For the log lines only: the announcement goes to the key that holds the graph by
+    // then, see `attempt_settle`.
     let key_display = String::from_utf8_lossy(key);
     // A detached thread-safe context, made once for this thread and freed at the
     // end — the same shape as `telemetry`'s flusher, which is the other
@@ -285,37 +282,6 @@ pub fn settle_constraint(
     unsafe { ffi::free_thread_safe_context(ctx.ctx) };
 }
 
-/// Puts a context back on the database it had selected when this was made, when dropped.
-struct SelectedDb<'a> {
-    ctx: &'a Context,
-    original: i32,
-}
-
-impl<'a> SelectedDb<'a> {
-    fn of(ctx: &'a Context) -> Self {
-        Self {
-            ctx,
-            original: selected_db(ctx),
-        }
-    }
-
-    /// Select `db` on the context; whether the server accepted it.
-    fn select(
-        &self,
-        db: i32,
-    ) -> bool {
-        unsafe {
-            raw::RedisModule_SelectDb.unwrap()(self.ctx.ctx, db) == raw::REDISMODULE_OK as i32
-        }
-    }
-}
-
-impl Drop for SelectedDb<'_> {
-    fn drop(&mut self) {
-        self.select(self.original);
-    }
-}
-
 /// One attempt at the two-phase settle. Takes a fresh session each time, so
 /// every attempt validates the graph as it is then, and a refused session —
 /// back to a reader if escalation refused it, still a writer if its commit was
@@ -354,28 +320,14 @@ fn attempt_settle(
     // applies to the database its context has selected: a graph anywhere else had
     // its settled status sent to the same key name in database 0 (#2782). Read
     // here, with the GIL held from `upgrade_to_write`, so a `MOVE`, `SWAPDB` or
-    // `RENAME` cannot move it in between. `key` is where the command found the
-    // graph when validation began, so it is replaced by the registered name when it
-    // no longer holds the graph there (a lossy name never replaces a key that still
-    // does), and when neither does the settle is not announced at all, so no effect
-    // reaches a key that does not hold this graph. The context's database is put back when this attempt ends, whatever
-    // the next attempt finds.
-    let restore_db = SelectedDb::of(ctx);
-    // `None` when no key can be shown to hold the graph (a `RENAME` to a name that is
-    // not valid UTF-8, which the registry renders lossily): announcing under `key`
-    // then would send the effect to an absent or unrelated key on the replica.
-    let announce_key: Option<Vec<u8>> = match registered_location(graph) {
-        Some((db, name)) if restore_db.select(db) => {
-            if key_holds_graph(ctx, key, graph) {
-                Some(key.to_vec())
-            } else if key_holds_graph(ctx, name.as_bytes(), graph) {
-                Some(name.into_bytes())
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
+    // `RENAME` cannot move it in between. `None` when no key holds the graph any
+    // more: the settle is then not announced, so no effect reaches a key that does
+    // not hold this graph. The context is this thread's own, and every attempt
+    // selects before it announces, so the database is not put back.
+    let announce_key = registered_location(graph).and_then(|(db, name)| {
+        let selected = unsafe { select_db(ctx.ctx, db) };
+        (selected && key_holds_graph(ctx, name.as_bytes(), graph)).then_some(name)
+    });
     // A refusal from `commit` comes back as the `WriteAbort` it maps to, not
     // flattened: the retry loop treats a stale version (retry) and an invalid
     // one (permanent) as opposites. Answering one bool for refusals once made
@@ -421,14 +373,12 @@ fn attempt_settle(
                     &SchemaBaseline::of(&g),
                 ) {
                     Ok(()) => match &announce_key {
-                        Some(announce_key) => buf.replicate(&CtxSink(ctx), announce_key),
+                        Some(key) => buf.replicate(&CtxSink(ctx), key.as_bytes()),
                         // The settled status stays local: say so, as for a failed build.
                         None => log_warning(format!(
-                            "constraint on {:?} {} settled locally but no key holding graph \
-                             '{key_display}' could be verified (it was renamed to a name that \
-                             is not valid UTF-8, or the key changed); replicas will keep \
-                             reporting it UNDER CONSTRUCTION. Recover with GRAPH.CONSTRAINT \
-                             DROP followed by CREATE.",
+                            "constraint on {:?} {} settled locally, but no key holds graph \
+                             '{key_display}' any more; the settled status is not announced \
+                             to replicas.",
                             c.entity_type, c.label,
                         )),
                     },
@@ -577,7 +527,7 @@ pub fn graph_constraint(
         create_key
             .set_value(&GRAPH_TYPE, g.clone())
             .map_err(wrong_type_compat)?;
-        register_graph(ctx, name, g.clone());
+        register_graph(ctx, KeyName::new(created_at.as_slice()), g.clone());
         (g, created_at.as_slice().to_vec())
     };
 
@@ -616,7 +566,7 @@ pub fn graph_constraint(
     // (#3763).
     //
     // That check asks the module's registry, which can still list the graph
-    // after a RENAME, an async FLUSHALL, MOVE or SWAPDB during the wait. The
+    // after a RENAME, MOVE or SWAPDB during the wait, at another key. The
     // command announces under the key it was sent to, so the worker also asks
     // the keyspace whether that key still holds the graph: an announcement for
     // a key that doesn't would create a graph there on a replica, or on an AOF
