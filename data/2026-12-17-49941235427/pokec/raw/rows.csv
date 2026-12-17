@@ -1,0 +1,405 @@
+dataset,workload,name,metric,candidate,baseline,ratio,direction,status,use,first_pass,re_run,detail
+medium,read-only,benchmark run finished [read-only],completed,1,1,,lower_is_worse,ok,,,,
+medium,read-only,aggregate_age [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,aggregate_age_distinct [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,aggregate_age_filtered [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,aggregate_age_min_max_avg [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,aggregate_count_users [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,1-hop expansion (aggregate_expansion_1) [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,"1-hop expansion, age >= 18 (aggregate_expansion_1_with_filter) [read-only]",completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,2-hop expansion (aggregate_expansion_2) [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,"2-hop expansion, age >= 18 (aggregate_expansion_2_with_filter) [read-only]",completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,3-hop expansion (aggregate_expansion_3) [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,"3-hop expansion, age >= 18 (aggregate_expansion_3_with_filter) [read-only]",completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,4-hop expansion (aggregate_expansion_4) [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,"4-hop expansion, age >= 18 (aggregate_expansion_4_with_filter) [read-only]",completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,all_shortest_paths_len [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,call_subquery [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,count_friend_edges_plain [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,count_users_plain [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,entity_path_introspection [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,id_range_scan [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,id_seek [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,indexed_in_list_predicate [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,indexed_or_predicate [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,neighbours_2 [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,neighbours_2_with_data [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,neighbours_2_with_data_and_filter [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,neighbours_2_with_filter [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,optional_friend [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,order_by_age [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,pattern_cycle [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,pattern_long [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,pattern_short [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,shortest_path [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,shortest_path_with_filter [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,single_vertex_read [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,union_all_ids [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,union_distinct_ids [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,unwind_rows [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,value_join [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,value_join_cnt [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,var_len_friends [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,var_len_with_edge_where_filter [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,vertex_on_label_property [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,vertex_on_label_property_index [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,vertex_on_property [read-only],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,read-only,all queries [read-only],p50_ms,1.119,1.151,0.972198,higher_is_worse,ok,gate,0,,
+medium,read-only,all queries [read-only],p95_ms,26.111,26.367,0.990291,higher_is_worse,ok,gate,0,,
+medium,read-only,all queries [read-only],p99_ms,104.959,101.887,1.030151,higher_is_worse,ok,gate,0,,
+medium,read-only,throughput [read-only],throughput,664.408,665.513,0.99834,lower_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age [read-only],p50_ms,7.199,7.071,1.018102,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age [read-only],p95_ms,12.607,12.351,1.020727,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age [read-only],p99_ms,17.023,15.871,1.072585,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age_distinct [read-only],p50_ms,9.215,9.087,1.014086,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age_distinct [read-only],p95_ms,13.503,13.631,0.99061,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age_distinct [read-only],p99_ms,18.687,20.095,0.929933,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age_filtered [read-only],p50_ms,4.991,4.991,1.0,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age_filtered [read-only],p95_ms,10.815,10.367,1.043214,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age_filtered [read-only],p99_ms,13.759,14.591,0.942979,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age_min_max_avg [read-only],p50_ms,13.247,13.183,1.004855,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age_min_max_avg [read-only],p95_ms,20.095,21.503,0.934521,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_age_min_max_avg [read-only],p99_ms,27.903,24.703,1.129539,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_count_users [read-only],p50_ms,0.355,0.363,0.977961,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_count_users [read-only],p95_ms,2.591,2.383,1.087285,higher_is_worse,ok,gate,0,,
+medium,read-only,aggregate_count_users [read-only],p99_ms,6.655,6.783,0.981129,higher_is_worse,ok,gate,0,,
+medium,read-only,1-hop expansion (aggregate_expansion_1) [read-only],p50_ms,0.501,0.497,1.008048,higher_is_worse,ok,gate,0,,
+medium,read-only,1-hop expansion (aggregate_expansion_1) [read-only],p95_ms,2.655,3.471,0.764909,higher_is_worse,ok,gate,0,,
+medium,read-only,1-hop expansion (aggregate_expansion_1) [read-only],p99_ms,7.007,7.615,0.920158,higher_is_worse,ok,gate,0,,
+medium,read-only,"1-hop expansion, age >= 18 (aggregate_expansion_1_with_filter) [read-only]",p50_ms,0.487,0.495,0.983838,higher_is_worse,ok,gate,0,,
+medium,read-only,"1-hop expansion, age >= 18 (aggregate_expansion_1_with_filter) [read-only]",p95_ms,2.431,2.527,0.96201,higher_is_worse,ok,gate,0,,
+medium,read-only,"1-hop expansion, age >= 18 (aggregate_expansion_1_with_filter) [read-only]",p99_ms,7.999,6.687,1.196202,higher_is_worse,ok,gate,0,,
+medium,read-only,2-hop expansion (aggregate_expansion_2) [read-only],p50_ms,1.103,1.031,1.069835,higher_is_worse,ok,gate,0,,
+medium,read-only,2-hop expansion (aggregate_expansion_2) [read-only],p95_ms,7.103,6.463,1.099025,higher_is_worse,ok,gate,0,,
+medium,read-only,2-hop expansion (aggregate_expansion_2) [read-only],p99_ms,11.775,10.175,1.157248,higher_is_worse,ok,gate,0,,
+medium,read-only,"2-hop expansion, age >= 18 (aggregate_expansion_2_with_filter) [read-only]",p50_ms,0.899,0.951,0.945321,higher_is_worse,ok,gate,0,,
+medium,read-only,"2-hop expansion, age >= 18 (aggregate_expansion_2_with_filter) [read-only]",p95_ms,4.991,6.015,0.829759,higher_is_worse,ok,gate,0,,
+medium,read-only,"2-hop expansion, age >= 18 (aggregate_expansion_2_with_filter) [read-only]",p99_ms,12.351,10.879,1.135307,higher_is_worse,ok,gate,0,,
+medium,read-only,3-hop expansion (aggregate_expansion_3) [read-only],p50_ms,8.031,8.255,0.972865,higher_is_worse,ok,gate,0,,
+medium,read-only,3-hop expansion (aggregate_expansion_3) [read-only],p95_ms,16.895,15.487,1.090915,higher_is_worse,ok,gate,0,,
+medium,read-only,3-hop expansion (aggregate_expansion_3) [read-only],p99_ms,22.655,20.991,1.079272,higher_is_worse,ok,gate,0,,
+medium,read-only,"3-hop expansion, age >= 18 (aggregate_expansion_3_with_filter) [read-only]",p50_ms,5.407,5.535,0.976874,higher_is_worse,ok,gate,0,,
+medium,read-only,"3-hop expansion, age >= 18 (aggregate_expansion_3_with_filter) [read-only]",p95_ms,14.911,14.591,1.021931,higher_is_worse,ok,gate,0,,
+medium,read-only,"3-hop expansion, age >= 18 (aggregate_expansion_3_with_filter) [read-only]",p99_ms,19.967,18.687,1.068497,higher_is_worse,ok,gate,0,,
+medium,read-only,4-hop expansion (aggregate_expansion_4) [read-only],p50_ms,14.847,14.847,1.0,higher_is_worse,ok,gate,0,,
+medium,read-only,4-hop expansion (aggregate_expansion_4) [read-only],p95_ms,22.271,23.807,0.935481,higher_is_worse,ok,gate,0,,
+medium,read-only,4-hop expansion (aggregate_expansion_4) [read-only],p99_ms,26.367,27.263,0.967135,higher_is_worse,ok,gate,0,,
+medium,read-only,"4-hop expansion, age >= 18 (aggregate_expansion_4_with_filter) [read-only]",p50_ms,15.295,14.655,1.043671,higher_is_worse,ok,gate,0,,
+medium,read-only,"4-hop expansion, age >= 18 (aggregate_expansion_4_with_filter) [read-only]",p95_ms,23.551,22.399,1.051431,higher_is_worse,ok,gate,0,,
+medium,read-only,"4-hop expansion, age >= 18 (aggregate_expansion_4_with_filter) [read-only]",p99_ms,28.159,29.183,0.964911,higher_is_worse,ok,gate,0,,
+medium,read-only,all_shortest_paths_len [read-only],p50_ms,38.143,38.911,0.980263,higher_is_worse,ok,gate,0,,
+medium,read-only,all_shortest_paths_len [read-only],p95_ms,1196.031,1236.991,0.966887,higher_is_worse,ok,gate,0,,
+medium,read-only,all_shortest_paths_len [read-only],p99_ms,2441.215,2375.679,1.027586,higher_is_worse,ok,gate,0,,
+medium,read-only,call_subquery [read-only],p50_ms,0.531,0.527,1.00759,higher_is_worse,ok,gate,0,,
+medium,read-only,call_subquery [read-only],p95_ms,2.527,2.751,0.918575,higher_is_worse,ok,gate,0,,
+medium,read-only,call_subquery [read-only],p99_ms,7.455,7.647,0.974892,higher_is_worse,ok,gate,0,,
+medium,read-only,count_friend_edges_plain [read-only],p50_ms,0.359,0.393,0.913486,higher_is_worse,ok,gate,0,,
+medium,read-only,count_friend_edges_plain [read-only],p95_ms,2.495,2.655,0.939736,higher_is_worse,ok,gate,0,,
+medium,read-only,count_friend_edges_plain [read-only],p99_ms,7.071,7.199,0.98222,higher_is_worse,ok,gate,0,,
+medium,read-only,count_users_plain [read-only],p50_ms,0.339,0.359,0.94429,higher_is_worse,ok,gate,0,,
+medium,read-only,count_users_plain [read-only],p95_ms,2.431,2.335,1.041113,higher_is_worse,ok,gate,0,,
+medium,read-only,count_users_plain [read-only],p99_ms,6.271,7.391,0.848464,higher_is_worse,ok,gate,0,,
+medium,read-only,entity_path_introspection [read-only],p50_ms,0.603,0.607,0.99341,higher_is_worse,ok,gate,0,,
+medium,read-only,entity_path_introspection [read-only],p95_ms,3.151,3.183,0.989947,higher_is_worse,ok,gate,0,,
+medium,read-only,entity_path_introspection [read-only],p99_ms,10.367,9.407,1.102052,higher_is_worse,ok,gate,0,,
+medium,read-only,id_range_scan [read-only],p50_ms,0.511,0.527,0.969639,higher_is_worse,ok,gate,0,,
+medium,read-only,id_range_scan [read-only],p95_ms,2.591,2.479,1.04518,higher_is_worse,ok,gate,0,,
+medium,read-only,id_range_scan [read-only],p99_ms,6.303,6.047,1.042335,higher_is_worse,ok,gate,0,,
+medium,read-only,id_seek [read-only],p50_ms,0.385,0.403,0.955335,higher_is_worse,ok,gate,0,,
+medium,read-only,id_seek [read-only],p95_ms,3.135,2.751,1.139586,higher_is_worse,ok,gate,0,,
+medium,read-only,id_seek [read-only],p99_ms,7.359,7.679,0.958328,higher_is_worse,ok,gate,0,,
+medium,read-only,indexed_in_list_predicate [read-only],p50_ms,0.429,0.427,1.004684,higher_is_worse,ok,gate,0,,
+medium,read-only,indexed_in_list_predicate [read-only],p95_ms,3.679,2.591,1.419915,higher_is_worse,ok,gate,0,,
+medium,read-only,indexed_in_list_predicate [read-only],p99_ms,10.559,7.295,1.44743,higher_is_worse,ok,gate,0,,
+medium,read-only,indexed_or_predicate [read-only],p50_ms,0.455,0.431,1.055684,higher_is_worse,ok,gate,0,,
+medium,read-only,indexed_or_predicate [read-only],p95_ms,2.639,3.231,0.816775,higher_is_worse,ok,gate,0,,
+medium,read-only,indexed_or_predicate [read-only],p99_ms,6.527,6.207,1.051555,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2 [read-only],p50_ms,0.999,0.967,1.033092,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2 [read-only],p95_ms,6.367,6.271,1.015309,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2 [read-only],p99_ms,9.599,10.559,0.909082,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2_with_data [read-only],p50_ms,2.911,2.735,1.064351,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2_with_data [read-only],p95_ms,23.295,23.551,0.98913,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2_with_data [read-only],p99_ms,44.799,41.215,1.086959,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2_with_data_and_filter [read-only],p50_ms,1.919,1.919,1.0,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2_with_data_and_filter [read-only],p95_ms,11.007,11.775,0.934777,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2_with_data_and_filter [read-only],p99_ms,20.095,21.631,0.928991,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2_with_filter [read-only],p50_ms,0.899,0.883,1.01812,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2_with_filter [read-only],p95_ms,4.543,4.159,1.09233,higher_is_worse,ok,gate,0,,
+medium,read-only,neighbours_2_with_filter [read-only],p99_ms,8.383,10.111,0.829097,higher_is_worse,ok,gate,0,,
+medium,read-only,optional_friend [read-only],p50_ms,0.505,0.499,1.012024,higher_is_worse,ok,gate,0,,
+medium,read-only,optional_friend [read-only],p95_ms,3.375,2.735,1.234004,higher_is_worse,ok,gate,0,,
+medium,read-only,optional_friend [read-only],p99_ms,9.407,6.559,1.434213,higher_is_worse,ok,gate,0,,
+medium,read-only,order_by_age [read-only],p50_ms,56.831,57.087,0.995516,higher_is_worse,ok,gate,0,,
+medium,read-only,order_by_age [read-only],p95_ms,68.095,66.559,1.023077,higher_is_worse,ok,gate,0,,
+medium,read-only,order_by_age [read-only],p99_ms,72.703,76.287,0.95302,higher_is_worse,ok,gate,0,,
+medium,read-only,pattern_cycle [read-only],p50_ms,0.787,0.839,0.938021,higher_is_worse,ok,gate,0,,
+medium,read-only,pattern_cycle [read-only],p95_ms,4.479,5.151,0.86954,higher_is_worse,ok,gate,0,,
+medium,read-only,pattern_cycle [read-only],p99_ms,8.383,8.959,0.935707,higher_is_worse,ok,gate,0,,
+medium,read-only,pattern_long [read-only],p50_ms,20.479,20.479,1.0,higher_is_worse,ok,gate,0,,
+medium,read-only,pattern_long [read-only],p95_ms,30.463,29.695,1.025863,higher_is_worse,ok,gate,0,,
+medium,read-only,pattern_long [read-only],p99_ms,38.911,38.143,1.020135,higher_is_worse,ok,gate,0,,
+medium,read-only,pattern_short [read-only],p50_ms,1.151,1.143,1.006999,higher_is_worse,ok,gate,0,,
+medium,read-only,pattern_short [read-only],p95_ms,7.103,7.519,0.944673,higher_is_worse,ok,gate,0,,
+medium,read-only,pattern_short [read-only],p99_ms,11.071,11.327,0.977399,higher_is_worse,ok,gate,0,,
+medium,read-only,shortest_path [read-only],p50_ms,1.279,1.263,1.012668,higher_is_worse,ok,gate,0,,
+medium,read-only,shortest_path [read-only],p95_ms,6.975,8.319,0.838442,higher_is_worse,ok,gate,0,,
+medium,read-only,shortest_path [read-only],p99_ms,13.503,13.183,1.024274,higher_is_worse,ok,gate,0,,
+medium,read-only,shortest_path_with_filter [read-only],p50_ms,1.503,1.447,1.038701,higher_is_worse,ok,gate,0,,
+medium,read-only,shortest_path_with_filter [read-only],p95_ms,7.487,6.111,1.225168,higher_is_worse,ok,gate,0,,
+medium,read-only,shortest_path_with_filter [read-only],p99_ms,11.967,12.863,0.930343,higher_is_worse,ok,gate,0,,
+medium,read-only,single_vertex_read [read-only],p50_ms,0.405,0.411,0.985401,higher_is_worse,ok,gate,0,,
+medium,read-only,single_vertex_read [read-only],p95_ms,2.527,2.735,0.923949,higher_is_worse,ok,gate,0,,
+medium,read-only,single_vertex_read [read-only],p99_ms,10.495,12.159,0.863147,higher_is_worse,ok,gate,0,,
+medium,read-only,union_all_ids [read-only],p50_ms,0.447,0.445,1.004494,higher_is_worse,ok,gate,0,,
+medium,read-only,union_all_ids [read-only],p95_ms,3.343,2.607,1.282317,higher_is_worse,ok,gate,0,,
+medium,read-only,union_all_ids [read-only],p99_ms,10.367,7.199,1.440061,higher_is_worse,ok,gate,0,,
+medium,read-only,union_distinct_ids [read-only],p50_ms,0.433,0.431,1.00464,higher_is_worse,ok,gate,0,,
+medium,read-only,union_distinct_ids [read-only],p95_ms,2.527,2.703,0.934887,higher_is_worse,ok,gate,0,,
+medium,read-only,union_distinct_ids [read-only],p99_ms,6.879,6.239,1.102581,higher_is_worse,ok,gate,0,,
+medium,read-only,unwind_rows [read-only],p50_ms,0.429,0.425,1.009412,higher_is_worse,ok,gate,0,,
+medium,read-only,unwind_rows [read-only],p95_ms,2.831,2.783,1.017248,higher_is_worse,ok,gate,0,,
+medium,read-only,unwind_rows [read-only],p99_ms,9.663,7.391,1.307401,higher_is_worse,ok,gate,0,,
+medium,read-only,value_join [read-only],p50_ms,6.943,7.167,0.968746,higher_is_worse,ok,gate,0,,
+medium,read-only,value_join [read-only],p95_ms,12.031,12.159,0.989473,higher_is_worse,ok,gate,0,,
+medium,read-only,value_join [read-only],p99_ms,14.719,16.511,0.891466,higher_is_worse,ok,gate,0,,
+medium,read-only,value_join_cnt [read-only],p50_ms,1.343,1.423,0.943781,higher_is_worse,ok,gate,0,,
+medium,read-only,value_join_cnt [read-only],p95_ms,5.855,5.887,0.994564,higher_is_worse,ok,gate,0,,
+medium,read-only,value_join_cnt [read-only],p99_ms,11.391,10.623,1.072296,higher_is_worse,ok,gate,0,,
+medium,read-only,var_len_friends [read-only],p50_ms,1.119,1.047,1.068768,higher_is_worse,ok,gate,0,,
+medium,read-only,var_len_friends [read-only],p95_ms,9.663,9.279,1.041384,higher_is_worse,ok,gate,0,,
+medium,read-only,var_len_friends [read-only],p99_ms,12.735,12.543,1.015307,higher_is_worse,ok,gate,0,,
+medium,read-only,var_len_with_edge_where_filter [read-only],p50_ms,13.311,13.119,1.014635,higher_is_worse,ok,gate,0,,
+medium,read-only,var_len_with_edge_where_filter [read-only],p95_ms,137.215,133.119,1.030769,higher_is_worse,ok,gate,0,,
+medium,read-only,var_len_with_edge_where_filter [read-only],p99_ms,214.015,210.943,1.014563,higher_is_worse,ok,gate,0,,
+medium,read-only,vertex_on_label_property [read-only],p50_ms,0.401,0.403,0.995037,higher_is_worse,ok,gate,0,,
+medium,read-only,vertex_on_label_property [read-only],p95_ms,3.151,2.671,1.179708,higher_is_worse,ok,gate,0,,
+medium,read-only,vertex_on_label_property [read-only],p99_ms,8.191,5.151,1.590177,higher_is_worse,ok,gate,0,,
+medium,read-only,vertex_on_label_property_index [read-only],p50_ms,0.387,0.387,1.0,higher_is_worse,ok,gate,0,,
+medium,read-only,vertex_on_label_property_index [read-only],p95_ms,2.399,2.511,0.955396,higher_is_worse,ok,gate,0,,
+medium,read-only,vertex_on_label_property_index [read-only],p99_ms,7.295,7.967,0.915652,higher_is_worse,ok,gate,0,,
+medium,read-only,vertex_on_property [read-only],p50_ms,2.383,2.399,0.993331,higher_is_worse,ok,gate,0,,
+medium,read-only,vertex_on_property [read-only],p95_ms,6.943,6.303,1.101539,higher_is_worse,ok,gate,0,,
+medium,read-only,vertex_on_property [read-only],p99_ms,12.031,11.199,1.074292,higher_is_worse,ok,gate,0,,
+medium,5% writes,benchmark run finished [5% writes],completed,1,1,,lower_is_worse,ok,,,,
+medium,5% writes,aggregate_age [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,aggregate_age_distinct [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,aggregate_age_filtered [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,aggregate_age_min_max_avg [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,aggregate_count_users [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,1-hop expansion (aggregate_expansion_1) [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,"1-hop expansion, age >= 18 (aggregate_expansion_1_with_filter) [5% writes]",completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,2-hop expansion (aggregate_expansion_2) [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,"2-hop expansion, age >= 18 (aggregate_expansion_2_with_filter) [5% writes]",completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,3-hop expansion (aggregate_expansion_3) [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,"3-hop expansion, age >= 18 (aggregate_expansion_3_with_filter) [5% writes]",completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,4-hop expansion (aggregate_expansion_4) [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,"4-hop expansion, age >= 18 (aggregate_expansion_4_with_filter) [5% writes]",completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,all_shortest_paths_len [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,call_subquery [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,count_friend_edges_plain [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,count_users_plain [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,detach_delete_user [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,entity_path_introspection [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,foreach_loop_mutation [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,id_range_scan [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,id_seek [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,indexed_in_list_predicate [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,indexed_or_predicate [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,merge_friend_edge_upsert [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,merge_user_insert_path [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,merge_user_upsert_existing [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,neighbours_2 [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,neighbours_2_with_data [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,neighbours_2_with_data_and_filter [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,neighbours_2_with_filter [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,optional_friend [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,order_by_age [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,pattern_cycle [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,pattern_long [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,pattern_short [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,remove_user_property_and_label [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,shortest_path [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,shortest_path_with_filter [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,single_edge_update [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,single_edge_write [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,single_vertex_read [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,single_vertex_update [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,single_vertex_write [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,union_all_ids [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,union_distinct_ids [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,unwind_rows [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,value_join [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,value_join_cnt [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,var_len_friends [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,var_len_with_edge_where_filter [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,vertex_on_label_property [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,vertex_on_label_property_index [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,vertex_on_property [5% writes],completed,1,1,,lower_is_worse,ok,,,,"candidate: 0 errors, 0 timeouts in 0 of 3 runs; baseline: 0 errors, 0 timeouts in 0 of 3 runs"
+medium,5% writes,all queries [5% writes],p50_ms,1.143,1.135,1.007048,higher_is_worse,ok,gate,0,,
+medium,5% writes,all queries [5% writes],p95_ms,56.831,56.319,1.009091,higher_is_worse,ok,gate,0,,
+medium,5% writes,all queries [5% writes],p99_ms,790.527,765.951,1.032086,higher_is_worse,ok,gate,0,,
+medium,5% writes,throughput [5% writes],throughput,281.08,280.788,1.00104,lower_is_worse,ok,gate,0,,
+medium,5% writes,aggregate_age [5% writes],p50_ms,6.719,6.783,0.990565,higher_is_worse,ok,gate,0,,
+medium,5% writes,aggregate_age [5% writes],p95_ms,11.839,10.879,1.088243,higher_is_worse,ok,row,0,,
+medium,5% writes,aggregate_age [5% writes],p99_ms,15.807,14.399,1.097785,higher_is_worse,ok,row,0,,
+medium,5% writes,aggregate_age_distinct [5% writes],p50_ms,8.703,8.575,1.014927,higher_is_worse,ok,gate,0,,
+medium,5% writes,aggregate_age_distinct [5% writes],p95_ms,14.015,13.951,1.004587,higher_is_worse,ok,row,0,,
+medium,5% writes,aggregate_age_distinct [5% writes],p99_ms,19.455,20.095,0.968151,higher_is_worse,ok,row,0,,
+medium,5% writes,aggregate_age_filtered [5% writes],p50_ms,5.023,4.991,1.006412,higher_is_worse,ok,gate,0,,
+medium,5% writes,aggregate_age_filtered [5% writes],p95_ms,10.751,9.151,1.174844,higher_is_worse,ok,row,0,,
+medium,5% writes,aggregate_age_filtered [5% writes],p99_ms,14.207,14.271,0.995515,higher_is_worse,ok,row,0,,
+medium,5% writes,aggregate_age_min_max_avg [5% writes],p50_ms,12.799,12.735,1.005026,higher_is_worse,ok,gate,0,,
+medium,5% writes,aggregate_age_min_max_avg [5% writes],p95_ms,18.047,19.327,0.933771,higher_is_worse,ok,row,0,,
+medium,5% writes,aggregate_age_min_max_avg [5% writes],p99_ms,23.423,23.679,0.989189,higher_is_worse,ok,row,0,,
+medium,5% writes,aggregate_count_users [5% writes],p50_ms,0.427,0.425,1.004706,higher_is_worse,ok,gate,0,,
+medium,5% writes,aggregate_count_users [5% writes],p95_ms,1.735,1.831,0.94757,higher_is_worse,ok,row,0,,
+medium,5% writes,aggregate_count_users [5% writes],p99_ms,4.223,6.079,0.694687,higher_is_worse,ok,row,0,,
+medium,5% writes,1-hop expansion (aggregate_expansion_1) [5% writes],p50_ms,0.543,0.535,1.014953,higher_is_worse,ok,gate,0,,
+medium,5% writes,1-hop expansion (aggregate_expansion_1) [5% writes],p95_ms,2.207,2.351,0.938749,higher_is_worse,ok,row,0,,
+medium,5% writes,1-hop expansion (aggregate_expansion_1) [5% writes],p99_ms,4.831,5.887,0.820622,higher_is_worse,ok,row,0,,
+medium,5% writes,"1-hop expansion, age >= 18 (aggregate_expansion_1_with_filter) [5% writes]",p50_ms,0.555,0.519,1.069364,higher_is_worse,ok,gate,0,,
+medium,5% writes,"1-hop expansion, age >= 18 (aggregate_expansion_1_with_filter) [5% writes]",p95_ms,2.559,2.335,1.095931,higher_is_worse,ok,row,0,,
+medium,5% writes,"1-hop expansion, age >= 18 (aggregate_expansion_1_with_filter) [5% writes]",p99_ms,6.559,7.487,0.876052,higher_is_worse,ok,row,0,,
+medium,5% writes,2-hop expansion (aggregate_expansion_2) [5% writes],p50_ms,0.963,0.967,0.995863,higher_is_worse,ok,gate,0,,
+medium,5% writes,2-hop expansion (aggregate_expansion_2) [5% writes],p95_ms,4.991,5.151,0.968938,higher_is_worse,ok,row,0,,
+medium,5% writes,2-hop expansion (aggregate_expansion_2) [5% writes],p99_ms,7.935,8.063,0.984125,higher_is_worse,ok,row,0,,
+medium,5% writes,"2-hop expansion, age >= 18 (aggregate_expansion_2_with_filter) [5% writes]",p50_ms,1.031,1.031,1.0,higher_is_worse,ok,gate,0,,
+medium,5% writes,"2-hop expansion, age >= 18 (aggregate_expansion_2_with_filter) [5% writes]",p95_ms,4.575,4.319,1.059273,higher_is_worse,ok,row,0,,
+medium,5% writes,"2-hop expansion, age >= 18 (aggregate_expansion_2_with_filter) [5% writes]",p99_ms,6.367,6.591,0.966014,higher_is_worse,ok,row,0,,
+medium,5% writes,3-hop expansion (aggregate_expansion_3) [5% writes],p50_ms,6.975,6.623,1.053148,higher_is_worse,ok,gate,0,,
+medium,5% writes,3-hop expansion (aggregate_expansion_3) [5% writes],p95_ms,15.487,15.359,1.008334,higher_is_worse,ok,row,0,,
+medium,5% writes,3-hop expansion (aggregate_expansion_3) [5% writes],p99_ms,19.839,21.759,0.911761,higher_is_worse,ok,row,0,,
+medium,5% writes,"3-hop expansion, age >= 18 (aggregate_expansion_3_with_filter) [5% writes]",p50_ms,5.855,6.047,0.968249,higher_is_worse,ok,gate,0,,
+medium,5% writes,"3-hop expansion, age >= 18 (aggregate_expansion_3_with_filter) [5% writes]",p95_ms,15.423,15.743,0.979674,higher_is_worse,ok,row,0,,
+medium,5% writes,"3-hop expansion, age >= 18 (aggregate_expansion_3_with_filter) [5% writes]",p99_ms,18.431,19.967,0.923073,higher_is_worse,ok,row,0,,
+medium,5% writes,4-hop expansion (aggregate_expansion_4) [5% writes],p50_ms,15.871,15.807,1.004049,higher_is_worse,ok,gate,0,,
+medium,5% writes,4-hop expansion (aggregate_expansion_4) [5% writes],p95_ms,25.599,24.575,1.041668,higher_is_worse,ok,row,0,,
+medium,5% writes,4-hop expansion (aggregate_expansion_4) [5% writes],p99_ms,35.071,30.335,1.156123,higher_is_worse,ok,row,0,,
+medium,5% writes,"4-hop expansion, age >= 18 (aggregate_expansion_4_with_filter) [5% writes]",p50_ms,16.255,16.639,0.976922,higher_is_worse,ok,gate,0,,
+medium,5% writes,"4-hop expansion, age >= 18 (aggregate_expansion_4_with_filter) [5% writes]",p95_ms,26.879,28.287,0.950224,higher_is_worse,ok,row,0,,
+medium,5% writes,"4-hop expansion, age >= 18 (aggregate_expansion_4_with_filter) [5% writes]",p99_ms,30.719,34.815,0.88235,higher_is_worse,ok,row,0,,
+medium,5% writes,all_shortest_paths_len [5% writes],p50_ms,42.239,43.007,0.982142,higher_is_worse,ok,gate,0,,
+medium,5% writes,all_shortest_paths_len [5% writes],p95_ms,1236.991,1269.759,0.974194,higher_is_worse,ok,row,0,,
+medium,5% writes,all_shortest_paths_len [5% writes],p99_ms,2088.959,2113.535,0.988372,higher_is_worse,ok,row,0,,
+medium,5% writes,call_subquery [5% writes],p50_ms,0.563,0.567,0.992945,higher_is_worse,ok,gate,0,,
+medium,5% writes,call_subquery [5% writes],p95_ms,2.591,2.639,0.981811,higher_is_worse,ok,row,0,,
+medium,5% writes,call_subquery [5% writes],p99_ms,6.623,6.943,0.95391,higher_is_worse,ok,row,0,,
+medium,5% writes,count_friend_edges_plain [5% writes],p50_ms,0.437,0.427,1.023419,higher_is_worse,ok,gate,0,,
+medium,5% writes,count_friend_edges_plain [5% writes],p95_ms,1.983,1.807,1.097399,higher_is_worse,ok,row,0,,
+medium,5% writes,count_friend_edges_plain [5% writes],p99_ms,5.663,4.511,1.255376,higher_is_worse,ok,row,0,,
+medium,5% writes,count_users_plain [5% writes],p50_ms,0.385,0.381,1.010499,higher_is_worse,ok,gate,0,,
+medium,5% writes,count_users_plain [5% writes],p95_ms,1.511,1.431,1.055905,higher_is_worse,ok,row,0,,
+medium,5% writes,count_users_plain [5% writes],p99_ms,5.471,4.479,1.221478,higher_is_worse,ok,row,0,,
+medium,5% writes,detach_delete_user [5% writes],p50_ms,471.039,473.087,0.995671,higher_is_worse,ok,row,0,,
+medium,5% writes,detach_delete_user [5% writes],p95_ms,1236.991,1220.607,1.013423,higher_is_worse,ok,row,0,,
+medium,5% writes,detach_delete_user [5% writes],p99_ms,1597.439,1572.863,1.015625,higher_is_worse,ok,row,0,,
+medium,5% writes,entity_path_introspection [5% writes],p50_ms,0.627,0.591,1.060914,higher_is_worse,ok,gate,0,,
+medium,5% writes,entity_path_introspection [5% writes],p95_ms,2.335,2.559,0.912466,higher_is_worse,ok,row,0,,
+medium,5% writes,entity_path_introspection [5% writes],p99_ms,5.887,4.959,1.187135,higher_is_worse,ok,row,0,,
+medium,5% writes,foreach_loop_mutation [5% writes],p50_ms,218.111,194.559,1.121053,higher_is_worse,ok,row,0,,
+medium,5% writes,foreach_loop_mutation [5% writes],p95_ms,1056.767,1064.959,0.992308,higher_is_worse,ok,row,0,,
+medium,5% writes,foreach_loop_mutation [5% writes],p99_ms,1490.943,1482.751,1.005525,higher_is_worse,ok,row,0,,
+medium,5% writes,id_range_scan [5% writes],p50_ms,0.539,0.535,1.007477,higher_is_worse,ok,gate,0,,
+medium,5% writes,id_range_scan [5% writes],p95_ms,2.447,2.527,0.968342,higher_is_worse,ok,row,0,,
+medium,5% writes,id_range_scan [5% writes],p99_ms,5.631,7.295,0.771899,higher_is_worse,ok,row,0,,
+medium,5% writes,id_seek [5% writes],p50_ms,0.403,0.403,1.0,higher_is_worse,ok,gate,0,,
+medium,5% writes,id_seek [5% writes],p95_ms,2.175,1.671,1.301616,higher_is_worse,ok,row,0,,
+medium,5% writes,id_seek [5% writes],p99_ms,4.319,3.695,1.168877,higher_is_worse,ok,row,0,,
+medium,5% writes,indexed_in_list_predicate [5% writes],p50_ms,0.433,0.425,1.018824,higher_is_worse,ok,gate,0,,
+medium,5% writes,indexed_in_list_predicate [5% writes],p95_ms,1.775,1.983,0.895108,higher_is_worse,ok,row,0,,
+medium,5% writes,indexed_in_list_predicate [5% writes],p99_ms,6.335,4.575,1.384699,higher_is_worse,ok,row,0,,
+medium,5% writes,indexed_or_predicate [5% writes],p50_ms,0.457,0.443,1.031603,higher_is_worse,ok,gate,0,,
+medium,5% writes,indexed_or_predicate [5% writes],p95_ms,2.255,1.855,1.215633,higher_is_worse,ok,row,0,,
+medium,5% writes,indexed_or_predicate [5% writes],p99_ms,5.887,5.823,1.010991,higher_is_worse,ok,row,0,,
+medium,5% writes,merge_friend_edge_upsert [5% writes],p50_ms,2.639,2.063,1.279205,higher_is_worse,ok,row,0,,
+medium,5% writes,merge_friend_edge_upsert [5% writes],p95_ms,1056.767,1056.767,1.0,higher_is_worse,ok,row,0,,
+medium,5% writes,merge_friend_edge_upsert [5% writes],p99_ms,1589.247,1564.671,1.015707,higher_is_worse,ok,row,0,,
+medium,5% writes,merge_user_insert_path [5% writes],p50_ms,3.135,2.255,1.390244,higher_is_worse,ok,row,0,,
+medium,5% writes,merge_user_insert_path [5% writes],p95_ms,1023.999,1023.999,1.0,higher_is_worse,ok,row,0,,
+medium,5% writes,merge_user_insert_path [5% writes],p99_ms,1589.247,1564.671,1.015707,higher_is_worse,ok,row,0,,
+medium,5% writes,merge_user_upsert_existing [5% writes],p50_ms,294.911,294.911,1.0,higher_is_worse,ok,row,0,,
+medium,5% writes,merge_user_upsert_existing [5% writes],p95_ms,921.599,929.791,0.991189,higher_is_worse,ok,row,0,,
+medium,5% writes,merge_user_upsert_existing [5% writes],p99_ms,1028.095,1490.943,0.68956,higher_is_worse,ok,row,-1,,
+medium,5% writes,neighbours_2 [5% writes],p50_ms,1.031,1.055,0.977251,higher_is_worse,ok,gate,0,,
+medium,5% writes,neighbours_2 [5% writes],p95_ms,5.887,6.015,0.97872,higher_is_worse,ok,row,0,,
+medium,5% writes,neighbours_2 [5% writes],p99_ms,8.703,8.767,0.9927,higher_is_worse,ok,row,0,,
+medium,5% writes,neighbours_2_with_data [5% writes],p50_ms,3.055,3.215,0.950233,higher_is_worse,ok,gate,0,,
+medium,5% writes,neighbours_2_with_data [5% writes],p95_ms,28.287,29.439,0.960868,higher_is_worse,ok,row,0,,
+medium,5% writes,neighbours_2_with_data [5% writes],p99_ms,39.167,40.703,0.962263,higher_is_worse,ok,row,0,,
+medium,5% writes,neighbours_2_with_data_and_filter [5% writes],p50_ms,2.063,2.111,0.977262,higher_is_worse,ok,gate,0,,
+medium,5% writes,neighbours_2_with_data_and_filter [5% writes],p95_ms,10.751,9.599,1.120013,higher_is_worse,ok,row,0,,
+medium,5% writes,neighbours_2_with_data_and_filter [5% writes],p99_ms,27.263,28.543,0.955155,higher_is_worse,ok,row,0,,
+medium,5% writes,neighbours_2_with_filter [5% writes],p50_ms,0.983,0.975,1.008205,higher_is_worse,ok,gate,0,,
+medium,5% writes,neighbours_2_with_filter [5% writes],p95_ms,4.383,4.191,1.045812,higher_is_worse,ok,row,0,,
+medium,5% writes,neighbours_2_with_filter [5% writes],p99_ms,8.511,6.527,1.303968,higher_is_worse,ok,row,0,,
+medium,5% writes,optional_friend [5% writes],p50_ms,0.535,0.547,0.978062,higher_is_worse,ok,gate,0,,
+medium,5% writes,optional_friend [5% writes],p95_ms,2.479,2.607,0.950901,higher_is_worse,ok,row,0,,
+medium,5% writes,optional_friend [5% writes],p99_ms,7.583,5.823,1.30225,higher_is_worse,ok,row,0,,
+medium,5% writes,order_by_age [5% writes],p50_ms,55.551,54.783,1.014019,higher_is_worse,ok,gate,0,,
+medium,5% writes,order_by_age [5% writes],p95_ms,64.511,63.999,1.008,higher_is_worse,ok,row,0,,
+medium,5% writes,order_by_age [5% writes],p99_ms,68.095,69.631,0.977941,higher_is_worse,ok,row,0,,
+medium,5% writes,pattern_cycle [5% writes],p50_ms,0.871,0.903,0.964563,higher_is_worse,ok,gate,0,,
+medium,5% writes,pattern_cycle [5% writes],p95_ms,4.063,4.575,0.888087,higher_is_worse,ok,row,0,,
+medium,5% writes,pattern_cycle [5% writes],p99_ms,7.071,8.575,0.824606,higher_is_worse,ok,row,0,,
+medium,5% writes,pattern_long [5% writes],p50_ms,21.119,21.247,0.993976,higher_is_worse,ok,gate,0,,
+medium,5% writes,pattern_long [5% writes],p95_ms,31.487,30.975,1.016529,higher_is_worse,ok,row,0,,
+medium,5% writes,pattern_long [5% writes],p99_ms,35.327,34.047,1.037595,higher_is_worse,ok,row,0,,
+medium,5% writes,pattern_short [5% writes],p50_ms,1.231,1.239,0.993543,higher_is_worse,ok,gate,0,,
+medium,5% writes,pattern_short [5% writes],p95_ms,7.583,7.839,0.967343,higher_is_worse,ok,row,0,,
+medium,5% writes,pattern_short [5% writes],p99_ms,12.479,11.455,1.089393,higher_is_worse,ok,row,0,,
+medium,5% writes,remove_user_property_and_label [5% writes],p50_ms,333.823,266.239,1.253847,higher_is_worse,ok,row,0,,
+medium,5% writes,remove_user_property_and_label [5% writes],p95_ms,1146.879,1146.879,1.0,higher_is_worse,ok,row,0,,
+medium,5% writes,remove_user_property_and_label [5% writes],p99_ms,1335.295,1327.103,1.006173,higher_is_worse,ok,row,0,,
+medium,5% writes,shortest_path [5% writes],p50_ms,1.399,1.335,1.04794,higher_is_worse,ok,gate,0,,
+medium,5% writes,shortest_path [5% writes],p95_ms,5.951,6.175,0.963725,higher_is_worse,ok,row,0,,
+medium,5% writes,shortest_path [5% writes],p99_ms,11.199,11.199,1.0,higher_is_worse,ok,row,0,,
+medium,5% writes,shortest_path_with_filter [5% writes],p50_ms,1.463,1.487,0.98386,higher_is_worse,ok,gate,0,,
+medium,5% writes,shortest_path_with_filter [5% writes],p95_ms,6.879,6.143,1.119811,higher_is_worse,ok,row,0,,
+medium,5% writes,shortest_path_with_filter [5% writes],p99_ms,11.711,11.135,1.051729,higher_is_worse,ok,row,0,,
+medium,5% writes,single_edge_update [5% writes],p50_ms,700.415,700.415,1.0,higher_is_worse,ok,row,0,,
+medium,5% writes,single_edge_update [5% writes],p95_ms,1507.327,1499.135,1.005464,higher_is_worse,ok,row,0,,
+medium,5% writes,single_edge_update [5% writes],p99_ms,1622.015,1589.247,1.020619,higher_is_worse,ok,row,0,,
+medium,5% writes,single_edge_write [5% writes],p50_ms,348.159,344.063,1.011905,higher_is_worse,ok,row,0,,
+medium,5% writes,single_edge_write [5% writes],p95_ms,1130.495,1138.687,0.992806,higher_is_worse,ok,row,0,,
+medium,5% writes,single_edge_write [5% writes],p99_ms,1417.215,1400.831,1.011696,higher_is_worse,ok,row,0,,
+medium,5% writes,single_vertex_read [5% writes],p50_ms,0.443,0.411,1.077859,higher_is_worse,ok,gate,0,,
+medium,5% writes,single_vertex_read [5% writes],p95_ms,2.335,1.887,1.237414,higher_is_worse,ok,row,0,,
+medium,5% writes,single_vertex_read [5% writes],p99_ms,6.719,6.207,1.082488,higher_is_worse,ok,row,0,,
+medium,5% writes,single_vertex_update [5% writes],p50_ms,1.255,1.583,0.792798,higher_is_worse,ok,row,0,,
+medium,5% writes,single_vertex_update [5% writes],p95_ms,1032.191,1044.479,0.988235,higher_is_worse,ok,row,0,,
+medium,5% writes,single_vertex_update [5% writes],p99_ms,1105.919,1114.111,0.992647,higher_is_worse,ok,row,0,,
+medium,5% writes,single_vertex_write [5% writes],p50_ms,3.711,2.943,1.260958,higher_is_worse,ok,row,0,,
+medium,5% writes,single_vertex_write [5% writes],p95_ms,1044.479,1056.767,0.988372,higher_is_worse,ok,row,0,,
+medium,5% writes,single_vertex_write [5% writes],p99_ms,1425.407,1441.791,0.988636,higher_is_worse,ok,row,0,,
+medium,5% writes,union_all_ids [5% writes],p50_ms,0.477,0.461,1.034707,higher_is_worse,ok,gate,0,,
+medium,5% writes,union_all_ids [5% writes],p95_ms,2.367,2.367,1.0,higher_is_worse,ok,row,0,,
+medium,5% writes,union_all_ids [5% writes],p99_ms,6.143,4.991,1.230815,higher_is_worse,ok,row,0,,
+medium,5% writes,union_distinct_ids [5% writes],p50_ms,0.465,0.447,1.040268,higher_is_worse,ok,gate,0,,
+medium,5% writes,union_distinct_ids [5% writes],p95_ms,1.911,1.807,1.057554,higher_is_worse,ok,row,0,,
+medium,5% writes,union_distinct_ids [5% writes],p99_ms,4.447,5.855,0.759522,higher_is_worse,ok,row,0,,
+medium,5% writes,unwind_rows [5% writes],p50_ms,0.441,0.427,1.032787,higher_is_worse,ok,gate,0,,
+medium,5% writes,unwind_rows [5% writes],p95_ms,2.607,2.431,1.072398,higher_is_worse,ok,row,0,,
+medium,5% writes,unwind_rows [5% writes],p99_ms,6.815,7.135,0.955151,higher_is_worse,ok,row,0,,
+medium,5% writes,value_join [5% writes],p50_ms,6.367,6.495,0.980293,higher_is_worse,ok,gate,0,,
+medium,5% writes,value_join [5% writes],p95_ms,11.327,12.031,0.941484,higher_is_worse,ok,row,0,,
+medium,5% writes,value_join [5% writes],p99_ms,15.423,15.743,0.979674,higher_is_worse,ok,row,0,,
+medium,5% writes,value_join_cnt [5% writes],p50_ms,1.391,1.391,1.0,higher_is_worse,ok,gate,0,,
+medium,5% writes,value_join_cnt [5% writes],p95_ms,4.703,4.991,0.942296,higher_is_worse,ok,row,0,,
+medium,5% writes,value_join_cnt [5% writes],p99_ms,11.071,11.199,0.98857,higher_is_worse,ok,row,0,,
+medium,5% writes,var_len_friends [5% writes],p50_ms,1.019,1.103,0.923844,higher_is_worse,ok,gate,0,,
+medium,5% writes,var_len_friends [5% writes],p95_ms,5.695,4.671,1.219225,higher_is_worse,ok,row,0,,
+medium,5% writes,var_len_friends [5% writes],p99_ms,9.151,11.647,0.785696,higher_is_worse,ok,row,0,,
+medium,5% writes,var_len_with_edge_where_filter [5% writes],p50_ms,14.911,14.975,0.995726,higher_is_worse,ok,gate,0,,
+medium,5% writes,var_len_with_edge_where_filter [5% writes],p95_ms,116.223,120.319,0.965957,higher_is_worse,ok,row,0,,
+medium,5% writes,var_len_with_edge_where_filter [5% writes],p99_ms,196.607,188.415,1.043478,higher_is_worse,ok,row,0,,
+medium,5% writes,vertex_on_label_property [5% writes],p50_ms,0.411,0.411,1.0,higher_is_worse,ok,gate,0,,
+medium,5% writes,vertex_on_label_property [5% writes],p95_ms,1.599,1.671,0.956912,higher_is_worse,ok,row,0,,
+medium,5% writes,vertex_on_label_property [5% writes],p99_ms,2.831,3.375,0.838815,higher_is_worse,ok,row,0,,
+medium,5% writes,vertex_on_label_property_index [5% writes],p50_ms,0.409,0.411,0.995134,higher_is_worse,ok,gate,0,,
+medium,5% writes,vertex_on_label_property_index [5% writes],p95_ms,2.015,1.999,1.008004,higher_is_worse,ok,row,0,,
+medium,5% writes,vertex_on_label_property_index [5% writes],p99_ms,3.087,3.375,0.914667,higher_is_worse,ok,row,0,,
+medium,5% writes,vertex_on_property [5% writes],p50_ms,2.607,2.575,1.012427,higher_is_worse,ok,gate,0,,
+medium,5% writes,vertex_on_property [5% writes],p95_ms,6.175,5.279,1.169729,higher_is_worse,ok,row,0,,
+medium,5% writes,vertex_on_property [5% writes],p99_ms,12.735,11.391,1.117988,higher_is_worse,ok,row,0,,
+medium,read-only,PING max [read-only],ping_max_ms,11.938,6.067,1.967694,higher_is_worse,ok,,,,"candidate froze (>1 s) in 0 of 3 runs, baseline in 0 of 3"
+medium,5% writes,PING max [5% writes],ping_max_ms,7.662,2.208,3.470109,higher_is_worse,ok,,,,"candidate froze (>1 s) in 0 of 3 runs, baseline in 0 of 3"
