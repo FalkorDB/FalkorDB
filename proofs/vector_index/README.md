@@ -66,7 +66,7 @@ No:
 - `spans_heightFor`: `height_for(id)` gives a height whose root spans `id`.
 - `heightFor_le_eight`: every `u64` fits under height 8, so the root's height never passes 8 and `index` never shifts by 64 bits or more.
 
-**4. Does the directory walk find the read's directory?**
+**4. Does the prefetch's directory walk find the read's directory?**
 
 `get_directory_span` proves the directory a walk finds for `id` serves its whole span of 8,192 ids: through it, then one slot down, each id reads what a read does. A tree keeps no empty node, so a present directory holds some vector, and a walk that missed it would break the theorem for that vector's id. `get_directory` is the case of `id` itself.
 
@@ -76,6 +76,7 @@ No:
 - **Bytes and counts.** `memory_usage` is tested against a counting allocator and a walk of the tree; `len` against the walk.
 - **Copy-on-write.** Versions are values here, so an older version is unchanged by construction. In the Rust, `Arc::make_mut` provides it. A test checks it, with a control that writes into a shared leaf and must fail.
 - **`VectorStores`.** Its binary search over the attribute table is not modelled.
+- **The prefetch.** Its hints change nothing a program observes but timing. A test checks that every version fetches the same allocations and bits after it, with the same counts, length, bytes and root, and that it keeps no memory; its control, a prefetch that takes a count, must fail. Another test records the lines it asks for: those a fetch reads, stage by stage, at the cache level each stage names.
 
 Each of these has a `[NOT COVERED]` row naming the test that checks it.
 
