@@ -243,7 +243,7 @@ theorem listRemove_eq_spec (l : List α) (idx count : Int)
 def insertNorm (len : Nat) (idx : Int) : Int := if idx < 0 then (len : Int) + idx + 1 else idx
 
 -- RUST graph/src/runtime/functions/list.rs `register::list_insert` [PROVEN] insertNorm_safe, insertNorm_minus_one
--- RUST graph/src/runtime/functions/list.rs `register::list_insert_list_elements` [PROVEN] insertNorm_safe (same normalisation)
+-- RUST graph/src/runtime/functions/list.rs `register::list_insert_list_elements` [PROVEN] insertNorm_safe (same normalisation); the elements left without duplicates are distinct_from's, value_order Dedup.distinctFrom_spec
 /-- `len + idx + 1` never overflows, and when the range guard passes the
 position is a valid split point for `vs[..pos]` / `vs[pos..]`. -/
 theorem insertNorm_safe (len : Nat) (idx : Int) (hl : (len : Int) < I64MAX) (hi : InI64 idx) :

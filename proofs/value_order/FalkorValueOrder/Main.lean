@@ -108,6 +108,13 @@ theorem scMain_total (a b d : V) (wa : wf a = true) (wb : wf b = true) (wd : wf 
   have pd : Pn (vsize a + vsize b + vsize d) d := ⟨by omega, wd⟩
   exact ⟨L.refl a pa, L.swap a b pa pb, L.trans a b d pa pb pd⟩
 
+/-- The `Arc::ptr_eq` arms of `sort_cmp` (#4236) answer `Equal` for a list, path or map
+against the same allocation, at any depth of the walk. Two pointers to one allocation are
+one value, and the walk gives that value `Equal` against itself, so the shortcut never
+changes the answer. -/
+theorem scMain_ptr_eq_arm (a : V) (wa : wf a = true) : scMain a a = .eq :=
+  (scMain_total a a a wa wa wa).1
+
 /-- The NaN/2^53 inputs that broke `compare_value` are ordered by `sort_cmp`: NaN is above
 every number and equal to itself, `2^53+1 > 2^53.0`, `{a:1,b:1} < {a:1,b:2}` with
 `{a:'s',b:3}` above both (maps compare values by `sort_cmp`, types by rank). -/

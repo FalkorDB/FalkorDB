@@ -3,6 +3,7 @@ import FalkorValueOrder.Json
 import FalkorValueOrder.Model
 import FalkorValueOrder.SortCmp
 import FalkorValueOrder.Main
+import FalkorValueOrder.Dedup
 /-
 # Value order: what `compare_value` promises, and where it breaks
 
