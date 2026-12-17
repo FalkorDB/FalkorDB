@@ -66,13 +66,20 @@ def exact(
 
 
 def hits(
-    metric: str, queries: np.ndarray, vectors: np.ndarray, truth: Truth, found: list
+    metric: str,
+    queries: np.ndarray,
+    vectors: np.ndarray,
+    truth: Truth,
+    found: list,
+    live: np.ndarray,
 ) -> np.ndarray:
-    """Per query, how many of its first k returned rows (distinct) are true neighbours."""
+    """Per query, how many of its first k returned rows (distinct) are true neighbours. A row
+    the state does not hold (a deleted one) is never a hit, however near it is."""
     k = truth.rows.shape[1]
     out = np.zeros(len(queries), dtype=np.int64)
     for i, rows in enumerate(found):
-        rows = list(dict.fromkeys(rows[:k]))
+        first = list(dict.fromkeys(rows[:k]))
+        rows = [r for r, held in zip(first, np.isin(first, live), strict=True) if held]
         if rows:
             d = distances(metric, queries[i : i + 1], vectors[np.asarray(rows, dtype=np.int64)])[0]
             out[i] = int((d <= truth.kth[i] + TIE * max(1.0, abs(truth.kth[i]))).sum())

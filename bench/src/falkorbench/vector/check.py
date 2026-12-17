@@ -63,6 +63,9 @@ class Params:
     idle_passes: int = 3  # Target 2's idle latency: passes over the queries
     write_rate: float = 500.0  # Target 2's p99.9: single-vector writes per second ...
     write_window_s: float = 180.0  # ... for this long (scaled, 30 s at least), beside one reader
+    rate_slack: float = (
+        0.05  # ... the window is the target's load when it reaches the rate less this
+    )
     min_merges: int = 3  # ... a window the merge keeps up with: merges published, no write waits
     paced_rate: float = 50.0  # Target 3's own cost: writes per second, slow enough that none waits
     paced_writes: int = 2_000  # at 1M; scaled with --vectors
@@ -472,11 +475,11 @@ class Side:
         reader = Reader(s.port, self.knn_texts(p.k_latency))
         index_stats(s.r, reset=True)
         t0 = time.monotonic()
-        self.paced(s, rows, rate=p.write_rate)
+        sent = len(self.paced(s, rows, rate=p.write_rate, until=t0 + plan.window))
         end = time.monotonic()
         counts = index_stats(s.r)  # at the window's end: a merge after it does not count
         self.m["reads under one writer"] = reader.during(t0, end)
-        self.m["one writer"] = {"rate": len(rows) / (end - t0), "stats": counts}
+        self.m["one writer"] = {"rate": sent / (end - t0), "writes": sent, "stats": counts}
         self.settle(s)
         budget = self.plan.single_cap
         live = self.plan.live["deleted"]
@@ -565,11 +568,16 @@ class Side:
         s.query(text)
         return (time.monotonic() - t0) * 1e3
 
-    def paced(self, s: Server, rows, rate: float | None = None) -> list[float]:
-        """Single-vector writes at `rate` per second (default the paced rate), each on its slot."""
+    def paced(
+        self, s: Server, rows, rate: float | None = None, until: float | None = None
+    ) -> list[float]:
+        """Single-vector writes at `rate` per second (default the paced rate), each on its slot;
+        none starts at `until` or later, so a writer that falls behind sends fewer."""
         gap, ms, t0 = 1.0 / (rate or self.p.paced_rate), [], time.monotonic()
         for i, row in enumerate(rows):
             time.sleep(max(0.0, t0 + i * gap - time.monotonic()))
+            if until is not None and time.monotonic() >= until:
+                break
             ms.append(self.write_one(s, int(row)))
         return ms
 
@@ -628,7 +636,8 @@ class Side:
 
     def score(self, state: str, k: int, found: list[list[int]]) -> None:
         plan = self.plan
-        h = truth.hits(plan.metric, plan.vectors.queries, plan.all, plan.truth(state), found)
+        q, t, live = plan.vectors.queries, plan.truth(state), plan.live[state]
+        h = truth.hits(plan.metric, q, plan.all, t, found, live)
         self.hits[f"{state} k{k}"] = h
         self.m[f"recall {state} k{k}"] = float(h.mean() / truth.K)
 
@@ -819,13 +828,6 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
             lambda m: waited(get(m, "one writer", "stats"), p.min_merges),
         )
     )
-    if waited(get(cm, "one writer", "stats"), p.min_merges) == 0:  # not the target's load
-        found = [
-            {**f, "name": f"{f['name']} (not judged: not the target's load)", "status": "info"}
-            if f["name"].startswith("Target 2 KNN p99.9 under one writer")
-            else f
-            for f in found
-        ]
     windows = ("reads during load", "reads under one writer", "reads during big write")
     found.append(
         held(
@@ -897,6 +899,27 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
         tail,
     )
     found.append(row if fair else unfair(row, k))
+    found.append(
+        kit.finding(
+            f"Target 2 load: writes a second under one writer ({p.write_rate:g} wanted, "
+            f"{p.rate_slack:.0%} short at most)",
+            "throughput",
+            *both("one writer", "rate"),
+            "info",
+            direction="lower_is_worse",
+        )
+    )
+    # A side whose one-writer window was not the target's load: Target 2's p99.9 compares
+    # both windows, Constraint 17's bar is the baseline's
+    invalid = [not at_load(m, p) for m in (cm, bm)]
+    unjudged = ("Target 2 KNN p99.9 under one writer",) if any(invalid) else ()
+    unjudged += ("Constraint 17",) if invalid[1] else ()
+    found = [
+        {**f, "name": f"{f['name']} (not judged: not the target's load)", "status": "info"}
+        if f["name"].startswith(unjudged) and unjudged
+        else f
+        for f in found
+    ]
     return found
 
 
@@ -930,6 +953,14 @@ def waited(counts: dict | None, merges: int) -> int | None:
     if counts is None:
         return None
     return int(counts["vector_write_wait"] == 0 and counts["vector_merge_publish"] >= merges)
+
+
+def at_load(m: dict, p: Params) -> bool:
+    """The one-writer window was Target 2's load: the writer reached its rate (less the slack),
+    and the index's counters, where it reports them, say merges published and no write waited."""
+    rate = get(m, "one writer", "rate")
+    reached = rate is not None and rate >= (1 - p.rate_slack) * p.write_rate
+    return reached and waited(get(m, "one writer", "stats"), p.min_merges) != 0
 
 
 def unfair(row: dict, k: int) -> dict:

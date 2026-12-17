@@ -749,7 +749,7 @@ regressions: memory per vector lower than v6.4.0's, and Constraint 17.
    - (`vector-sift-l2`) the same rows written again and deleted again: a second peak, for the spread between rounds.
 
    After the last recall:
-   - 500 single-vector writes a second for 180 s beside a reader: Target 2's p99.9, under a load the merge keeps up with (3 merges or more published, no write waited);
+   - 500 single-vector writes a second for 180 s beside a reader: Target 2's p99.9, under a load the merge keeps up with (3 merges or more published, no write waited). The window ends at 180 s, so a writer that falls behind sends fewer writes, and its rate is reported;
    - CREATEs back to back for 30 s, then SETs on loaded nodes for 30 s: Target 3's single-vector p99;
    - one write of 100,000 vectors beside a reader: Constraint 17.
 
@@ -769,8 +769,8 @@ included. Latencies at k 10 and 100, from the recall passes, are kept in `raw/me
 **Recall** at ef 10, 40 and 100 is read from the first 10 rows of k = 10, 40 and 100: both
 engines search with max(efRuntime, k), so one index serves every ef. The ground truth is
 exact search (`truth.py`), in float64 over the float32 vectors the state holds, with ties
-broken by row. A returned row is a hit when it is one of the first 10, distinct, and its exact
-distance is within the 10th's (1e-9 relative). So rows at the same distance count either
+broken by row. A returned row is a hit when it is one of the first 10, distinct, held by the
+state (a deleted row never is), and its exact distance is within the 10th's (1e-9 relative). So rows at the same distance count either
 way: SIFT has duplicates. `tests/test_vector.py` checks it against a plain-Python brute
 force over duplicates, a zero vector (cosine 1.0) and deleted rows.
 
@@ -782,10 +782,10 @@ against them.
 | load invariant (`invariant`) | either of the candidate's loads (built, loaded) misses or doubles a row, or reads back different bits |
 | Target 1 recall@10, per state and ef (`recall`) | the mean of the paired per-query gap is below the baseline's by more than 2 standard errors and 0.001 |
 | Target 2 KNN p50, p99, one graph, k 40 | past 1.1x and 0.05 ms; every KNN row at k 40 (Targets 2 and 5, Constraint 17) is info where the candidate's loaded recall at ef 40 is lower |
-| Target 2 KNN p99.9 under one writer (`p999_ms`) | past 1.2x and 0.2 ms |
+| Target 2 KNN p99.9 under one writer (`p999_ms`) | past 1.2x and 0.2 ms; info, "not the target's load", where either side's writer fell more than 5% short of 500 a second or its counters failed the row below. Constraint 17 is then info too where it was the baseline's |
 | Target 3 write p99: UNWIND of 1,000 / one CREATE / one SET | past 1.1x and 5 ms / 0.2 ms / 0.2 ms |
 | Target 3 own cost, one vector / UNWIND of 1,000, full load over a fifth (`growth_ratio`) | the candidate's own p50 grows past 1.1x and 0.05 ms / 5 ms |
-| Target 3 own cost: no paced write waited; Target 2 load: 3 merges or more, no write waited (`invariant`) | the candidate's counters say otherwise (read at the window's end); "not reported" (info) where there are none. Target 2's p99.9 is then info, "not the target's load" |
+| Target 3 own cost: no paced write waited; Target 2 load: 3 merges or more, no write waited (`invariant`) | the candidate's counters say otherwise (read at the window's end); "not reported" (info) where there are none |
 | KNN reads in each window (`invariant`) | a reader window held no read, or a read failed |
 | Target 4 memory per vector, dense ids (`bytes_per_vector`) | it is not lower than the baseline's by 2% (holding is `improvement`) |
 | Target 4 memory per vector, sparse ids; peak RSS during the load | never: info |

@@ -75,14 +75,21 @@ def test_hits_count_ties_once_and_misses_not():
     queries, vectors, live = small()
     t = truth.exact("euclidean", queries, vectors, live, k=10)
     found = [list(rows) for rows in t.rows]
-    assert truth.hits("euclidean", queries, vectors, t, found).tolist() == [10] * len(queries)
+    assert truth.hits("euclidean", queries, vectors, t, found, live).tolist() == [10] * len(queries)
     # query 0 is row 40, duplicated at 50-59: any live copy at the k-th distance is a hit
     twins = [r for r in [40, *range(50, 60)] if r in set(live.tolist())]
-    assert truth.hits("euclidean", queries[:1], vectors, t, [twins])[0] == len(twins)
+    assert truth.hits("euclidean", queries[:1], vectors, t, [twins], live)[0] == len(twins)
     far = truth.exact("euclidean", queries[:1], vectors, live, k=len(live)).rows[0][-10:]
-    assert truth.hits("euclidean", queries[:1], vectors, t, [list(far)])[0] == 0
-    assert truth.hits("euclidean", queries[:1], vectors, t, [[twins[0]] * 10])[0] == 1
-    assert truth.hits("euclidean", queries[:1], vectors, t, [[]])[0] == 0
+    assert truth.hits("euclidean", queries[:1], vectors, t, [list(far)], live)[0] == 0
+    assert truth.hits("euclidean", queries[:1], vectors, t, [[twins[0]] * 10], live)[0] == 1
+    assert truth.hits("euclidean", queries[:1], vectors, t, [[]], live)[0] == 0
+    # a deleted row at distance 0 (a stale result) is not a hit, the live rows after it are
+    dead = np.setdiff1d(np.arange(len(vectors)), live)
+    stale = vectors.copy()
+    stale[dead[0]] = queries[0]
+    t0 = truth.exact("euclidean", queries[:1], stale, live, k=10)
+    returned = [int(dead[0]), *t0.rows[0][:9].tolist()]
+    assert truth.hits("euclidean", queries[:1], stale, t0, [returned], live)[0] == 9
 
 
 def test_fvecs_reads_texmex_rows_and_refuses_another_dimension():
@@ -150,7 +157,8 @@ def test_recall_is_judged_paired_over_the_same_queries():
 
 
 def full_side(**m):
-    return side({}, **m)
+    """A side whose one writer reached its rate; the index reports no counters."""
+    return side({}, **{"one writer": {"rate": check.Params().write_rate, "stats": None}, **m})
 
 
 def test_memory_per_vector_holds_only_when_lower_by_its_share():
@@ -257,7 +265,11 @@ def test_the_one_writer_window_needs_merges_and_no_waits():
 
     def status(counts):
         c = side({}, **{"one writer": {"stats": counts}})
-        (row,) = [f for f in check.judge(p, c, side({})) if f["name"].startswith("Target 2 load")]
+        (row,) = [
+            f
+            for f in check.judge(p, c, side({}))
+            if f["name"].startswith("Target 2 load: 3 merges")
+        ]
         return row["status"], row["name"]
 
     ok = {"vector_merge_publish": 3, "vector_seal": 3, "vector_write_wait": 0}
@@ -340,6 +352,22 @@ def test_a_failed_or_missing_read_window_is_a_regression():
     assert status(**{"reads during load": {"n": 0, "errors": 0}}) == "regression"
 
 
+def test_an_invalid_baseline_window_leaves_target_2_and_constraint_17_unjudged():
+    p = plan()
+    few = {"vector_merge_publish": 2, "vector_seal": 2, "vector_write_wait": 0}
+    c = side(
+        {}, **{"reads under one writer": {"p999": 99.0}, "reads during big write": {"p999": 99.0}}
+    )
+    b = side({}, **{"one writer": {"stats": few}, "reads under one writer": {"p999": 1.0}})
+    rows = [
+        f
+        for f in check.judge(p, c, b)
+        if f["name"].startswith(("Target 2 KNN p99.9", "Constraint 17"))
+    ]
+    assert len(rows) == 2 and {f["status"] for f in rows} == {"info"}
+    assert all("not the target's load" in f["name"] for f in rows)
+
+
 def test_target_2s_p999_is_not_judged_on_a_window_that_is_not_its_load():
     p = plan()
     few = {"vector_merge_publish": 2, "vector_seal": 2, "vector_write_wait": 0}
@@ -353,3 +381,44 @@ def test_the_load_invariant_covers_both_loads():
     assert check.loads({"load count": 1, "load count loaded": 0}) == 0
     assert check.loads({"load count": 1}) == 1
     assert check.loads({}) is None
+
+
+def test_a_writer_that_falls_behind_sends_fewer_and_stops_at_the_window(monkeypatch):
+    clock = Clock()
+    me = SimpleNamespace(p=check.Params())
+
+    def slow(s, row):  # each write takes 4 ms: half the rate of 500 a second
+        clock.now += 0.004
+        return 4.0
+
+    me.write_one = slow
+    monkeypatch.setattr(check, "time", clock)
+    ms = check.Side.paced(me, None, range(1000), rate=500.0, until=1.0)
+    assert len(ms) == 250 and clock.now < 1.01
+
+
+def test_a_writer_short_of_its_rate_leaves_target_2_and_constraint_17_unjudged():
+    p = plan()
+    slow = {"one writer": {"rate": 0.94 * p.params.write_rate, "stats": None}}  # past the slack
+
+    def statuses(c, b):
+        names = ("Target 2 KNN p99.9", "Constraint 17")
+        return {
+            f["name"].split(" KNN")[0]: f["status"]
+            for f in check.judge(p, c, b)
+            if f["name"].startswith(names)
+        }
+
+    reads = {"reads under one writer": {"p999": 10.0}, "reads during big write": {"p999": 99.0}}
+    assert statuses(full_side(**reads), full_side(**reads)) == {
+        "Target 2": "ok",
+        "Constraint 17": "regression",
+    }
+    assert statuses(full_side(**reads, **slow), full_side(**reads)) == {
+        "Target 2": "info",
+        "Constraint 17": "regression",
+    }
+    assert statuses(full_side(**reads), full_side(**reads, **slow)) == {
+        "Target 2": "info",
+        "Constraint 17": "info",
+    }

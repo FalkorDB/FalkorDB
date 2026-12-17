@@ -435,6 +435,7 @@ def _vector_load() -> list[str]:
         f"on one graph: {p.knn_ratio:g}x and {p.knn_floor_ms:g} ms",
         f"under one writer of {p.write_rate:g} single-vector writes a second for "
         f"{p.write_window_s:g} s: {p.writer_ratio:g}x and {p.tail_floor_ms:g} ms",
+        f"fell short of the rate by more than {p.rate_slack:.0%}",
         f"UNWINDs of {vector.BATCH:,} during the load: {p.knn_ratio:g}x and {p.unwind_floor_ms:g}",
         f"CREATE and SET: {p.knn_ratio:g}x and {p.tail_floor_ms:g} ms",
         f"KNN p99 no worse by {p.tail_floor_ms:g} ms, p99.9 by {p.load_p999_floor_ms:g} ms",
