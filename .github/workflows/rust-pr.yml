@@ -364,6 +364,38 @@ jobs:
           cargo run --locked --manifest-path native-deps/Cargo.toml -- lock --check
       - name: Server pins agree across Dockerfiles
         run: build/check-server-pins.sh
+
+  # The native vector index's cargo feature (`vector-index`, #4030) is off by default, so `lint`
+  # never compiles it. Its builds and suites are ci-pipeline's vector-index jobs.
+  vector-index-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ${{ needs.check-files.outputs.toolchain_tag }}
+    needs:
+      - check-files
+      - docker
+    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Not lint's: a cache restored on an exact key is not saved again, and lint also
+          # checks the fuzz crates.
+          shared-key: "vector-index-clippy"
+      - name: The root crate's feature turns on graph's
+        # The module is built with the root crate's feature; a module built with only graph's
+        # once left the root's part of a gated path out.
+        run: |
+          cargo tree -e features -i graph --features vector-index | tee /tmp/features.txt
+          grep -q 'graph feature "vector-index"' /tmp/features.txt
+      - name: Lint
+        # Both packages by name: with none selected, clippy lints only the root package's targets.
+        run: |
+          CXX=clang++-23 cargo clippy -p falkordb-rs -p graph --all-targets --features vector-index -- -D warnings
+
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -592,6 +624,55 @@ jobs:
     with:
       image: ghcr.io/falkordb/falkordb-server:rc-${{ needs.check-files.outputs.ci_key }}-valkey
 
+  # /perf's image of the feature: ci-pipeline's release `vector-index` module, layered onto this
+  # run's rc-<key>-valkey so the two differ in the module alone, pushed as
+  # rc-<key>-vector-index-valkey (amd64, the perf VMs' arch). For a same-repo pull request, and
+  # for every merge-queue entry: main's is the baseline a pull request under the feature reports
+  # against. A `/perf` comment measures rc-pr-<N>-valkey; this one is measured by dispatching
+  # perf-nightly.yml with candidate_image and baseline_image. Not one of ci-gate's needs: a
+  # missing image blocks no merge, and shows as a red check.
+  vector-index-image:
+    needs: [check-files, ci-pipeline]
+    if: ${{ !cancelled() && needs.ci-pipeline.result == 'success' && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download the feature's module
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vector-index-release-binary
+          path: ${{ runner.temp }}/module
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Layer it onto this run's image
+        env:
+          CI_KEY: ${{ needs.check-files.outputs.ci_key }}
+        working-directory: ${{ runner.temp }}/module
+        run: |
+          set -euo pipefail
+          repo=ghcr.io/falkordb/falkordb-server
+          # By digest, so the base cannot move between this build and its tag.
+          base=$(docker buildx imagetools inspect "$repo:rc-$CI_KEY-valkey" --format '{{.Manifest.Digest}}')
+          [[ "$base" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image $repo:rc-$CI_KEY-valkey ($base)"; exit 1; }
+          cat > Dockerfile <<'EOF'
+          ARG BASE
+          FROM ${BASE}
+          COPY libfalkordb.so /tmp/falkordb.so
+          # The base's own check (build/runtime/Dockerfile): the module resolves every library and symbol.
+          RUN mv /tmp/falkordb.so "$FALKORDB_BIN_PATH/falkordb.so" && \
+              lddr="$(ldd -r "$FALKORDB_BIN_PATH/falkordb.so" 2>&1)" && echo "$lddr" && \
+              ! echo "$lddr" | grep -E 'undefined symbol|not found'
+          EOF
+          docker buildx build --platform linux/amd64 --build-arg "BASE=$repo@$base" \
+            --tag "$repo:rc-$CI_KEY-vector-index-valkey" --push .
+          echo "pushed $repo:rc-$CI_KEY-vector-index-valkey, from $repo:rc-$CI_KEY-valkey@$base" | tee -a "$GITHUB_STEP_SUMMARY"
+
   # One Chat line per merge-queue run in which the bundled browser failed: the
   # image legs' browser-check cells (_image-leg.yml) each record a result.
   # Deliberately not one of ci-gate's needs, so reporting can never block a
@@ -677,6 +758,7 @@ jobs:
       - docker
       - ci-pipeline
       - lint
+      - vector-index-lint
       - coverage
       - fuzz
       - macos

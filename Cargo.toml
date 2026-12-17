@@ -93,6 +93,11 @@ strip = false
 
 [features]
 fuzz = []
+# The native vector index (#4030), off by default until it becomes the default. Forwards to
+# graph's feature of the same name. Build the module with this one, not graph's alone: the
+# module crate is where the engine is hosted, and a module built with only `graph/`'s feature
+# can leave the root's part of a gated path out. CI: _ci-pipeline.yml's vector-index jobs.
+vector-index = ["graph/vector-index"]
 # Drive GraphBLAS at GxB_JIT_ON (full JIT including compile-on-demand) so the
 # JIT cache populates as we exercise the test suite. Consumed by graph's
 # matrix.rs and forwarded by `native-deps prejit`; never enable in shipped builds —

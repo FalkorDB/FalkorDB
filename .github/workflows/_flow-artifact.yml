@@ -59,6 +59,16 @@ on:
         required: false
         type: boolean
         default: false
+      ledger:
+        description: >
+          A strict ledger (tests/ledger/check_ledger.py) to reconcile each file against, instead
+          of failing on its first failing test. Set, a cell runs every test of its file, fails
+          only if its results disagree with the ledger, and uploads them (JUnit, and pytest's exit
+          status) as <flavour>-results-flow-*, for the caller's job over every file. A flaky
+          failure is then a red cell, which "Re-run failed jobs" runs again.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -110,11 +120,40 @@ jobs:
           path: ${{ inputs.artifact_path }}
       - run: chmod +x ${{ inputs.artifact_path }}/libfalkordb.so
       - name: Run Flow test - ${{ matrix.test_file }} (${{ inputs.flavour }}, ${{ matrix.arch }})
+        if: ${{ inputs.ledger == '' }}
         env:
           TEST_FILE: ${{ matrix.test_file }}
         run: |
           . /data/venv/bin/activate
           TEST="$TEST_FILE" FAIL_FAST=1 ./flow.sh
+      - name: Run Flow test against the ledger - ${{ matrix.test_file }} (${{ inputs.flavour }}, ${{ matrix.arch }})
+        if: ${{ inputs.ledger != '' }}
+        env:
+          TEST_FILE: ${{ matrix.test_file }}
+          LEDGER: ${{ inputs.ledger }}
+        # --partial: the ledger's entries in other files are other cells'. bash: the container's
+        # `sh` has no ${var//}.
+        shell: bash
+        run: |
+          . /data/venv/bin/activate
+          slug=${TEST_FILE//\//_}
+          slug=${slug%.py}
+          mkdir -p ledger-results
+          status=0
+          PYTEST_ADDOPTS="--junitxml=ledger-results/$slug.xml" TEST="$TEST_FILE" ./flow.sh || status=$?
+          printf '{"suite": "%s", "exit": %d}\n' "$TEST_FILE" "$status" > "ledger-results/$slug.json"
+          echo "$TEST_FILE" > "$RUNNER_TEMP/suites.txt"
+          python3 tests/ledger/check_ledger.py --ledger "$LEDGER" --results ledger-results \
+            --expect "$RUNNER_TEMP/suites.txt" --partial
+      - name: Upload the results for the ledger
+        if: ${{ !cancelled() && inputs.ledger != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.flavour }}-results-flow-${{ matrix.arch }}-${{ strategy.job-index }}
+          path: ledger-results/
+          if-no-files-found: error
+          # A re-run of the cell replaces its results.
+          overwrite: true
       - name: Collect coverage (profraw -> lcov)
         if: ${{ !cancelled() && inputs.collect_coverage }}
         env:
