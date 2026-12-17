@@ -96,7 +96,7 @@ The row gives, in order:
 
 Put the row above the Lean definition that models the function. A function with no Lean of its own goes in the block at the end of its file.
 
-Each Task of #4030's build plan asks its pull request to prove its own functions here, so these steps are for those pull requests. A change to this code outside that plan leaves the proofs to CI's proof bot, as `CLAUDE.md` says. For a pull request from a fork, the bot only reports which verified functions changed; a maintainer updates their proofs by hand or from a branch of this repository.
+Each Task of #4030's build plan asks its pull request to prove its own functions here, so the steps below are for those pull requests. A change to this code outside that plan leaves the proofs of the verified functions it changes to CI's proof bot, as `CLAUDE.md` says. The bot re-proves changed functions only, so a pull request that adds or removes a production function adds or removes its row itself, as above, or the coverage gate fails. For a pull request from a fork, the bot only reports which verified functions changed; a maintainer updates their proofs by hand or from a branch of this repository.
 
 Such a pull request follows four steps:
 
