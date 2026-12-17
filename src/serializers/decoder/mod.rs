@@ -80,6 +80,49 @@ fn check_type_fits(
     Ok(())
 }
 
+/// Decode a `LabelsMatrices` payload onto `out`.
+///
+/// Matrices are written one per label in id order, each after its label id,
+/// and the engine finds a label's matrix by id: one whose id is not its place
+/// in the list would be another label's.
+fn decode_label_matrices(
+    r: &mut dyn Reader,
+    hdr: &Header,
+    out: &mut Vec<VersionedMatrix<bool>>,
+) -> Result<(), String> {
+    for _ in 0..label_matrix_count(r, hdr)? {
+        let label_id = r.read_unsigned()?;
+        if label_id != out.len() as u64 {
+            return Err(format!(
+                "label matrix out of order: label {label_id} at position {}",
+                out.len()
+            ));
+        }
+        out.push(VersionedMatrix::decode(r)?);
+    }
+    Ok(())
+}
+
+/// Decode a `RelationMatrices` payload onto `out`: one tensor per relationship
+/// type, in id order like the label matrices.
+fn decode_relation_matrices(
+    r: &mut dyn Reader,
+    hdr: &Header,
+    out: &mut Vec<Tensor>,
+) -> Result<(), String> {
+    for _ in 0..tensor_count(r, hdr)? {
+        let relation_id = r.read_unsigned()?;
+        if relation_id != out.len() as u64 {
+            return Err(format!(
+                "relation matrix out of order: relationship type {relation_id} at position {}",
+                out.len()
+            ));
+        }
+        push_tensor(out, Tensor::decode(r)?)?;
+    }
+    Ok(())
+}
+
 fn decode_payload_directory(r: &mut dyn Reader) -> Result<Vec<(EncodeState, u64)>, String> {
     let payload_count = r.read_unsigned()?;
     // A state and a count each, refused when the payload cannot hold that many.
@@ -305,17 +348,10 @@ pub fn rdb_load_graph(
                 deleted_rels.decode_with_count(&mut r, *count, attrs_name.len())?;
             }
             EncodeState::LabelsMatrices => {
-                let count = label_matrix_count(&mut r, &hdr)?;
-                for _ in 0..count {
-                    let _label_id = r.read_unsigned()?;
-                    label_matrices.push(VersionedMatrix::decode(&mut r)?);
-                }
+                decode_label_matrices(&mut r, &hdr, &mut label_matrices)?;
             }
             EncodeState::RelationMatrices => {
-                for _ in 0..tensor_count(&r, &hdr)? {
-                    let _relation_id = r.read_unsigned()?;
-                    push_tensor(&mut relationship_tensors, Tensor::decode(&mut r)?)?;
-                }
+                decode_relation_matrices(&mut r, &hdr, &mut relationship_tensors)?;
             }
             EncodeState::AdjMatrix => {
                 adj_matrix = VersionedMatrix::decode(&mut r)?;
@@ -390,17 +426,10 @@ fn decode_payloads_into_pending(
                     .decode_with_count(r, *count, pg.attrs_name.len())?;
             }
             EncodeState::LabelsMatrices => {
-                let count = label_matrix_count(r, hdr)?;
-                for _ in 0..count {
-                    let _label_id = r.read_unsigned()?;
-                    pg.label_matrices.push(VersionedMatrix::decode(r)?);
-                }
+                decode_label_matrices(r, hdr, &mut pg.label_matrices)?;
             }
             EncodeState::RelationMatrices => {
-                for _ in 0..tensor_count(r, hdr)? {
-                    let _relation_id = r.read_unsigned()?;
-                    push_tensor(&mut pg.relationship_tensors, Tensor::decode(r)?)?;
-                }
+                decode_relation_matrices(r, hdr, &mut pg.relationship_tensors)?;
             }
             EncodeState::AdjMatrix => {
                 pg.adj_matrix = VersionedMatrix::decode(r)?;
@@ -601,17 +630,10 @@ fn load_graph_from_reader(
                 deleted_rels.decode_with_count(r, *count, attrs_name.len())?;
             }
             EncodeState::LabelsMatrices => {
-                let count = label_matrix_count(r, &hdr)?;
-                for _ in 0..count {
-                    let _label_id = r.read_unsigned()?;
-                    label_matrices.push(VersionedMatrix::decode(r)?);
-                }
+                decode_label_matrices(r, &hdr, &mut label_matrices)?;
             }
             EncodeState::RelationMatrices => {
-                for _ in 0..tensor_count(r, &hdr)? {
-                    let _relation_id = r.read_unsigned()?;
-                    push_tensor(&mut relationship_tensors, Tensor::decode(r)?)?;
-                }
+                decode_relation_matrices(r, &hdr, &mut relationship_tensors)?;
             }
             EncodeState::AdjMatrix => {
                 adj_matrix = VersionedMatrix::decode(r)?;

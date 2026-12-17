@@ -176,13 +176,26 @@ unsafe extern "C" fn graph_rdb_load(
             Box::into_raw(boxed).cast()
         }
         Err(e) => {
-            // Must go to the *Redis* log, not stderr: Redis answers a failed module load
-            // with "Check for modules log above for additional clues", and a daemonized
-            // server with --logfile discards stderr entirely — so an `eprintln!` here left
-            // every rejected RDB unattributable.
-            log_warning(format!("graph rdb_load rejected the payload: {e}"));
+            log_rejected_key(rdb, &key_name, &e);
             null_mut()
         }
+    }
+}
+
+/// Log why a load callback refused the value of `key_name`, in C's words.
+///
+/// To the *Redis* log, not stderr: Redis answers a failed module load with
+/// "Check for modules log above for additional clues", and a daemonized server
+/// with --logfile discards stderr entirely, so an `eprintln!` left every
+/// rejected RDB unattributable. A value that ended early gets no line: Redis
+/// reports the short read itself, as it does for C.
+fn log_rejected_key(
+    rdb: *mut RedisModuleIO,
+    key_name: &str,
+    reason: &str,
+) {
+    if !raw::is_io_error(rdb) {
+        log_warning(format!("Failed loading graph key '{key_name}': {reason}"));
     }
 }
 
@@ -305,7 +318,9 @@ unsafe extern "C" fn graph_aux_load(
         };
 
         let repo = get_udf_repo();
-        let mut libs = Vec::with_capacity(count as usize);
+        // The count is read from the file: it bounds the loop, which stops at
+        // the first missing library, and sizes nothing.
+        let mut libs = Vec::new();
         for _ in 0..count {
             let name = match load_string_buffer(rdb) {
                 Ok(buf) => strip_trailing_nul(buf.as_ref()),
@@ -329,8 +344,11 @@ unsafe extern "C" fn graph_aux_load(
             0
         })
     } else {
-        // AFTER_RDB: Read placeholder, finalize pending multi-key graphs.
-        let _ = load_unsigned(rdb);
+        // AFTER_RDB: Read placeholder, finalize pending multi-key graphs. A
+        // file that ends here fails the load, as it does in C.
+        if load_unsigned(rdb).is_err() {
+            return 1;
+        }
         finalize_pending_graphs();
         0
     }
@@ -994,7 +1012,7 @@ unsafe extern "C" fn graphmeta_rdb_load(
             Box::into_raw(Box::new(0u8)).cast()
         }
         Err(e) => {
-            log_warning(format!("graphmeta rdb_load rejected the payload: {e}"));
+            log_rejected_key(rdb, &key_name, &e);
             null_mut()
         }
     }
@@ -1033,7 +1051,9 @@ unsafe extern "C" fn graphmeta_aux_load(
     _encver: i32,
     when: i32,
 ) -> i32 {
-    let _ = load_unsigned(rdb);
+    if load_unsigned(rdb).is_err() {
+        return 1;
+    }
     if when == raw::Aux::After as i32 {
         finalize_pending_graphs();
     }
