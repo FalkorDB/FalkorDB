@@ -169,21 +169,15 @@ impl SharedVector {
         unsafe { self.header.as_ref() }
     }
 
-    /// The number of floats.
-    #[must_use]
-    pub const fn len(&self) -> usize {
+    /// The number of floats. Callers outside this module read it from the
+    /// slice, through `Deref`.
+    const fn len(&self) -> usize {
         self.header().len
-    }
-
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     /// The first float's address, `VECTOR_HEADER_BYTES` into the allocation:
     /// 64-byte aligned when the allocator honours the layout.
-    #[must_use]
-    pub const fn as_ptr(&self) -> *const f32 {
+    const fn as_ptr(&self) -> *const f32 {
         // SAFETY: the floats start `VECTOR_HEADER_BYTES` into the allocation,
         // which lives while `self` holds a count.
         unsafe {
@@ -195,8 +189,7 @@ impl SharedVector {
         }
     }
 
-    #[must_use]
-    pub const fn as_slice(&self) -> &[f32] {
+    const fn as_slice(&self) -> &[f32] {
         // SAFETY: `new` wrote `len` floats right after the header and nothing
         // changes them; the allocation lives while `self` holds a count.
         unsafe { from_raw_parts(self.as_ptr(), self.len()) }
@@ -697,8 +690,7 @@ pub struct VectorStore {
 }
 
 impl VectorStore {
-    #[must_use]
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self::default()
     }
 
