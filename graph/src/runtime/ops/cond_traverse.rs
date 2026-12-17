@@ -33,8 +33,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::graph::graph::{LabelId, NodeId, RelationshipId};
-use crate::graph::graphblas::matrix::{Dup, Matrix};
-use crate::graph::graphblas::tensor::Tensor;
+use crate::graph::graphblas::matrix::{Dup, Matrix, Uint64Extract};
+use crate::graph::graphblas::tensor::{MULTI_EDGE, Tensor};
 use crate::graph::graphblas::versioned_matrix::{Iter, VersionedMatrix};
 use crate::parser::ast::{QueryRelationship, Variable};
 use crate::planner::IR;
@@ -47,7 +47,8 @@ use crate::runtime::{
 use itertools::Either;
 use orx_tree::{Dyn, NodeIdx};
 
-use super::batched_result_emitter::{BatchedResultEmitter, EdgeEndpoints, RowIter};
+use super::batched_result_emitter::{BatchedResultEmitter, EdgeEndpoints, RowSink};
+use super::label_probe::LabelProbe;
 
 /// Base matrix for the batched mxm path. Relationship matrices store inline
 /// edge ids (`u64`) while the adjacency matrix is `bool`; traversal only
@@ -113,10 +114,44 @@ impl TraversalMatrix {
     }
 }
 
+/// The forward `(src, dst)` pairs a per-row expansion walks.
+enum FwdIter {
+    /// The pairs alone: an untyped pattern, over the adjacency matrix.
+    Pairs(Iter),
+    /// One type's pairs, each with its inline edge id ([`Tensor::fwd_iter`]),
+    /// so the edge need not be looked up again for every pair.
+    Edges(Iter<Uint64Extract>),
+}
+
+impl FwdIter {
+    fn seek(
+        &mut self,
+        min_row: u64,
+        max_row: u64,
+    ) {
+        match self {
+            Self::Pairs(it) => it.seek(min_row, max_row),
+            Self::Edges(it) => it.seek(min_row, max_row),
+        }
+    }
+}
+
+impl Iterator for FwdIter {
+    type Item = (u64, u64);
+
+    #[inline]
+    fn next(&mut self) -> Option<(u64, u64)> {
+        match self {
+            Self::Pairs(it) => it.next(),
+            Self::Edges(it) => it.next().map(|(src, dst, _)| (src, dst)),
+        }
+    }
+}
+
 /// Lazily resolved state — built on first `expand_row`, after any sibling
 /// Commit in the subtree has had a chance to create new labels/types.
 struct CtState {
-    fwd_iter: std::cell::RefCell<Iter>,
+    fwd_iter: std::cell::RefCell<FwdIter>,
     rev_iter: Option<std::cell::RefCell<Iter>>,
     /// Iterator over the TRANSPOSED pair matrix (dst-major). Built lazily on
     /// the first expansion where only the matrix-destination is bound — e.g.
@@ -130,10 +165,13 @@ struct CtState {
     /// optional so single-type operators — the common case — keep exactly
     /// their previous state and per-row code.
     union: Option<Box<PairIters<UnionIter>>>,
-    fwd_src_label_ids: Vec<LabelId>,
-    fwd_dst_label_ids: Vec<LabelId>,
-    rev_src_label_ids: Vec<LabelId>,
-    rev_dst_label_ids: Vec<LabelId>,
+    fwd_src_labels: LabelProbe,
+    fwd_dst_labels: LabelProbe,
+    rev_src_labels: LabelProbe,
+    rev_dst_labels: LabelProbe,
+    /// The graph's [`Runtime::mutation_epoch`] when this state was built: while
+    /// it stands, the ids [`FwdIter::Edges`] yields are the pairs' ids.
+    epoch: u64,
     edge_type_indices: Vec<usize>,
     /// True when one of the requested labels was unknown at state-build
     /// time.  We still drain the child (for side effects) but produce no
@@ -148,7 +186,7 @@ struct CtState {
     /// `batched_matrix`). `chain_matrices[i]` corresponds to `chain[i]`.
     chain_matrices: Vec<TraversalMatrix>,
     /// Per-hop label IDs for `chain[i].to` (post-multiply dst filter).
-    chain_dst_label_ids: Vec<Vec<LabelId>>,
+    chain_dst_labels: Vec<LabelProbe>,
 }
 
 #[allow(
@@ -210,7 +248,10 @@ pub struct CondTraverseOp<'a> {
     /// Lazily initialized on first `expand_row`: matrices/labels referenced
     /// by this CT may be created by a sibling Commit earlier in the same
     /// query, so capturing them at construction would miss them.
-    state: std::cell::RefCell<Option<CtState>>,
+    ///
+    /// Boxed, because the largest operator sets the size of every `BatchOp` in
+    /// every plan, and inline this state made this one the largest by far.
+    state: std::cell::RefCell<Option<Box<CtState>>>,
     /// For bidirectional anonymous-edge CTs, tracks (source, dest) pairs
     /// already emitted to deduplicate rows that reach the same pair via
     /// different intermediate nodes — matching C FalkorDB's matrix-multiply
@@ -314,6 +355,21 @@ fn build_unrestricted_iter(
         |t| {
             g.get_relationship_matrix(t)
                 .map(|t| t.structural_iter(0, u64::MAX))
+        },
+    )
+}
+
+/// [`build_unrestricted_iter`] for the forward direction, which also has each
+/// pair's edge id when the pattern names one type.
+fn build_fwd_iter(
+    g: &crate::graph::graph::Graph,
+    types: &[ArcStr],
+) -> Option<FwdIter> {
+    types.first().map_or_else(
+        || build_unrestricted_iter(g, types).map(FwdIter::Pairs),
+        |t| {
+            g.get_relationship_matrix(t)
+                .map(|t| FwdIter::Edges(t.fwd_iter(0, u64::MAX)))
         },
     )
 }
@@ -487,7 +543,7 @@ impl<'a> CondTraverseOp<'a> {
         runtime: &Runtime,
         rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
         transposed: bool,
-    ) -> CtState {
+    ) -> Box<CtState> {
         let g = runtime.graph();
 
         let (fwd_src_labels, fwd_dst_labels) = if transposed {
@@ -519,7 +575,7 @@ impl<'a> CondTraverseOp<'a> {
         let (fwd_iter_opt, rev_iter_opt, union) = if multi_type {
             let fwd = build_union_iter(&g, &rp.types);
             let rev = rp.bidirectional.then(|| build_union_iter(&g, &rp.types));
-            let fwd_ok = fwd.is_some().then(empty_edge_iter);
+            let fwd_ok = fwd.is_some().then(|| FwdIter::Pairs(empty_edge_iter()));
             let rev_ok = rev
                 .as_ref()
                 .and_then(|r| r.as_ref().map(|_| empty_edge_iter()));
@@ -531,7 +587,7 @@ impl<'a> CondTraverseOp<'a> {
             };
             (fwd_ok, rev_ok, Some(Box::new(union)))
         } else {
-            let fwd = build_unrestricted_iter(&g, &rp.types);
+            let fwd = build_fwd_iter(&g, &rp.types);
             let rev = if rp.bidirectional {
                 build_unrestricted_iter(&g, &rp.types)
             } else {
@@ -547,12 +603,10 @@ impl<'a> CondTraverseOp<'a> {
             || fwd_iter_opt.is_none()
             || (rp.bidirectional && rev_iter_opt.is_none());
 
-        let fwd_src_label_ids = fwd_src_label_ids.unwrap_or_default();
-        let fwd_dst_label_ids = fwd_dst_label_ids.unwrap_or_default();
-        let rev_src_label_ids = rev_src_label_ids.unwrap_or_default();
-        let rev_dst_label_ids = rev_dst_label_ids.unwrap_or_default();
+        let epoch = runtime.mutation_epoch();
+        let probe = |ids: Option<Vec<LabelId>>| LabelProbe::new(ids.unwrap_or_default(), epoch);
 
-        let fwd_iter = fwd_iter_opt.unwrap_or_else(empty_edge_iter);
+        let fwd_iter = fwd_iter_opt.unwrap_or_else(|| FwdIter::Pairs(empty_edge_iter()));
         // Multi-type: the union carries the reverse half, so `rev_iter` stays
         // `None` and the single-type reverse block never runs.
         let rev_iter = if rp.bidirectional && !multi_type {
@@ -570,21 +624,22 @@ impl<'a> CondTraverseOp<'a> {
                 .collect()
         };
 
-        CtState {
+        Box::new(CtState {
             fwd_iter: std::cell::RefCell::new(fwd_iter),
             rev_iter: rev_iter.map(std::cell::RefCell::new),
             bwd_iter: None,
             union,
-            fwd_src_label_ids,
-            fwd_dst_label_ids,
-            rev_src_label_ids,
-            rev_dst_label_ids,
+            fwd_src_labels: probe(fwd_src_label_ids),
+            fwd_dst_labels: probe(fwd_dst_label_ids),
+            rev_src_labels: probe(rev_src_label_ids),
+            rev_dst_labels: probe(rev_dst_label_ids),
+            epoch,
             edge_type_indices,
             no_match,
             batched_matrix: None,
             chain_matrices: Vec::new(),
-            chain_dst_label_ids: Vec::new(),
-        }
+            chain_dst_labels: Vec::new(),
+        })
     }
 
     /// Batched F·A traversal — mirrors C FalkorDB's `_traverse` in
@@ -686,8 +741,16 @@ impl<'a> CondTraverseOp<'a> {
                     }
                     return true;
                 };
-                state.chain_dst_label_ids.push(dst_labels);
+                state
+                    .chain_dst_labels
+                    .push(LabelProbe::new(dst_labels, runtime.mutation_epoch()));
             }
+        }
+        let epoch = runtime.mutation_epoch();
+        state.fwd_src_labels.at_epoch(epoch);
+        state.fwd_dst_labels.at_epoch(epoch);
+        if let Some(labels) = state.chain_dst_labels.last_mut() {
+            labels.at_epoch(epoch);
         }
         let m_merged = state.batched_matrix.as_ref().unwrap();
         let ncols = m_merged.ncols();
@@ -725,11 +788,7 @@ impl<'a> CondTraverseOp<'a> {
                 return false;
             };
             // Pre-filter src by label (= L_src * F in C's algebra).
-            if !state
-                .fwd_src_label_ids
-                .iter()
-                .all(|&lid| g.node_has_label_id(src_id, lid))
-            {
+            if !state.fwd_src_labels.test(&g, src_id) {
                 continue;
             }
             row_idx_buf.push(i as u64);
@@ -763,15 +822,15 @@ impl<'a> CondTraverseOp<'a> {
         } else {
             &rp.from.alias
         };
-        let (to_alias, dst_label_ids) = if let Some(last_hop) = self.chain.last() {
+        let (to_alias, dst_labels) = if let Some(last_hop) = self.chain.last() {
             (
                 &last_hop.to.alias,
-                state.chain_dst_label_ids.last().unwrap().as_slice(),
+                state.chain_dst_labels.last_mut().unwrap(),
             )
         } else if transposed {
-            (&rp.from.alias, state.fwd_dst_label_ids.as_slice())
+            (&rp.from.alias, &mut state.fwd_dst_labels)
         } else {
-            (&rp.to.alias, state.fwd_dst_label_ids.as_slice())
+            (&rp.to.alias, &mut state.fwd_dst_labels)
         };
         let chain_is_empty = self.chain.is_empty();
         // A chain-less traverse binds the edge column, and getting a value for
@@ -792,10 +851,7 @@ impl<'a> CondTraverseOp<'a> {
         for (row_i, dest_raw) in f.iter(0, u64::MAX) {
             let dest_id = NodeId::from(dest_raw);
             // Post-filter final-hop dst label (= F * A * R_dst in C's algebra).
-            if !dst_label_ids
-                .iter()
-                .all(|&lid| g.node_has_label_id(dest_id, lid))
-            {
+            if !dst_labels.test(&g, dest_id) {
                 continue;
             }
             let row_idx = active_subset[row_i as usize];
@@ -909,7 +965,7 @@ impl<'a> CondTraverseOp<'a> {
         emit_relationship: bool,
         sibling_edges: &[u32],
         transposed: bool,
-        state_cell: &std::cell::RefCell<Option<CtState>>,
+        state_cell: &std::cell::RefCell<Option<Box<CtState>>>,
         bidir_dedup: Option<&std::cell::RefCell<std::collections::HashSet<(u64, u64)>>>,
         dedup_source_alias: Option<&Variable>,
         batch: &Batch<'a>,
@@ -953,6 +1009,15 @@ impl<'a> CondTraverseOp<'a> {
             return;
         }
         let g = runtime.graph();
+        let epoch = runtime.mutation_epoch();
+        for labels in [
+            &mut state.fwd_src_labels,
+            &mut state.fwd_dst_labels,
+            &mut state.rev_src_labels,
+            &mut state.rev_dst_labels,
+        ] {
+            labels.at_epoch(epoch);
+        }
 
         // Map from_id/to_id to the matrix's src/dst dimensions.
         let (fwd_src_id, fwd_dst_id) = if transposed {
@@ -1037,8 +1102,8 @@ impl<'a> CondTraverseOp<'a> {
                     emit_relationship,
                     sibling_edges,
                     &state.edge_type_indices,
-                    &state.fwd_src_label_ids,
-                    &state.fwd_dst_label_ids,
+                    &mut state.fwd_src_labels,
+                    &mut state.fwd_dst_labels,
                 );
             }
 
@@ -1081,8 +1146,8 @@ impl<'a> CondTraverseOp<'a> {
                     emit_relationship,
                     sibling_edges,
                     &state.edge_type_indices,
-                    &state.rev_src_label_ids,
-                    &state.rev_dst_label_ids,
+                    &mut state.rev_src_labels,
+                    &mut state.rev_dst_labels,
                 );
             }
         }
@@ -1145,7 +1210,6 @@ impl<'a> CondTraverseOp<'a> {
                     .unwrap_or_else(|| UnionIter::new(Vec::new())),
             ));
         }
-        let state = &*state;
         let iters = state.union.as_deref().expect("multi-type state");
         // Reuse the persistent forward iterator: seek the row range
         // instead of allocating a fresh GxB_Iterator per input row.
@@ -1184,8 +1248,8 @@ impl<'a> CondTraverseOp<'a> {
                 emit_relationship,
                 sibling_edges,
                 &state.edge_type_indices,
-                &state.fwd_src_label_ids,
-                &state.fwd_dst_label_ids,
+                &mut state.fwd_src_labels,
+                &mut state.fwd_dst_labels,
             );
         }
 
@@ -1228,10 +1292,100 @@ impl<'a> CondTraverseOp<'a> {
                 emit_relationship,
                 sibling_edges,
                 &state.edge_type_indices,
-                &state.rev_src_label_ids,
-                &state.rev_dst_label_ids,
+                &mut state.rev_src_labels,
+                &mut state.rev_dst_labels,
             );
         }
+    }
+
+    /// [`Self::expand_row`] for the common shape: one type, one direction, out
+    /// of a bound node to an unbound one. Every entry of the node's matrix row
+    /// is then a result but for its label, and the iterator is already on its
+    /// edge id, so the row goes straight into the output columns with a lookup
+    /// only for a pair that has several edges.
+    ///
+    /// Returns `false`, having pushed nothing, when the row is not of that
+    /// shape or the graph has changed since the iterator was made: its ids may
+    /// then be of edges that are gone, and `expand_row` looks each pair up.
+    #[allow(clippy::too_many_arguments)]
+    fn expand_typed_hop(
+        runtime: &Runtime,
+        rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
+        emit_relationship: bool,
+        sibling_edges: &[u32],
+        transposed: bool,
+        state_cell: &std::cell::RefCell<Option<Box<CtState>>>,
+        batch: &Batch<'a>,
+        row_idx: usize,
+        out: &mut RowSink<'_, (NodeId, NodeId, RelationshipId)>,
+    ) -> bool {
+        let (src_alias, dst_alias) = if transposed {
+            (&rp.to.alias, &rp.from.alias)
+        } else {
+            (&rp.from.alias, &rp.to.alias)
+        };
+        let Column::NodeIds(srcs) = batch.column(src_alias.id) else {
+            return false;
+        };
+        if !matches!(batch.column(dst_alias.id), Column::Unbound) {
+            return false;
+        }
+        let mut state_ref = state_cell.borrow_mut();
+        let state = state_ref.get_or_insert_with(|| Self::build_state(runtime, rp, transposed));
+        if state.no_match {
+            return true;
+        }
+        if state.epoch != runtime.mutation_epoch() {
+            return false;
+        }
+        let FwdIter::Edges(edges) = state.fwd_iter.get_mut() else {
+            return false;
+        };
+        let g = runtime.graph();
+        let src = srcs[row_idx];
+        if !state.fwd_src_labels.test(&g, src) {
+            return true;
+        }
+        let raw_src = u64::from(src);
+        let dst_labels = &mut state.fwd_dst_labels;
+        let env = BatchRow::new(batch, row_idx);
+        // Relationship uniqueness, as in `process_pairs`.
+        let free = |id: RelationshipId| {
+            sibling_edges.is_empty()
+                || !super::edge_already_used(&env, id, rp.alias.id, sibling_edges)
+        };
+        let item = |dst: NodeId, id: RelationshipId| {
+            if transposed {
+                (dst, src, id)
+            } else {
+                (src, dst, id)
+            }
+        };
+        edges.seek(raw_src, raw_src);
+        for (_, raw_dst, inline) in edges {
+            let dst = NodeId::from(raw_dst);
+            if !dst_labels.test(&g, dst) {
+                continue;
+            }
+            if inline == MULTI_EDGE {
+                let tensor = &g.relationship_tensors()[state.edge_type_indices[0]];
+                for id in tensor.get(raw_src, raw_dst).map(RelationshipId::from) {
+                    if free(id) {
+                        out.push(item(dst, id));
+                        // An edge nobody reads: one row for the pair.
+                        if !emit_relationship {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                let id = RelationshipId::from(inline);
+                if free(id) {
+                    out.push(item(dst, id));
+                }
+            }
+        }
+        true
     }
 
     /// Processes relationship pairs from an iterator without materializing them.
@@ -1249,23 +1403,14 @@ impl<'a> CondTraverseOp<'a> {
         emit_relationship: bool,
         sibling_edges: &[u32],
         edge_type_indices: &[usize],
-        src_label_ids: &[LabelId],
-        dst_label_ids: &[LabelId],
+        src_labels: &mut LabelProbe,
+        dst_labels: &mut LabelProbe,
     ) {
         for (src, dst) in pairs {
             // Per-pair label validation replaces the per-query rmxm/lmxm
             // restriction on the relationship matrix. `(src, dst)` here are
             // the raw matrix coordinates (before `is_reverse` swap).
-            if !src_label_ids
-                .iter()
-                .all(|&lid| g.node_has_label_id(src, lid))
-            {
-                continue;
-            }
-            if !dst_label_ids
-                .iter()
-                .all(|&lid| g.node_has_label_id(dst, lid))
-            {
+            if !src_labels.test(g, src) || !dst_labels.test(g, dst) {
                 continue;
             }
             let (from_node, to_node) = if is_reverse { (dst, src) } else { (src, dst) };
@@ -1409,6 +1554,7 @@ impl<'a> Iterator for CondTraverseOp<'a> {
         let record_cap = self.record_cap;
         let optional = self.optional;
         let unmatched_cell = &self.optional_unmatched;
+        let typed_hop = rp.types.len() == 1 && !rp.bidirectional;
 
         loop {
             // 1. Emit any batches produced by the batched F·A path first.
@@ -1417,84 +1563,90 @@ impl<'a> Iterator for CondTraverseOp<'a> {
             }
 
             // 2. Drive the per-row fallback emitter over the seeded batch. Each
-            //    active row's single-hop results are enumerated eagerly into a
-            //    `Vec` (the edge iterators borrow the graph, so they can't stream
-            //    lazily), which the emitter packs across rows into one gathered
-            //    batch — replacing the per-result env clone + row-builder
-            //    transpose with a single columnar `gather`.
-            match self.emitter.emit_lazy(|batch, row_idx| {
-                let mut expanded = Vec::new();
-                Self::expand_row(
-                    runtime,
-                    rp,
-                    emit_relationship,
-                    sibling_edges,
-                    transposed,
-                    state_cell,
-                    bidir_dedup,
-                    dedup_source_alias,
-                    batch,
-                    row_idx,
-                    &mut expanded,
-                );
-                if expanded.is_empty() {
-                    // Optional traverse: remember the unexpanded row so it can
-                    // be null-padded once the seeded batch is exhausted.
-                    if optional {
-                        unmatched_cell.borrow_mut().push(row_idx);
-                    }
-                    Ok(None)
-                } else {
-                    Ok(Some(RowIter::many(Box::new(expanded.into_iter()))))
-                }
-            }) {
-                Ok(Some(out)) => {
-                    return Some(Ok(Self::trim_to_cap(record_cap, &mut self.produced, out)));
-                }
-                Ok(None) => {
-                    // Seeded batch exhausted: flush any null-padded fallback
-                    // rows accumulated by the optional per-row path first.
-                    if optional {
-                        let unmatched = std::mem::take(&mut *unmatched_cell.borrow_mut());
-                        if !unmatched.is_empty() {
-                            let src = self
-                                .emitter
-                                .batch()
-                                .expect("unmatched rows imply a seeded batch");
-                            let fb = self.null_pad(src, &unmatched);
-                            return Some(Ok(Self::trim_to_cap(record_cap, &mut self.produced, fb)));
-                        }
-                    }
-                    // Seeded batch exhausted (or none installed). Pull the next
-                    // child batch and decide fast vs. per-row path for it.
-                    match self.child.next() {
-                        Some(Ok(b)) => {
-                            // Reset bidirectional dedup for each new input batch
-                            // so Apply/Optional scopes see fresh state.
-                            if let Some(ref dedup) = self.bidir_dedup {
-                                dedup.borrow_mut().clear();
-                            }
-                            // Try the batched mxm path on the whole batch. When it
-                            // fully handles the batch (`true`) its output is
-                            // queued on `pending_batches` and the emitter is left
-                            // idle; on fallback (`false`) seed the emitter to
-                            // expand the batch row-by-row.
-                            let mut handled = false;
-                            if self.batched_eligible {
-                                let active: Vec<usize> = b.active_indices().collect();
-                                let mut pending = std::mem::take(&mut self.pending_batches);
-                                handled = self.expand_batch(&b, &active, &mut pending);
-                                self.pending_batches = pending;
-                            }
-                            if !handled {
-                                self.emitter.seed(b);
-                            }
-                        }
-                        Some(Err(e)) => return Some(Err(e)),
-                        None => return None,
+            //    active row's single-hop results are enumerated eagerly (the edge
+            //    iterators borrow the graph, so they can't stream lazily), and
+            //    the emitter packs them across rows into one gathered batch.
+            let packed = self.emitter.emit_into(|batch, row_idx, out| {
+                if !(typed_hop
+                    && Self::expand_typed_hop(
+                        runtime,
+                        rp,
+                        emit_relationship,
+                        sibling_edges,
+                        transposed,
+                        state_cell,
+                        batch,
+                        row_idx,
+                        out,
+                    ))
+                {
+                    let mut expanded = Vec::new();
+                    Self::expand_row(
+                        runtime,
+                        rp,
+                        emit_relationship,
+                        sibling_edges,
+                        transposed,
+                        state_cell,
+                        bidir_dedup,
+                        dedup_source_alias,
+                        batch,
+                        row_idx,
+                        &mut expanded,
+                    );
+                    for item in expanded {
+                        out.push(item);
                     }
                 }
-                Err(e) => return Some(Err(e)),
+                // Optional traverse: remember the unexpanded row so it can be
+                // null-padded once the seeded batch is exhausted.
+                if optional && out.is_empty() {
+                    unmatched_cell.borrow_mut().push(row_idx);
+                }
+            });
+            if let Some(out) = packed {
+                return Some(Ok(Self::trim_to_cap(record_cap, &mut self.produced, out)));
+            }
+            // Seeded batch exhausted: flush any null-padded fallback
+            // rows accumulated by the optional per-row path first.
+            if optional {
+                let unmatched = std::mem::take(&mut *unmatched_cell.borrow_mut());
+                if !unmatched.is_empty() {
+                    let src = self
+                        .emitter
+                        .batch()
+                        .expect("unmatched rows imply a seeded batch");
+                    let fb = self.null_pad(src, &unmatched);
+                    return Some(Ok(Self::trim_to_cap(record_cap, &mut self.produced, fb)));
+                }
+            }
+            // Seeded batch exhausted (or none installed). Pull the next
+            // child batch and decide fast vs. per-row path for it.
+            match self.child.next() {
+                Some(Ok(b)) => {
+                    // Reset bidirectional dedup for each new input batch
+                    // so Apply/Optional scopes see fresh state.
+                    if let Some(ref dedup) = self.bidir_dedup {
+                        dedup.borrow_mut().clear();
+                    }
+                    // Try the batched mxm path on the whole batch. When it
+                    // fully handles the batch (`true`) its output is
+                    // queued on `pending_batches` and the emitter is left
+                    // idle; on fallback (`false`) seed the emitter to
+                    // expand the batch row-by-row.
+                    let mut handled = false;
+                    if self.batched_eligible {
+                        let active: Vec<usize> = b.active_indices().collect();
+                        let mut pending = std::mem::take(&mut self.pending_batches);
+                        handled = self.expand_batch(&b, &active, &mut pending);
+                        self.pending_batches = pending;
+                    }
+                    if !handled {
+                        self.emitter.seed(b);
+                    }
+                }
+                Some(Err(e)) => return Some(Err(e)),
+                None => return None,
             }
         }
     }

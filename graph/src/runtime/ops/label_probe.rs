@@ -1,0 +1,127 @@
+//! "Does this node have all of these labels?", asked many times over.
+//!
+//! One answer is a point lookup in the node-labels matrix: a search in each of
+//! its three delta layers, through GraphBLAS. A traverse asks it of the endpoint
+//! of every edge it produces, so on a scan over many edges these lookups cost
+//! more than the edges do, and they ask about the same few nodes repeatedly.
+//!
+//! [`LabelProbe`] answers by lookup until those have cost about what reading the
+//! whole label would, and only then reads the label once into a bitmap, which
+//! answers the rest. A traverse that stops early never builds it, and one that
+//! does pays at most about twice the better of the two choices.
+
+use crate::graph::graph::{Graph, LabelId, NodeId};
+
+/// Lookups between two looks at whether the bitmap has become worth building.
+/// Asking how large a label is costs a few GraphBLAS calls, so a short traverse
+/// should not ask at all.
+const PROBES_PER_CHECK: u64 = 1024;
+
+/// What one lookup costs, with a matrix row stepped over as the unit. A lookup
+/// is a search in up to three matrices.
+const PROBE_COST: u64 = 32;
+/// What it costs to read one node of the label, in the same unit.
+const NODE_COST: u64 = 4;
+
+pub(super) struct LabelProbe {
+    labels: Vec<LabelId>,
+    /// Point lookups done since the graph last changed.
+    probes: u64,
+    /// Bit `i` is set when node `i` has every label. Nodes past the end have not.
+    bitmap: Option<Vec<u64>>,
+    /// The [`Runtime::mutation_epoch`](crate::runtime::runtime::Runtime::mutation_epoch)
+    /// the bitmap was read in.
+    epoch: u64,
+}
+
+impl LabelProbe {
+    pub(super) const fn new(
+        labels: Vec<LabelId>,
+        epoch: u64,
+    ) -> Self {
+        Self {
+            labels,
+            probes: 0,
+            bitmap: None,
+            epoch,
+        }
+    }
+
+    /// Say which epoch the graph is in before a run of [`Self::test`]s. A bitmap
+    /// read in another one may be out of date, so it is dropped.
+    pub(super) fn at_epoch(
+        &mut self,
+        epoch: u64,
+    ) {
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.probes = 0;
+            self.bitmap = None;
+        }
+    }
+
+    /// Whether `node` has every label.
+    #[inline]
+    pub(super) fn test(
+        &mut self,
+        g: &Graph,
+        node: NodeId,
+    ) -> bool {
+        if self.labels.is_empty() {
+            return true;
+        }
+        if let Some(bitmap) = &self.bitmap {
+            let id = u64::from(node);
+            return bitmap
+                .get((id / 64) as usize)
+                .is_some_and(|word| word >> (id % 64) & 1 == 1);
+        }
+        self.lookup(g, node)
+    }
+
+    #[inline(never)]
+    fn lookup(
+        &mut self,
+        g: &Graph,
+        node: NodeId,
+    ) -> bool {
+        self.probes += 1;
+        if self.probes.is_multiple_of(PROBES_PER_CHECK) {
+            self.build_if_worth_it(g);
+        }
+        self.labels.iter().all(|&l| g.node_has_label_id(node, l))
+    }
+
+    /// Read the smallest label into the bitmap once the lookups done cost as much
+    /// as that would. The read passes a matrix row for every node the graph has
+    /// room for, so a small label in a huge graph is not a cheap one.
+    fn build_if_worth_it(
+        &mut self,
+        g: &Graph,
+    ) {
+        let Some((smallest, count)) = self
+            .labels
+            .iter()
+            .map(|&l| (l, g.label_node_count_by_idx(l.0)))
+            .min_by_key(|&(_, count)| count)
+        else {
+            return;
+        };
+        let rows = g.node_cap();
+        if self.probes * PROBE_COST < rows + count * NODE_COST {
+            return;
+        }
+        let mut bitmap = vec![0u64; rows.div_ceil(64) as usize];
+        for node in g.label_node_ids(smallest) {
+            if self
+                .labels
+                .iter()
+                .all(|&l| l == smallest || g.node_has_label_id(node, l))
+            {
+                let id = u64::from(node);
+                bitmap[(id / 64) as usize] |= 1 << (id % 64);
+            }
+        }
+        self.bitmap = Some(bitmap);
+    }
+}

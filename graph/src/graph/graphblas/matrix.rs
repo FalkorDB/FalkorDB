@@ -76,30 +76,29 @@ const CONTAINER_STRUCT_SIZE: usize = std::mem::size_of::<super::GxB_Container_st
 
 use super::vector::{Component, Vector};
 use super::{
-    GrB_BOOL, GrB_BinaryOp, GrB_DESC_C, GrB_DESC_CT0, GrB_DESC_CT0T1, GrB_DESC_CT1, GrB_DESC_R,
-    GrB_DESC_RC, GrB_DESC_RCT0, GrB_DESC_RCT0T1, GrB_DESC_RCT1, GrB_DESC_RS, GrB_DESC_RSC,
-    GrB_DESC_RSCT0, GrB_DESC_RSCT0T1, GrB_DESC_RSCT1, GrB_DESC_RST0, GrB_DESC_RST0T1,
-    GrB_DESC_RST1, GrB_DESC_RT0, GrB_DESC_RT0T1, GrB_DESC_RT1, GrB_DESC_S, GrB_DESC_SC,
-    GrB_DESC_SCT0, GrB_DESC_SCT0T1, GrB_DESC_SCT1, GrB_DESC_ST0, GrB_DESC_ST0T1, GrB_DESC_ST1,
-    GrB_DESC_T0, GrB_DESC_T0T1, GrB_DESC_T1, GrB_Descriptor, GrB_GLOBAL, GrB_Global_set_INT32,
-    GrB_Info, GrB_Matrix, GrB_Matrix_apply, GrB_Matrix_assign_BOOL, GrB_Matrix_build_BOOL,
-    GrB_Matrix_build_UINT64, GrB_Matrix_clear, GrB_Matrix_dup, GrB_Matrix_eWiseAdd_BinaryOp,
-    GrB_Matrix_eWiseMult_Semiring, GrB_Matrix_extractElement_BOOL,
-    GrB_Matrix_extractElement_UINT64, GrB_Matrix_free, GrB_Matrix_get_INT32, GrB_Matrix_ncols,
-    GrB_Matrix_new, GrB_Matrix_nrows, GrB_Matrix_nvals, GrB_Matrix_removeElement,
-    GrB_Matrix_resize, GrB_Matrix_select_UINT64, GrB_Matrix_set_INT32, GrB_Matrix_setElement_BOOL,
-    GrB_Matrix_setElement_UINT64, GrB_Matrix_wait, GrB_Mode, GrB_Orientation, GrB_SECOND_UINT64,
-    GrB_Scalar, GrB_Scalar_free, GrB_Scalar_new, GrB_Scalar_setElement_BOOL, GrB_Type, GrB_UINT64,
-    GrB_VALUEEQ_UINT64, GrB_WaitMode, GrB_finalize, GrB_mxm, GrB_mxv, GrB_transpose, GxB_ANY_BOOL,
-    GxB_ANY_PAIR_BOOL, GxB_ANY_UINT64, GxB_Container_free, GxB_Container_new,
-    GxB_Global_Option_set_INT32, GxB_HYPERSPARSE, GxB_Iterator, GxB_Iterator_free,
-    GxB_Iterator_get_UINT64, GxB_Iterator_new, GxB_JIT_Control, GxB_Matrix_build_Scalar,
-    GxB_Matrix_fprint, GxB_Matrix_isStoredElement, GxB_Matrix_memoryUsage, GxB_Matrix_type,
-    GxB_NTHREADS, GxB_ONE_BOOL, GxB_Option_Field, GxB_PLUS_PAIR_UINT64, GxB_Print_Level,
-    GxB_SPARSE, GxB_Type_size, GxB_init, GxB_load_Matrix_from_Container, GxB_rowIterator_attach,
-    GxB_rowIterator_getColIndex, GxB_rowIterator_getRowIndex, GxB_rowIterator_kount,
-    GxB_rowIterator_nextCol, GxB_rowIterator_nextRow, GxB_rowIterator_seekRow,
-    GxB_unload_Matrix_into_Container,
+    GB_Iterator_opaque, GB_Iterator_rc_bitmap_next, GrB_BOOL, GrB_BinaryOp, GrB_DESC_C,
+    GrB_DESC_CT0, GrB_DESC_CT0T1, GrB_DESC_CT1, GrB_DESC_R, GrB_DESC_RC, GrB_DESC_RCT0,
+    GrB_DESC_RCT0T1, GrB_DESC_RCT1, GrB_DESC_RS, GrB_DESC_RSC, GrB_DESC_RSCT0, GrB_DESC_RSCT0T1,
+    GrB_DESC_RSCT1, GrB_DESC_RST0, GrB_DESC_RST0T1, GrB_DESC_RST1, GrB_DESC_RT0, GrB_DESC_RT0T1,
+    GrB_DESC_RT1, GrB_DESC_S, GrB_DESC_SC, GrB_DESC_SCT0, GrB_DESC_SCT0T1, GrB_DESC_SCT1,
+    GrB_DESC_ST0, GrB_DESC_ST0T1, GrB_DESC_ST1, GrB_DESC_T0, GrB_DESC_T0T1, GrB_DESC_T1,
+    GrB_Descriptor, GrB_GLOBAL, GrB_Global_set_INT32, GrB_Info, GrB_Matrix, GrB_Matrix_apply,
+    GrB_Matrix_assign_BOOL, GrB_Matrix_build_BOOL, GrB_Matrix_build_UINT64, GrB_Matrix_clear,
+    GrB_Matrix_dup, GrB_Matrix_eWiseAdd_BinaryOp, GrB_Matrix_eWiseMult_Semiring,
+    GrB_Matrix_extractElement_BOOL, GrB_Matrix_extractElement_UINT64, GrB_Matrix_free,
+    GrB_Matrix_get_INT32, GrB_Matrix_ncols, GrB_Matrix_new, GrB_Matrix_nrows, GrB_Matrix_nvals,
+    GrB_Matrix_removeElement, GrB_Matrix_resize, GrB_Matrix_select_UINT64, GrB_Matrix_set_INT32,
+    GrB_Matrix_setElement_BOOL, GrB_Matrix_setElement_UINT64, GrB_Matrix_wait, GrB_Mode,
+    GrB_Orientation, GrB_SECOND_UINT64, GrB_Scalar, GrB_Scalar_free, GrB_Scalar_new,
+    GrB_Scalar_setElement_BOOL, GrB_Type, GrB_UINT64, GrB_VALUEEQ_UINT64, GrB_WaitMode,
+    GrB_finalize, GrB_mxm, GrB_mxv, GrB_transpose, GxB_ANY_BOOL, GxB_ANY_PAIR_BOOL, GxB_ANY_UINT64,
+    GxB_BITMAP, GxB_Container_free, GxB_Container_new, GxB_Global_Option_set_INT32,
+    GxB_HYPERSPARSE, GxB_Iterator, GxB_Iterator_free, GxB_Iterator_new, GxB_JIT_Control,
+    GxB_Matrix_build_Scalar, GxB_Matrix_fprint, GxB_Matrix_isStoredElement, GxB_Matrix_memoryUsage,
+    GxB_Matrix_type, GxB_NTHREADS, GxB_ONE_BOOL, GxB_Option_Field, GxB_PLUS_PAIR_UINT64,
+    GxB_Print_Level, GxB_SPARSE, GxB_Type_size, GxB_init, GxB_load_Matrix_from_Container,
+    GxB_rowIterator_attach, GxB_rowIterator_getRowIndex, GxB_rowIterator_kount,
+    GxB_rowIterator_nextRow, GxB_rowIterator_seekRow, GxB_unload_Matrix_into_Container,
 };
 use super::{
     GrB_FP64, GrB_Matrix_build_FP64, GrB_Matrix_extractTuples_FP64, GrB_Matrix_select_INT64,
@@ -2126,6 +2125,112 @@ impl Matrix<bool> {
 ///
 /// # Safety
 /// Implementations must only call valid GraphBLAS FFI functions on the provided matrix.
+/// `struct GB_Iterator_opaque`, field for field as `GraphBLAS.h` declares it.
+///
+/// The header defines the struct so that its row-iterator *macros* can step and
+/// read an iterator without a function call per entry, and that is all this is
+/// for: bindgen cannot translate a macro, so without it each entry of every
+/// scan costs four calls into GraphBLAS (next column, row, column, value) that
+/// a C caller does not make, and each empty row it passes costs two. Nothing
+/// else may touch these fields.
+#[repr(C)]
+pub struct RawIterator {
+    pstart: i64,
+    pend: i64,
+    p: i64,
+    k: i64,
+    header_size: usize,
+    pmax: i64,
+    avlen: i64,
+    avdim: i64,
+    anvec: i64,
+    ap32: *const u32,
+    ap64: *const u64,
+    ah32: *const u32,
+    ah64: *const u64,
+    ai32: *const u32,
+    ai64: *const u64,
+    ab: *const i8,
+    ax: *const c_void,
+    type_size: usize,
+    sparsity: i32,
+    iso: bool,
+    by_col: bool,
+    reserved_bool: [bool; 2],
+    header_arena: i32,
+    reserved: [u64; 8],
+}
+
+const _: () = assert!(
+    size_of::<RawIterator>() == size_of::<GB_Iterator_opaque>(),
+    "GraphBLAS.h changed GB_Iterator_opaque: update RawIterator to match"
+);
+
+impl RawIterator {
+    /// `GxB_rowIterator_getColIndex`.
+    ///
+    /// # Safety
+    /// The iterator is attached and positioned on an entry.
+    #[inline]
+    unsafe fn col(&self) -> u64 {
+        unsafe {
+            if !self.ai32.is_null() {
+                u64::from(*self.ai32.offset(self.p as isize))
+            } else if !self.ai64.is_null() {
+                *self.ai64.offset(self.p as isize)
+            } else {
+                (self.p - self.pstart) as u64
+            }
+        }
+    }
+
+    /// `GxB_rowIterator_nextRow` followed by `GxB_rowIterator_getRowIndex`, for
+    /// a sparse or hypersparse matrix: the row moved to, with whether it has an
+    /// entry, or `None` past the last row.
+    ///
+    /// # Safety
+    /// The iterator is attached to a matrix of one of those two formats.
+    #[inline]
+    unsafe fn next_row(&mut self) -> Option<(u64, bool)> {
+        debug_assert!(self.sparsity <= GxB_SPARSE as i32);
+        self.k += 1;
+        if self.k >= self.anvec {
+            (self.pstart, self.pend, self.p, self.k) = (0, 0, 0, self.anvec);
+            return None;
+        }
+        let k = self.k as isize;
+        unsafe {
+            (self.pstart, self.pend) = if self.ap32.is_null() {
+                (*self.ap64.offset(k) as i64, *self.ap64.offset(k + 1) as i64)
+            } else {
+                (
+                    i64::from(*self.ap32.offset(k)),
+                    i64::from(*self.ap32.offset(k + 1)),
+                )
+            };
+            self.p = self.pstart;
+            let row = if self.sparsity != GxB_HYPERSPARSE as i32 {
+                self.k as u64
+            } else if self.ah32.is_null() {
+                *self.ah64.offset(k)
+            } else {
+                u64::from(*self.ah32.offset(k))
+            };
+            Some((row, self.p < self.pend))
+        }
+    }
+
+    /// `GxB_Iterator_get_UINT64`.
+    ///
+    /// # Safety
+    /// As [`Self::col`], on a matrix of `u64`.
+    #[inline]
+    const unsafe fn value_u64(&self) -> u64 {
+        let at = if self.iso { 0 } else { self.p };
+        unsafe { *self.ax.cast::<u64>().offset(at as isize) }
+    }
+}
+
 pub trait IterExtract {
     type Item;
 
@@ -2133,8 +2238,11 @@ pub trait IterExtract {
     /// read — no per-entry matrix lookup).
     ///
     /// # Safety
-    /// `it` must be a valid attached `GxB_Iterator` positioned on a valid entry.
-    unsafe fn extract(it: GxB_Iterator) -> Self::Item;
+    /// `it` must be attached and positioned on an entry of row `row`.
+    unsafe fn extract(
+        it: &RawIterator,
+        row: u64,
+    ) -> Self::Item;
 
     /// `(row, col)` position of an item, for sorted-merge ordering.
     fn pos(item: &Self::Item) -> (u64, u64);
@@ -2146,12 +2254,12 @@ pub struct BoolExtract;
 impl IterExtract for BoolExtract {
     type Item = (u64, u64);
 
-    unsafe fn extract(it: GxB_Iterator) -> Self::Item {
-        unsafe {
-            let row = GxB_rowIterator_getRowIndex(it);
-            let col = GxB_rowIterator_getColIndex(it);
-            (row, col)
-        }
+    #[inline]
+    unsafe fn extract(
+        it: &RawIterator,
+        row: u64,
+    ) -> Self::Item {
+        (row, unsafe { it.col() })
     }
 
     fn pos(item: &Self::Item) -> (u64, u64) {
@@ -2165,13 +2273,12 @@ pub struct Uint64Extract;
 impl IterExtract for Uint64Extract {
     type Item = (u64, u64, u64);
 
-    unsafe fn extract(it: GxB_Iterator) -> Self::Item {
-        unsafe {
-            let row = GxB_rowIterator_getRowIndex(it);
-            let col = GxB_rowIterator_getColIndex(it);
-            let val = GxB_Iterator_get_UINT64(it);
-            (row, col, val)
-        }
+    #[inline]
+    unsafe fn extract(
+        it: &RawIterator,
+        row: u64,
+    ) -> Self::Item {
+        unsafe { (row, it.col(), it.value_u64()) }
     }
 
     fn pos(item: &Self::Item) -> (u64, u64) {
@@ -2179,12 +2286,16 @@ impl IterExtract for Uint64Extract {
     }
 }
 
+/// [`Iter::row`] once nothing is left. No matrix has this many rows.
+const DEPLETED: u64 = u64::MAX;
+
 pub struct Iter<E: IterExtract = BoolExtract> {
     m: Arc<Handle>,
     /// The underlying GraphBLAS iterator.
     inner: GxB_Iterator,
-    /// Indicates whether the iterator is depleted.
-    depleted: bool,
+    /// The row the iterator is in, or [`DEPLETED`]. One field for both: a
+    /// scan boxes three of these, one for each delta layer.
+    row: u64,
     /// The maximum row index for the iterator.
     max_row: u64,
     _extract: PhantomData<E>,
@@ -2244,7 +2355,7 @@ impl<E: IterExtract> Iter<E> {
         Self {
             m: m.m.clone(),
             inner: null_mut(),
-            depleted: true,
+            row: DEPLETED,
             max_row: 0,
             _extract: PhantomData,
         }
@@ -2283,21 +2394,51 @@ impl<E: IterExtract> Iter<E> {
     ) {
         self.attach();
         unsafe {
-            let mut info = GxB_rowIterator_seekRow(self.inner, min_row);
+            let info = GxB_rowIterator_seekRow(self.inner, min_row);
             debug_assert!(
                 info == GrB_Info::GrB_SUCCESS
                     || info == GrB_Info::GrB_NO_VALUE
                     || info == GrB_Info::GxB_EXHAUSTED
             );
-            while info == GrB_Info::GrB_NO_VALUE
-                && GxB_rowIterator_getRowIndex(self.inner) < max_row
-            {
-                info = GxB_rowIterator_nextRow(self.inner);
-            }
             self.max_row = max_row;
-            self.depleted =
-                info != GrB_Info::GrB_SUCCESS || GxB_rowIterator_getRowIndex(self.inner) > max_row;
+            let row = GxB_rowIterator_getRowIndex(self.inner);
+            if info == GrB_Info::GrB_NO_VALUE && row < max_row {
+                self.next_row();
+            } else if info == GrB_Info::GrB_SUCCESS && row <= max_row {
+                self.row = row;
+            } else {
+                self.row = DEPLETED;
+            }
         }
+    }
+
+    /// Leave the current row for the next that has an entry, and note whether
+    /// that is still in range.
+    #[inline(never)]
+    unsafe fn next_row(&mut self) {
+        let stepped_inline =
+            unsafe { (*self.inner.cast::<RawIterator>()).sparsity } <= GxB_SPARSE as i32;
+        self.row = loop {
+            let step = unsafe {
+                if stepped_inline {
+                    (*self.inner.cast::<RawIterator>()).next_row()
+                } else {
+                    match GxB_rowIterator_nextRow(self.inner) {
+                        GrB_Info::GxB_EXHAUSTED => None,
+                        info => Some((
+                            GxB_rowIterator_getRowIndex(self.inner),
+                            info == GrB_Info::GrB_SUCCESS,
+                        )),
+                    }
+                }
+            };
+            match step {
+                Some((row, _)) if row > self.max_row => break DEPLETED,
+                Some((row, true)) => break row,
+                Some((_, false)) => {}
+                None => break DEPLETED,
+            }
+        };
     }
 }
 
@@ -2309,26 +2450,25 @@ impl<E: IterExtract> Iterator for Iter<E> {
     /// # Returns
     /// - `Some(E::Item)`: The next element in the matrix.
     /// - `None`: The iterator is depleted.
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.depleted {
+        if self.row == DEPLETED {
             return None;
         }
         unsafe {
-            let item = E::extract(self.inner);
-            if GxB_rowIterator_nextCol(self.inner) != GrB_Info::GrB_SUCCESS {
-                let mut info = GxB_rowIterator_nextRow(self.inner);
-                debug_assert!(
-                    info == GrB_Info::GrB_SUCCESS
-                        || info == GrB_Info::GrB_NO_VALUE
-                        || info == GrB_Info::GxB_EXHAUSTED
-                );
-                while info == GrB_Info::GrB_NO_VALUE
-                    && GxB_rowIterator_getRowIndex(self.inner) < self.max_row
-                {
-                    info = GxB_rowIterator_nextRow(self.inner);
+            let it = &mut *self.inner.cast::<RawIterator>();
+            let item = E::extract(it, self.row);
+            // `GxB_rowIterator_nextCol`. Only a bitmap has entries to skip.
+            it.p += 1;
+            let in_row = it.p < it.pend
+                && (it.sparsity != GxB_BITMAP as i32
+                    || GB_Iterator_rc_bitmap_next(self.inner) == GrB_Info::GrB_SUCCESS);
+            if !in_row {
+                if self.row < self.max_row {
+                    self.next_row();
+                } else {
+                    self.row = DEPLETED;
                 }
-                self.depleted = info != GrB_Info::GrB_SUCCESS
-                    || GxB_rowIterator_getRowIndex(self.inner) > self.max_row;
             }
             Some(item)
         }
@@ -2843,5 +2983,84 @@ mod tests {
         super::Encode::encode(&m, &mut w);
         assert!(w.seen > 0, "the writer never ran");
         assert_eq!(m.get(1, 2), Some(true));
+    }
+
+    /// [`RawIterator`] reads `GxB_Iterator` fields the way the macros in
+    /// `GraphBLAS.h` do. Every storage format lays a row out its own way, so
+    /// each must give back what was stored, whole and over a range of rows.
+    #[test]
+    fn iter_reads_every_storage_format() {
+        use std::collections::BTreeMap;
+
+        use super::super::{
+            GrB_Info, GrB_Matrix_set_INT32, GxB_BITMAP, GxB_FULL, GxB_HYPERSPARSE,
+            GxB_Option_Field, GxB_SPARSE,
+        };
+        use super::{BoolExtract, Iter, Uint64Extract};
+
+        const N: u64 = 40;
+        ensure_init();
+        for (format, name) in [
+            (GxB_HYPERSPARSE, "hypersparse"),
+            (GxB_SPARSE, "sparse"),
+            (GxB_BITMAP, "bitmap"),
+            (GxB_FULL, "full"),
+        ] {
+            // A full matrix holds every entry. The others have gaps in their
+            // rows, and empty rows at the start, in the middle and at the end.
+            let stored: BTreeMap<(u64, u64), u64> = (0..N)
+                .flat_map(|i| (0..N).map(move |j| (i, j)))
+                .filter(|&(i, j)| {
+                    format == GxB_FULL || (i % 5 != 0 && i < N - 3 && (i * 7 + j * 3) % 4 == 0)
+                })
+                .map(|(i, j)| ((i, j), i * 1000 + j))
+                .collect();
+            let mut m = Matrix::<u64>::new(N, N);
+            for (&(i, j), &v) in &stored {
+                m.set(i, j, v);
+            }
+            m.wait();
+            // Only a matrix that already holds every entry converts to full.
+            let info = unsafe {
+                GrB_Matrix_set_INT32(
+                    m.inner(),
+                    format as i32,
+                    GxB_Option_Field::GxB_SPARSITY_CONTROL as _,
+                )
+            };
+            assert_eq!(info, GrB_Info::GrB_SUCCESS);
+            m.wait();
+            assert_eq!(m.sparsity_status(), name);
+
+            let mut reused = Iter::<Uint64Extract>::new(&m, 0, u64::MAX);
+            for (min, max) in [(0, u64::MAX), (0, 0), (1, 1), (4, 6), (12, 12), (36, 39)] {
+                let expected: Vec<(u64, u64, u64)> = stored
+                    .iter()
+                    .filter(|&(&(i, _), _)| (min..=max).contains(&i))
+                    .map(|(&(i, j), &v)| (i, j, v))
+                    .collect();
+                let fresh: Vec<_> = Iter::<Uint64Extract>::new(&m, min, max).collect();
+                assert_eq!(fresh, expected, "{name} rows {min}..={max}");
+                reused.seek(min, max);
+                assert!(
+                    reused.by_ref().eq(expected.iter().copied()),
+                    "{name} re-seek"
+                );
+                assert!(reused.next().is_none(), "{name} stays depleted");
+                let pairs: Vec<_> = Iter::<BoolExtract>::new(&m, min, max).collect();
+                assert!(
+                    pairs
+                        .into_iter()
+                        .eq(expected.iter().map(|&(i, j, _)| (i, j)))
+                );
+            }
+        }
+
+        // One value for every entry is stored once.
+        let mut iso = Matrix::<u64>::new(N, N);
+        let at: Vec<u64> = (0..N).collect();
+        iso.build(&at, &at, &vec![7; N as usize]);
+        iso.wait();
+        assert!(Iter::<Uint64Extract>::new(&iso, 0, u64::MAX).eq((0..N).map(|i| (i, i, 7))));
     }
 }

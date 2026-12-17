@@ -25,15 +25,36 @@
 //!  coalesce(...)    coalesce()     first non-Null arg
 //! ```
 //!
-//! `apply_pow` is the only `pub` item (re-exported from `mod.rs`) because
-//! the runtime expression evaluator uses it directly for the `^` operator.
+//! `apply_pow` and `rand_column` are `pub` (re-exported from `mod.rs`) because
+//! the expression evaluators use them directly: the first for the `^` operator,
+//! the second for a `rand()` over a whole batch.
 
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
 use arcstr::ArcStr;
-use rand::RngExt;
+use rand::rngs::SmallRng;
+use rand::{RngExt, make_rng};
+use std::cell::RefCell;
 use std::sync::Arc;
 use thin_vec::thin_vec;
+
+thread_local! {
+    /// What `rand()` draws from. `ORDER BY rand()` takes one draw per row, where
+    /// the cryptographic generator behind [`rand::rng`] cost more than the sort,
+    /// and nothing about `rand()` promises that. `randomUUID()` keeps that one.
+    static RAND: RefCell<SmallRng> = RefCell::new(make_rng());
+}
+
+/// One `rand()`: uniform over `[0, 1)`.
+fn draw(rng: &mut SmallRng) -> f64 {
+    rng.random_range(0.0..1.0)
+}
+
+/// `rand()` evaluated over `len` rows.
+#[must_use]
+pub fn rand_column(len: usize) -> Vec<f64> {
+    RAND.with_borrow_mut(|rng| (0..len).map(|_| draw(rng)).collect())
+}
 
 pub fn register(funcs: &mut Functions) {
     cypher_fn!(funcs, "abs",
@@ -181,8 +202,7 @@ pub fn register(funcs: &mut Functions) {
         #[allow(clippy::needless_pass_by_value)]
         fn rand(_, args) {
             debug_assert_eq!(args, []);
-            let mut rng = rand::rng();
-            Ok(Value::Float(rng.random_range(0.0..1.0)))
+            Ok(Value::Float(RAND.with_borrow_mut(draw)))
         }
     );
 
