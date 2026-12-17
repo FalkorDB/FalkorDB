@@ -2121,52 +2121,14 @@ impl Matrix<bool> {
     }
 }
 
-/// Strategy for extracting values from a GraphBLAS row iterator position.
+/// The row-iterator *macros* of `GraphBLAS.h`, which bindgen cannot translate.
 ///
-/// # Safety
-/// Implementations must only call valid GraphBLAS FFI functions on the provided matrix.
-/// `struct GB_Iterator_opaque`, field for field as `GraphBLAS.h` declares it.
-///
-/// The header defines the struct so that its row-iterator *macros* can step and
-/// read an iterator without a function call per entry, and that is all this is
-/// for: bindgen cannot translate a macro, so without it each entry of every
-/// scan costs four calls into GraphBLAS (next column, row, column, value) that
-/// a C caller does not make, and each empty row it passes costs two. Nothing
-/// else may touch these fields.
-#[repr(C)]
-pub struct RawIterator {
-    pstart: i64,
-    pend: i64,
-    p: i64,
-    k: i64,
-    header_size: usize,
-    pmax: i64,
-    avlen: i64,
-    avdim: i64,
-    anvec: i64,
-    ap32: *const u32,
-    ap64: *const u64,
-    ah32: *const u32,
-    ah64: *const u64,
-    ai32: *const u32,
-    ai64: *const u64,
-    ab: *const i8,
-    ax: *const c_void,
-    type_size: usize,
-    sparsity: i32,
-    iso: bool,
-    by_col: bool,
-    reserved_bool: [bool; 2],
-    header_arena: i32,
-    reserved: [u64; 8],
-}
-
-const _: () = assert!(
-    size_of::<RawIterator>() == size_of::<GB_Iterator_opaque>(),
-    "GraphBLAS.h changed GB_Iterator_opaque: update RawIterator to match"
-);
-
-impl RawIterator {
+/// The header defines `GB_Iterator_opaque` so that these can step and read an
+/// iterator inline. Through the functions of the same names, each entry of every
+/// scan costs four calls into GraphBLAS (next column, row, column, value) that a
+/// C caller does not make, and each empty row it passes costs two. Nothing but
+/// these macros' translations may touch the fields.
+impl GB_Iterator_opaque {
     /// `GxB_rowIterator_getColIndex`.
     ///
     /// # Safety
@@ -2174,10 +2136,10 @@ impl RawIterator {
     #[inline]
     unsafe fn col(&self) -> u64 {
         unsafe {
-            if !self.ai32.is_null() {
-                u64::from(*self.ai32.offset(self.p as isize))
-            } else if !self.ai64.is_null() {
-                *self.ai64.offset(self.p as isize)
+            if !self.Ai32.is_null() {
+                u64::from(*self.Ai32.offset(self.p as isize))
+            } else if !self.Ai64.is_null() {
+                *self.Ai64.offset(self.p as isize)
             } else {
                 (self.p - self.pstart) as u64
             }
@@ -2192,7 +2154,7 @@ impl RawIterator {
     /// The iterator is attached to a matrix of one of those two formats.
     #[inline]
     unsafe fn next_row(&mut self) -> Option<(u64, bool)> {
-        debug_assert!(self.sparsity <= GxB_SPARSE as i32);
+        debug_assert!(self.A_sparsity <= GxB_SPARSE as i32);
         self.k += 1;
         if self.k >= self.anvec {
             (self.pstart, self.pend, self.p, self.k) = (0, 0, 0, self.anvec);
@@ -2200,21 +2162,21 @@ impl RawIterator {
         }
         let k = self.k as isize;
         unsafe {
-            (self.pstart, self.pend) = if self.ap32.is_null() {
-                (*self.ap64.offset(k) as i64, *self.ap64.offset(k + 1) as i64)
+            (self.pstart, self.pend) = if self.Ap32.is_null() {
+                (*self.Ap64.offset(k) as i64, *self.Ap64.offset(k + 1) as i64)
             } else {
                 (
-                    i64::from(*self.ap32.offset(k)),
-                    i64::from(*self.ap32.offset(k + 1)),
+                    i64::from(*self.Ap32.offset(k)),
+                    i64::from(*self.Ap32.offset(k + 1)),
                 )
             };
             self.p = self.pstart;
-            let row = if self.sparsity != GxB_HYPERSPARSE as i32 {
+            let row = if self.A_sparsity != GxB_HYPERSPARSE as i32 {
                 self.k as u64
-            } else if self.ah32.is_null() {
-                *self.ah64.offset(k)
+            } else if self.Ah32.is_null() {
+                *self.Ah64.offset(k)
             } else {
-                u64::from(*self.ah32.offset(k))
+                u64::from(*self.Ah32.offset(k))
             };
             Some((row, self.p < self.pend))
         }
@@ -2227,10 +2189,14 @@ impl RawIterator {
     #[inline]
     const unsafe fn value_u64(&self) -> u64 {
         let at = if self.iso { 0 } else { self.p };
-        unsafe { *self.ax.cast::<u64>().offset(at as isize) }
+        unsafe { *self.Ax.cast::<u64>().offset(at as isize) }
     }
 }
 
+/// Strategy for extracting values from a GraphBLAS row iterator position.
+///
+/// # Safety
+/// Implementations must only call valid GraphBLAS FFI functions on the provided matrix.
 pub trait IterExtract {
     type Item;
 
@@ -2240,7 +2206,7 @@ pub trait IterExtract {
     /// # Safety
     /// `it` must be attached and positioned on an entry of row `row`.
     unsafe fn extract(
-        it: &RawIterator,
+        it: &GB_Iterator_opaque,
         row: u64,
     ) -> Self::Item;
 
@@ -2256,7 +2222,7 @@ impl IterExtract for BoolExtract {
 
     #[inline]
     unsafe fn extract(
-        it: &RawIterator,
+        it: &GB_Iterator_opaque,
         row: u64,
     ) -> Self::Item {
         (row, unsafe { it.col() })
@@ -2275,7 +2241,7 @@ impl IterExtract for Uint64Extract {
 
     #[inline]
     unsafe fn extract(
-        it: &RawIterator,
+        it: &GB_Iterator_opaque,
         row: u64,
     ) -> Self::Item {
         unsafe { (row, it.col(), it.value_u64()) }
@@ -2416,12 +2382,11 @@ impl<E: IterExtract> Iter<E> {
     /// that is still in range.
     #[inline(never)]
     unsafe fn next_row(&mut self) {
-        let stepped_inline =
-            unsafe { (*self.inner.cast::<RawIterator>()).sparsity } <= GxB_SPARSE as i32;
+        let stepped_inline = unsafe { (*self.inner).A_sparsity } <= GxB_SPARSE as i32;
         self.row = loop {
             let step = unsafe {
                 if stepped_inline {
-                    (*self.inner.cast::<RawIterator>()).next_row()
+                    (*self.inner).next_row()
                 } else {
                     match GxB_rowIterator_nextRow(self.inner) {
                         GrB_Info::GxB_EXHAUSTED => None,
@@ -2456,12 +2421,12 @@ impl<E: IterExtract> Iterator for Iter<E> {
             return None;
         }
         unsafe {
-            let it = &mut *self.inner.cast::<RawIterator>();
+            let it = &mut *self.inner;
             let item = E::extract(it, self.row);
             // `GxB_rowIterator_nextCol`. Only a bitmap has entries to skip.
             it.p += 1;
             let in_row = it.p < it.pend
-                && (it.sparsity != GxB_BITMAP as i32
+                && (it.A_sparsity != GxB_BITMAP as i32
                     || GB_Iterator_rc_bitmap_next(self.inner) == GrB_Info::GrB_SUCCESS);
             if !in_row {
                 if self.row < self.max_row {
@@ -2985,7 +2950,7 @@ mod tests {
         assert_eq!(m.get(1, 2), Some(true));
     }
 
-    /// [`RawIterator`] reads `GxB_Iterator` fields the way the macros in
+    /// The inline steps read `GxB_Iterator` fields the way the macros in
     /// `GraphBLAS.h` do. Every storage format lays a row out its own way, so
     /// each must give back what was stored, whole and over a range of rows.
     #[test]
