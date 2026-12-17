@@ -170,6 +170,9 @@ def armsOf : Arms (V F) (EC F) where
   compare x y op len := compareColumns (CoreOps.ocC rt) x y op len
   hasLabels := FuncLane.hasLabelsLane rt b.column
   evalFunction := FuncLane.evalFunction
+  -- `rand_column(len)`: one draw per row, the draws the per-row `eval_function` takes
+  -- (value_math `AggScalar.randColumn_eq_randFn`); a `Fn`'s `call` is the model of a draw.
+  randColumn f rows := FuncLane.evalFunction (fun _ _ => .error "no children") f [] rows
 end
 
 /-! ## `Lawful` -/
@@ -346,6 +349,11 @@ theorem lawful (hwf : b.WF) (hp : PropReads rt) :
     simp only [VecEval.fnGuard, Bool.and_eq_true, Option.isNone_iff_eq_none, Bool.not_eq_true'] at hg
     have := FuncLane.evalFunction_sound rt c (env b) ev rows _ f cs col hg.1.1 hg.1.2
       (fun ch hc => soundEv_kid rt c b _ ev ch (hk ch hc)) hr h
+    exact ⟨this.1, this.2⟩
+  rand f rows col hg _ hr h := by
+    simp only [VecEval.fnGuard, Bool.and_eq_true, Option.isNone_iff_eq_none, Bool.not_eq_true'] at hg
+    have := FuncLane.evalFunction_sound rt c (env b) (fun _ _ => .error "no children") rows _ f [] col
+      hg.1.1 hg.1.2 (fun ch hc => by simp at hc) hr h
     exact ⟨this.1, this.2⟩
 
 /-- **`VectorEval::eval` is `ExprEval` row by row**: whenever it returns a column over rows of

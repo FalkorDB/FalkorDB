@@ -23,6 +23,22 @@ def lm (g : G V) (l : Nat) : Mat := (g.labelMs[l]?).getD (Mat.empty 0 0)
 /-- The two label representations agree. -/
 def LabCons (g : G V) : Prop := ∀ n l, (n, n) ∈ (lm g l).ents ↔ (n, l) ∈ g.nodeLabels.ents
 
+-- RUST graph/src/graph/graph.rs `Graph::label_node_ids` [PROVEN] Labels.labelNodeIds: mem_labelNodeIds (the nodes with the label, read off its diagonal matrix; ascending: the matrix iterator, VMIter.iter_correct)
+/-- `label_node_ids` (#4306): the rows of the label's matrix. -/
+def labelNodeIds (g : G V) (l : Nat) : List Nat := (lm g l).ents.map Prod.fst
+
+/-- On a diagonal label matrix, the ids are exactly the nodes that have the label in the
+node-labels matrix (what `LabelProbe` reads its bitmap from, ops_traverse `LabelProbe.Cons`). -/
+theorem mem_labelNodeIds (g : G V) (l n : Nat) (hc : LabCons g)
+    (hd : ∀ p ∈ (lm g l).ents, p.1 = p.2) :
+    n ∈ labelNodeIds g l ↔ (n, l) ∈ g.nodeLabels.ents := by
+  rw [← hc]
+  simp only [labelNodeIds, List.mem_map]
+  constructor
+  · rintro ⟨⟨a, b⟩, hm, rfl⟩
+    have := hd _ hm; simp only at this; subst this; exact hm
+  · intro h; exact ⟨(n, n), h, rfl⟩
+
 /-- Insert a list of coordinates one by one with `Mat.set`: an entry outside the matrix's
 dimensions is dropped (`set_all` on a versioned matrix, `GrB_Matrix_setElement` rejects an
 out-of-range index; the caller sees nothing). -/

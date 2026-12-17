@@ -36,6 +36,8 @@ import OpsTraverse.BfsSingle
 import OpsTraverse.AlgoSearch
 import OpsTraverse.BfsGraph
 import OpsTraverse.BspWire
+import OpsTraverse.TypedHop
+import OpsTraverse.LabelProbe
 
 /-
 # Traversal operators: CondTraverse, ExpandInto, var-length, scans, allShortestPaths, PathBuilder

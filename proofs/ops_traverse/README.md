@@ -116,6 +116,8 @@ Every bug was reproduced against a live server and compared with C before it was
 | `CondTraverse.lean` | Single hop (emit and collapse, directed and undirected), ExpandInto, two hops, `MxmSpec` and the batched multiply path; the collapse counterexamples |
 | `UnionStream.lean` | `UnionIter` (#3492): the k-way merge of per-type pair streams, `drain_spec`, `union_stream`, the layer-merge order (`layerStream_spec`) |
 | `UnionGlue.lean` | Multi-type matrix selection, `delta_lmxm_into` (`deltaInto_eff`), the iterator builders, `expand_union_row` (`union_emit_*_iff`, `union_collapse_directed_keys_nodup`) |
+| `TypedHop.lean` | #4306: `FwdIter` (pairs with edge ids, `pairsOf_seek`), `build_fwd_iter` (`buildFwd_pairs`), and `expand_typed_hop` = `process_pairs` on its shape (`typedHop_eq_processPairs`) |
+| `LabelProbe.lean` | #4306: `LabelProbe` answers "has every label" by lookup or bitmap (`test_eq`, `testAll_eq`), its bitmap stays exact (`test_valid`, `buildIfWorth_valid`) and is dropped on a new epoch (`atEpoch_valid`) |
 | `CTGlue.lean` | CondTraverse/ExpandInto constructors, `build_state`, `trim_to_cap`, null padding, `next`; scan and PathBuilder constructors |
 | `BidirDedup.lean` | The bidirectional dedup block and its three counterexamples |
 | `VarLen.lean` | The variable-length DFS, `varLen_iff`, the absorbed edge filter |

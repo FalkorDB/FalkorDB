@@ -58,7 +58,7 @@ structure Rt (G : Type) where
   write : Bool
   baseline : Bool
 
--- RUST graph/src/runtime/runtime.rs `Runtime::new` [PROVEN] QueryGraph.new: new_published, new_fork, new_write_iff (write = fork.is_some()), new_inv (never both a published version and a fork), new_cur; Plan.rtNew: rtNew_spec; Misc.checkTimeout_spec (deadline). #3683: QueryGraph::{Published,Fork}; Cell.new/DropOrder/Proto.readNew (HeldRead) are history
+-- RUST graph/src/runtime/runtime.rs `Runtime::new` [PROVEN] QueryGraph.new: new_published, new_fork, new_write_iff (write = fork.is_some()), new_inv (never both a published version and a fork), new_cur; Plan.rtNew: rtNew_spec; Misc.checkTimeout_spec (deadline); #4306 mutation_epoch starts at 0: epochAfter. #3683: QueryGraph::{Published,Fork}; Cell.new/DropOrder/Proto.readNew (HeldRead) are history
 /-- `Runtime::new`: `(published, fork)` from the `QueryGraph`, `write = fork.is_some()`,
 the schema baseline only for a fork. -/
 def new {G : Type} : QueryGraph G → Rt G
@@ -96,7 +96,7 @@ def dropRef {G : Type} (rt : Rt G) : GraphRef G → Rt G
   | .published _ => rt
   | .fork _ => { rt with forkB := release rt.forkB }
 
--- RUST graph/src/runtime/runtime.rs `Runtime::graph_mut` [PROVEN] QueryGraph.graphMut: graphMut_panics_iff, graphMut_read_panics (read runtime has no fork), graphMut_write, graphMut_release, graphMut_after_publish. #3683; Cell.graphMut (assert!(write)) is history
+-- RUST graph/src/runtime/runtime.rs `Runtime::graph_mut` [PROVEN] QueryGraph.graphMut: graphMut_panics_iff, graphMut_read_panics (read runtime has no fork), graphMut_write, graphMut_release, graphMut_after_publish; #4306 bumps mutation_epoch first: epochAfter, epoch_same_iff. #3683; Cell.graphMut (assert!(write)) is history
 /-- `Runtime::graph_mut`: `fork.borrow_mut()` (panics unless no borrow is out), then
 `expect` (panics without a fork). The `RefMut` derefs to the fork. -/
 def graphMut {G : Type} (rt : Rt G) : R (G × Rt G) :=
@@ -109,6 +109,37 @@ def graphMut {G : Type} (rt : Rt G) : R (G × Rt G) :=
 
 /-- Dropping the `RefMut` returned by `graph_mut`. -/
 def dropMut {G : Type} (rt : Rt G) : Rt G := { rt with forkB := releaseMut rt.forkB }
+
+/-! `mutation_epoch` (#4306): a `Cell<u64>` beside the graph fields, `0` from `new`, bumped by
+every `graph_mut` call before it borrows (so also by one that then panics; a panic ends the
+query). The borrow model above leaves it out: it is written by nothing else. -/
+
+/-- What a query does to its runtime, as far as the epoch sees. -/
+inductive EpochOp where
+  | graphMut
+  | other
+
+/-- The epoch after `ops`, from `e`: one per `graph_mut`. -/
+def epochAfter (e : Nat) (ops : List EpochOp) : Nat :=
+  e + (ops.filter fun o => match o with | .graphMut => true | .other => false).length
+
+-- RUST graph/src/runtime/runtime.rs `Runtime::mutation_epoch` [PROVEN] QueryGraph.epochAfter: epoch_mono, epoch_same_iff (equal epochs at two reads iff no graph_mut ran between them, so nothing changed the graph: graph_mut is the only writer), epoch_read_zero
+theorem epoch_mono (e : Nat) (ops : List EpochOp) : e ≤ epochAfter e ops := by
+  simp [epochAfter]
+
+theorem epoch_same_iff (e : Nat) (ops : List EpochOp) :
+    epochAfter e ops = e ↔ EpochOp.graphMut ∉ ops := by
+  simp only [epochAfter, Nat.add_eq_left, List.length_eq_zero_iff, List.filter_eq_nil_iff]
+  constructor
+  · intro h hm; have := h _ hm; simp at this
+  · intro h o ho; cases o with
+    | graphMut => exact absurd ho h
+    | other => simp
+
+/-- A read runtime's `graph_mut` panics (`graphMut_read_panics`), so a read query that
+returns only ever sees epoch `0`. -/
+theorem epoch_read_zero (ops : List EpochOp) (h : EpochOp.graphMut ∉ ops) : epochAfter 0 ops = 0 :=
+  (epoch_same_iff 0 ops).2 h
 
 -- RUST graph/src/runtime/runtime.rs `Runtime::publish` [PROVEN] QueryGraph.publish: publish_ok, publish_refused, publish_write (the write flag stays), publish_inv, publish_twice_panics, publish_read_panics, graph_after_publish, graphMut_after_publish, graph_after_refusal
 /-- `Runtime::publish`. `fork.borrow_mut()` is a temporary of the first statement, so

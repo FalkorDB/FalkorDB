@@ -49,7 +49,7 @@ def pairRows (g : Graph) (isRev : Bool) (r : RowIn) (emit : Bool) (p : Nat × Na
     (if emit then pes g r p else (pes g r p).take 1).map fun e => (pf isRev p, pt isRev p, e)
   else []
 
--- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::process_pairs` [PROVEN] CondTraverse.processPairs/pairRows: mem_processPairs, collapse_sub_emit, collapse_keys_sublist; #2390 removed the inline-attr checks, so the model (attrs absent) is now literal
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::process_pairs` [PROVEN] CondTraverse.processPairs/pairRows: mem_processPairs, collapse_sub_emit, collapse_keys_sublist; #2390 removed the inline-attr checks, so the model (attrs absent) is now literal ; #4306 label filter = LabelProbe::test (LabelProbe.test_eq: every label, after at_epoch: atEpoch_valid)
 def processPairs (g : Graph) (ps : List (Nat × Nat)) (isRev : Bool) (r : RowIn)
     (emit : Bool) : List (Nat × Nat × Nat) :=
   ps.flatMap (pairRows g isRev r emit)
@@ -71,7 +71,7 @@ theorem mem_pairRows {g : Graph} {isRev emit : Bool} {r : RowIn} {p : Nat × Nat
     · rintro ⟨e, he, rfl⟩; exact ⟨e, he, rfl⟩
   · simp [hc]
 
--- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::expand_row` [PROVEN] CondTraverse.expandRow: emit_directed_iff, emit_bidir_iff, collapse_directed_iff, collapse_directed_keys_nodup; bidir_collapse_duplicates_pair (bug); BidirDedup.* for the dedup block; endpoint reads fed by an Aggregate row: SlotFeed.inputRow, scoped_inputRow (assumes ScopedRow, which the Aggregate row meets since #3579: aggRow_scoped); #3372 (stale pre-projection slot read as bound destination) fixed by #3579: fixed3579_slot_reuse, fixed3579_split_product; state.union dispatch (:963-990): UnionGlue.expandRowDispatch_spec, expandRow_eq_expandRowP
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::expand_row` [PROVEN] CondTraverse.expandRow: emit_directed_iff, emit_bidir_iff, collapse_directed_iff, collapse_directed_keys_nodup; bidir_collapse_duplicates_pair (bug); BidirDedup.* for the dedup block; endpoint reads fed by an Aggregate row: SlotFeed.inputRow, scoped_inputRow (assumes ScopedRow, which the Aggregate row meets since #3579: aggRow_scoped); #3372 (stale pre-projection slot read as bound destination) fixed by #3579: fixed3579_slot_reuse, fixed3579_split_product; state.union dispatch (:963-990): UnionGlue.expandRowDispatch_spec, expandRow_eq_expandRowP ; #4306 label filter = LabelProbe::test (LabelProbe.test_eq: every label, after at_epoch: atEpoch_valid)
 /-- `expand_row` (untransposed): forward scan, plus the reverse scan over
 non-loop pairs for an undirected pattern. -/
 def expandRow (g : Graph) (bidir emit : Bool) (r : RowIn) : List (Nat × Nat × Nat) :=
@@ -362,7 +362,7 @@ theorem chain_nodup {mxm : Mat → Mat → Mat} (h : MxmSpec mxm) :
   | [A], F, _ => by simp only [chain]; exact h.nodup F A
   | A :: B :: As, F, _ => chain_nodup h (B :: As) (mxm F A) (by simp)
 
--- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::expand_batch` [PROVEN] CondTraverse.batched_eq_collapse, fused_chain_semantics, chain_nodup (under MxmSpec); endpoint reads fed by an Aggregate row: SlotFeed.inputRow, scoped_inputRow (assumes ScopedRow, which the Aggregate row meets since #3579: aggRow_scoped); #3372 (stale pre-projection slot read as bound destination) fixed by #3579: fixed3579_slot_reuse, fixed3579_split_product; matrix selection incl. the Union arm (:615-650, chain hops :658-680): UnionGlue.pickMatrix_spec; the F*A product it feeds: UnionGlue.deltaInto_eff (no longer only an MxmSpec assumption)
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::expand_batch` [PROVEN] CondTraverse.batched_eq_collapse, fused_chain_semantics, chain_nodup (under MxmSpec); endpoint reads fed by an Aggregate row: SlotFeed.inputRow, scoped_inputRow (assumes ScopedRow, which the Aggregate row meets since #3579: aggRow_scoped); #3372 (stale pre-projection slot read as bound destination) fixed by #3579: fixed3579_slot_reuse, fixed3579_split_product; matrix selection incl. the Union arm (:615-650, chain hops :658-680): UnionGlue.pickMatrix_spec; the F*A product it feeds: UnionGlue.deltaInto_eff (no longer only an MxmSpec assumption) ; #4306 label filter = LabelProbe::test (LabelProbe.test_eq: every label, after at_epoch: atEpoch_valid)
 /-- **Batched path = per-row collapse.** For any `mxm` meeting the GraphBLAS
 spec, row `i` of `F·A` (F seeded with `(i, src_i)`) holds `d` exactly when the
 per-row collapsed expansion of `src_i` yields a row for `(src_i, d)`; and the

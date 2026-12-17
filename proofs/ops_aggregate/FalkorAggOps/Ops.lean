@@ -245,7 +245,7 @@ theorem take_ins_ge_last (x : Nat) (h : List Nat) (hs : Sorted h) (hne : h ≠ [
   rw [ins_all_le x h (fun y hy => Nat.le_trans (sorted_le_last h hne hs y hy) hx)]
   simp
 
--- RUST graph/src/runtime/ops/sort.rs `SortOp::build_top_k` [PROVEN] rustStep_eq_sem, topk_eq_take_sort; #4012 bulk key fetch: TopKKeys.newKey_eq_oldKey, keys_unchanged, topk_bulk_eq_take_sort (one bulk property fetch per batch gives the same keys as per-row eval)
+-- RUST graph/src/runtime/ops/sort.rs `SortOp::build_top_k` [PROVEN] rustStep_eq_sem, topk_eq_take_sort; #4306 keys from one VectorEval column per key tree (TopKKeys.VecKeys: vecKeys_unchanged, premise = columnar CoreBridge.vec_sound) and the full-heap primary-key skip (Ops.skipStep: topk_skip_eq_take_sort; both: TopKKeys.topk_vec_skip_eq_take_sort); #4012's bulk fetch (TopKKeys.newKey_eq_oldKey, topk_bulk_eq_take_sort) is the model of the code before #4306
 /-- The Rust heap step is the semantic step on every reachable heap
 (sorted, at most `c` rows). -/
 theorem rustStep_eq_sem (c : Nat) (h : List Nat) (x : Nat) (hs : Sorted h)
@@ -288,6 +288,41 @@ theorem topk_eq_take_sort (c : Nat) (xs : List Nat) :
       · exact sorted_take c _ (sorted_ins x h hs)
       · simp [semStep]; omega
   exact this xs [] trivial (by simp)
+
+/-- #4306: with the heap full, `build_top_k` jumps (`OrderedKey::skip_after`) over every row
+whose *primary* key sorts strictly after the worst survivor's; `p` is the primary key of a row's
+rank. The heap does not change while rows are skipped, so jumping over a run is this test
+applied row by row with the same worst. -/
+def skipStep (c : Nat) (p : Nat → Nat) (h : List Nat) (x : Nat) : List Nat :=
+  match h.getLast? with
+  | some w => if c ≠ 0 ∧ h.length = c ∧ p w < p x then h else rustStep c h x
+  | none => rustStep c h x
+
+-- RUST graph/src/runtime/ops/sort.rs `OrderedKey::skip_after` [PROVEN] Ops.skipStep: skipStep_eq_rustStep, topk_skip_eq_take_sort (a row whose primary key sorts strictly after the worst's is one rustStep rejects; lanes: Ints `key.cmp` = sort_cmp on Int/Int, Floats `sort_cmp_f64` = sort_cmp on Float/Float, value_order Main.compareAt_eq_scMain; DESC flips `after` as cmp_key reverses)
+/-- Skipping is invisible: the rank order refines the primary key (`p` monotone), so a row
+whose primary key is above the worst's ranks above the worst and `rustStep` keeps the heap. -/
+theorem skipStep_eq_rustStep (c : Nat) (p : Nat → Nat) (hp : ∀ x y, x ≤ y → p x ≤ p y)
+    (h : List Nat) (x : Nat) : skipStep c p h x = rustStep c h x := by
+  unfold skipStep
+  split
+  · rename_i w hw
+    split
+    · rename_i hc
+      obtain ⟨hc0, hl, hpx⟩ := hc
+      unfold rustStep
+      have hlt : ¬ h.length < c := by omega
+      have hx : ¬ x < w := fun hxw => by have := hp x w (Nat.le_of_lt hxw); omega
+      simp [hc0, hlt, hw, hx]
+    · rfl
+  · rfl
+
+/-- Headline (#4306): the top-k heap that skips rows on the primary key still returns the
+first `cap` rows of the full sort. -/
+theorem topk_skip_eq_take_sort (c : Nat) (p : Nat → Nat) (hp : ∀ x y, x ≤ y → p x ≤ p y)
+    (xs : List Nat) : xs.foldl (skipStep c p) [] = (isort xs).take c := by
+  have : skipStep c p = rustStep c := by
+    funext h x; exact skipStep_eq_rustStep c p hp h x
+  rw [this]; exact topk_eq_take_sort c xs
 
 -- RUST graph/src/runtime/ops/sort.rs `<SortOp as Iterator>::next` [PROVEN] sort_skip_limit (cap = k + s, saturating)
 /-- `ORDER BY … SKIP s LIMIT k`: the Sort op keeps `cap = k + s` rows

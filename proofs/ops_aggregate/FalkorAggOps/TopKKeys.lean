@@ -13,6 +13,10 @@ says null, else `Column::get(pos)`, and the per-row `eval` for a `None` tree.
 Proven: that key is the key the per-row evaluation gives (`keyAt_classify`, `newKey_eq_oldKey`), so
 the key sequence fed to the heap, hence the top-k result, is unchanged (`topk_bulk_eq_take_sort`,
 over `Ops.topk_eq_take_sort`).
+
+#4306 replaced the bulk fetch with one `VectorEval::eval` column per key tree and added a
+primary-key skip on a full heap: `VecKeys`, `vecKeys_unchanged`, `topk_vec_skip_eq_take_sort`
+(the #4012 lemmas above model the code before it).
 -/
 namespace FalkorAggOps.TopKKeys
 
@@ -172,5 +176,35 @@ theorem topk_bulk_eq_take_sort (t : TreeKeys) (n c : Nat) (rk : KV → Nat) :
       (isort (((List.range n).map (oldKey t)).map rk)).take c := by
   rw [keys_unchanged]
   exact topk_eq_take_sort c _
+
+/-! ## #4306: keys from `VectorEval` columns, primary-key skip
+
+Since #4306 `build_top_k` evaluates every key tree once per batch with `VectorEval::eval` over
+the active rows and reads row `pos`'s key as `column.get(pos)`; with the heap full it skips rows
+on the primary key (`Ops.skipStep`). -/
+
+/-- One key tree's column over the `n` active rows. `col pos` is `column.get(pos)`; `sound` is
+what proofs/columnar `CoreBridge.vec_sound` proves of `VectorEval::eval` (entry `pos` is
+`eval_node` of the tree on active row `pos`). -/
+structure VecKeys (n : Nat) where
+  ev : Nat → KV
+  col : Nat → KV
+  sound : ∀ pos, pos < n → col pos = ev pos
+
+/-- **#4306 does not change any sort key**: the key read from the column is the per-row one. -/
+theorem vecKeys_unchanged {n : Nat} (t : VecKeys n) :
+    (List.range n).map t.col = (List.range n).map t.ev := by
+  apply List.map_congr_left
+  intro pos hp
+  exact t.sound pos (List.mem_range.mp hp)
+
+/-- So `build_top_k` (column keys, primary-key skip with `p` the rank's primary key) returns the
+first `cap` rows of the full sort of the per-row keys. -/
+theorem topk_vec_skip_eq_take_sort {n : Nat} (t : VecKeys n) (c : Nat) (rk : KV → Nat)
+    (p : Nat → Nat) (hp : ∀ x y, x ≤ y → p x ≤ p y) :
+    (((List.range n).map t.col).map rk).foldl (skipStep c p) [] =
+      (isort (((List.range n).map t.ev).map rk)).take c := by
+  rw [vecKeys_unchanged]
+  exact topk_skip_eq_take_sort c p hp _
 
 end FalkorAggOps.TopKKeys

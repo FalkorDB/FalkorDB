@@ -3,12 +3,13 @@
 
 | here | there |
 | --- | --- |
-| `RowIter`, `RowIter.next` | `RowIter::{One,Spread,Many}`, `Iterator for RowIter`, `ops/batched_result_emitter.rs` |
+| `RowIter`, `RowIter.next` | `RowIter::{One,Spread,Buffered,Many}`, `Iterator for RowIter`, `ops/batched_result_emitter.rs` |
 | `St`                      | `BatchedResultEmitter { batch, pending, cursor, pack_ceiling }`; `rows` = the batch's active rows from `cursor` on; `seeded` = `batch.is_some()` |
 | `initCeiling`             | `with_binding` |
 | `refill`                  | `refill_from_cursor` |
-| `drain`                   | `drain_pending_entry` |
+| `drain`                   | `drain_pending_entry` (`drainGen`: the generic `next()` loop; a `buffered` run is cut with `take`/`drop`) |
 | `loop`, `emit`            | `emit_lazy` (loop + ceiling doubling) |
+| `emitInto`                | `emit_into`: `emit` over `buffered` rows (`RowSink`: the row's results up to the room left, the rest spilled to a `buffered` pending) |
 | `seed`, `reset`           | `seed`; `reset` |
 | `drive`                   | the operator's pull loop: `emit_lazy` until `None`, then pull the next child batch and `seed` (e.g. `ExpandIntoOp::next`, `ops/expand_into.rs`) |
 
@@ -33,6 +34,7 @@ inductive RowIter (β : Type) where
   | one (x : Option β)
   | spread (xs : List β)
   | many (xs : List β)
+  | buffered (xs : List β)
 
 variable {β : Type}
 
@@ -40,6 +42,7 @@ def RowIter.toList : RowIter β → List β
   | .one x => x.toList
   | .spread xs => xs
   | .many xs => xs
+  | .buffered xs => xs
 
 /-- `Iterator for RowIter::next`. -/
 def RowIter.next : RowIter β → Option β × RowIter β
@@ -47,6 +50,8 @@ def RowIter.next : RowIter β → Option β × RowIter β
   | .many (x :: xs) => (some x, .many xs)
   | .spread [] => (none, .spread [])
   | .spread (x :: xs) => (some x, .spread xs)
+  | .buffered [] => (none, .buffered [])
+  | .buffered (x :: xs) => (some x, .buffered xs)
   | .one x => (x, .one none)
 
 theorem next_none {it it' : RowIter β} (h : it.next = (none, it')) : it.toList = [] := by
@@ -54,6 +59,7 @@ theorem next_none {it it' : RowIter β} (h : it.next = (none, it')) : it.toList 
   | one x => cases x <;> simp_all [RowIter.next, RowIter.toList]
   | spread xs => cases xs <;> simp_all [RowIter.next, RowIter.toList]
   | many xs => cases xs <;> simp_all [RowIter.next, RowIter.toList]
+  | buffered xs => cases xs <;> simp_all [RowIter.next, RowIter.toList]
 
 theorem next_some {it it' : RowIter β} {x : β} (h : it.next = (some x, it')) :
     it.toList = x :: it'.toList := by
@@ -61,6 +67,7 @@ theorem next_some {it it' : RowIter β} {x : β} (h : it.next = (some x, it')) :
   | one y => cases y <;> simp_all [RowIter.next, RowIter.toList] <;> (obtain ⟨rfl, rfl⟩ := h; rfl)
   | spread xs => cases xs <;> simp_all [RowIter.next, RowIter.toList] <;> (obtain ⟨rfl, rfl⟩ := h; simp)
   | many xs => cases xs <;> simp_all [RowIter.next, RowIter.toList] <;> (obtain ⟨rfl, rfl⟩ := h; simp)
+  | buffered xs => cases xs <;> simp_all [RowIter.next, RowIter.toList] <;> (obtain ⟨rfl, rfl⟩ := h; simp)
 
 structure St (β : Type) where
   rows : List Nat
@@ -87,16 +94,41 @@ def refill (f : Nat → Option (RowIter β)) : List Nat → Option (Nat × RowIt
     | some (.spread [x]) => (some (r, .one (some x)), rs)
     | some it => (some (r, it), rs)
 
-/-- `drain_pending_entry`: `k = ceiling - count` slots left. `none` in the
+/-- `drain_pending_entry`'s generic loop: `k = ceiling - count` slots left. `none` in the
 second component is `self.pending = None` (the iterator was seen to be exhausted). -/
-def drain (row : Nat) : Nat → RowIter β → List (Nat × β) × Option (RowIter β)
+def drainGen (row : Nat) : Nat → RowIter β → List (Nat × β) × Option (RowIter β)
   | 0, it => ([], some it)
   | k + 1, it =>
     match it.next with
     | (none, _) => ([], none)
     | (some x, it') =>
-      let r := drain row k it'
+      let r := drainGen row k it'
       ((row, x) :: r.1, r.2)
+
+/-- `drain_pending_entry` (#4306): a `Buffered` run moves `n = min(len, k)` items at
+once and clears `pending` when none are left; any other iterator runs `drainGen`. -/
+def drain (row k : Nat) : RowIter β → List (Nat × β) × Option (RowIter β)
+  | .buffered xs =>
+    ((xs.take k).map (fun x => (row, x)),
+      if xs.drop k = [] then none else some (.buffered (xs.drop k)))
+  | .one x => drainGen row k (.one x)
+  | .spread xs => drainGen row k (.spread xs)
+  | .many xs => drainGen row k (.many xs)
+
+/-- The buffered fast path moves what the generic loop would, and leaves the same
+work queued (it clears `pending` also when it fills the batch exactly, where the
+generic loop keeps an empty iterator: `pendOut` is `[]` either way, `drain_spec`). -/
+theorem drain_buffered_items (row k : Nat) (xs : List β) :
+    (drain row k (.buffered xs)).1 = (drainGen row k (.buffered xs)).1 := by
+  induction k generalizing xs with
+  | zero => simp [drain, drainGen]
+  | succ k ih =>
+    cases xs with
+    | nil => simp [drain, drainGen, RowIter.next]
+    | cons x xs =>
+      have := ih xs
+      simp only [drain] at this
+      simp [drain, drainGen, RowIter.next, ← this]
 
 /-- The `while count < self.pack_ceiling` loop of `emit_lazy`. -/
 def loop (f : Nat → Option (RowIter β)) (ceil : Nat) :
@@ -210,36 +242,72 @@ theorem refill_some {f : Nat → Option (RowIter β)} :
       refine ⟨?_, by simp⟩
       simp [flatRows, rowOut, hfr, pendOut]
 
--- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::drain_pending_entry` [PROVEN] Emitter.drain_spec, drain_nonempty, drain_empty
-theorem drain_spec (row : Nat) :
+theorem drainGen_spec (row : Nat) :
     ∀ (k : Nat) (it : RowIter β),
-      (drain row k it).1 ++ pendOut ((drain row k it).2.map (fun it => (row, it))) =
-        it.toList.map (fun x => (row, x)) ∧ (drain row k it).1.length ≤ k
-  | 0, it => by simp [drain, pendOut]
+      (drainGen row k it).1 ++ pendOut ((drainGen row k it).2.map (fun it => (row, it))) =
+        it.toList.map (fun x => (row, x)) ∧ (drainGen row k it).1.length ≤ k
+  | 0, it => by simp [drainGen, pendOut]
   | k + 1, it => by
-    simp only [drain]
+    simp only [drainGen]
     split
     · next it' h => simp [pendOut, next_none h]
     · next x it' h =>
-      obtain ⟨h1, h2⟩ := drain_spec row k it'
+      obtain ⟨h1, h2⟩ := drainGen_spec row k it'
       refine ⟨?_, by simp; omega⟩
       simp only [List.cons_append, h1, next_some h, List.map_cons]
 
-theorem drain_nonempty (row : Nat) (k : Nat) (it : RowIter β) (hk : 0 < k) (x : β) (xs : List β)
-    (h : it.toList = x :: xs) : ∃ y ys, (drain row k it).1 = y :: ys := by
+theorem drainGen_nonempty (row : Nat) (k : Nat) (it : RowIter β) (hk : 0 < k) (x : β) (xs : List β)
+    (h : it.toList = x :: xs) : ∃ y ys, (drainGen row k it).1 = y :: ys := by
   obtain ⟨k, rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
-  simp only [drain]
+  simp only [drainGen]
   split
   · next it' hn => rw [next_none hn] at h; simp at h
   · exact ⟨_, _, rfl⟩
 
-theorem drain_empty (row : Nat) (k : Nat) (it : RowIter β) (hk : 0 < k) (h : it.toList = []) :
-    drain row k it = ([], none) := by
+theorem drainGen_empty (row : Nat) (k : Nat) (it : RowIter β) (hk : 0 < k) (h : it.toList = []) :
+    drainGen row k it = ([], none) := by
   obtain ⟨k, rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
-  simp only [drain]
+  simp only [drainGen]
   split
   · rfl
   · next x it' hs => rw [next_some hs] at h; simp at h
+
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::drain_pending_entry` [PROVEN] Emitter.drain (#4306 Buffered fast path: take/drop, drain_buffered_items) / drainGen: drain_spec, drain_nonempty, drain_empty
+theorem drain_spec (row : Nat) (k : Nat) (it : RowIter β) :
+      (drain row k it).1 ++ pendOut ((drain row k it).2.map (fun it => (row, it))) =
+        it.toList.map (fun x => (row, x)) ∧ (drain row k it).1.length ≤ k := by
+  cases it with
+  | buffered xs =>
+    refine ⟨?_, by simp [drain]; omega⟩
+    simp only [drain, RowIter.toList]
+    by_cases hd : xs.drop k = []
+    · have : xs.take k = xs := by
+        rw [← List.take_append_drop k xs, hd, List.append_nil, List.take_take, Nat.min_self]
+      simp [hd, pendOut, this]
+    · simp only [hd, ite_false, Option.map_some, pendOut, RowIter.toList]
+      rw [← List.map_append, List.take_append_drop]
+  | one x => exact drainGen_spec row k _
+  | spread xs => exact drainGen_spec row k _
+  | many xs => exact drainGen_spec row k _
+
+theorem drain_nonempty (row : Nat) (k : Nat) (it : RowIter β) (hk : 0 < k) (x : β) (xs : List β)
+    (h : it.toList = x :: xs) : ∃ y ys, (drain row k it).1 = y :: ys := by
+  cases it with
+  | buffered l =>
+    simp only [RowIter.toList] at h; subst h
+    obtain ⟨k, rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+    exact ⟨(row, x), (xs.take k).map (fun x => (row, x)), by simp [drain]⟩
+  | one y => exact drainGen_nonempty row k _ hk x xs h
+  | spread l => exact drainGen_nonempty row k _ hk x xs h
+  | many l => exact drainGen_nonempty row k _ hk x xs h
+
+theorem drain_empty (row : Nat) (k : Nat) (it : RowIter β) (hk : 0 < k) (h : it.toList = []) :
+    drain row k it = ([], none) := by
+  cases it with
+  | buffered l => simp only [RowIter.toList] at h; subst h; simp [drain]
+  | one y => exact drainGen_empty row k _ hk h
+  | spread l => exact drainGen_empty row k _ hk h
+  | many l => exact drainGen_empty row k _ hk h
 
 -- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::emit_lazy` [PROVEN] Emitter.loop_inv, loop_len, loop_progress, emit_inv, emit_len, emit_none_remaining, drive_flatten, emit_unseeded, emit_ceiling, primed_first_batch, wf_emit
 /-- **PROVEN** (loop invariant): whatever `emit_lazy`'s loop packs, followed by what is
@@ -575,5 +643,94 @@ theorem reset_remaining (f : Nat → Option (RowIter β)) (s : St β) :
 theorem initCeiling_cases :
     initCeiling (some 0) = 1 ∧ initCeiling (some 10) = 10 ∧ initCeiling (some 1024) = 1024 ∧
     initCeiling (some 5000) = 1024 ∧ initCeiling none = 1024 := by decide
+
+/-! ### `emit_into` (#4306): the row's results pushed into a `RowSink` -/
+
+/-- `RowSink`: `room` = results the batch still has room for; `packed` went into
+the lanes, `spill` into the buffer the next batches drain. -/
+structure Sink (β : Type) where
+  room : Nat
+  packed : List β
+  spill : List β
+
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `RowSink::push` [PROVEN] Emitter.Sink.push: pushAll_eq (a row's results: the first `room` packed, the rest spilled, in order)
+def Sink.push (s : Sink β) (x : β) : Sink β :=
+  if s.packed.length < s.room then { s with packed := s.packed ++ [x] }
+  else { s with spill := s.spill ++ [x] }
+
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `RowSink::is_empty` [PROVEN] Emitter.Sink.isEmpty: pushAll_isEmpty (true iff the row yielded nothing)
+def Sink.isEmpty (s : Sink β) : Bool := s.packed.isEmpty && s.spill.isEmpty
+
+/-- What the operator's closure leaves in a fresh sink after pushing `xs`. -/
+def pushAll (room : Nat) (xs : List β) : Sink β := xs.foldl Sink.push ⟨room, [], []⟩
+
+theorem foldl_push_full (room : Nat) :
+    ∀ (xs : List β) (p sp : List β), room ≤ p.length →
+      xs.foldl Sink.push ⟨room, p, sp⟩ = ⟨room, p, sp ++ xs⟩
+  | [], p, sp, _ => by simp
+  | x :: xs, p, sp, h => by
+    have hp : ¬ p.length < room := by omega
+    simp only [List.foldl_cons, Sink.push, hp, ite_false]
+    rw [foldl_push_full room xs p (sp ++ [x]) h]; simp
+
+theorem foldl_push (room : Nat) :
+    ∀ (xs : List β) (p : List β), p.length ≤ room →
+      xs.foldl Sink.push ⟨room, p, []⟩ =
+        ⟨room, p ++ xs.take (room - p.length), xs.drop (room - p.length)⟩
+  | [], p, _ => by simp
+  | x :: xs, p, h => by
+    by_cases hp : p.length < room
+    · simp only [List.foldl_cons, Sink.push, hp, ite_true]
+      rw [foldl_push room xs (p ++ [x]) (by simp; omega)]
+      obtain ⟨n, hn⟩ : ∃ n, room - p.length = n + 1 := ⟨room - p.length - 1, by omega⟩
+      have : room - (p ++ [x]).length = n := by simp; omega
+      rw [this, hn]; simp
+    · have he : room - p.length = 0 := by omega
+      rw [he, foldl_push_full room (x :: xs) p [] (by omega)]; simp
+
+/-- **PROVEN**: a row's pushes put its first `room` results in the batch and spill the
+rest, in order. -/
+theorem pushAll_eq (room : Nat) (xs : List β) :
+    pushAll room xs = ⟨room, xs.take room, xs.drop room⟩ := by
+  simpa [pushAll] using foldl_push room xs [] (Nat.zero_le _)
+
+theorem pushAll_isEmpty (room : Nat) (xs : List β) :
+    (pushAll room xs).isEmpty = xs.isEmpty := by
+  rw [pushAll_eq]; cases xs <;> cases room <;> simp [Sink.isEmpty]
+
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `RowIter::buffered` [PROVEN] Emitter.RowIter.buffered: next_none, next_some, drain_spec (a spilled run, drained by take/drop)
+/-- `emit_into` handles a row as `drain` handles a `buffered` run of its results: the
+sink's packed part is what `drain` moves, its spill what `drain` leaves pending. -/
+theorem pushAll_drain (r room : Nat) (xs : List β) :
+    (drain r room (.buffered xs)).1 = (pushAll room xs).packed.map (fun x => (r, x)) ∧
+    (drain r room (.buffered xs)).2 =
+      if (pushAll room xs).spill = [] then none else some (.buffered (pushAll room xs).spill) := by
+  rw [pushAll_eq]; simp [drain]
+
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::emit_into` [PROVEN] Emitter.emitInto (= emit over `buffered` rows, pushAll_drain): emitInto_inv, emitInto_len, emitInto_unseeded, emitInto_flatten
+/-- `emit_into g`: the operator's closure pushes `g r` for row `r`. -/
+def emitInto (g : Nat → List β) (s : St β) : Option (List (Nat × β)) × St β :=
+  emit (fun r => some (.buffered (g r))) s
+
+theorem emitInto_inv (g : Nat → List β) (s : St β) :
+    ((emitInto g s).1.getD []) ++ remaining (fun r => some (.buffered (g r))) (emitInto g s).2 =
+      remaining (fun r => some (.buffered (g r))) s := emit_inv _ s
+
+theorem emitInto_len (g : Nat → List β) (s : St β) (out : List (Nat × β))
+    (h : (emitInto g s).1 = some out) : out.length ≤ s.ceiling := emit_len _ s out h
+
+theorem emitInto_unseeded (g : Nat → List β) (s : St β) (hw : Wf s) (hs : s.seeded = false) :
+    emitInto g s = (none, s) := emit_unseeded _ s hw hs
+
+/-- **PROVEN** (headline for `emit_into`): the batches yielded, concatenated, are every
+input row's results in order, each tagged with its row. -/
+theorem emitInto_flatten (g : Nat → List β) (cap : Option Nat) (bs : List (List Nat))
+    (fuel : Nat)
+    (hf : (flatAll (fun r => some (.buffered (g r))) bs).length + bs.length + 1 ≤ fuel) :
+    (drive (fun r => some (.buffered (g r))) fuel (init cap) bs).flatten =
+      bs.flatMap (fun rows => rows.flatMap (fun r => (g r).map (fun x => (r, x)))) := by
+  rw [fresh_drive _ cap bs fuel hf]
+  unfold flatAll flatRows rowOut
+  simp [RowIter.toList]
 
 end RuntimeCore.Emitter

@@ -60,8 +60,8 @@ structure St (α : Type) where
   D : List Nat
   P : List (Entry α)
 
--- RUST graph/src/graph/graphblas/versioned_matrix.rs `<Iter<E> as Iterator>::next` [PROVEN] Iter.next/skipDel/dropLt: next_spec, skipDel_spec, drain_eq, shadow_dp_wins, stray_tombstone_harmless
-/-- One call of `Iter::next`. -/
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Iter::next_merged` [PROVEN] Iter.next/skipDel/dropLt: next_spec, skipDel_spec, drain_eq, shadow_dp_wins, stray_tombstone_harmless
+/-- One call of `Iter::next_merged` (the whole of `Iter::next` before #4306). -/
 def next (s : St α) : Option (Entry α) × St α :=
   let r := skipDel s.M s.D
   match r.1, s.P with
@@ -71,6 +71,16 @@ def next (s : St α) : Option (Entry α) × St α :=
   | m :: ms, [] => (some m, ⟨ms, r.2, []⟩)
   | [], d :: ps => (some d, ⟨[], r.2, ps⟩)
   | [], [] => (none, ⟨[], r.2, []⟩)
+
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `<Iter<E> as Iterator>::next` [PROVEN] Iter.next: next_fast (no `dp`/`dm` iterator: `mit.next()` is `next_merged` on `D = P = []`, `m_next` never filled), so next_spec, drain_eq, shadow_dp_wins, stray_tombstone_harmless hold for both branches
+/-- #4306 fast path of `Iter::next`: with no delta iterators (`dpit`/`dmit`
+`None`, so `D = P = []` for the iterator's life and `m_next` is never
+filled) it returns `mit.next()`. That is exactly what the merge returns. -/
+theorem next_fast (M : List (Entry α)) :
+    next ⟨M, [], []⟩ = (M.head?, ⟨M.tail, [], []⟩) := by
+  cases M with
+  | nil => simp [next, skipDel]
+  | cons m ms => simp [next, skipDel, dropLt]
 
 -- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::iter` [PROVEN] Iter drain: iter_correct, drain_eq
 /-- Collect with a call budget. -/

@@ -19,7 +19,7 @@ proofs/expr_semantics' `E` — the `ExprIR` model whose per-row evaluator is `ev
 | `case` | `eval_case` (:246) |
 | `map`, `list` | guard `len > 0 && is_row_independent(node)` (`rowIndep`): `eval_node` on row `rows[0]`, one `Scalar` (`rowOnce`, :249-254, #2527); else `eval_per_row` |
 | `eq`, `neq`, `cmp` | `compare_columns` (:247-252; `CmpOp::from_expr_ir` is `kindOp`) |
-| `func f cs` | guard `!Aggregation && !counts_comprehension && struct_fn.is_none() && !write && !any(Distinct)`, then `eval_has_labels` for `hasLabels`, else `eval_function` (:250-266; `size(<ListComprehension>)` is never an `E.func`, see `E`, and `Dispatch.size_comprehension_per_row`) |
+| `func f cs` | guard `!Aggregation && !counts_comprehension && struct_fn.is_none() && !write && !any(Distinct)`, then `eval_has_labels` for `hasLabels`, `rand_column(len)` for `rand()` with no children (#4306, `randColumn`), else `eval_function` (:250-282; `size(<ListComprehension>)` is never an `E.func`, see `E`, and `Dispatch.size_comprehension_per_row`) |
 | everything else | `eval_per_row` (:270) |
 
 `E`'s binary constructors are exactly the `num_children() == 2` shapes and `prop`/`not` the
@@ -73,6 +73,8 @@ structure Arms (Val C : Type) where
   compare : C → C → CmpOp → Nat → C
   hasLabels : List (E Val) → List Nat → Option C
   evalFunction : (E Val → List Nat → Except String C) → Fn Val → List (E Val) → List Nat → Except String C
+  /-- #4306: `rand()` with no children, `Floats(rand_column(len))`: one draw per row. -/
+  randColumn : Fn Val → List Nat → Except String C
 
 mutual
 -- RUST graph/src/runtime/vector_expr.rs `is_row_independent` [PROVEN] VecEval.rowIndep/rowIndepL/rowIndepKeys (arms in source order; a map key node only under Map): rowIndep_vars (no variable read), so evalNode_frame makes eval_node equal on every row: CoreBridge.lawful rowOnce field, vec_sound
@@ -157,7 +159,7 @@ end
 
 variable (A : Arms Val C)
 
--- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval` [CONDITIONAL] VecEval.eval (over expr_semantics E, arms and guards in source order): eval_sound; CoreBridge.lawful (Lawful instance from the lane theorems), vec_sound (= ExprEval::eval_node per row; PropReads discharged by RuntimeReads.propReads); Dispatch eval: eval_sound, eval_cmp, eval_param_missing (Kind/Node model); Map | List arm (#2527, len > 0 && is_row_independent: eval_node on rows[0], one Scalar): VecEval.rowIndep, CoreBridge.rowOnce (lawful rowOnce field via rowIndep_vars + expr_semantics evalNode_frame), Dispatch rowOnce; #3437 FuncInvocation guard !counts_comprehension (Dispatch.countsComp): size_comprehension_per_row, in E size(<ListComprehension>) is a compound shape so VecEval's func arm never sees it; CONDITIONAL on hlook (through the lawful prop field = eval_property, whose node-column read is IntLane.matNodeExact_eq): the committed value lookup byIdxN equals unpacking the packed lookup (look id i).map Packed.unpack
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval` [CONDITIONAL] VecEval.eval (over expr_semantics E, arms and guards in source order): eval_sound; CoreBridge.lawful (Lawful instance from the lane theorems), vec_sound (= ExprEval::eval_node per row; PropReads discharged by RuntimeReads.propReads); Dispatch eval: eval_sound, eval_cmp, eval_param_missing (Kind/Node model); #4306 rand() arm (no children: Floats(rand_column(len))): VecEval.Arms.randColumn, Lawful.rand, CoreBridge armsOf.randColumn = eval_function's per-row draws of the same Fn (one draw per row; AggScalar.randColumn_eq_randFn), lawful.rand; Map | List arm (#2527, len > 0 && is_row_independent: eval_node on rows[0], one Scalar): VecEval.rowIndep, CoreBridge.rowOnce (lawful rowOnce field via rowIndep_vars + expr_semantics evalNode_frame), Dispatch rowOnce; #3437 FuncInvocation guard !counts_comprehension (Dispatch.countsComp): size_comprehension_per_row, in E size(<ListComprehension>) is a compound shape so VecEval's func arm never sees it; CONDITIONAL on hlook (through the lawful prop field = eval_property, whose node-column read is IntLane.matNodeExact_eq): the committed value lookup byIdxN equals unpacking the packed lookup (look id i).map Packed.unpack
 /-- `VectorEval::eval` (vector_expr.rs). -/
 noncomputable def eval (e : E Val) (rows : List Nat) : Except String C :=
   let len := rows.length
@@ -196,6 +198,7 @@ noncomputable def eval (e : E Val) (rows : List Nat) : Except String C :=
         match A.hasLabels cs rows with
         | some col => .ok col
         | none => A.evalFunction sub f cs rows
+      else if f.name = "rand" ∧ cs = [] then A.randColumn f rows
       else A.evalFunction sub f cs rows
     else A.perRow e rows
   | _ => A.perRow e rows
@@ -251,6 +254,8 @@ structure Lawful (Scope : Nat → Prop) (Rows : Nat → Prop) (HL : Fn Val → P
     (∀ r ∈ rows, Rows r) → A.hasLabels cs rows = some col → Sound S (.func f cs) rows col
   func : ∀ ev f cs rows col, fnGuard f cs = true → (∀ c ∈ cs, SoundEv S Rows ev c) → (∀ r ∈ rows, Rows r) →
     A.evalFunction ev f cs rows = .ok col → Sound S (.func f cs) rows col
+  rand : ∀ f rows col, fnGuard f [] = true → f.name = "rand" → (∀ r ∈ rows, Rows r) →
+    A.randColumn f rows = .ok col → Sound S (.func f []) rows col
 
 /-! ## The functions a tree calls -/
 
@@ -409,7 +414,11 @@ theorem eval_sound {Scope : Nat → Prop} {Rows : Nat → Prop} {HL : Fn Val →
           · rename_i col' hl; simp only [Except.ok.injEq] at h; subst h
             exact L.hasLabels f cs rows col' hg (hf f (by simp [E.funcs]) hn) hvs hrows hl
           · exact L.func _ f cs rows col hg kids hrows h
-        · exact L.func _ f cs rows col hg kids hrows h
+        · split at h
+          · rename_i hr
+            obtain ⟨hr1, rfl⟩ := hr
+            exact L.rand f rows col hg hr1 hrows h
+          · exact L.func _ f cs rows col hg kids hrows h
       · exact L.perRow _ rows col h
     | map kvs =>
       simp only at h
@@ -484,5 +493,33 @@ theorem evalValues_sound {Scope : Nat → Prop} {Rows : Nat → Prop} {HL : Fn V
     simp only [Except.ok.injEq] at h; subst h
     exact hVar id n rows (hsc.1 id (by simp [E.vars])) hrows
   · exact fb vs h
+
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_column` [PROVEN] VecEval.evalColumn: evalColumn_eq (= eval_values row by row, so evalValues_sound carries over)
+/-- `eval_column` (#4306): a variable whose column is bound (`bound id`) is gathered from it
+(`gathered id rows`: `Column::gather` read back per row); anything else is
+`Column::Values(eval_values(..))`. A column is modelled by its per-row values. -/
+noncomputable def evalColumn (bound : Nat → Bool) (gathered : Nat → List Nat → List Val)
+    (values : E Val → List Nat → Except String (List Val)) (e : E Val) (rows : List Nat) :
+    Except String (List Val) :=
+  match e with
+  | .var id _ => if bound id then .ok (gathered id rows) else values e rows
+  | _ => values e rows
+
+/-- The gathered column holds what `eval_values`' passthrough reads (`value_at(var.id, row)`:
+`Column::gather` keeps each row's value), so `eval_column` is `eval_values`. -/
+theorem evalColumn_eq (intoValues : C → Nat → List Val)
+    (propVals : String → E Val → List Nat → Option (List Val)) (varVals : Nat → List Nat → List Val)
+    (bound : Nat → Bool) (gathered : Nat → List Nat → List Val)
+    (hg : ∀ id rows, bound id = true → gathered id rows = varVals id rows)
+    (e : E Val) (rows : List Nat) :
+    evalColumn bound gathered (evalValues A intoValues propVals varVals) e rows =
+      evalValues A intoValues propVals varVals e rows := by
+  cases e with
+  | var id n =>
+    simp only [evalColumn]
+    split
+    · rename_i hb; rw [hg id rows hb]; simp [evalValues]
+    · rfl
+  | _ => rfl
 
 end Columnar.VecEval
