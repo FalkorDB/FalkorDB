@@ -1,79 +1,55 @@
 import RedisLayer.GraphCore
 /-!
-# The key a write is replicated under, as bytes (#2653) — gap closed 2026-10-20
+# The key a write is replicated under, as bytes (#2653, fixed by #3424)
 
-`GraphCore.cGraphKey` models the key a new graph is *stored* under as bytes, and
-`GraphCore.Lossy` keeps UTF-8 decoding abstract. What reaches replication and
-`WATCH` signalling is `key_name: Arc<str>`, a `String`, so a non-UTF-8 key goes through
-`from_utf8_lossy`. This file gives a concrete lossy decoder and states the property. `decF`/`lossy` are a
-standalone model: they are not constructed as a `GraphCore.Lossy` (the abstract `from_utf8_lossy`
-hypothesis `cGraphName` uses), so `cGraphName_key` does not rest on this decoder and the two are
-not bridged by a theorem.
+`GraphCore.cGraphKey` models the key a new graph is *stored* under as bytes. Since #3424 what
+reaches replication and `WATCH` signalling (`commit_and_replicate`) is a `KeyName`
+(`src/graph_registry.rs`): the key's exact bytes, with a lossy `text` kept for display only.
+A create path builds it from `c_graph_key`'s bytes, an existing graph's from the command's key
+bytes; both are the key the graph is stored at.
 -/
 namespace RedisLayer.KeyName
 open RedisLayer.GraphCore
 
-def isCont (b : Nat) : Bool := 0x80 ≤ b && b ≤ 0xBF
+/-- `KeyName`: `text` (as UTF-8 bytes) and `binary`, the bytes when `text` is not exactly them. -/
+structure KN where
+  text : Bytes
+  binary : Option Bytes
 
-/-- `from_utf8_lossy` to code points, with fuel (one byte consumed per step at least). -/
-def decF : Nat → Bytes → List Nat
-  | 0, _ => []
-  | _, [] => []
-  | f + 1, b :: rest =>
-    if b < 0x80 then b :: decF f rest
-    else if 0xC2 ≤ b ∧ b ≤ 0xDF then
-      match rest with
-      | c :: r => if isCont c then ((b % 32) * 64 + c % 64) :: decF f r else 0xFFFD :: decF f rest
-      | [] => [0xFFFD]
-    else if 0xE0 ≤ b ∧ b ≤ 0xEF then
-      let lo := if b = 0xE0 then 0xA0 else 0x80
-      let hi := if b = 0xED then 0x9F else 0xBF
-      match rest with
-      | c1 :: r1 =>
-        if lo ≤ c1 ∧ c1 ≤ hi then
-          match r1 with
-          | c2 :: r2 =>
-            if isCont c2 then ((b % 16) * 4096 + (c1 % 64) * 64 + c2 % 64) :: decF f r2
-            else 0xFFFD :: decF f r1
-          | [] => [0xFFFD]
-        else 0xFFFD :: decF f rest
-      | [] => [0xFFFD]
-    else if 0xF0 ≤ b ∧ b ≤ 0xF4 then
-      let lo := if b = 0xF0 then 0x90 else 0x80
-      let hi := if b = 0xF4 then 0x8F else 0xBF
-      match rest with
-      | c1 :: r1 =>
-        if lo ≤ c1 ∧ c1 ≤ hi then
-          match r1 with
-          | c2 :: r2 =>
-            if isCont c2 then
-              match r2 with
-              | c3 :: r3 =>
-                if isCont c3 then
-                  ((b % 8) * 262144 + (c1 % 64) * 4096 + (c2 % 64) * 64 + c3 % 64) :: decF f r3
-                else 0xFFFD :: decF f r2
-              | [] => [0xFFFD]
-            else 0xFFFD :: decF f r1
-          | [] => [0xFFFD]
-        else 0xFFFD :: decF f rest
-      | [] => [0xFFFD]
-    else 0xFFFD :: decF f rest
+-- RUST src/graph_registry.rs `KeyName::new` [PROVEN] KeyName.knNew (from_utf8_lossy: Borrowed iff valid UTF-8, then text = the bytes; abstract `valid`/`lossy`): asBytes_new, replicated_key_is_stored
+/-- `KeyName::new`: `Cow::Borrowed` (valid UTF-8, the text *is* the bytes) keeps no copy;
+`Cow::Owned` (lossily decoded) keeps the bytes in `binary`. -/
+def knNew (valid : Bytes → Bool) (lossy : Bytes → Bytes) (b : Bytes) : KN :=
+  if valid b then ⟨b, none⟩ else ⟨lossy b, some b⟩
 
-def lossy (k : Bytes) : List Nat := decF k.length k
+-- RUST src/graph_registry.rs `KeyName::as_bytes` [PROVEN] KeyName.asBytes (binary, else text): asBytes_new, replicated_key_is_stored
+/-- `as_bytes`: `binary`, else `text`'s bytes. -/
+def KN.asBytes (k : KN) : Bytes := k.binary.getD k.text
 
-/-- UTF-8 encoding of one scalar value. -/
-def encCp (c : Nat) : Bytes :=
-  if c < 0x80 then [c]
-  else if c < 0x800 then [0xC0 + c / 64, 0x80 + c % 64]
-  else if c < 0x10000 then [0xE0 + c / 4096, 0x80 + (c / 64) % 64, 0x80 + c % 64]
-  else [0xF0 + c / 262144, 0x80 + (c / 4096) % 64, 0x80 + (c / 64) % 64, 0x80 + c % 64]
+-- RUST src/graph_registry.rs `KeyName::text` [NOT COVERED] display-only lossy text (`from_utf8_lossy`), never compared, hashed nor used as a key
+-- RUST src/graph_registry.rs `<KeyName as PartialEq>::eq` [PROVEN] KeyName.knEq (as_bytes equality; GraphCore.Ent.name compared by DecidableEq): knEq_new_iff
+/-- `eq`: by the bytes. -/
+def knEq (a b : KN) : Bool := a.asBytes == b.asBytes
+-- RUST src/graph_registry.rs `<KeyName as Hash>::hash` [AXIOMATISED] hashes as_bytes, consistent with eq (std Hash contract for HashMap keys)
+-- RUST src/graph_registry.rs `<KeyName as fmt::Display>::fmt` [NOT COVERED] display-only: writes the lossy text
 
-def utf8Bytes (cs : List Nat) : Bytes := cs.flatMap encCp
+/-- **A `KeyName` gives back exactly the bytes it was made from**, UTF-8 or not. -/
+theorem asBytes_new (valid : Bytes → Bool) (lossy : Bytes → Bytes) (b : Bytes) :
+    (knNew valid lossy b).asBytes = b := by
+  unfold knNew; split <;> rfl
 
-/-- The key the graph lives at (NUL-free keys: `c_graph_key` is the identity on them,
-`GraphCore.upToNulB_split`). -/
+/-- Two keys are equal names iff their bytes are — a lossy collision (`\xff` vs `\xfe`, both
+`U+FFFD`) is two keys. -/
+theorem knEq_new_iff (valid : Bytes → Bool) (lossy : Bytes → Bytes) (a b : Bytes) :
+    knEq (knNew valid lossy a) (knNew valid lossy b) = true ↔ a = b := by
+  simp [knEq, asBytes_new]
+
+/-- The key the graph lives at (`c_graph_key`, on create). -/
 def storedKey (k : Bytes) : Bytes := cGraphKey k
-def rustReplicatedKey (k : Bytes) : Bytes := utf8Bytes (lossy k)
+/-- What `commit_and_replicate` replicates and signals for a create on key `k`:
+`KeyName::new(c_graph_key bytes).as_bytes()`. -/
+def rustReplicatedKey (valid : Bytes → Bool) (lossy : Bytes → Bytes) (k : Bytes) : Bytes :=
+  (knNew valid lossy (cGraphKey k)).asBytes
 def cReplicatedKey (k : Bytes) : Bytes := k
 
 /-- **Replication names the key the graph lives at, byte for byte**: for every NUL-free
@@ -85,41 +61,19 @@ def ReplicatedKeyIsStored (repl : Bytes → Bytes) : Prop :=
 theorem c_ok : ReplicatedKeyIsStored cReplicatedKey := by
   intro k h; simp [cReplicatedKey, storedKey, cGraphKey, (upToNulB_split k).2 h]
 
-theorem decF_ascii (k : Bytes) (h : ∀ b ∈ k, b < 0x80) : decF k.length k = k := by
-  induction k with
-  | nil => rfl
-  | cons b rest ih =>
-    have hb : b < 0x80 := h b (by simp)
-    simp [decF, hb, ih (fun x hx => h x (by simp [hx]))]
+/-- **#2653 fixed (#3424)**: whatever `from_utf8_lossy` does, the replicated key is the stored
+one — for every key, NUL-free or not. -/
+theorem replicated_key_is_stored (valid : Bytes → Bool) (lossy : Bytes → Bytes) :
+    ReplicatedKeyIsStored (rustReplicatedKey valid lossy) ∧
+    ∀ k, rustReplicatedKey valid lossy k = storedKey k := by
+  refine ⟨fun k _ => ?_, fun k => ?_⟩ <;> simp [rustReplicatedKey, storedKey, asBytes_new]
 
-/-- ASCII keys (the common case) are kept. -/
-theorem ascii_kept (k : Bytes) (h : ∀ b ∈ k, b < 0x80) : rustReplicatedKey k = k := by
-  unfold rustReplicatedKey lossy; rw [decF_ascii k h]
-  induction k with
-  | nil => rfl
-  | cons b rest ih =>
-    have hb : b < 0x80 := h b (by simp)
-    simp [utf8Bytes, encCp, hb] at ih ⊢
-    exact ih (fun x hx => h x (by simp [hx]))
-
-/-- The live repro keys: `\xc3(bin` and `\xff\xfe`. -/
+/-- The live repro keys of #2653: `\xc3(bin` and `\xff\xfe`, now replicated as themselves. -/
 def kBin : Bytes := [0xc3, 0x28, 0x62, 0x69, 0x6e]
 def kFF : Bytes := [0xff, 0xfe]
 
-/-- **BUG #2653**: an invalid-UTF-8 key is replicated with U+FFFD (`EF BF BD`) in place
-of each invalid subpart, so the replica writes a different key. Live (primary 6650 →
-replica 6652, Rust main): a key `\xc3(bin` arrives as `\xef\xbf\xbd(bin` (FINDINGS), and a key of the
-shape `\xff\xfe` as `\xef\xbf\xbd\xef\xbf\xbd`; `kBin` and `kFF` are exactly these model keys. C's replica has the
-primary's keys. -/
-theorem bug2653_nonutf8_key_mangled :
-    rustReplicatedKey kBin = [0xef, 0xbf, 0xbd, 0x28, 0x62, 0x69, 0x6e] ∧
-    rustReplicatedKey kFF = [0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd] ∧
-    storedKey kBin = kBin ∧ storedKey kFF = kFF ∧
-    ¬ ReplicatedKeyIsStored rustReplicatedKey := by
-  refine ⟨by decide, by decide, by decide, by decide, fun h => ?_⟩
-  have := h kFF (by decide); revert this; decide
-
-/-- A valid multi-byte key survives (sanity check of the decoder): `é` = `C3 A9`. -/
-theorem valid_two_byte_kept : rustReplicatedKey [0xc3, 0xa9] = [0xc3, 0xa9] := by decide
+theorem repro_keys_kept (valid : Bytes → Bool) (lossy : Bytes → Bytes) :
+    rustReplicatedKey valid lossy kBin = kBin ∧ rustReplicatedKey valid lossy kFF = kFF :=
+  ⟨(replicated_key_is_stored valid lossy).2 kBin, (replicated_key_is_stored valid lossy).2 kFF⟩
 
 end RedisLayer.KeyName

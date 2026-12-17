@@ -4,7 +4,7 @@
 | --- | --- |
 | `ioDb`        | `io_db`: `RedisModule_GetDbIdFromIO` (FFI); its result is the `db` input of the load and save models |
 | `selectDb`    | `RedisModule_SelectDb(ctx, d)` (FFI): `ok d` = it returns `REDISMODULE_OK`; on failure the selection is unchanged |
-| `restoreDrop` | `RestoreDb::drop`: select the database saved when the guard was made |
+| `restoreDrop` | `RestoreDb::drop` (`graph_core.rs` since #3424): select the database saved when the guard was made |
 | `inDb`        | `in_db`: save the selected db, select `db`, run `f`, restore; `None` when `db` does not exist |
 | `forEachLoop`, `forEachDb` | `for_each_db`: select db `0, 1, …` until `SelectDb` fails, running `f` in each one `RedisModule_DbSize` reports non-empty, then restore |
 
@@ -31,7 +31,8 @@ theorem ioDb_spec (d : Int) : ioDb d = d := rfl
 def selectDb (ok : Int → Bool) (sel d : Int) : Int × Bool :=
   if ok d then (d, true) else (sel, false)
 
--- RUST src/redis_type.rs `<RestoreDb as Drop>::drop` [PROVEN] RedisType.restoreDrop: restoreDrop_spec, inDb_spec, forEachDb_spec (SelectDb = FFI input)
+-- RUST src/graph_core.rs `RestoreDb::of` [PROVEN] RedisType.inDb/forEachDb (`saved := sel`, RedisModule_GetSelectedDb = FFI): inDb_spec, forEachDb_spec
+-- RUST src/graph_core.rs `<RestoreDb as Drop>::drop` [PROVEN] RedisType.restoreDrop (graph_core::select_db of the saved db): restoreDrop_spec, inDb_spec, forEachDb_spec (SelectDb = FFI input)
 /-- `RestoreDb::drop`: `RedisModule_SelectDb(self.ctx, self.db)`. -/
 def restoreDrop (ok : Int → Bool) (sel saved : Int) : Int := (selectDb ok sel saved).1
 

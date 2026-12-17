@@ -2,8 +2,8 @@ import RedisLayer.GraphCore
 /-!
 # Several Redis databases over one `GRAPH_REGISTRY` (#2782, fixed by #3424)
 
-The keyspace is keyed by `(db, key)`; the registry by graph identity (`GraphCore.Reg`), each
-entry carrying the database and name of its key. `GRAPH.QUERY k "CREATE …"` in database `db`
+The keyspace is keyed by `(db, key)`; so is the registry (`GraphCore.Reg`, #3424: by database
+and exact key bytes, with each graph's key by its identity). `GRAPH.QUERY k "CREATE …"` in database `db`
 (`graph_query`'s create/open path): an existing graph runs its write past the writer check
 (`graph_is_registered`); an empty key gets a new graph, stored and then registered with
 `register_graph(ctx, …)` at the context's selected database.
@@ -60,20 +60,48 @@ theorem existing_ok (s : Srv) (db : Nat) (k : List Char) (g : Nat) (hi : Keyspac
   obtain ⟨e, he, rfl⟩ := hm
   simp [query, hg, hi e he]
 
-/-- **The invariant is kept by every query**: registering a new graph displaces no other
-graph's entry, in whichever database (`GraphCore.register_keeps_others`). -/
-theorem query_keeps (s : Srv) (db : Nat) (k : List Char) (hi : KeyspaceRegistered s) :
-    KeyspaceRegistered (query s db k).1 := by
+/-- **The registry lists only keys of the keyspace**: every entry is a key holding its graph
+(the registry follows the keyspace — `RENAME`/`MOVE`/`SWAPDB` notifications, `graph_free`, the
+`FlushDB` event). -/
+def RegInKeys (s : Srv) : Prop := ∀ e ∈ s.reg, ((e.db, e.name), e.g) ∈ s.keys
+
+/-- The invariant the queries keep: the keyspace and the registry agree. -/
+def Inv (s : Srv) : Prop := KeyspaceRegistered s ∧ RegInKeys s
+
+theorem empty_inv : Inv Srv.empty := ⟨empty_registered, fun e he => by simp [Srv.empty] at he⟩
+
+/-- An empty key has no registry entry: nothing is displaced when a graph is created there. -/
+theorem lookup_none_free (s : Srv) (db : Nat) (k : List Char) (hr : RegInKeys s)
+    (h : s.lookup db k = none) : ∀ e ∈ s.reg, (e.db, e.name) ≠ (db, k) := by
+  intro e he heq
+  have hm := hr e he
+  unfold Srv.lookup at h
+  rw [Option.map_eq_none_iff, List.find?_eq_none] at h
+  exact h _ hm (by simpa using heq)
+
+/-- **The invariant is kept by every query**: a graph is only created at an empty key, which
+no registry entry names, so registering it displaces no other graph's entry, in whichever
+database (`GraphCore.register_keeps_others`). -/
+theorem query_keeps (s : Srv) (db : Nat) (k : List Char) (hi : Inv s) :
+    Inv (query s db k).1 := by
   unfold query
   split
   · exact hi
-  · intro e he
-    simp only [List.mem_cons] at he
-    rcases he with rfl | he
-    · exact register_registered _ _ _ _
-    · exact isRegistered_register_mono _ _ _ _ _ (hi e he)
+  · rename_i hl
+    have hfree := lookup_none_free s db k hi.2 hl
+    refine ⟨?_, ?_⟩
+    · intro e he
+      simp only [List.mem_cons] at he
+      rcases he with rfl | he
+      · exact register_registered _ _ _ _
+      · exact isRegistered_register_mono _ _ _ _ _ (fun e' he' _ => hfree e' he') (hi.1 e he)
+    · intro e he
+      simp only [register, registerAt, List.mem_cons, List.mem_filter] at he
+      rcases he with rfl | ⟨he, _⟩
+      · simp
+      · exact List.mem_cons_of_mem _ (hi.2 e he)
 
-theorem run_ok (s : Srv) (qs : List (Nat × List Char)) (hi : KeyspaceRegistered s) :
+theorem run_ok (s : Srv) (qs : List (Nat × List Char)) (hi : Inv s) :
     ∀ r ∈ run s qs, r = .ok := by
   induction qs generalizing s with
   | nil => simp [run]
@@ -83,13 +111,13 @@ theorem run_ok (s : Srv) (qs : List (Nat × List Char)) (hi : KeyspaceRegistered
     simp only [run, List.mem_cons] at hr
     rcases hr with rfl | hr
     · cases hl : s.lookup db k with
-      | some g => exact existing_ok s db k g hi hl
+      | some g => exact existing_ok s db k g hi.1 hl
       | none => simp [query, hl]
     · exact ih _ (query_keeps s db k hi) r hr
 
 /-- **#2782 fixed**: every sequence of writes, over any databases and names, succeeds. -/
 theorem writes_succeed (qs : List (Nat × List Char)) : WritesSucceed qs :=
-  run_ok Srv.empty qs empty_registered
+  run_ok Srv.empty qs empty_inv
 
 /-- One name, two databases (the #2782 repro: db0, db1, db0): all three succeed, as in C. -/
 def repro : List (Nat × List Char) := [(0, "shared".toList), (1, "shared".toList), (0, "shared".toList)]

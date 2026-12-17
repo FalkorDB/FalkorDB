@@ -64,7 +64,7 @@ Yes:
 
 - `save_main`, `save_vkey`, `save_single`: SAVE writes the graph's own key plus K − 1 virtual keys holding slices `0..K`, with `key_count = K`; the virtual keys are created in the graph's own database (`in_db`, `createdKeys_spec`) and `vkey_map` is keyed by `(db, name)`;
 - `save_same_name_two_dbs`, `load_same_name_two_dbs`, `two_dbs_same_name`: two graphs of one name in two databases are each saved, decoded and registered as themselves (#2782: keyed by name, they collided);
-- `rdbSave_owner_mismatch`: a graph key whose `(db, name)` was assigned another graph's slice (a non-UTF-8 key whose lossy name is a split graph's key) is written whole; so `metaSave_rdbSave` needs the owner premise, and `metaSave_rdbSave_fails` shows the premise-free statement is false;
+- `rdbSave_own_graph`: a registered graph's own key is written as a slice of that graph or whole, never as another graph (names are exact key bytes, #3424, so no two graphs share a `(db, name)`); `metaSave_rdbSave`: the two save callbacks write the same slice;
 - `deleteVKeys_spec`: the virtual keys are deleted afterwards, each in its database; `deleteStaleGraphmeta_spec`, `deleteStaleVirtual_spec`: the stale-key sweeps visit every non-empty database (`for_each_db`, `forEachDb_spec`);
 - `onPersistence_spec`: BGSAVE never splits a graph; `onPersistence_strip`: every persistence start strips the telemetry streams;
 - `metaSave_stale`: virtual keys have the `graphmeta` type, and a leftover one writes nothing;
@@ -163,12 +163,12 @@ The project has no Lake dependencies.
 
 ## Coverage
 
-The project has 81 coverage rows: `redis_type.rs` (32), `graphblas/serialization.rs` (21), the decoder (17, with `validate.rs`), the encoder (7), `graph.rs` (4).
+The project has 82 coverage rows: `redis_type.rs` (31), `graphblas/serialization.rs` (21), the decoder (17, with `validate.rs`), the encoder (7), `graph.rs` (4), `graph_core.rs` (2, the `RestoreDb` guard).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 57 |
-| CONDITIONAL | 4 |
+| PROVEN | 62 |
+| CONDITIONAL | 0 |
 | AXIOMATISED | 10 |
 | NOT COVERED | 10 |
 

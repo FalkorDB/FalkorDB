@@ -180,7 +180,7 @@ lock and never meets it, but `settle_constraint` retries it like `stale`. -/
 inductive Abort | paused | unregistered | notMaster | invalid | stale | needsWriteLock
   deriving DecidableEq, Repr
 
--- RUST src/commands/constraint.rs `attempt_settle` [PROVEN] Commands.attempt (commit refusal passed on by `?` through From<CommitError>; #3657): attempt_nothing, attempt_ok, attempt_upgrade_fail, attempt_stale, attempt_invalid; Commands.announceTarget (#3424: Option, announced only in the graph's selected db under a key that holds the graph, else kept local with a warning): announce_in_graph_db, announce_keeps_holding_key, announce_holding_key, announce_replaced_holds, announce_holds, announce_none_iff, announce_restores
+-- RUST src/commands/constraint.rs `attempt_settle` [PROVEN] Commands.attempt (commit refusal passed on by `?` through From<CommitError>; #3657): attempt_nothing, attempt_ok, attempt_upgrade_fail, attempt_stale, attempt_invalid; Commands.announceTarget (#3424: Option, announced only in the graph's selected db under its registered exact key while it holds the graph, else kept local with a warning; select_db, no restore): announce_in_graph_db, announce_keeps_holding_key, announce_holding_key, announce_replaced_holds, announce_holds, announce_none_iff, announce_selects, announce_refused_stays
 /-- `attempt_settle`'s outcome given: nothing pending, the upgrade result, and `commit`'s
 refusal if any (constraint.rs, `tg.graph.commit(g_arc)?`). The closure forks under the write
 lock, so its version is current: `commit` cannot report `stale` here
@@ -202,101 +202,90 @@ theorem attempt_stale : attempt false none (some .stale) = some .stale := rfl
 
 /-- Where `attempt_settle` announces (#2782): `some (database, key)`, or `none` when the settled
 status is kept local (a warning is logged instead of `buf.replicate`). `loc` is
-`registered_location(graph)`, `selOk` whether `SelectDb` into its database succeeded, `holds k`
-whether key `k` (in the selected database) holds the graph. The database is always the graph's
-own; the key is the command's `key` while it holds the graph, else the registered name when that
-does, else nothing is announced (since a175f18aa: no effect reaches a key not holding the graph). -/
+`registered_location(graph)`, `selOk` whether `select_db` into its database succeeded, `holds k`
+whether key `k` (in the selected database) holds the graph. Since #3424 the key is the
+registered one — the registry is keyed by the exact key bytes, so it names the key the graph is
+at — announced only while it holds the graph (since a175f18aa: no effect reaches a key not
+holding the graph). The command's own key (`key`) is no longer consulted: the theorems that
+mention it assume the registry is current (`hcur`: any key holding the graph is the registered
+one — `RENAME`/`MOVE`/`SWAPDB` keep it so, under the GIL `attempt_settle` holds). -/
 def announceTarget (loc : Option (Nat × List Char)) (selOk : Bool)
-    (holds : List Char → Bool) (key : List Char) : Option (Nat × List Char) :=
+    (holds : List Char → Bool) : Option (Nat × List Char) :=
   match loc with
-  | some (db, name) =>
-    if selOk then
-      if holds key then some (db, key)
-      else if holds name then some (db, name)
-      else none
-    else none
+  | some (db, name) => if selOk && holds name then some (db, name) else none
   | none => none
 
 /-- A graph is only ever announced in its registered database, and only after that database
 was selected — never in the detached context's default database 0. -/
 theorem announce_in_graph_db (loc : Option (Nat × List Char)) (ok : Bool)
-    (holds : List Char → Bool) (key : List Char) (t : Nat × List Char)
-    (h : announceTarget loc ok holds key = some t) :
+    (holds : List Char → Bool) (t : Nat × List Char)
+    (h : announceTarget loc ok holds = some t) :
     ok = true ∧ ∃ name, loc = some (t.1, name) := by
   unfold announceTarget at h
   rcases loc with _ | ⟨db, name⟩
   · cases h
-  · cases ok
-    · cases h
-    · simp only [ite_true] at h
-      split at h
-      · cases h; exact ⟨rfl, name, rfl⟩
-      · split at h
-        · cases h; exact ⟨rfl, name, rfl⟩
-        · cases h
+  · cases ok <;> cases hn : holds name <;> simp [hn] at h
+    subst h; exact ⟨rfl, name, rfl⟩
 
-/-- A key that still holds the graph is never replaced (a lossy name cannot steal it), and a
-registered graph whose database was selected is then announced there under that key. -/
-theorem announce_keeps_holding_key (loc : Option (Nat × List Char)) (ok : Bool)
-    (holds : List Char → Bool) (key : List Char) (h : holds key = true) (t : Nat × List Char)
-    (ht : announceTarget loc ok holds key = some t) : t.2 = key := by
-  unfold announceTarget at ht
-  rcases loc with _ | ⟨db, name⟩
-  · cases ht
-  · cases ok
-    · cases ht
-    · simp only [ite_true, h] at ht; cases ht; rfl
-
-theorem announce_holding_key (db : Nat) (name : List Char) (holds : List Char → Bool)
-    (key : List Char) (h : holds key = true) :
-    announceTarget (some (db, name)) true holds key = some (db, key) := by
-  simp [announceTarget, h]
-
-/-- **a175f18aa**: whatever key is announced holds the graph — the captured key included. -/
+/-- **a175f18aa**: whatever key is announced holds the graph. -/
 theorem announce_holds (loc : Option (Nat × List Char)) (ok : Bool)
-    (holds : List Char → Bool) (key : List Char) (t : Nat × List Char)
-    (ht : announceTarget loc ok holds key = some t) : holds t.2 = true := by
+    (holds : List Char → Bool) (t : Nat × List Char)
+    (ht : announceTarget loc ok holds = some t) : holds t.2 = true := by
   unfold announceTarget at ht
   rcases loc with _ | ⟨db, name⟩
   · cases ht
-  · cases ok
-    · cases ht
-    · simp only [ite_true] at ht
-      by_cases hk : holds key = true
-      · simp only [hk, ite_true] at ht; cases ht; exact hk
-      · simp only [hk] at ht
-        by_cases hn : holds name = true
-        · simp only [hn, ite_true] at ht; cases ht; exact hn
-        · simp only [hn] at ht; cases ht
+  · cases ok <;> cases hn : holds name <;> simp [hn] at ht
+    subst ht; exact hn
+
+/-- A key that still holds the graph is never replaced (a lossy name cannot steal it): what is
+announced is that key. -/
+theorem announce_keeps_holding_key (db : Nat) (name : List Char) (ok : Bool)
+    (holds : List Char → Bool) (key : List Char)
+    (hcur : ∀ k, holds k = true → k = name) (h : holds key = true) (t : Nat × List Char)
+    (ht : announceTarget (some (db, name)) ok holds = some t) : t.2 = key := by
+  rw [hcur key h]; exact hcur _ (announce_holds _ ok holds t ht)
+
+/-- A registered graph whose database was selected is announced there under the key that
+holds it. -/
+theorem announce_holding_key (db : Nat) (name : List Char) (holds : List Char → Bool)
+    (key : List Char) (hcur : ∀ k, holds k = true → k = name) (h : holds key = true) :
+    announceTarget (some (db, name)) true holds = some (db, key) := by
+  have := hcur key h; subst this
+  simp [announceTarget, h]
 
 /-- The announced key is replaced only by one that holds the graph. -/
 theorem announce_replaced_holds (loc : Option (Nat × List Char)) (ok : Bool)
     (holds : List Char → Bool) (key : List Char) (t : Nat × List Char)
-    (ht : announceTarget loc ok holds key = some t) (_h : t.2 ≠ key) :
-    holds t.2 = true := announce_holds loc ok holds key t ht
+    (ht : announceTarget loc ok holds = some t) (_h : t.2 ≠ key) :
+    holds t.2 = true := announce_holds loc ok holds t ht
 
 /-- **a175f18aa**: the settle is kept local exactly when the graph is unregistered, its database
-cannot be selected, or neither the captured key nor the registered name holds it. -/
+cannot be selected, or neither the command's key nor the registered name holds it. -/
 theorem announce_none_iff (loc : Option (Nat × List Char)) (ok : Bool)
-    (holds : List Char → Bool) (key : List Char) :
-    announceTarget loc ok holds key = none ↔
+    (holds : List Char → Bool) (key : List Char)
+    (hcur : ∀ db name, loc = some (db, name) → ∀ k, holds k = true → k = name) :
+    announceTarget loc ok holds = none ↔
       loc = none ∨ ok = false ∨
         ∃ db name, loc = some (db, name) ∧ holds key = false ∧ holds name = false := by
   unfold announceTarget
   rcases loc with _ | ⟨db, name⟩
   · simp
-  · cases ok
+  · have hc := hcur db name rfl
+    cases ok
     · simp
-    · by_cases hk : holds key = true
-      · simp [hk]
-      · by_cases hn : holds name = true
-        · simp [hk, hn]
-        · simp only [Bool.not_eq_true] at hk hn; simp [hk, hn]; exact ⟨db, name, ⟨rfl, rfl⟩, hn⟩
+    · by_cases hn : holds name = true
+      · simp [hn]
+      · have hk : holds key = false := by
+          cases e : holds key
+          · rfl
+          · exact absurd (hc key e ▸ e) hn
+        simp only [Bool.not_eq_true] at hn; simp [hn, hk]; exact ⟨db, name, ⟨rfl, rfl⟩, hn⟩
 
-/-- `SelectedDb` puts the context's database back when the attempt ends. -/
-def announceRestores (orig : Nat) (ok : Bool) : Nat := (Telemetry.inDb orig ok ()).2
-theorem announce_restores (orig : Nat) (ok : Bool) : announceRestores orig ok = orig :=
-  Telemetry.inDb_restores orig ok ()
+/-- The attempt leaves its own (detached) context on the graph's database when it could be
+selected (no `SelectedDb` guard since #3424), else where it was. -/
+def announceDb (orig db : Nat) (ok : Bool) : Nat := (Telemetry.inDb orig db ok ()).2
+theorem announce_selects (orig db : Nat) : announceDb orig db true = db := rfl
+theorem announce_refused_stays (orig db : Nat) : announceDb orig db false = orig := rfl
 
 -- RUST src/commands/constraint.rs `settle_constraint` [PROVEN] Commands.settle (Stale/paused transient, Invalid permanent; #3657 dropped WriteSlotBusy): settle_bounded, settle_permanent, settle_stale_retries, settle_needsWriteLock_retries (NeedsWriteLock transient like Stale, #4133)
 /-- The retry loop on a list of attempt outcomes, with `budget` retries left before the
@@ -558,9 +547,9 @@ def discardOps (name live : List Char) : List String :=
 
 -- RUST src/commands/bulk_insert.rs `discard_created_graph` [PROVEN] Commands.discardCreated/discardOps (#3863: key_of_write's key, nothing if none holds it): discardOps_stream_first, discardCreated_main, discardCreated_admitted, discardCreated_renamed, discardCreated_unheld, bulk_begin_failure_discards
 /-- `discard_created_graph` (#3863): `key_of_write` first; `Err` deletes nothing. -/
-def discardCreated (main : Bool) (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat)
+def discardCreated (main : Bool) (sel : Nat) (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat)
     (name : List Char) : List String :=
-  match GraphCore.keyOfWrite main ks reg g name with
+  match GraphCore.keyOfWrite main sel ks reg g name with
   | some live => discardOps name live
   | none => []
 
@@ -568,25 +557,25 @@ theorem discardOps_stream_first (n l : List Char) :
     (discardOps n l).head? = some ("DEL " ++ String.ofList (Telemetry.streamName n)) := rfl
 
 /-- Inline (main thread): the addressed key, as before #3863. -/
-theorem discardCreated_main (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat) (n : List Char) :
-    discardCreated true ks reg g n = discardOps n n := by
+theorem discardCreated_main (sel : Nat) (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat) (n : List Char) :
+    discardCreated true sel ks reg g n = discardOps n n := by
   simp [discardCreated, GraphCore.keyOfWrite_main]
 
 /-- Worker, graph still at its key: that key. -/
-theorem discardCreated_admitted (m : Bool) (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat)
-    (n : List Char) (h : ks n = some g) : discardCreated m ks reg g n = discardOps n n := by
-  simp [discardCreated, GraphCore.keyOfWrite_admitted m ks reg g n h]
+theorem discardCreated_admitted (m : Bool) (sel : Nat) (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat)
+    (n : List Char) (h : ks n = some g) : discardCreated m sel ks reg g n = discardOps n n := by
+  simp [discardCreated, GraphCore.keyOfWrite_admitted m sel ks reg g n h]
 
 /-- Worker, graph renamed: the renamed key is deleted, not whatever now sits at the old one. -/
-theorem discardCreated_renamed (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat) (n : List Char)
-    (e : GraphCore.Ent) (ha : ks n ≠ some g) (hr : reg.get g = some e) (hn : ks e.name = some g) :
-    discardCreated false ks reg g n = discardOps n e.name := by
-  simp [discardCreated, GraphCore.keyOfWrite_renamed ks reg g n e ha hr hn]
+theorem discardCreated_renamed (sel : Nat) (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat) (n : List Char)
+    (e : GraphCore.Ent) (ha : ks n ≠ some g) (hr : reg.get g = some e) (hd : e.db = sel) (hn : ks e.name = some g) :
+    discardCreated false sel ks reg g n = discardOps n e.name := by
+  simp [discardCreated, GraphCore.keyOfWrite_renamed sel ks reg g n e ha hr hd hn]
 
 /-- Worker, no key holds the graph (flushed, deleted, moved): nothing is deleted. -/
-theorem discardCreated_unheld (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat) (n : List Char)
-    (hu : '\uFFFD' ∉ n) (h : ∀ k, ks k ≠ some g) : discardCreated false ks reg g n = [] := by
-  simp [discardCreated, GraphCore.keyOfWrite_unheld ks reg g n hu h]
+theorem discardCreated_unheld (sel : Nat) (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat) (n : List Char)
+    (h : ∀ k, ks k ≠ some g) : discardCreated false sel ks reg g n = [] := by
+  simp [discardCreated, GraphCore.keyOfWrite_unheld sel ks reg g n h]
 theorem maybeYield_null : maybeYield true = [] := rfl
 theorem publishOps_empty : publishOps true true = ["apply_index_writes"] := rfl
 /-- Nothing collected: no RediSearch indexer is called. -/
@@ -625,10 +614,10 @@ theorem bulk_unkeyed_refused (b v : Bool) :
     "replicate" ∉ bulkFlow b true v false ∧ "error" ∈ bulkFlow b true v false := by
   cases b <;> cases v <;> decide
 /-- The worker's `keyed` is `key_of_write`'s answer: a flushed/deleted graph is refused. -/
-theorem bulk_flushed_refused (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat) (a : List Char)
-    (b v : Bool) (hu : '\uFFFD' ∉ a) (h : ∀ k, ks k ≠ some g) :
-    bulkFlow b true v (GraphCore.keyOfWrite false ks reg g a).isSome = (if b then ["discard"] else []) ++ ["error"] := by
-  rw [GraphCore.keyOfWrite_unheld ks reg g a hu h]; cases b <;> cases v <;> rfl
+theorem bulk_flushed_refused (sel : Nat) (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat) (a : List Char)
+    (b v : Bool) (h : ∀ k, ks k ≠ some g) :
+    bulkFlow b true v (GraphCore.keyOfWrite false sel ks reg g a).isSome = (if b then ["discard"] else []) ++ ["error"] := by
+  rw [GraphCore.keyOfWrite_unheld sel ks reg g a h]; cases b <;> cases v <;> rfl
 
 /-- `graph_bulk_insert`'s worker as a concurrent writer (#4133): a batch that staged no RediSearch
 document (`upgrade_to_write(fork, !docs.is_empty())` on a graph with no Fulltext or Vector index)

@@ -3,8 +3,8 @@ import GraphPersist.RedisType.Db
 
 | here | there |
 | --- | --- |
-| `ioKeyName`           | `io_key_name`: NULL name → `""`, else the lossy UTF-8 rendering |
-| `MS`, `alloc`         | `GRAPH_REGISTRY` (keyed by `graph_id`, the `Arc`'s identity, #3424; `reg a` = where graph `a` lives), `DECODE_STATE.placeholders`, and the `Arc<RwLock<ThreadedGraph>>` values (`some none` = a placeholder `ThreadedGraph`, `some (some v)` = a loaded graph) |
+| `ioKeyName`           | `io_key_name`: NULL name → `b""`, else the key's exact bytes (a `KeyName`, #3424) |
+| `MS`, `alloc`, `registerAt` | `GRAPH_REGISTRY` (`reg a` = where graph `a` lives, by its `graph_id`; `register_graph_at` = `registerAt`: the graph previously at that `(db, exact key)` is displaced, #3424), `DECODE_STATE.placeholders`, and the `Arc<RwLock<ThreadedGraph>>` values (`some none` = a placeholder `ThreadedGraph`, `some (some v)` = a loaded graph) |
 | `loadWhole`           | `graph_rdb_load`, `LoadedKey::Graph` arm: `register_graph_at(db, key_name, arc)` |
 | `loadPartial`         | `graph_rdb_load`, `LoadedKey::Partial` arm |
 | `finalizePending`     | `finalize_pending_graphs` + `install_graph` |
@@ -25,24 +25,38 @@ it: `none` after every key but the last of a multi-key graph, the finished graph
   no virtual key is registered; all placeholders are dropped.
 * `load_same_name_two_dbs` — two graphs of one name in two databases are both registered,
   each at its own location (#2782: the name-keyed registry kept only the last).
+* `load_same_key_displaces` — loading a graph at a key another graph is registered at (a
+  second load into a key, `DEBUG RELOAD` after a non-flushing load) leaves only the new one.
 * `cache_size_on_load` — a loaded graph's query cache has the configured `CACHE_SIZE`.
 -/
 namespace GraphPersist.RedisType
 
 variable {Nm V : Type} [DecidableEq Nm]
 
--- RUST src/redis_type.rs `io_key_name` [PROVEN] RedisType.ioKeyName: ioKeyName_spec (GetKeyNameFromIO/StringPtrLen results are inputs)
-/-- `io_key_name`: `RedisModule_GetKeyNameFromIO` may return NULL. `lossy` is
-`String::from_utf8_lossy`. -/
-def ioKeyName (lossy : List UInt8 → String) (raw : Option (List UInt8)) : String :=
+-- RUST src/redis_type.rs `io_key_name` [PROVEN] RedisType.ioKeyName (#3424: exact bytes, KeyName::new(..).as_bytes() = the bytes, RedisLayer KeyName.asBytes_new): ioKeyName_spec (GetKeyNameFromIO/StringPtrLen results are inputs)
+/-- `io_key_name`: `RedisModule_GetKeyNameFromIO` may return NULL (then `b""`); else the
+key's bytes, exactly (a `KeyName`, compared by its bytes — no lossy step). -/
+def ioKeyName (raw : Option (List UInt8)) : List UInt8 :=
   match raw with
-  | none => ""
-  | some b => lossy b
+  | none => []
+  | some b => b
 
-theorem ioKeyName_spec (lossy : List UInt8 → String) :
-    ioKeyName lossy none = "" ∧ ∀ b, ioKeyName lossy (some b) = lossy b := ⟨rfl, fun _ => rfl⟩
+theorem ioKeyName_spec : ioKeyName none = [] ∧ ∀ b, ioKeyName (some b) = b := ⟨rfl, fun _ => rfl⟩
+
+/-- Two keys whose bytes differ are two names, whatever their UTF-8 rendering. -/
+theorem ioKeyName_inj (a b : List UInt8) (h : ioKeyName (some a) = ioKeyName (some b)) : a = b := h
 
 def fupd {α β : Type} [DecidableEq α] (f : α → β) (a : α) (x : β) : α → β := fun b => if b = a then x else f b
+
+/-- `register_graph_at(db, kn, arc)` = `GraphRegistry::insert`: graph `a` is at `kn`, and a
+graph registered at `kn` before is displaced (no longer registered). -/
+def registerAt (reg : Nat → Option Nm) (a : Nat) (kn : Nm) : Nat → Option Nm :=
+  fun b => if b = a then some kn else if reg b = some kn then none else reg b
+
+/-- Nothing at the key: nothing is displaced. -/
+theorem regAt_fresh (reg : Nat → Option Nm) (a : Nat) (kn : Nm) (h : ∀ b, reg b ≠ some kn) :
+    registerAt reg a kn = fupd reg a (some kn) := by
+  funext b; simp [registerAt, fupd, h b]
 
 structure MS (Nm V : Type) where
   reg : Nat → Option Nm
@@ -54,11 +68,11 @@ structure MS (Nm V : Type) where
 def alloc (ms : MS Nm V) (c : Option V) : MS Nm V × Nat :=
   ({ ms with heap := fupd ms.heap ms.next (some c), next := ms.next + 1 }, ms.next)
 
--- RUST src/redis_type.rs `graph_rdb_load` [PROVEN] RedisType.loadWhole/loadPartial (registry keyed by graph id, entries (db, name)): load_main_last, load_main_first (registry entry = (db, key), key value = finished graph, no vkey registered, any key order), load_same_name_two_dbs (#2782); decoder Persist.multi_load, Persist.multi_load_db (DECODE_STATE keyed by (io_db, name)); cacheOnLoad: cache_size_on_load (W5-rdb-1 fixed by #3262 361f62ac1)
+-- RUST src/redis_type.rs `graph_rdb_load` [PROVEN] RedisType.loadWhole/loadPartial (register_graph_at = registerAt: by (db, exact key bytes), displacing; registry entries by graph id): load_main_last, load_main_first (registry entry = (db, key), key value = finished graph, no vkey registered, any key order), load_same_name_two_dbs (#2782), load_same_key_displaces; decoder Persist.multi_load, Persist.multi_load_db (DECODE_STATE keyed by (io_db, name)); cacheOnLoad: cache_size_on_load (W5-rdb-1 fixed by #3262 361f62ac1)
 /-- `LoadedKey::Graph`: a fresh `Arc`, registered at the key, returned to Redis. -/
 def loadWhole (ms : MS Nm V) (kn : Nm) (v : V) : MS Nm V × Nat :=
   let (ms1, a) := alloc ms (some v)
-  ({ ms1 with reg := fupd ms1.reg a (some kn) }, a)
+  ({ ms1 with reg := registerAt ms1.reg a kn }, a)
 
 /-- `LoadedKey::Partial { is_virtual }`. Returns the state, what is left in
 `finalized[graph_name]`, and the `Arc` handed to Redis. -/
@@ -69,11 +83,11 @@ def loadPartial (ms : MS Nm V) (fin : Option V) (gname kn : Nm) (isVirtual : Boo
     | some p => ({ ms with heap := fupd ms.heap p (some (some v)), ph := fupd ms.ph kn none }, none, p)
     | none =>
       let (ms1, a) := alloc ms (some v)
-      ({ ms1 with reg := fupd ms1.reg a (some kn) }, none, a)
+      ({ ms1 with reg := registerAt ms1.reg a kn }, none, a)
   | none =>
     let (ms1, p) := alloc ms none
     let ms2 := { ms1 with ph := fupd ms1.ph kn (some p) }
-    (if isVirtual then ms2 else { ms2 with reg := fupd ms2.reg p (some kn) }, fin, p)
+    (if isVirtual then ms2 else { ms2 with reg := registerAt ms2.reg p kn }, fin, p)
 
 -- RUST src/redis_type.rs `finalize_pending_graphs` [PROVEN] RedisType.finalizePending (pending keyed by (db, name), registry by graph id): load_main_first, load_main_last, load_same_name_two_dbs; #3643 finalize_pending_graph's Err logs and installs nothing (fin = none: the placeholder stays, the pending entry is dropped)
 -- RUST src/redis_type.rs `install_graph` [PROVEN] RedisType.finalizePending (install arm): load_main_first
@@ -139,6 +153,7 @@ theorem load_main_last (ms : MS Nm V) (gname : Nm) (vkeys : List Nm) (R : V)
   have hr : r = (⟨fupd ms1.reg ms1.next (some gname), ms1.ph, fupd ms1.heap ms1.next (some (some R)),
       ms1.next + 1⟩, none, ms1.next) := by
     simp [r, loadPartial, hph, alloc]
+    exact regAt_fresh _ _ _ (fun b => by simp only [ms1]; rw [i1]; exact hf.reg b gname (by simp))
   have hreg1 : ∀ a, ms1.reg a = ms.reg a := fun a => by simp only [ms1]; rw [i1]
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp [ms3, finalizePending, hr, fupd]
@@ -177,6 +192,7 @@ theorem load_main_first (ms : MS Nm V) (gname : Nm) (pre post : List Nm) (last :
       ⟨fupd msA.reg msA.next (some gname), fupd msA.ph gname (some msA.next),
         fupd msA.heap msA.next (some none), msA.next + 1⟩ := by
     simp [loadPartial, alloc]
+    exact regAt_fresh _ _ _ (fun b => by simp only [msA]; rw [a1]; exact hf.reg b gname (by simp))
   let msB := (loadPartial msA none gname gname (decide (gname ≠ gname))).1
   obtain ⟨b1, b2, b3, b4⟩ := loadPrefix_virtual msB gname post hpost
   have hsplit : ms1 = loadPrefix msB gname post := by
@@ -217,13 +233,22 @@ theorem load_main_first (ms : MS Nm V) (gname : Nm) (pre post : List Nm) (last :
 /-- **Two graphs of one name in two databases are both registered**, each at its own
 `(db, name)` (#2782: the name-keyed registry kept only the one loaded last). -/
 theorem load_same_name_two_dbs {N : Type} [DecidableEq N] (ms : MS (Int × N) V) (n : N) (d1 d2 : Int)
-    (v w : V) :
+    (hd : d1 ≠ d2) (v w : V) :
     let r1 := loadWhole ms (d1, n) v
     let r2 := loadWhole r1.1 (d2, n) w
     r1.2 ≠ r2.2 ∧ r2.1.reg r1.2 = some (d1, n) ∧ r2.1.reg r2.2 = some (d2, n) ∧
       r2.1.heap r1.2 = some (some v) ∧ r2.1.heap r2.2 = some (some w) := by
   intro r1 r2
-  simp [r1, r2, loadWhole, alloc, fupd]
+  simp [r1, r2, loadWhole, alloc, fupd, registerAt, hd]
+
+/-- **Loading at a key displaces the graph registered there** (`GraphRegistry::insert`): one
+key holds one value, so only the graph loaded last is registered at it. -/
+theorem load_same_key_displaces (ms : MS Nm V) (kn : Nm) (v w : V) :
+    let r1 := loadWhole ms kn v
+    let r2 := loadWhole r1.1 kn w
+    r2.1.reg r1.2 = none ∧ r2.1.reg r2.2 = some kn := by
+  intro r1 r2
+  simp [r1, r2, loadWhole, alloc, registerAt]
 
 -- RUST src/redis_type.rs `graphmeta_rdb_load` [PROVEN] RedisType.metaLoad: metaLoad_spec (decode = rdb_load_graph: Persist.key_rt/run_keys); cacheOnLoad: cache_size_on_load
 /-- `graphmeta_rdb_load`: decode like a graph key (`rdb_load_graph(rdb, io_db(rdb), …)`), keep a dummy byte on success,

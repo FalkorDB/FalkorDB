@@ -225,8 +225,8 @@ theorem drain_conserves {α} (b q : List α) (c : Bool) :
 
 /-! ## Re-keying (`resolve_current_names`)
 
-The registry is keyed by graph identity (#2782): each batch graph is looked up by its id, and
-resolves to its entry's `(db, name)` — the captured name when it is equal. An entry is then
+Each batch graph is looked up by its id (`GraphRegistry::key_of`, #2782/#3424), and resolves to
+its entry's `(db, name)` — exact key bytes, so no captured name is kept to compare. An entry is then
 re-keyed to its graph's `(db, name)`, or dropped if the graph resolved to nothing. -/
 
 /-- A graph is identified by its allocation (`data_ptr`); `db` is set by `resolve`. -/
@@ -238,13 +238,11 @@ structure PE where
 
 structure BG where
   graph : Nat
-  captured : List Char
   current : Option (Nat × List Char)
 
 /-- One batch graph: one registry lookup by identity. -/
 def resolveOne (reg : GraphCore.Reg) (b : BG) : BG :=
-  { b with current := (reg.get b.graph).map fun e =>
-      (e.db, if b.captured = e.name then b.captured else e.name) }
+  { b with current := (reg.get b.graph).map fun e => (e.db, e.name) }
 
 def resolveGraphs (reg : GraphCore.Reg) (gs : List BG) : List BG := gs.map (resolveOne reg)
 
@@ -258,7 +256,7 @@ def retain (gs : List BG) : List PE → List PE
     | some (d, n) => ⟨n, pe.graph, d⟩ :: retain gs ps
     | none => retain gs ps
 
--- RUST src/telemetry.rs `resolve_current_names` [PROVEN] Telemetry.resolve/resolveOne/retain (#3424: one lookup by graph id, (db, name)): retain_sound, retain_drops, resolve_unmoved, resolve_sound, resolve_unregistered
+-- RUST src/telemetry.rs `resolve_current_names` [PROVEN] Telemetry.resolve/resolveOne/retain (#3424: one key_of lookup by graph id, (db, exact name)): retain_sound, retain_drops, resolve_unmoved, resolve_sound, resolve_unregistered
 def resolve (reg : GraphCore.Reg) (gs : List BG) (d : List PE) : List PE :=
   retain (resolveGraphs reg gs) d
 
@@ -285,18 +283,17 @@ theorem retain_drops (gs : List BG) (d : List PE) (g : Nat) (h : nameOf gs g = n
   have := (retain_sound gs d pe hpe).1
   rw [e, h] at this; cases this
 
-/-- An unmoved graph resolves to the key the query addressed, in its database. -/
-theorem resolve_unmoved (reg : GraphCore.Reg) (b : BG) (e : GraphCore.Ent) (h : reg.get b.graph = some e)
-    (hn : e.name = b.captured) : (resolveOne reg b).current = some (e.db, b.captured) := by
+/-- An unmoved graph resolves to the key the query addressed (`captured`), in its database. -/
+theorem resolve_unmoved (reg : GraphCore.Reg) (b : BG) (captured : List Char) (e : GraphCore.Ent)
+    (h : reg.get b.graph = some e)
+    (hn : e.name = captured) : (resolveOne reg b).current = some (e.db, captured) := by
   simp [resolveOne, h, hn]
 
 /-- A graph resolves to exactly its own registry entry's `(db, name)` — never to a key that
 names a different graph (`FLUSHALL` + rebind, a same-name graph of another database). -/
 theorem resolve_sound (reg : GraphCore.Reg) (b : BG) :
     (resolveOne reg b).current = (reg.get b.graph).map (fun e => (e.db, e.name)) := by
-  simp only [resolveOne]; cases reg.get b.graph with
-  | none => rfl
-  | some e => simp only [Option.map]; split <;> simp_all
+  rfl
 
 /-- An unregistered graph (deleted, flushed) resolves to nothing, so its entries are dropped. -/
 theorem resolve_unregistered (reg : GraphCore.Reg) (b : BG) (h : reg.get b.graph = none) :

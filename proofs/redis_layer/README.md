@@ -113,7 +113,6 @@ All confirmed live against C (`repro_live.py` in this folder, and the scripts na
 |---|---|---|---|
 | 10 | `leading_space_divergence` | `CACHE_SIZE " 10"` and `GRAPH.CONFIG SET RESULTSET_SIZE " 5"` succeed on C and are refused by Rust | **Open** (confirmed live, not filed) |
 | 13 | none | `CREATE (a:A) DELETE a` reports no node stats in the verbose format (minor) | **Open**, not filed |
-| 15 | `bug2653_nonutf8_key_mangled` (`KeyName.lean`) | A non-UTF-8 graph key is replicated and signalled under its `from_utf8_lossy` form: `\xc3(bin` → `\xef\xbf\xbd(bin`, so the replica writes a different key. Property `ReplicatedKeyIsStored` (C: `c_ok`) | **Open** (#2653) |
 | 16 | `rewrite_reload_counterexamples` (`ConfigRewrite.lean`) | `CONFIG REWRITE` saves `graph.<NAME> <value>` for what `GRAPH.CONFIG SET` or a load argument stored; a value outside the native config's range aborts the next start | **Open**, not filed. Confirmed live (FINDINGS): `CACHE_SIZE 2000` as a load argument and `GRAPH.CONFIG SET JS_HEAP_SIZE 5000000000`. Model only, not live-checked: `THREAD_COUNT` > 1024, `INDEX_WORKER_THREADS` > 1024, `NODE_CREATION_BUFFER` > 2^30 as load arguments, `JS_HEAP_SIZE` > 2^32 as a load argument, `JS_STACK_SIZE` > 2^32 by either path |
 | 19 | `bug3447_compact_cancelled_new_type_panics` (`RelLookup.lean`) | **Crash.** `CREATE (a)-[r:NEW_TYPE]->(b) DETACH DELETE a RETURN r --compact`: the cascaded edge is snapshotted, but its type is never registered (`Pending::commit` registers only surviving groups, `pending.rs:872-873`, `:1242-1251`), so `get_type_id(..).unwrap()` (`reply.rs:260`) panics; verbose works. Property `RegisteredTypes` ⇒ `ReplyTotal` once nothing is pending (`replyTotal_of_registered` also needs `s.pending = []`: a pending relationship can satisfy `RegisteredTypes` while the modelled lookups still fail) | **Open** (#3447, compact-reply part) |
 
@@ -140,7 +139,7 @@ C-side bugs seen along the way: C crashes on some malformed bulk tokens, and cou
 | `QuerySession.lean` | The per-query lock and GIL protocol in `query_session.rs` |
 | `GraphCore.lean` | `graph_core.rs`: names, the registry keyed by graph identity (`register_keeps_others`, `relocate_moves`, `swapDbs_get`), write commit, dispatch, queue admission |
 | `MultiDb.lean` | #2782 (fixed): several Redis databases over the registry keyed by graph identity, each entry with its `(db, name)`; `graph_query`'s create/open path (`writes_succeed`, `repro_ok`) |
-| `KeyName.lean` | #2653: key names as bytes, a concrete `from_utf8_lossy`, the replicated key |
+| `KeyName.lean` | `KeyName`: a graph key as its exact bytes; the replicated key is the stored key (`replicated_key_is_stored`, C: `c_ok`; #2653 fixed by #3424) |
 | `ErrorText.lean` | `str_as_legal_resp_string` (error and simple-string reply text) on bytes |
 | `Commands.lean`, `Commands2.lean` | The smaller command handlers: constraint, record, copy, bulk, memory, config get, and others |
 | `Telemetry.lean`, `TelemetryReg.lean`, `TelemetryLoop.lean`, `TelemetryFreed.lean` | `telemetry.rs`: stream names, the query registry, batching, the flusher, the persistence strip and freed-graph stream queue |
@@ -155,16 +154,16 @@ All `.lean` files except the root are under `RedisLayer/`. The project has no La
 
 ## Coverage
 
-The project has 340 coverage rows across `src/`. The biggest files are `buffered_io.rs` (63), `telemetry.rs` (49), `graph_core.rs` (44), `query_session.rs` (35) and `bulk_insert.rs` (23).
+The project has 353 coverage rows across `src/`. The biggest files are `buffered_io.rs` (63), `graph_core.rs` (48), `telemetry.rs` (46), `query_session.rs` (35) and `bulk_insert.rs` (23).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 298 |
+| PROVEN | 310 |
 | CONDITIONAL | 0 |
-| AXIOMATISED | 40 |
-| NOT COVERED | 2 |
+| AXIOMATISED | 38 |
+| NOT COVERED | 5 |
 
-- **AXIOMATISED:** wrappers around the Redis module API (`RedisModule_*`), libc (`pipe`, `fork`, `_exit`, `waitpid`, `pthread_atfork`), the OS clock and file-descriptor I/O (including the banner's terminal I/O in `banner/mod.rs`). Most are in `graph_core.rs` (15).
+- **AXIOMATISED:** wrappers around the Redis module API (`RedisModule_*`), libc (`pipe`, `fork`, `_exit`, `waitpid`, `pthread_atfork`), the OS clock and file-descriptor I/O (including the banner's terminal I/O in `banner/mod.rs`). Most are in `graph_core.rs` (18).
 - **Banner (#3973, #4074):** `graph_init` prints the logo before anything can fail (`ModuleInit.graphInit_banner_first`); `write_bounded` waits for the output queue before each line, so the terminal is not touched after the last line (`Banner.wb_last_is_write`, `wb_failed_wait_no_write`).
 - **`on_shutdown`:** the index builder is stopped unconditionally since the `index-falkordb` feature gate was removed (`ModuleInit.onShutdown`, one parameter: whether every builder worker exited).
 

@@ -95,13 +95,23 @@ def onLoading (subevent : Nat) : Bool := subevent == 3 || subevent == 4
 theorem onLoading_only_end (s : Nat) : onLoading s = true ↔ s = 3 ∨ s = 4 := by
   simp [onLoading]
 
--- RUST src/module_init.rs `on_flush` [PROVEN] ModuleInit.onFlush (#3844 FLUSH_IN_PROGRESS): onFlush_start, onFlush_end
-/-- `on_flush` (#3844): the new `FLUSH_IN_PROGRESS`, raised by
-`REDISMODULE_SUBEVENT_FLUSHDB_START` (0) and lowered by `..._END` (1)
-(see `Telemetry.queue_flushing`). -/
-def onFlush (subevent : Nat) : Bool := subevent == 0
-theorem onFlush_start : onFlush 0 = true := rfl
-theorem onFlush_end : onFlush 1 = false := rfl
+-- RUST src/module_init.rs `on_flush` [PROVEN] ModuleInit.onFlush (#3424: FLUSHDB_START unregisters the flushed db's graphs, GraphCore.flush; FLUSH_IN_PROGRESS gone): onFlush_start, onFlush_end, onFlush_db, onFlush_null
+/-- `on_flush`: on `REDISMODULE_SUBEVENT_FLUSHDB_START` (0) with flush info, the graphs of the
+flushed database (`dbnum`, `-1` for all) leave the registry (`unregister_flushed_graphs`),
+before any of them is freed (see `Telemetry.flushed_freed_queues_nothing`); `..._END` (1) and
+a null `data` do nothing. -/
+def onFlush (r : GraphCore.Reg) (subevent : Nat) (dataNull : Bool) (dbnum : Int) : GraphCore.Reg :=
+  if subevent ≠ 0 ∨ dataNull then r
+  else GraphCore.flush r (if dbnum = -1 then none else some dbnum.toNat)
+/-- `FLUSHALL`: nothing stays registered. -/
+theorem onFlush_start (r : GraphCore.Reg) : onFlush r 0 false (-1) = [] := rfl
+theorem onFlush_end (r : GraphCore.Reg) (n : Bool) (d : Int) : onFlush r 1 n d = r := by
+  simp [onFlush]
+/-- `FLUSHDB` of `d`: exactly that database's graphs go. -/
+theorem onFlush_db (r : GraphCore.Reg) (d : Nat) : onFlush r 0 false (d : Int) = GraphCore.flush r (some d) := by
+  simp [onFlush]
+theorem onFlush_null (r : GraphCore.Reg) (s : Nat) (d : Int) : onFlush r s true d = r := by
+  simp [onFlush]
 
 -- RUST src/module_init.rs `on_shutdown` [PROVEN] ModuleInit.onShutdown (online_build::stop unconditional since #3751 removed the feature gate): onShutdown_flusher_first, onShutdown_builder_before_pool, onShutdown_no_teardown_under_a_left_worker, onShutdown_all_exited
 /-- `on_shutdown`: the teardown order. The telemetry flusher stops first, then the native index
@@ -209,7 +219,7 @@ theorem rename_to_alone (s : KS) (db : Nat) (k : List Char) (v : Option Nat)
   | some g => simp [GraphCore.relocate_absent _ _ _ _ (h g rfl)]
 
 /-- A full RENAME of a registered graph re-keys its entry to the new key and deletes the
-stream of the old name — unless another graph of the database shares it (lossy twin). -/
+stream of the old name — unless a graph is registered under that name again. -/
 theorem rename_pair (s : KS) (db : Nat) (a b : List Char) (g : Nat) (v0 : Option Nat) (e : GraphCore.Ent)
     (h : s.registry.get g = some e) :
     let s' := onKeyspace (onKeyspace s "rename_from" db a v0) "rename_to" db b (some g)
