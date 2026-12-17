@@ -16,7 +16,9 @@
 #   tests/test_e2e.py::test_vector_query[euclidean]  #4321
 #
 # A test listed here fails in every build that runs it (release, and debug for the root suites):
-# an unwired path does. A failure in one build only is a bug to fix, not a line here.
+# an unwired path does. A failure in one build only is a bug to fix, not a line here. The TCK
+# cannot be listed: it is one test that stops at its first failing scenario, so check_ledger.py
+# refuses a tests/tck/ line, and a TCK failure is a regression.
 #
 # Lines starting with `#` and blank lines are ignored. The PR that closes an issue deletes every
 # line naming it. The file goes when the native index becomes the default.

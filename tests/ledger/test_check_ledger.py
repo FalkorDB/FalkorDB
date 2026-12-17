@@ -117,6 +117,12 @@ def test_entry_without_issue_is_refused(tmp_path, line):
     assert "is not `<node id>  #<issue>`" in out
 
 
+def test_tck_is_refused(tmp_path):
+    status, out = run(tmp_path, entries("tests/tck/test_tck.py::test_tck", *FAILING))
+    assert status != 0
+    assert "is the TCK: a TCK failure is a regression, never a line" in out
+
+
 def test_selection_skips_only_files_it_did_not_run(tmp_path):
     elsewhere = "tests/flow/test_other.py::testO::test_x"
     skipped = "tests/flow/test_s.py::testS::test_skip"

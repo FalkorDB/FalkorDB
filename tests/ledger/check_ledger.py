@@ -57,7 +57,8 @@ class Suite(NamedTuple):
 
 def read_ledger(path: Path) -> dict[str, str]:
     """Map each ledgered node id to its line. A line that names no issue, or a test twice, is an
-    error: an entry that cannot say which pull request removes it cannot be held to that."""
+    error: an entry that cannot say which pull request removes it cannot be held to that. So is a
+    line for the TCK, which is one test that stops at its first failing scenario."""
     ledger: dict[str, str] = {}
     for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
@@ -67,6 +68,10 @@ def read_ledger(path: Path) -> dict[str, str]:
         if entry is None:
             sys.exit(f"{path}:{number}: `{line}` is not `<node id>  #<issue>`")
         test = entry.group(1)
+        if test.startswith("tests/tck/"):
+            # One pytest test runs every scenario and stops at the first failure: a line for it
+            # would excuse the whole TCK, every scenario after the one that failed included.
+            sys.exit(f"{path}:{number}: `{test}` is the TCK: a TCK failure is a regression, never a line")
         if test in ledger:
             sys.exit(f"{path}:{number}: `{test}` is ledgered twice")
         ledger[test] = line
