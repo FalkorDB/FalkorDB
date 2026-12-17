@@ -198,8 +198,9 @@ def stats(ms) -> dict:
 
 
 def _reader(port, texts, stop, out) -> None:
-    """KNN reads back to back until `stop`: each read's start (monotonic s) and ms; errors counted."""
-    r, starts, ms, errors, i = client(port), [], [], 0, 0
+    """KNN reads back to back until `stop`: each read's start (monotonic s) and ms, and each
+    failed read's start."""
+    r, starts, ms, errors, i = client(port), [], [], [], 0
     r.execute_command("GRAPH.RO_QUERY", GRAPH, texts[0])
     out.put("reading")
     while not stop.is_set():
@@ -209,7 +210,7 @@ def _reader(port, texts, stop, out) -> None:
             starts.append(t0)
             ms.append((time.monotonic() - t0) * 1e3)
         except redis.ResponseError:
-            errors += 1
+            errors.append(t0)
         i += 1
     out.put((starts, ms, errors))
 
@@ -233,34 +234,40 @@ class Reader:
             raise RuntimeError(f"the reader did not start (exit code {self.proc.exitcode})")
 
     def during(self, start: float, end: float) -> dict:
-        """Stop; the reads that started inside [start, end]."""
+        """Stop; the reads, and the failed reads, that started inside [start, end]."""
         self.stop.set()
         starts, ms, errors = self.out.get(timeout=600)
         self.proc.join(60)
         inside = [m for s, m in zip(starts, ms, strict=True) if start <= s <= end]
-        return {**stats(inside), "errors": errors}
+        return {**stats(inside), "errors": sum(start <= t <= end for t in errors)}
 
 
 class PeakRss:
     """The server's RSS, sampled 10 times a second on its own connection; `peak` its highest."""
 
     def __init__(self, port: int):
-        self.r, self.stop = client(port), threading.Event()
+        self.r, self.stop, self.error = client(port), threading.Event(), None
         self.peak = sample(self.r)[1]
         self.thread = threading.Thread(target=self.watch, daemon=True)
 
     def watch(self) -> None:
-        while not self.stop.wait(0.1):
-            self.peak = max(self.peak, sample(self.r)[1])
+        try:
+            while not self.stop.wait(0.1):
+                self.peak = max(self.peak, sample(self.r)[1])
+        except Exception as exc:  # handed to the phase in __exit__
+            self.error = exc
 
     def __enter__(self) -> PeakRss:
         self.thread.start()
         return self
 
-    def __exit__(self, *exc) -> None:
+    def __exit__(self, kind, *exc) -> None:
+        """A sampler that stopped early fails the phase: its peak would be a part's."""
         self.stop.set()
         self.thread.join(10)
         self.r.close()
+        if self.error is not None and kind is None:
+            raise RuntimeError(f"RSS sampling stopped early: {self.error!r}") from self.error
 
 
 class Server:
@@ -436,12 +443,13 @@ class Side:
             s.query(self.index())
             self.ready(s)
             reader = Reader(s.port, self.knn_texts(p.k_latency)) if plan.full else None
-            t0 = time.monotonic()
             with PeakRss(s.port) as load:
+                t0 = time.monotonic()
                 self.m["writes of 1000"] = stats(self.load(s, plan.n))
-            self.m["load s"], self.m["load peak"] = time.monotonic() - t0, load.peak
+                end = time.monotonic()
+            self.m["load s"], self.m["load peak"] = end - t0, load.peak
             if reader:
-                self.m["reads during load"] = reader.during(t0, t0 + self.m["load s"])
+                self.m["reads during load"] = reader.during(t0, end)
             self.m["rss index"] = self.settle(s)
             self.m["load count loaded"] = self.count_ok(s)  # the ids the deletes and SETs use
             if plan.full:
@@ -599,13 +607,14 @@ class Side:
         return int(nodes == matched == self.plan.n and same and len(reply[1]) == len(rows))
 
     def delete(self, s: Server, ids: np.ndarray) -> int:
-        """Delete these nodes in UNWINDs of 1,000: peak RSS from the first delete until the index
-        is one graph again (where it says; else until the last delete), sampled at 10 Hz."""
+        """Delete these nodes in UNWINDs of 1,000: peak RSS from the first delete until the server
+        settles (the index one graph again where it says so, then CPU and RSS quiet), sampled at
+        10 Hz. The same end on both sides, counters or not."""
         with PeakRss(s.port) as peak:
             for start in range(0, len(ids), BATCH):
                 batch = ids[start : start + BATCH].tolist()
                 s.query(f"CYPHER ids={batch} UNWIND $ids AS x MATCH (n) WHERE id(n) = x DELETE n")
-            merged(s.r, self.p.settle_timeout_s)
+            self.settle(s)
         return peak.peak
 
     def reinsert(self, s: Server, rows: np.ndarray) -> np.ndarray:
@@ -856,7 +865,8 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
     elif None not in per:  # a regression check: no higher than the baseline's
         status = {1: "regression", -1: "improvement", 0: "ok"}[kit.crossed(*per, 1 + p.lower_by, 0)]
         name, threshold = (
-            "Target 4 memory per vector, dense ids (no higher than the baseline's)",
+            f"Target 4 memory per vector, dense ids (no more than {p.lower_by:.0%} above the "
+            "baseline's)",
             1 + p.lower_by,
         )
     if None not in per:
@@ -868,7 +878,7 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
     )
     sparse = [
         (m["rss sparse index"] - m["rss sparse no index"]) / m["sparse vectors"]
-        if "rss sparse index" in m and "sparse vectors" in m
+        if "rss sparse index" in m and m.get("sparse vectors")
         else None
         for m in (cm, bm)
     ]
@@ -996,9 +1006,10 @@ def summary(plan: Plan | None, sides: dict, found: list[dict], v640: bool) -> st
 
 
 def loads(m: dict) -> int | None:
-    """1 when both loads held every row once with id(n) = n.i, read back bit for bit."""
-    counts = [m[k] for k in ("load count", "load count loaded") if k in m]
-    return min(counts) if counts else None
+    """1 when both loads held every row once with id(n) = n.i, read back bit for bit; 0 when
+    either did not; None until both were checked."""
+    counts = [m.get(k) for k in ("load count", "load count loaded")]
+    return 0 if 0 in counts else None if None in counts else 1
 
 
 def rank(findings: list[dict]) -> list[dict]:

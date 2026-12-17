@@ -725,8 +725,8 @@ the night, the release gate and `/perf all` never run them. Run one with
 
 Against v6.4.0, known by its digest, the rows are #4030's targets. Against another baseline,
 such as `main` built with the feature, the same rows are a regression check, as #4030 asks of
-a build pull request. The one change is that memory per vector must be no higher than the
-baseline's, rather than lower. Today's engine and v6.4.0 both run RediSearch, so a run of
+a build pull request. The one change is that memory per vector must be no more than 2% above the
+baseline's, rather than 2% below it. Today's engine and v6.4.0 both run RediSearch, so a run of
 today's main against v6.4.0 shows two targets that only the native index can meet as
 regressions: memory per vector lower than v6.4.0's, and Constraint 17.
 
@@ -745,7 +745,7 @@ regressions: memory per vector lower than v6.4.0's, and Constraint 17.
    - settle, which means merged, and the load invariant again (the ids the deletes and SETs use);
    - three passes over the queries at k 40 for Target 2's p50 and p99 (the first pass's rows are the recall at k 40), then recall at the other ks;
    - the same paced CREATEs and UNWINDs: the own cost with the full load;
-   - 5% of the rows deleted by id (seeded) in UNWINDs of 1,000, with RSS sampled 10 times a second from the first delete until the index is one graph again (the peak), then a settle and the `deleted` recall;
+   - 5% of the rows deleted by id (seeded) in UNWINDs of 1,000, with RSS sampled 10 times a second from the first delete until the server settles (the peak; the same end on both sides), then the `deleted` recall;
    - (`vector-sift-l2`) the same rows written again and deleted again: a second peak, for the spread between rounds.
 
    After the last recall:
@@ -787,9 +787,9 @@ against them.
 | Target 3 own cost, one vector / UNWIND of 1,000, full load over a fifth (`growth_ratio`) | the candidate's own p50 grows past 1.1x and 0.05 ms / 5 ms |
 | Target 3 own cost: no paced write waited; Target 2 load: 3 merges or more, no write waited (`invariant`) | the candidate's counters say otherwise (read at the window's end); "not reported" (info) where there are none |
 | KNN reads in each window (`invariant`) | a reader window held no read, or a read failed |
-| Target 4 memory per vector, dense ids (`bytes_per_vector`) | it is not lower than the baseline's by 2% (holding is `improvement`) |
+| Target 4 memory per vector, dense ids (`bytes_per_vector`) | against v6.4.0: it is not lower than the baseline's by 2% (holding is `improvement`); against another baseline: it is more than 2% above |
 | Target 4 memory per vector, sparse ids; peak RSS during the load | never: info |
-| Target 4 RSS peak while the deletes merge, 2 rounds (`rss_bytes`) | the mean peak is past the baseline's by more than 2x the larger spread between rounds |
+| Target 4 RSS peak from the first delete until settled, 2 rounds (`rss_bytes`) | the mean peak is past the baseline's by more than 2x the larger spread between rounds |
 | Target 5 KNN p99 / p99.9 during the load | worse than the baseline's by 0.2 / 0.5 ms; p50 is info |
 | Constraint 17 KNN p99.9 during the 100,000-vector write | past 1.2x the baseline's p99.9 under one writer (Target 2's bar) and 0.2 ms |
 
@@ -812,7 +812,7 @@ Locally, at a reduced scale (`--vectors`, `--queries`) and with a memory cap per
 ```sh
 uv run --project bench --group vector bench vector --check vector-sift-l2 \
   --vectors 20000 --queries 200 --memory 4g \
-  --candidate <image@sha256> --baseline <image@sha256> --out out
+  --candidate <image@sha256> --baseline <image@sha256> --out out --mode nightly
 ```
 
 ## Layout

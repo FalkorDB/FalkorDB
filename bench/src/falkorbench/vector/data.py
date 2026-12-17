@@ -16,8 +16,10 @@ reason).
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import tarfile
+import tempfile
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -100,11 +102,16 @@ TRIES = 3
 
 
 def fetch(file: File, cache: Path) -> Path:
-    """The pinned file in `cache`, downloaded once; checked every time it is used."""
+    """The pinned file in `cache`, downloaded once; checked every time it is used. A download
+    goes to a file of its own and takes the cached name only once it matches the pin; a cached
+    file that does not match is fetched again."""
     path = cache / file.name
-    if not path.is_file():
-        cache.mkdir(parents=True, exist_ok=True)
-        part = path.with_suffix(".part")
+    if path.is_file() and pinned(path, file) is None:
+        return path
+    cache.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=cache, prefix=f"{file.name}.", suffix=".part")
+    part = Path(name)
+    try:
         for attempt in range(TRIES):  # a stalled read times out, then tries again from the start
             try:
                 with urllib.request.urlopen(file.url, timeout=60) as src, part.open("wb") as dst:
@@ -114,11 +121,21 @@ def fetch(file: File, cache: Path) -> Path:
                 if attempt == TRIES - 1:
                     raise DataError(f"downloading {file.url} failed {TRIES} times: {exc}") from exc
                 time.sleep(10)
+        if (why := pinned(part, file)) is not None:
+            raise DataError(f"{file.url}: {why}")
         part.replace(path)
+    finally:
+        os.close(fd)
+        part.unlink(missing_ok=True)
+    return path
+
+
+def pinned(path: Path, file: File) -> str | None:
+    """None when the file is the pinned one; else what it is instead."""
     size, digest = path.stat().st_size, sha256(path)
     if (size, digest) != (file.size, file.sha256):
-        raise DataError(f"{path}: {size} B sha256 {digest}, pinned {file.size} B {file.sha256}")
-    return path
+        return f"{size} B sha256 {digest}, pinned {file.size} B {file.sha256}"
+    return None
 
 
 def fvecs(raw: bytes, dim: int) -> np.ndarray:

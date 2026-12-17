@@ -443,7 +443,8 @@ def _vector_load() -> list[str]:
         f"past {p.growth_ratio:g}x its cost at a fifth of it and by {p.growth_floor_ms:g} ms or "
         f"{p.unwind_floor_ms:g} ms",
         f"fewer than {p.min_merges} merges published",
-        f"lower than the baseline's by {p.lower_by:.0%}",
+        f"lower than its by {p.lower_by:.0%}; against another baseline it regresses more than "
+        f"{p.lower_by:.0%} above",
         f"over {p.delete_rounds} rounds a side, regresses past the baseline's by more than "
         f"{p.peak_spreads:g}x the larger spread",
         "Constraint 17:",  # #4030's number, not a constant

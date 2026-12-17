@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -200,7 +201,9 @@ def test_against_another_baseline_the_rows_are_a_regression_check():
     by_name = {f["name"]: f for f in check.judge(p, c, b, v640=False)}
     assert by_name["Target 1 recall@10, built, ef 10"]["status"] == "regression"
     assert (
-        by_name["Target 4 memory per vector, dense ids (no higher than the baseline's)"]["status"]
+        by_name["Target 4 memory per vector, dense ids (no more than 2% above the baseline's)"][
+            "status"
+        ]
         == "ok"
     )
     higher = side({}, **{"rss no index": 0, "rss index": 1_300 * p.n})
@@ -335,21 +338,52 @@ def test_a_failed_or_missing_read_window_is_a_regression():
         return row["status"]
 
     good = {"n": 9, "errors": 0}
-    assert (
-        status(
-            **{
-                "reads during load": good,
-                "reads under one writer": good,
-                "reads during big write": good,
-            }
-        )
-        == "info"
+    names = ("reads during load", "reads under one writer", "reads during big write")
+    every = dict.fromkeys(names, good)
+    assert status(**every) == "info"
+    for name in names:  # one change at a time, from three good windows
+        assert status(**{**every, name: {"n": 9, "errors": 1}}) == "regression"
+        assert status(**{**every, name: {"n": 0, "errors": 0}}) == "regression"
+        assert status(**{k: v for k, v in every.items() if k != name}) == "regression"
+
+
+class Queue:
+    """A reader process's queue, with what it put already in it."""
+
+    def __init__(self, reply):
+        self.reply = reply
+
+    def get(self, timeout):
+        return self.reply
+
+
+def test_a_read_window_counts_the_failed_reads_that_started_inside_it():
+    me = SimpleNamespace(
+        stop=SimpleNamespace(set=lambda: None),
+        proc=SimpleNamespace(join=lambda t: None),
+        out=Queue(([1.0, 2.0, 3.0], [1.0, 1.0, 1.0], [0.5, 2.5, 9.0])),
     )
-    assert (
-        status(**{"reads during load": good, "reads under one writer": {"n": 9, "errors": 1}})
-        == "regression"
-    )
-    assert status(**{"reads during load": {"n": 0, "errors": 0}}) == "regression"
+    window = check.Reader.during(me, 1.0, 3.0)
+    assert window["n"] == 3 and window["errors"] == 1
+
+
+def test_an_rss_sampler_that_stopped_early_fails_the_phase(monkeypatch):
+    samples = iter([(0.0, 100), (0.0, 120)])
+
+    def sample(r):
+        try:
+            return next(samples)
+        except StopIteration:
+            raise check.redis.ConnectionError("gone") from None
+
+    monkeypatch.setattr(check, "sample", sample)
+    monkeypatch.setattr(check, "client", lambda port: SimpleNamespace(close=lambda: None))
+    with pytest.raises(RuntimeError, match="stopped early"), check.PeakRss(0) as peak:
+        peak.thread.join(5)
+    samples = iter([(0.0, 100)] + [(0.0, 130)] * 1000)
+    with check.PeakRss(0) as peak:
+        time.sleep(0.3)
+    assert peak.peak == 130
 
 
 def test_an_invalid_baseline_window_leaves_target_2_and_constraint_17_unjudged():
@@ -379,7 +413,9 @@ def test_target_2s_p999_is_not_judged_on_a_window_that_is_not_its_load():
 
 def test_the_load_invariant_covers_both_loads():
     assert check.loads({"load count": 1, "load count loaded": 0}) == 0
-    assert check.loads({"load count": 1}) == 1
+    assert check.loads({"load count": 0}) == 0
+    assert check.loads({"load count": 1}) is None  # the second load never checked
+    assert check.loads({"load count": 1, "load count loaded": 1}) == 1
     assert check.loads({}) is None
 
 
@@ -422,3 +458,28 @@ def test_a_writer_short_of_its_rate_leaves_target_2_and_constraint_17_unjudged()
         "Target 2": "info",
         "Constraint 17": "info",
     }
+
+
+def test_a_download_takes_the_cached_name_only_when_it_matches_the_pin(tmp_path):
+    (tmp_path / "x.bin").write_bytes(b"pinned bytes")
+    (tmp_path / "y.bin").write_bytes(b"pinned bytes")
+    good = data.File((tmp_path / "x.bin").as_uri(), 12, hashlib.sha256(b"pinned bytes").hexdigest())
+    wrong = data.File((tmp_path / "y.bin").as_uri(), 12, "0" * 64)
+    cache = tmp_path / "cache"
+    with pytest.raises(data.DataError, match="pinned"):
+        data.fetch(wrong, cache)
+    assert sorted(p.name for p in cache.iterdir()) == []  # nothing cached, no .part left
+    (cache / "x.bin").write_bytes(b"stale bytes!")  # a bad cached file is fetched again
+    assert data.fetch(good, cache).read_bytes() == b"pinned bytes"
+    assert sorted(p.name for p in cache.iterdir()) == ["x.bin"]
+
+
+def test_a_sparse_cell_with_no_vectors_has_no_per_vector_value():
+    p = plan()
+    empty = {"rss sparse no index": 0, "rss sparse index": 4096, "sparse vectors": 0}
+    (row,) = [
+        f
+        for f in check.judge(p, side({}, **empty), side({}, **empty))
+        if f["name"].startswith("Target 4 memory per vector, 1 vector per")
+    ]
+    assert row["status"] == "info" and row["candidate"] is None
