@@ -750,7 +750,7 @@ regressions: memory per vector lower than v6.4.0's, and Constraint 17.
 
    After the last recall:
    - 500 single-vector writes a second for 180 s beside a reader: Target 2's p99.9, under a load the merge keeps up with (3 merges or more published, no write waited). The window ends at 180 s, so a writer that falls behind sends fewer writes, and its rate is reported;
-   - CREATEs back to back for 30 s, then SETs on loaded nodes for 30 s: Target 3's single-vector p99;
+   - 60,000 CREATEs back to back, then 60,000 SETs on loaded nodes: Target 3's single-vector p99. The same writes on both sides, so the SETs and Constraint 17 meet the same graph;
    - one write of 100,000 vectors beside a reader: Constraint 17.
 
    These writes take vectors no recall state holds: SIFT's 100,000 learn vectors, the deleted rows, then loaded rows plus noise (1% of the data's spread). The big write takes the first of them, so both sides write the same rows, and the one writer the next.

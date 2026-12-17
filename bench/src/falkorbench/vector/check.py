@@ -71,7 +71,7 @@ class Params:
     paced_writes: int = 2_000  # at 1M; scaled with --vectors
     paced_unwinds: int = 20  # Target 3's own cost of an UNWIND of 1,000, at 1M; scaled ...
     paced_unwind_gap_s: float = 2.0  # ... one every this many seconds
-    full_speed_s: float = 30.0  # Target 3's single-vector p99: CREATEs back to back, then SETs
+    single_writes: int = 60_000  # Target 3's single-vector p99: CREATEs back to back, then SETs
     deleted: float = 0.05  # Targets 1 and 4: the share of the load deleted, then merged
     big_write: int = 100_000  # Constraint 17's write, at 1M; scaled with --vectors
     delete_rounds: int = 2  # Target 4: the deletes and their merge, this many times a side ...
@@ -344,7 +344,7 @@ class Plan:
         self.big = max(BATCH, round(p.big_write * scale))
         self.window = max(30.0, p.write_window_s * scale)
         self.writer = round(p.write_rate * self.window)
-        self.single_cap = round(p.full_speed_s * 2_000)  # writes per loop: 0.5 ms each at best
+        self.single = max(BATCH, round(p.single_writes * scale))  # each loop: the same writes
         self.all = np.concatenate([self.vectors.base[: self.n], self.vectors.extra])
         rng = np.random.default_rng(SEED)
         self.deleted = np.sort(rng.choice(self.n, round(self.n * p.deleted), replace=False))
@@ -362,7 +362,7 @@ class Plan:
         # left, the deleted rows, then loaded rows with noise, as many as the writes need. The
         # big write takes the first, the one writer the next, the timed single writes the rest.
         self.pool = np.concatenate([np.arange(self.n + self.own, len(self.all)), self.deleted])
-        need = (self.writer + 2 * self.single_cap + self.big - len(self.pool)) if self.full else 0
+        need = (self.writer + 2 * self.single + self.big - len(self.pool)) if self.full else 0
         if need > 0:
             copies = self.all[rng.choice(self.n, need)].astype(np.float64)
             noise = rng.normal(0.0, 0.01 * float(self.all[: self.n].std()), copies.shape)
@@ -370,6 +370,15 @@ class Plan:
             self.pool = np.concatenate([self.pool, np.arange(len(self.all), len(self.all) + need)])
             self.all = np.concatenate([self.all, noisy.astype(np.float32)])
         self._truth: dict[str, truth.Truth] = {}
+
+    def singles(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Target 3's single writes: the rows the CREATEs write, the rows the SETs write and the
+        nodes they set. Fixed, so both sides write the same and SET and Constraint 17 meet the
+        same graph."""
+        rest = self.pool[self.big + self.writer :]
+        live = self.live["deleted"]
+        targets = np.random.default_rng(SEED).choice(live[live < self.n], self.single)
+        return rest[: self.single], rest[self.single : 2 * self.single], targets
 
     def truth(self, state: str) -> truth.Truth:
         """The exact top 10 of the state's rows; 'built' and 'loaded' hold the same rows."""
@@ -456,7 +465,7 @@ class Side:
                 t0 = time.monotonic()
                 writes = self.load(s, plan.n)
                 end = time.monotonic()
-            self.m["writes of 1000"] = stats(writes)
+                self.m["writes of 1000"] = stats(writes)  # kept if the sampler then fails
             self.m["load s"], self.m["load peak"] = end - t0, load.peak
             if reader:
                 self.m["reads during load"] = reader.during(t0, end)
@@ -489,7 +498,6 @@ class Side:
         """The writes after the last recall: Target 2's p99.9, Target 3's p99, Constraint 17."""
         p, plan = self.p, self.plan
         big, rows = plan.pool[: plan.big], plan.pool[plan.big : plan.big + plan.writer]
-        pool = iter(plan.pool[plan.big + plan.writer :])
         reader = Reader(s.port, self.knn_texts(p.k_latency))
         index_stats(s.r, reset=True)
         t0 = time.monotonic()
@@ -499,17 +507,11 @@ class Side:
         self.m["reads under one writer"] = reader.during(t0, end)
         self.m["one writer"] = {"rate": sent / (end - t0), "writes": sent, "stats": counts}
         self.settle(s)
-        budget = self.plan.single_cap
-        live = self.plan.live["deleted"]
-        targets = np.random.default_rng(SEED).choice(live[live < self.plan.n], budget)
-        for name, write in (
-            ("single writes", lambda i: self.write_one(s, next(pool))),
-            ("single sets", lambda i: self.write_set(s, int(targets[i]), next(pool))),
-        ):
-            ms, end = [], time.monotonic() + p.full_speed_s
-            while time.monotonic() < end and len(ms) < budget:
-                ms.append(write(len(ms)))
-            self.m[name] = stats(ms)
+        creates, sets, targets = plan.singles()
+        self.m["single writes"] = stats([self.write_one(s, int(row)) for row in creates])
+        self.m["single sets"] = stats(
+            [self.write_set(s, int(t), int(row)) for t, row in zip(targets, sets, strict=True)]
+        )
         self.settle(s)
         text = unwind(big, plan.all[big])  # built before the window opens
         reader = Reader(s.port, self.knn_texts(p.k_latency))

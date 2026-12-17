@@ -130,7 +130,7 @@ def test_the_writes_after_the_last_recall_use_rows_no_state_holds():
     assert not live & set(p.deleted.tolist())
     assert set(range(1000, 3100)) <= live  # the own-cost writes come before the last recall
     assert not set(p.pool.tolist()) & live
-    assert len(set(p.pool.tolist())) == len(p.pool) == p.writer + 2 * p.single_cap + p.big
+    assert len(set(p.pool.tolist())) == len(p.pool) == p.writer + 2 * p.single + p.big
     assert len({tuple(v) for v in p.all[p.pool].tolist()}) == len(p.pool)  # distinct vectors
     with pytest.raises(data.DataError):
         few = data.Vectors(p.vectors.base, p.vectors.extra[:2000], p.vectors.queries)
@@ -139,6 +139,18 @@ def test_the_writes_after_the_last_recall_use_rows_no_state_holds():
 
 def side(hits, **m):
     return SimpleNamespace(hits=hits, m=m)
+
+
+def test_the_single_writes_are_the_same_rows_every_run():
+    p = plan()
+    creates, sets, targets = p.singles()
+    assert len(creates) == len(sets) == len(targets) == p.single
+    used = set(p.pool[: p.big + p.writer].tolist())
+    assert not used & set(creates.tolist()) and not used & set(sets.tolist())
+    assert not set(creates.tolist()) & set(sets.tolist())
+    assert set(targets.tolist()) <= set(p.live["deleted"].tolist())  # loaded nodes, not deleted
+    again = plan().singles()
+    assert all(np.array_equal(x, y) for x, y in zip((creates, sets, targets), again, strict=True))
 
 
 def test_recall_is_judged_paired_over_the_same_queries():
