@@ -53,6 +53,7 @@ Grouping (`GroupKey`) puts rows in a `HashMap`. The `HashMap` contract is that e
 | `main_nans_one_key` | All NaNs (any sign, any payload) are one key and one hash, for floats and vector components | `Main.lean` |
 | `signed_zeros_apart` | Float `-0.0` and `0.0` are one key; inside vectors and points they stay apart, as in C | `Main.lean` |
 | `keyWords_consistent`, `distinctFrom_eq_scan`, `distinctFrom_spec` | `list.dedup` and `list.insertListElements` without duplicates (#4236): `sort_cmp`-equal elements write equal hash words, also when one is too large to hash, so the hashed path returns exactly what a scan returns, for every hasher; nothing distinct is dropped and no duplicate is kept | `Dedup.lean` |
+| `scMain_ptr_eq_arm` | The `Arc::ptr_eq` arms of `sort_cmp` (#4236) answer what the walk would: `Equal` for a value against itself | `Main.lean` |
 | `scMain_fixes_2891` | The exact inputs from issue #2891 are now ordered correctly | `Main.lean` |
 | `list_fst_eq_lex` | The ordering half of `compare_list` is plain lexicographic order, whatever its four counters do: lists were never the problem, maps were | `Model.lean` |
 | `roundF_exact` | Every integer with \|i\| < 2⁵³ is exactly representable as `f64` | `Model.lean` |

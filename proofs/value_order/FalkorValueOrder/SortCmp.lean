@@ -215,7 +215,7 @@ theorem scIntFloat_key (i : Int) (lo : I64MIN ≤ i) (hi : i ≤ I64MAX) (f : F)
 /-! ## `Value::sort_cmp` -/
 
 mutual
--- RUST graph/src/runtime/value.rs `Value::sort_cmp` [PROVEN] SC.sc (generic in sort_cmp_f32) = Main.scMain: Main.scMain_total (total preorder on every wf value, nested lists/maps/vectors/points); the Arc::ptr_eq arms answer Equal for a value against itself, which is what the walk gives: scMain_total's reflexivity, Main.scMain_fixes_2891, SC.sc_laws
+-- RUST graph/src/runtime/value.rs `Value::sort_cmp` [PROVEN] SC.sc (generic in sort_cmp_f32) = Main.scMain: Main.scMain_total (total preorder on every wf value, nested lists/maps/vectors/points); the Arc::ptr_eq arms answer Equal for a value against itself, which is what the walk gives: Main.scMain_ptr_eq_arm, Main.scMain_fixes_2891, SC.sc_laws
 -- RUST graph/src/runtime/value.rs `Value::sort_cmp_map` [PROVEN] SC.sc map arm (len, sorted keys, values; mapC): SC.map_swap, SC.map_trans, Main.scMain_total, Main.main_hash_consistent
 /-- `Value::sort_cmp` (value.rs), arm by arm; `c32` is `sort_cmp_f32`. -/
 def sc (c32 : F → F → Ordering) : V → V → Ordering
