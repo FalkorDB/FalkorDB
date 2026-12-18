@@ -1486,7 +1486,19 @@ impl<E: IterExtract> Iter<E> {
 impl<E: IterExtract> Iterator for Iter<E> {
     type Item = E::Item;
 
+    #[inline]
     fn next(&mut self) -> Option<E::Item> {
+        // No delta layers is the common case, and then `m` is the content.
+        if self.dpit.is_none() && self.dmit.is_none() {
+            return self.mit.next();
+        }
+        self.next_merged()
+    }
+}
+
+impl<E: IterExtract> Iter<E> {
+    #[inline(never)]
+    fn next_merged(&mut self) -> Option<E::Item> {
         if self.m_next.is_none() {
             self.m_next = self.mit.next();
         }

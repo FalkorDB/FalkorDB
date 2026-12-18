@@ -24,8 +24,9 @@ namespace GBW
 /-- A stored entry `(row, col)`. -/
 abbrev Entry := Nat × Nat
 
-/-- `depleted` is set (matrix.rs) when there is no current
-entry or the current row exceeds `max_row`. -/
+/-- The iterator is depleted (matrix.rs; since #4306 the cached `row` is the
+`DEPLETED` sentinel, set by `settle`) when there is no current entry or the
+current row exceeds `max_row`. -/
 def depletedFor : List Entry → Nat → Bool
   | [], _ => true
   | e :: _, maxRow => decide (e.1 > maxRow)
@@ -146,6 +147,7 @@ theorem rowSorted_filter (p : Entry → Bool) :
 -- RUST graph/src/graph/graphblas/matrix.rs `Matrix<bool>::iter` [PROVEN] RowIter.drain_seek_eq_spec
 -- RUST graph/src/graph/graphblas/matrix.rs `Iter::new` [PROVEN] RowIter.drain_seek_eq_spec
 -- RUST graph/src/graph/graphblas/matrix.rs `Iter::seek` [PROVEN] RowIter.drain_seek_eq_spec (seekRow + NO_VALUE loop)
+-- RUST graph/src/graph/graphblas/matrix.rs `Iter::settle` [PROVEN] RowIter.drain_seek_eq_spec / drainL_eq_filter (#4306: the NO_VALUE loop plus the depleted test, caching the current row or DEPLETED: depletedFor)
 /-- **Row iteration is its specification.** For a row-sorted stored-entry list,
 `seek` then drain yields exactly the entries with `minRow ≤ row ≤ maxRow`, in
 order and once each. -/

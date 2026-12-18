@@ -2133,8 +2133,12 @@ pub trait IterExtract {
     /// read — no per-entry matrix lookup).
     ///
     /// # Safety
-    /// `it` must be a valid attached `GxB_Iterator` positioned on a valid entry.
-    unsafe fn extract(it: GxB_Iterator) -> Self::Item;
+    /// `it` must be a valid attached `GxB_Iterator` positioned on a valid entry
+    /// of row `row`.
+    unsafe fn extract(
+        it: GxB_Iterator,
+        row: u64,
+    ) -> Self::Item;
 
     /// `(row, col)` position of an item, for sorted-merge ordering.
     fn pos(item: &Self::Item) -> (u64, u64);
@@ -2146,12 +2150,12 @@ pub struct BoolExtract;
 impl IterExtract for BoolExtract {
     type Item = (u64, u64);
 
-    unsafe fn extract(it: GxB_Iterator) -> Self::Item {
-        unsafe {
-            let row = GxB_rowIterator_getRowIndex(it);
-            let col = GxB_rowIterator_getColIndex(it);
-            (row, col)
-        }
+    #[inline]
+    unsafe fn extract(
+        it: GxB_Iterator,
+        row: u64,
+    ) -> Self::Item {
+        (row, unsafe { GxB_rowIterator_getColIndex(it) })
     }
 
     fn pos(item: &Self::Item) -> (u64, u64) {
@@ -2165,9 +2169,12 @@ pub struct Uint64Extract;
 impl IterExtract for Uint64Extract {
     type Item = (u64, u64, u64);
 
-    unsafe fn extract(it: GxB_Iterator) -> Self::Item {
+    #[inline]
+    unsafe fn extract(
+        it: GxB_Iterator,
+        row: u64,
+    ) -> Self::Item {
         unsafe {
-            let row = GxB_rowIterator_getRowIndex(it);
             let col = GxB_rowIterator_getColIndex(it);
             let val = GxB_Iterator_get_UINT64(it);
             (row, col, val)
@@ -2179,12 +2186,16 @@ impl IterExtract for Uint64Extract {
     }
 }
 
+/// [`Iter::row`] once nothing is left. No matrix has this many rows.
+const DEPLETED: u64 = u64::MAX;
+
 pub struct Iter<E: IterExtract = BoolExtract> {
     m: Arc<Handle>,
     /// The underlying GraphBLAS iterator.
     inner: GxB_Iterator,
-    /// Indicates whether the iterator is depleted.
-    depleted: bool,
+    /// The row the iterator is in, or [`DEPLETED`]. Kept here so that an entry
+    /// does not cost a call into GraphBLAS to ask for it.
+    row: u64,
     /// The maximum row index for the iterator.
     max_row: u64,
     _extract: PhantomData<E>,
@@ -2244,7 +2255,7 @@ impl<E: IterExtract> Iter<E> {
         Self {
             m: m.m.clone(),
             inner: null_mut(),
-            depleted: true,
+            row: DEPLETED,
             max_row: 0,
             _extract: PhantomData,
         }
@@ -2283,20 +2294,37 @@ impl<E: IterExtract> Iter<E> {
     ) {
         self.attach();
         unsafe {
-            let mut info = GxB_rowIterator_seekRow(self.inner, min_row);
-            debug_assert!(
-                info == GrB_Info::GrB_SUCCESS
-                    || info == GrB_Info::GrB_NO_VALUE
-                    || info == GrB_Info::GxB_EXHAUSTED
-            );
-            while info == GrB_Info::GrB_NO_VALUE
-                && GxB_rowIterator_getRowIndex(self.inner) < max_row
-            {
-                info = GxB_rowIterator_nextRow(self.inner);
-            }
+            let info = GxB_rowIterator_seekRow(self.inner, min_row);
             self.max_row = max_row;
-            self.depleted =
-                info != GrB_Info::GrB_SUCCESS || GxB_rowIterator_getRowIndex(self.inner) > max_row;
+            self.settle(info);
+        }
+    }
+
+    /// Having moved to a row with `info`, go on to the first one from there that
+    /// has an entry, and note which it is, or that none is left in range.
+    ///
+    /// # Safety
+    /// The iterator is attached, and `info` is what its last move returned.
+    unsafe fn settle(
+        &mut self,
+        mut info: GrB_Info,
+    ) {
+        debug_assert!(
+            info == GrB_Info::GrB_SUCCESS
+                || info == GrB_Info::GrB_NO_VALUE
+                || info == GrB_Info::GxB_EXHAUSTED
+        );
+        unsafe {
+            let mut row = GxB_rowIterator_getRowIndex(self.inner);
+            while info == GrB_Info::GrB_NO_VALUE && row < self.max_row {
+                info = GxB_rowIterator_nextRow(self.inner);
+                row = GxB_rowIterator_getRowIndex(self.inner);
+            }
+            self.row = if info == GrB_Info::GrB_SUCCESS && row <= self.max_row {
+                row
+            } else {
+                DEPLETED
+            };
         }
     }
 }
@@ -2309,26 +2337,20 @@ impl<E: IterExtract> Iterator for Iter<E> {
     /// # Returns
     /// - `Some(E::Item)`: The next element in the matrix.
     /// - `None`: The iterator is depleted.
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.depleted {
+        if self.row == DEPLETED {
             return None;
         }
         unsafe {
-            let item = E::extract(self.inner);
+            let item = E::extract(self.inner, self.row);
             if GxB_rowIterator_nextCol(self.inner) != GrB_Info::GrB_SUCCESS {
-                let mut info = GxB_rowIterator_nextRow(self.inner);
-                debug_assert!(
-                    info == GrB_Info::GrB_SUCCESS
-                        || info == GrB_Info::GrB_NO_VALUE
-                        || info == GrB_Info::GxB_EXHAUSTED
-                );
-                while info == GrB_Info::GrB_NO_VALUE
-                    && GxB_rowIterator_getRowIndex(self.inner) < self.max_row
-                {
-                    info = GxB_rowIterator_nextRow(self.inner);
+                if self.row < self.max_row {
+                    let info = GxB_rowIterator_nextRow(self.inner);
+                    self.settle(info);
+                } else {
+                    self.row = DEPLETED;
                 }
-                self.depleted = info != GrB_Info::GrB_SUCCESS
-                    || GxB_rowIterator_getRowIndex(self.inner) > self.max_row;
             }
             Some(item)
         }

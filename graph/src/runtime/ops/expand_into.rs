@@ -240,7 +240,7 @@ impl<'a> ExpandIntoOp<'a> {
         match row_edges.len() {
             0 => Ok(None),
             1 => Ok(Some(RowIter::one(row_edges[0]))),
-            _ => Ok(Some(RowIter::many(Box::new(row_edges.into_iter())))),
+            _ => Ok(Some(RowIter::buffered(row_edges))),
         }
     }
 }

@@ -45,7 +45,7 @@ use arcstr::ArcStr;
 use crate::parser::ast::{ExprIR, Variable};
 use crate::runtime::batch::{Batch, BatchRow, Column, NullBitmap, classify_exact_column};
 use crate::runtime::eval::{ExprEval, ExprNode, counts_comprehension};
-use crate::runtime::functions::FnType;
+use crate::runtime::functions::{FnType, rand_column};
 use crate::runtime::runtime::Runtime;
 use crate::runtime::value::Value;
 use crate::runtime::vectorized::{
@@ -275,6 +275,10 @@ impl<'a> VectorEval<'a> {
                 {
                     return Ok(column);
                 }
+                // Still one draw per row, but the generator is found once.
+                if func.name == "rand" && node.num_children() == 0 {
+                    return Ok(ExprColumn::Floats(rand_column(len), NullBitmap::none(len)));
+                }
                 self.eval_function(node, batch, rows)
             }
             _ => self.eval_per_row(node, batch, rows),
@@ -314,6 +318,24 @@ impl<'a> VectorEval<'a> {
             _ => {}
         }
         Ok(self.eval(node, batch, rows)?.into_values(rows.len()))
+    }
+
+    /// [`eval_values`](Self::eval_values) as a batch column. A variable
+    /// passthrough is gathered from its own column, so a typed lane stays one
+    /// instead of going through a `Value` per row and back.
+    pub fn eval_column(
+        &self,
+        node: &ExprNode<'_>,
+        batch: &Batch<'_>,
+        rows: &[usize],
+    ) -> Result<Column, String> {
+        if let ExprIR::Variable(var) = node.data() {
+            let col = batch.column(var.id);
+            if !matches!(col, Column::Unbound) {
+                return Ok(col.gather(rows.iter().copied()));
+            }
+        }
+        Ok(Column::Values(self.eval_values(node, batch, rows)?))
     }
 
     /// A bound variable: gathered from the batch column it lives in.

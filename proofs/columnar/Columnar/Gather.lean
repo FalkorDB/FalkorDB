@@ -326,19 +326,23 @@ inductive RowIter (I : Type) where
   | one (x : Option I)
   | spread (xs : List I)
   | many (xs : List I)
+  | buffered (xs : List I)
 
--- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::next` [PROVEN] Gather.rowIterNext/drainIt: rowIter_spec
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::next` [PROVEN] Gather.rowIterNext/drainIt: rowIter_spec, rowIter_buffered (#4306 Buffered arm)
 def rowIterNext {I : Type} : RowIter I → Option I × RowIter I
   | .one x => (x, .one none)
   | .spread [] => (none, .spread [])
   | .spread (x :: xs) => (some x, .spread xs)
   | .many [] => (none, .many [])
   | .many (x :: xs) => (some x, .many xs)
+  | .buffered [] => (none, .buffered [])
+  | .buffered (x :: xs) => (some x, .buffered xs)
 
 def rowIterList {I : Type} : RowIter I → List I
   | .one x => x.toList
   | .spread xs => xs
   | .many xs => xs
+  | .buffered xs => xs
 
 def drainIt {I : Type} : Nat → RowIter I → List I
   | 0, _ => []
@@ -358,13 +362,21 @@ theorem rowIter_spec {I : Type} (x : I) (xs : List I) :
     | nil => rfl
     | cons y ys ih => simp [drainIt, rowIterNext, ih]
 
--- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::size_hint` [PROVEN] Gather.rowIterSizeHint (#3437; Many/Spread forward the inner hint): rowIterSizeHint_exact (exact = remaining rowIterList length when the inner hints are), rowIterSizeHint_one_next
+/-- #4306 `Buffered` (a `vec::IntoIter`) yields its items in order. -/
+theorem rowIter_buffered {I : Type} (xs : List I) :
+    drainIt (xs.length + 1) (.buffered xs) = xs := by
+  induction xs with
+  | nil => rfl
+  | cons y ys ih => simp [drainIt, rowIterNext, ih]
+
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::size_hint` [PROVEN] Gather.rowIterSizeHint (#3437; Many/Spread forward the inner hint; #4306 Buffered forwards vec::IntoIter's exact hint): rowIterSizeHint_exact (exact = remaining rowIterList length when the inner hints are), rowIterSizeHint_one_next
 /-- `RowIter::size_hint` (#3437): `Spread`/`Many` forward their inner iterator's hint
 (`inner`), `One` reports its exact remaining count. -/
 def rowIterSizeHint {I : Type} (inner : List I → Nat × Option Nat) : RowIter I → Nat × Option Nat
   | .one x => (x.toList.length, some x.toList.length)
   | .spread xs => inner xs
   | .many xs => inner xs
+  | .buffered xs => (xs.length, some xs.length)
 
 /-- The hint is exact whenever the inner iterators' hints are: it is never a wrong buffer size. -/
 theorem rowIterSizeHint_exact {I : Type} (inner : List I → Nat × Option Nat)

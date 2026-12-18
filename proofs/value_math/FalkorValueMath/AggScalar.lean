@@ -375,12 +375,34 @@ structure Rng (F : Type) (M : FM F) where
   draw : Nat → F
   in_range : ∀ s, M.le M.zero (draw s) = true ∧ M.le M.one (draw s) = false
 
--- RUST graph/src/runtime/functions/math.rs `register::rand` [PROVEN] AggScalar.randFn (Rng structure, rand-crate contract): randFn_range
+-- RUST graph/src/runtime/functions/math.rs `draw` [PROVEN] AggScalar.Rng.draw (rand-crate contract `random_range(0.0..1.0)`, the generator state a draw index): randFn_range, randColumn_range
+-- RUST graph/src/runtime/functions/math.rs `register::rand` [PROVEN] AggScalar.randFn (Rng structure, rand-crate contract; #4306 draws from a thread-local SmallRng through `draw`, still the abstract generator): randFn_range
 def randFn (R : Rng F M) (seed : Nat) (args : List (AV F)) : Res (AV F) :=
   if args = [] then .ok (.float (R.draw seed)) else .unreachable
 
 theorem randFn_range (R : Rng F M) (seed : Nat) :
     ∃ x, randFn M R seed [] = .ok (.float x) ∧ M.le M.zero x = true ∧ M.le M.one x = false :=
   ⟨R.draw seed, rfl, R.in_range seed⟩
+
+-- RUST graph/src/runtime/functions/math.rs `rand_column` [PROVEN] AggScalar.randColumn: randColumn_length, randColumn_eq_randFn, randColumn_range
+/-- `rand_column(len)` (#4306): `len` successive draws of the shared generator,
+the `i`-th from state `seed + i`. -/
+def randColumn (R : Rng F M) (seed len : Nat) : List F :=
+  (List.range len).map fun i => R.draw (seed + i)
+
+theorem randColumn_length (R : Rng F M) (seed len : Nat) :
+    (randColumn M R seed len).length = len := by simp [randColumn]
+
+/-- Each row's value is what `rand()` returns for that draw. -/
+theorem randColumn_eq_randFn (R : Rng F M) (seed len i : Nat) (h : i < len) :
+    ∃ x, (randColumn M R seed len)[i]? = some x ∧ randFn M R (seed + i) [] = .ok (.float x) :=
+  ⟨R.draw (seed + i), by simp [randColumn, h], rfl⟩
+
+theorem randColumn_range (R : Rng F M) (seed len : Nat) :
+    ∀ x ∈ randColumn M R seed len, M.le M.zero x = true ∧ M.le M.one x = false := by
+  intro x hx
+  simp only [randColumn, List.mem_map] at hx
+  obtain ⟨i, -, rfl⟩ := hx
+  exact R.in_range _
 
 end ValueMath.Agg
