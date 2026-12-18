@@ -223,9 +223,11 @@ pub fn register(funcs: &mut Functions) {
             Type::String,
             Type::Null,
         ]),
-        fn reverse(_, args) {
+        fn reverse(rt, args) {
             match &args[0] {
                 Value::List(v) => {
+                    // `args` still holds the list, so this copies it.
+                    rt.check_mem_capacity_for(v.len() * size_of::<Value>())?;
                     let mut v = Arc::clone(v);
                     Arc::make_mut(&mut v).reverse();
                     Ok(Value::List(v))

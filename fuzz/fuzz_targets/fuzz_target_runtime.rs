@@ -1,6 +1,6 @@
 #![no_main]
 
-use fuzz_support::init_index_support;
+use fuzz_support::{QUERY_MEM_CAPACITY, init_index_support};
 use graph::{
     graph::{
         graph::{Graph, Plan},
@@ -54,8 +54,8 @@ fuzz_target!(init: {
             -1,
             false,
             Some(100),
-            0,
-            None,
+            QUERY_MEM_CAPACITY,
+            Some(|| 0),
             &AlwaysWritable,
         );
         match runtime.query() {

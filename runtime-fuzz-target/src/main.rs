@@ -3,7 +3,7 @@
 
 use std::sync::Once;
 
-use fuzz_support::init_index_support;
+use fuzz_support::{QUERY_MEM_CAPACITY, init_index_support};
 use graph::{
     graph::{
         graph::{Graph, Plan},
@@ -58,8 +58,8 @@ fn main() {
                 -1,
                 false,
                 None,
-                0,
-                None,
+                QUERY_MEM_CAPACITY,
+                Some(|| 0),
                 &AlwaysWritable,
             );
             let _ = runtime.query();

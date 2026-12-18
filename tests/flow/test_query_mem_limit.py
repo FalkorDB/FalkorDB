@@ -129,3 +129,35 @@ class testQueryMemoryLimit():
 
         self.stress_server(queries)
 
+    def test_06_range_is_checked_before_it_allocates(self):
+        # range() knows the size of its list up front: one over the limit is
+        # refused before the memory is requested, as a single large enough
+        # allocation gets the server killed before any later check runs.
+        g = self.db.select_graph(GRAPH_ID)
+        self.db.config_set("QUERY_MEM_CAPACITY", 1024 * 1024)
+        try:
+            for q in ("RETURN size(range(1, 1000000))",
+                      "RETURN size(range(1000000, 1, -1))",
+                      "WITH reverse(range(1, 1000000)) AS v RETURN v[0]",
+                      "RETURN range(0, -888888881, -1) AS list"):
+                try:
+                    g.query(q)
+                    assert False, f"{q} should exceed the limit"
+                except ResponseError as e:
+                    assert "Query's mem consumption exceeded capacity" in str(e)
+
+            # the list fits, the copy reverse() makes of it does not
+            assert g.query("RETURN size(range(1, 60000))").result_set == [[60000]]
+            try:
+                g.query("RETURN size(reverse(range(1, 60000)))")
+                assert False, "the reversed copy should exceed the limit"
+            except ResponseError as e:
+                assert "Query's mem consumption exceeded capacity" in str(e)
+
+            # a list that fits is built, and UNWIND streams a range without
+            # building its list
+            assert g.query("RETURN size(range(1, 1000))").result_set == [[1000]]
+            q = "UNWIND range(1, 1000000) AS x RETURN count(x)"
+            assert g.query(q).result_set == [[1000000]]
+        finally:
+            self.db.config_set("QUERY_MEM_CAPACITY", 0)
