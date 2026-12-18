@@ -311,12 +311,14 @@ theorem listSort_default (S : Sorter) (cmp : SV → SV → Ordering) (vs : List 
 theorem listSort_badAsc (S : Sorter) (cmp : SV → SV → Ordering) (vs : List SV) (i : Int) :
     listSort S cmp [.list vs, .int i] = .ok .null := rfl
 
-/-- `list.dedup` (list.rs): `seen.contains(v)` is `PartialEq` (`compare_value == Equal`). -/
+/-- `list.dedup` (list.rs) is `distinct_from` with nothing existing: this loop, with
+`sort_cmp == Equal` for `eq`. That its hashed path returns the same is proofs/value_order
+`Dedup.distinctFrom_eq_scan` (on `ValueOrder.V`, with the real `sort_cmp` and hash). -/
 def dedupLoop (eq : SV → SV → Bool) : List SV → List SV → List SV
   | [], seen => seen
   | v :: vs, seen => dedupLoop eq vs (if seen.any (fun s => eq s v) then seen else seen ++ [v])
 
--- RUST graph/src/runtime/functions/list.rs `register::list_dedup` [PROVEN] Misc.listDedup/dedupLoop: listDedup_spec (sublist + pairwise not =)
+-- RUST graph/src/runtime/functions/list.rs `register::list_dedup` [PROVEN] Misc.listDedup/dedupLoop: listDedup_spec (sublist + pairwise not equal, for any equality); the body is distinct_from with nothing existing, value_order Dedup.distinctFrom_eq_scan, Dedup.distinctFrom_spec
 def listDedup (eq : SV → SV → Bool) : List SV → Res
   | .null :: _ => .ok .null
   | .list vs :: _ => .ok (.list (dedupLoop eq vs []))
