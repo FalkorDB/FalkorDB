@@ -17,6 +17,10 @@ workspace = true
 # JIT-control choice in matrix.rs is selectable at build time, not from a
 # process env var that could leak into a shipped binary.
 prejit_harvest = []
+# The native vector index (#4030): the paths the Build PRs wire, off by default. Only tests and
+# CI turn it on, through the root crate's feature of the same name; the feature's suites run
+# against tests/ledger/vector_index.txt.
+vector-index = []
 
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
