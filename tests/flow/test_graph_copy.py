@@ -411,6 +411,52 @@ class testGraphCopy():
         assert self.conn.exists("undecodable") == 0
         assert self.conn.ping()
 
+    def test_12_copy_keeps_vectors(self):
+        # an earlier test leaves a replicated server, started without DEBUG,
+        # which a spawned server then refuses; this one reloads, so it starts
+        # its own
+        self.env.stop()
+        type(self).env, type(self).db = Env(enableDebugCommand=True)
+        type(self).conn = self.env.getConnection()
+
+        # vecf32 values are kept apart from an entity's other properties;
+        # a copy, and a reload of it, must carry them at dense ids (every :D)
+        # and sparse ones (one :V in a hundred)
+        src = self.db.select_graph("vectors_src")
+        src.query("""UNWIND range(0, 299) AS i
+                     CREATE (:V {i: i, v: vecf32([i, 0.5])})-[:R {v: vecf32([i])}]->(:D {v: vecf32([i])})""")
+        src.query("MATCH (n:V)-[r:R]->() WHERE n.i % 100 <> 0 REMOVE n.v, r.v")
+        dense = "MATCH (n:V)-[:R]->(d:D) RETURN n.i, d.v ORDER BY n.i"
+        dense_expected = [[i, [float(i)]] for i in range(300)]
+        src.query("""CREATE VECTOR INDEX FOR (n:V) ON (n.v)
+                     OPTIONS {dimension: 2, similarityFunction: 'euclidean'}""")
+
+        self.graph_copy("vectors_src", "vectors_dst")
+        dst = self.db.select_graph("vectors_dst")
+        self.assert_graph_eq(src, dst)
+
+        q = "MATCH (n:V)-[r:R]->() WHERE n.v IS NOT NULL RETURN n.i, n.v, r.v ORDER BY n.i"
+        expected = [[i, [float(i), 0.5], [float(i)]] for i in (0, 100, 200)]
+        knn = """CALL db.idx.vector.queryNodes('V', 'v', 2, vecf32([99, 0.5]))
+                 YIELD node RETURN node.i ORDER BY node.i"""
+        for g in (src, dst):
+            assert g.query(q).result_set == expected
+            assert g.query(knn).result_set == [[0], [100]]
+            assert g.query(dense).result_set == dense_expected
+
+        # the copy is independent of its source
+        dst.query("MATCH (n:V {i: 0}) SET n.v = vecf32([7, 7])")
+        assert src.query("MATCH (n:V {i: 0}) RETURN n.v").result_set == [[[0.0, 0.5]]]
+
+        self.conn.execute_command("DEBUG", "RELOAD")
+        assert dst.query("MATCH (n:V {i: 0}) RETURN n.v").result_set == [[[7.0, 7.0]]]
+        assert dst.query(dense).result_set == dense_expected
+        assert src.query(q).result_set == expected
+        assert src.query(knn).result_set == [[0], [100]]
+
+        src.delete()
+        dst.delete()
+
 
 # A REPLICA THAT CANNOT DECODE A REPLICATED GRAPH.RESTORE has to ask its master
 # for a full resync. The master already made the copy before it replicated the

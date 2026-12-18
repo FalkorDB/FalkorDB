@@ -6,9 +6,10 @@
 //! attributes in one contiguous arena of packed 12-byte
 //! `(attr_id, tag, payload)` entries sorted by attribute id. A slot is an
 //! 8-byte `(offset, len, cap)` span descriptor into the arena, so entities
-//! cost no individual allocations at all. Heap values (strings, lists,
-//! vectors) are stored once in a block-level side array and referenced by
-//! index from the packed payload.
+//! cost no individual allocations at all. Heap values (strings, lists) are
+//! stored once in a block-level side array and referenced by index from the
+//! packed payload. A vecf32 value lives in the attribute's vector store (see
+//! *Vectors* below), and its packed entry is only a marker.
 //!
 //! Blocks are reached through a **two-level radix directory** rather than one
 //! flat vector, so a write copies only the root→page→block path it touches
@@ -63,7 +64,7 @@
 //! │     within each span    │  reclaimed by compact() when >50% dead   │
 //! │                         │                                          │
 //! │                         │ payload of Tag::Heap = u32 index         │
-//! │ heap: Vec<Value>        ▼  out-of-line String/List/VecF32/...      │
+//! │ heap: Vec<Value>        ▼  out-of-line String/List/...             │
 //! │   ┌──────────┬──────────┬──────────┐                               │
 //! │   │ "alice"  │ Null(hole)│ [1,2,3] │   heap_free: [1]              │
 //! │   └──────────┴──────────┴──────────┘   (holes recycled)            │
@@ -111,6 +112,34 @@
 //! cell is the right primitive for a future RAM↔disk *residency* swizzle
 //! (`Resident ⇄ Cold` is cache state over identical bytes, and must be mutable
 //! from outside the versioned tree) — not for versioned state.
+//!
+//! ## Vectors
+//!
+//! A vecf32 value is stored once, in a [`VectorStore`] (#4030, Constraint 1):
+//! the store keeps one per attribute, keyed by entity id, so the native vector
+//! index reads its candidates' vectors there without a copy. The entity's span
+//! keeps a [`Tag::Vector`] entry for it, a marker with no heap slot, and every
+//! read of the attribute resolves the marker through the store and shares the
+//! stored [`SharedVector`].
+//!
+//! Each write puts a vector of its own in the store: the value's allocation
+//! when nothing else holds it, as a vector a query just built, and a copy
+//! when something does, as a vector read from another entity. So an entity
+//! never shares a stored vector with another or with a value that outlives
+//! the write, and the store's memory count stays exact. A vecf32 inside a
+//! list is part of the list's value and stays in the heap, as before; a list
+//! is stored as it is, without a scan for vectors.
+//!
+//! ```text
+//!  span of entity 7:  [ a0: Int 3 ][ a2: Vector (marker) ][ a5: Heap 0 ]
+//!                                        │
+//!  vectors: a2 ─► VectorStore ── id 7 ──►└► SharedVector [0.1, 0.7, ...]
+//! ```
+//!
+//! The stores are part of the version: `new_version` shares them, and a write
+//! copies only its path through the attribute's store. An entity with no
+//! vector costs nothing more than before, and a store with no vector
+//! attribute holds no store at all.
 
 use arcstr::ArcStr;
 use std::cmp::Ordering;
@@ -123,6 +152,7 @@ use super::graphblas::serialization::{
     Decode, Encode, Reader, Writer, check_count_fits, vec_for_entries,
 };
 use super::schema::NameMap;
+use super::vector_store::{SharedVector, VectorStores};
 use crate::runtime::value::Value;
 
 /// Highest `u16`, reserved as "no attribute".
@@ -194,7 +224,7 @@ impl AttrNameMap {
 
 /// Packed value type tag. Scalars inline their payload; [`Tag::Heap`] values
 /// live in the block-level side array (`Block::heap`) and the payload is a
-/// `u32` index.
+/// `u32` index; a [`Tag::Vector`] value lives in the attribute's vector store.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[repr(u8)]
 enum Tag {
@@ -209,6 +239,9 @@ enum Tag {
     Time = 7,
     Duration = 8,
     Heap = 9,
+    /// A vecf32 value, kept in the attribute's [`VectorStore`] under the
+    /// entity's id; the payload is unused (see the module's *Vectors*).
+    Vector = 10,
 }
 
 /// One packed attribute: 12 bytes, matching the C engine's per-attribute
@@ -280,8 +313,8 @@ struct Block {
     /// All attribute spans, bump-allocated; abandoned spans are tracked in
     /// `dead` and reclaimed by [`Block::compact`].
     arena: Vec<PackedAttr>,
-    /// Out-of-line values (String/List/VecF32) referenced by index from
-    /// packed payloads. Holes hold `Value::Null` and are recycled.
+    /// Out-of-line values (String/List) referenced by index from packed
+    /// payloads. Holes hold `Value::Null` and are recycled.
     heap: Vec<Value>,
     heap_free: Vec<u32>,
     /// Arena entries no longer referenced by any slot.
@@ -369,7 +402,8 @@ impl Block {
     /// pushed into `self.heap` (recycling `heap_free` holes) and the payload
     /// is their heap index. Packing therefore has a side effect that must be
     /// paired with an arena write — only [`Block::store_packed_value`] may
-    /// call this.
+    /// call this. A vecf32 packs to a [`Tag::Vector`] marker: the
+    /// [`AttributeStore`] puts the vector itself in its store.
     fn pack_value(
         &mut self,
         value: Value,
@@ -393,6 +427,7 @@ impl Block {
             Value::Date(t) => (Tag::Date, t.to_le_bytes()),
             Value::Time(t) => (Tag::Time, t.to_le_bytes()),
             Value::Duration(t) => (Tag::Duration, t.to_le_bytes()),
+            Value::VecF32(_) => (Tag::Vector, [0; 8]),
             other => {
                 let idx = if let Some(i) = self.heap_free.pop() {
                     self.heap[i as usize] = other;
@@ -426,9 +461,12 @@ impl Block {
         }
     }
 
+    /// The value of `attr`, an entry of the entity whose markers `vectors`
+    /// reads: a vector marker reads its vector from the store, shared.
     fn unpack(
         &self,
         attr: &PackedAttr,
+        vectors: EntityVectors<'_>,
     ) -> Value {
         match attr.tag {
             Tag::Null => Value::Null,
@@ -444,6 +482,7 @@ impl Block {
             Tag::Time => Value::Time(i64::from_le_bytes(attr.payload)),
             Tag::Duration => Value::Duration(i64::from_le_bytes(attr.payload)),
             Tag::Heap => self.heap[attr.heap_index()].clone(),
+            Tag::Vector => Value::VecF32(vectors.get(attr.id).clone()),
         }
     }
 
@@ -776,6 +815,27 @@ impl Block {
     }
 }
 
+/// Where one entity's [`Tag::Vector`] markers are read: its id, and its
+/// kind's vector stores (`None` when the store holds no vector).
+#[derive(Clone, Copy)]
+struct EntityVectors<'a> {
+    id: u64,
+    stores: Option<&'a VectorStores>,
+}
+
+impl<'a> EntityVectors<'a> {
+    /// The vector the entity's marker for `attr` stands for.
+    fn get(
+        self,
+        attr: u16,
+    ) -> &'a SharedVector {
+        self.stores
+            .and_then(|stores| stores.attribute(attr))
+            .and_then(|store| store.get(self.id))
+            .expect("a vector marker's vector is in its attribute's store")
+    }
+}
+
 /// Borrowed view of one entity's attribute span.
 #[derive(Clone, Copy)]
 struct SpanRef<'a> {
@@ -799,36 +859,45 @@ impl<'a> SpanRef<'a> {
     fn get(
         self,
         attr_idx: u16,
+        vectors: EntityVectors<'a>,
     ) -> Option<Value> {
         let entries = self.entries();
         entries
             .binary_search_by_key(&attr_idx, |attr| attr.id)
             .ok()
-            .map(|pos| self.block.unpack(&entries[pos]))
+            .map(|pos| self.block.unpack(&entries[pos], vectors))
     }
 
-    fn iter(self) -> impl Iterator<Item = (u16, Value)> + 'a {
+    fn iter(
+        self,
+        vectors: EntityVectors<'a>,
+    ) -> impl Iterator<Item = (u16, Value)> + 'a {
         let block = self.block;
         self.entries()
             .iter()
-            .map(move |attr| (attr.id, block.unpack(attr)))
+            .map(move |attr| (attr.id, block.unpack(attr, vectors)))
     }
 
     /// Bytes attributable to this entity: its live arena entries, plus the
     /// block-level heap slot and amortized payload of each out-of-line value it
-    /// references.
+    /// references, and the allocation of each vector it marks.
     ///
     /// This is the *live* half of the store's memory. Everything else the store
     /// has allocated - slot tables, reserved-but-unused arena and heap capacity,
-    /// abandoned spans - is reported by
+    /// abandoned spans, the vector stores' nodes - is reported by
     /// [`AttributeStore::structural_memory_usage`], so the two together account
     /// for the whole store exactly once.
-    fn heap_bytes(self) -> usize {
+    fn heap_bytes(
+        self,
+        vectors: EntityVectors<'a>,
+    ) -> usize {
         let mut bytes = self.len() * std::mem::size_of::<PackedAttr>();
         for attr in self.entries() {
             if attr.tag == Tag::Heap {
                 let value = &self.block.heap[attr.heap_index()];
                 bytes += std::mem::size_of::<Value>() + value.amortized_heap_size();
+            } else if attr.tag == Tag::Vector {
+                bytes += vectors.get(attr.id).allocation_bytes();
             }
         }
         bytes
@@ -1075,7 +1144,8 @@ impl DataBlock {
 /// Attribute storage for graph entities, keyed by entity id.
 ///
 /// A copy-on-write [`DataBlock`] of per-entity spans; a slot miss means the entity
-/// has no attributes.
+/// has no attributes. Vecf32 values live in [`VectorStores`], one store per
+/// attribute, and a span marks them (see the module's *Vectors*).
 ///
 /// **Deliberately does not own an attribute-name table.** The name → id dictionary
 /// lives once on [`crate::graph::graph::Graph`] and is passed to the methods that
@@ -1084,15 +1154,42 @@ impl DataBlock {
 /// A table per store numbered the same name differently for nodes and relationships,
 /// and since a bare id travels on the wire in `GRAPH.EFFECT`, an RDB-seeded replica
 /// resolved it against different numbering and wrote to the wrong attribute (#2457).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct AttributeStore {
     /// Block-allocated per-entity attribute spans (COW across MVCC versions).
     data: DataBlock,
-    /// One past the highest entity id a decode may store, when set. A restore
-    /// payload names the entity of every span it carries, and the directory
-    /// grows to reach it, so an id the header's counts cannot account for is
-    /// refused before it sizes anything.
-    id_bound: Option<u64>,
+    /// Every vecf32 value; `None` until the store first holds one. Behind
+    /// one pointer, so the store keeps its 24 bytes: a `Graph` holds two, and
+    /// its layout shifts with their size (#4343).
+    vectors: Option<Arc<Vectors>>,
+    /// One past the highest entity id a decode may store, `u64::MAX` when
+    /// unbounded. A restore payload names the entity of every span it
+    /// carries, and the directory grows to reach it, so an id the header's
+    /// counts cannot account for is refused before it sizes anything.
+    id_bound: u64,
+}
+
+/// An attribute store's vecf32 values, shared by its versions like its spans.
+#[derive(Clone, Default)]
+struct Vectors {
+    /// One store per attribute, keyed by entity id. A span holds a
+    /// [`Tag::Vector`] marker exactly where its store holds the entity's
+    /// vector.
+    stores: VectorStores,
+    /// Bytes of the vectors' allocations in `stores`: the part of their
+    /// memory that is attribute values rather than structure. Zero exactly
+    /// when no vector is held.
+    bytes: usize,
+}
+
+impl Default for AttributeStore {
+    fn default() -> Self {
+        Self {
+            data: DataBlock::default(),
+            vectors: None,
+            id_bound: u64::MAX,
+        }
+    }
 }
 
 impl AttributeStore {
@@ -1106,16 +1203,143 @@ impl AttributeStore {
     #[must_use]
     pub fn with_id_bound(id_bound: u64) -> Self {
         Self {
-            id_bound: Some(id_bound),
+            id_bound,
             ..Self::default()
         }
     }
 
     /// Cheap snapshot clone for a new MVCC version: one root `Arc` bump, which
-    /// shares every directory page and block until a write path-copies one.
+    /// shares every directory page and block until a write path-copies one,
+    /// and one for the vectors.
     #[must_use]
     pub fn new_version(&self) -> Self {
         self.clone()
+    }
+
+    /// This version's vector stores, `None` when it holds no vector.
+    #[inline]
+    fn vector_stores(&self) -> Option<&VectorStores> {
+        self.vectors.as_deref().map(|vectors| &vectors.stores)
+    }
+
+    /// Where `key`'s vector markers are read in this version.
+    #[inline]
+    fn vectors_of(
+        &self,
+        key: u64,
+    ) -> EntityVectors<'_> {
+        EntityVectors {
+            id: key,
+            stores: self.vector_stores(),
+        }
+    }
+
+    /// Whether this version holds any vector.
+    fn holds_vectors(&self) -> bool {
+        self.vectors
+            .as_deref()
+            .is_some_and(|vectors| vectors.bytes != 0)
+    }
+
+    /// Puts `vector` in `attr`'s store as `key`'s vector, replacing any
+    /// vector it had: `vector`'s own allocation when the write's value is its
+    /// only other holder, a copy when anything else holds it (see the
+    /// module's *Vectors*).
+    fn set_vector(
+        &mut self,
+        key: u64,
+        attr: u16,
+        vector: &SharedVector,
+    ) {
+        let vector = if vector.holders() == 1 {
+            vector.clone()
+        } else {
+            SharedVector::new(vector)
+        };
+        let vectors = Arc::make_mut(self.vectors.get_or_insert_with(Arc::default));
+        vectors.bytes += vector.allocation_bytes();
+        if let Some(old) = vectors.stores.attribute_mut(attr).set(key, vector) {
+            vectors.bytes -= old.allocation_bytes();
+        }
+    }
+
+    /// Removes `key`'s vector from `attr`'s store, if it holds one; a store
+    /// that does not is left untouched, so no path is copied.
+    fn remove_vector(
+        &mut self,
+        key: u64,
+        attr: u16,
+    ) {
+        let Some(vectors) = &mut self.vectors else {
+            return;
+        };
+        if vectors
+            .stores
+            .attribute(attr)
+            .is_some_and(|store| store.get(key).is_some())
+        {
+            let vectors = Arc::make_mut(vectors);
+            if let Some(old) = vectors.stores.attribute_mut(attr).remove(key) {
+                vectors.bytes -= old.allocation_bytes();
+            }
+        }
+    }
+
+    /// Brings the stores in line with `updates`, which `key`'s span is about
+    /// to take: a vecf32 goes in its attribute's store, and any other value,
+    /// null included, takes the attribute's vector out.
+    ///
+    /// `updates` names each attribute once, in ascending order, as every
+    /// span write requires: an attribute named twice would get one vector or
+    /// none here, but two entries in the span.
+    fn update_vectors(
+        &mut self,
+        key: u64,
+        updates: &impl AttrUpdates,
+    ) {
+        debug_assert!(
+            (1..updates.len()).all(|i| updates.id(i - 1) < updates.id(i)),
+            "an update names each attribute once, in ascending order"
+        );
+        for i in 0..updates.len() {
+            match updates.value(i) {
+                Value::VecF32(values) => self.set_vector(key, updates.id(i), values),
+                _ if self.holds_vectors() => self.remove_vector(key, updates.id(i)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Removes every vector `key`'s span marks.
+    fn remove_vectors(
+        &mut self,
+        key: u64,
+    ) {
+        if !self.holds_vectors() {
+            return;
+        }
+        let marked: Vec<u16> = self.data.get(key).map_or_else(Vec::new, |span| {
+            span.entries()
+                .iter()
+                .filter(|attr| attr.tag == Tag::Vector)
+                .map(|attr| attr.id)
+                .collect()
+        });
+        for attr in marked {
+            self.remove_vector(key, attr);
+        }
+    }
+
+    /// Replaces `key`'s whole attribute set with `pairs` (sorted by id,
+    /// drained), its vectors' stores with it. An empty `pairs` frees the span.
+    fn set_span(
+        &mut self,
+        key: u64,
+        pairs: &mut Vec<(u16, Value)>,
+    ) {
+        self.remove_vectors(key);
+        self.update_vectors(key, &pairs.as_slice());
+        self.data.set_span(key, pairs);
     }
 
     /// Reclaim arena growth slop on exclusively-owned blocks. Call at commit.
@@ -1131,7 +1355,7 @@ impl AttributeStore {
         key: u64,
         attr_idx: u16,
     ) -> Option<Value> {
-        self.data.get(key)?.get(attr_idx)
+        self.data.get(key)?.get(attr_idx, self.vectors_of(key))
     }
 
     /// Integer-lane variant of [`Self::get_attrs_by_idx_batch_into`]: pushes
@@ -1184,8 +1408,13 @@ impl AttributeStore {
         out: &mut Vec<Value>,
     ) {
         out.reserve(keys.len());
+        let stores = self.vector_stores();
         for &key in keys {
-            let value = self.data.get(key).and_then(|span| span.get(attr_idx));
+            let vectors = EntityVectors { id: key, stores };
+            let value = self
+                .data
+                .get(key)
+                .and_then(|span| span.get(attr_idx, vectors));
             out.push(value.unwrap_or_else(|| default.clone()));
         }
     }
@@ -1213,7 +1442,9 @@ impl AttributeStore {
         &self,
         key: u64,
     ) -> usize {
-        self.data.get(key).map_or(0, SpanRef::heap_bytes)
+        self.data
+            .get(key)
+            .map_or(0, |span| span.heap_bytes(self.vectors_of(key)))
     }
 
     /// The attribute ids an entity carries.
@@ -1234,7 +1465,11 @@ impl AttributeStore {
         &self,
         key: u64,
     ) -> impl Iterator<Item = (u16, Value)> + '_ {
-        self.data.get(key).into_iter().flat_map(SpanRef::iter)
+        let vectors = self.vectors_of(key);
+        self.data
+            .get(key)
+            .into_iter()
+            .flat_map(move |span| span.iter(vectors))
     }
 
     // ---- write path --------------------------------------------------------
@@ -1245,6 +1480,7 @@ impl AttributeStore {
         keys: &RoaringTreemap,
     ) {
         for key in keys {
+            self.remove_vectors(key);
             self.data.remove(key);
         }
     }
@@ -1294,6 +1530,7 @@ impl AttributeStore {
                 ids: attr_ids,
                 values: &rows[row * width..(row + 1) * width],
             };
+            self.update_vectors(id, &updates);
             let (r, s) = self.data.merge_span(id, &updates, &mut scratch);
             nremoved += r;
             nset += s;
@@ -1331,6 +1568,7 @@ impl AttributeStore {
         items.sort_unstable_by_key(|&(key, _)| key);
 
         for (key, entity_attrs) in items {
+            self.update_vectors(key, &entity_attrs.as_slice());
             let (r, s) = self
                 .data
                 .merge_span(key, &entity_attrs.as_slice(), &mut scratch);
@@ -1353,6 +1591,22 @@ impl AttributeStore {
         // Reusable scratch, drained into the arena per entity.
         let mut scratch: Vec<(u16, Value)> = Vec::new();
         for (key, entity_attrs) in attrs {
+            let (mut values, mut vectors) = (false, false);
+            for (_, value) in entity_attrs {
+                values |= !matches!(value, Value::Null);
+                vectors |= matches!(value, Value::VecF32(_));
+            }
+            // Skip empty entities to avoid per-entity slot overhead (matches
+            // C's NULL AttributeSet behaviour for prop-less entities).
+            if !values {
+                continue;
+            }
+            // The stores take the write's own values before `scratch` clones
+            // them, so a vector nothing else holds is stored as it is.
+            if vectors || self.holds_vectors() {
+                self.remove_vectors(*key);
+                self.update_vectors(*key, &entity_attrs.as_slice());
+            }
             scratch.clear();
             scratch.extend(
                 entity_attrs
@@ -1360,11 +1614,6 @@ impl AttributeStore {
                     .filter(|(_, value)| !matches!(value, Value::Null))
                     .cloned(),
             );
-            // Skip empty entities to avoid per-entity slot overhead (matches
-            // C's NULL AttributeSet behaviour for prop-less entities).
-            if scratch.is_empty() {
-                continue;
-            }
             nset += scratch.len();
             self.data.set_span(*key, &mut scratch);
         }
@@ -1400,16 +1649,23 @@ impl AttributeStore {
                 continue;
             }
             nset += entries.len();
-            self.data.set_span(entity_id, &mut entries);
+            self.set_span(entity_id, &mut entries);
         }
         nset
     }
 
     /// Allocated bytes not attributable to any live entity — see
-    /// [`DataBlock::structural_memory_usage`].
+    /// [`DataBlock::structural_memory_usage`] — plus the vectors' own
+    /// structure: their box and their stores' nodes. Each vector's allocation
+    /// is its entity's, in [`Self::entity_memory_usage`].
     #[must_use]
     pub fn structural_memory_usage(&self) -> usize {
+        // An `Arc` allocation carries strong + weak refcounts ahead of its value.
+        const ARC_HDR: usize = 2 * size_of::<usize>();
         self.data.structural_memory_usage()
+            + self.vectors.as_deref().map_or(0, |vectors| {
+                ARC_HDR + size_of::<Vectors>() + vectors.stores.memory_usage() - vectors.bytes
+            })
     }
 
     // ---- serialization -----------------------------------------------------
@@ -1440,6 +1696,7 @@ impl AttributeStore {
 
         // Deleted ids are visited in order alongside the id walk, rather than
         // probed with `contains` for every id.
+        let stores = self.vector_stores();
         let mut deleted_iter = deleted.iter();
         deleted_iter.advance_to(start);
         let mut next_deleted = deleted_iter.next();
@@ -1457,7 +1714,7 @@ impl AttributeStore {
             w.write_unsigned(span.map_or(0, |s| s.len() as u64));
 
             if let Some(span) = span {
-                for (attr_id, value) in span.iter() {
+                for (attr_id, value) in span.iter(EntityVectors { id, stores }) {
                     w.write_unsigned(u64::from(attr_id));
                     value.encode(w);
                 }
@@ -1523,11 +1780,10 @@ impl Decode<19> for AttributeStore {
         check_count_fits(r, "entity", count, 16)?;
         for _ in 0..count {
             let entity_id = r.read_unsigned()?;
-            if let Some(bound) = self.id_bound
-                && entity_id >= bound
-            {
+            if entity_id >= self.id_bound {
                 return Err(format!(
-                    "entity id {entity_id} is out of range: the graph has {bound} ids"
+                    "entity id {entity_id} is out of range: the graph has {} ids",
+                    self.id_bound
                 ));
             }
             let attr_count = r.read_unsigned()?;
@@ -1572,7 +1828,7 @@ impl Decode<19> for AttributeStore {
                 if let Some(w) = entries.windows(2).find(|w| w[0].0 == w[1].0) {
                     return Err(format!("entity {entity_id} repeats attribute {}", w[0].0));
                 }
-                self.data.set_span(entity_id, &mut entries);
+                self.set_span(entity_id, &mut entries);
             }
         }
         Ok(())
@@ -1583,7 +1839,8 @@ impl Decode<19> for AttributeStore {
 mod tests {
     use super::*;
     use crate::graph::schema::NameList;
-    use crate::runtime::value::SharedVector;
+    use crate::graph::vector_store::{VectorStore, counting_allocator};
+    use std::iter::once;
 
     fn name(s: &str) -> ArcStr {
         ArcStr::from(s)
@@ -1686,6 +1943,10 @@ mod tests {
     fn layout_matches_c() {
         assert_eq!(std::mem::size_of::<Slot>(), 8);
         assert_eq!(std::mem::size_of::<PackedAttr>(), 12);
+        // The vectors sit behind one pointer so the store keeps its size: a
+        // `Graph` holds two, and a 16-byte change to them doubled a label
+        // scan on macOS (#4343).
+        assert_eq!(size_of::<AttributeStore>(), 24);
     }
 
     #[test]
@@ -2478,5 +2739,426 @@ mod tests {
         assert_eq!(nth_live_id(&RoaringTreemap::new(), 0, 0), Some(0));
         let all: RoaringTreemap = (0u64..=5).collect();
         assert_eq!(nth_live_id(&all, 5, 0), None);
+    }
+
+    // ---- vectors -----------------------------------------------------------
+
+    fn vecf32(values: &[f32]) -> Value {
+        Value::VecF32(SharedVector::new(values))
+    }
+
+    /// The tag `key`'s span holds for `attr`, if it holds the attribute.
+    fn tag_of(
+        store: &AttributeStore,
+        key: u64,
+        attr: u16,
+    ) -> Option<Tag> {
+        let entries = store.data.get(key)?.entries();
+        let pos = entries.binary_search_by_key(&attr, |e| e.id).ok()?;
+        Some(entries[pos].tag)
+    }
+
+    /// `key`'s vector in `attr`'s store, as floats.
+    fn stored_vector(
+        store: &AttributeStore,
+        key: u64,
+        attr: u16,
+    ) -> Option<Vec<f32>> {
+        let vector = store.vector_stores()?.attribute(attr)?.get(key)?;
+        Some(vector.to_vec())
+    }
+
+    /// Each marker has its vector and each vector its marker, for every id
+    /// below `ids` and attribute below `attrs`, and the store's vector bytes
+    /// are those vectors' allocations.
+    fn assert_in_step(
+        store: &AttributeStore,
+        ids: u64,
+        attrs: u16,
+    ) {
+        let mut markers = 0;
+        let mut bytes = 0;
+        for key in 0..ids {
+            for attr in 0..attrs {
+                let marked = tag_of(store, key, attr) == Some(Tag::Vector);
+                let held = store
+                    .vector_stores()
+                    .and_then(|stores| stores.attribute(attr))
+                    .and_then(|vectors| vectors.get(key));
+                assert_eq!(marked, held.is_some(), "id {key} attribute {attr}");
+                if let Some(held) = held {
+                    markers += 1;
+                    bytes += held.allocation_bytes();
+                }
+            }
+        }
+        let held: u64 = (0..attrs)
+            .filter_map(|attr| store.vector_stores()?.attribute(attr))
+            .map(VectorStore::len)
+            .sum();
+        assert_eq!(held, markers, "a vector without a marker");
+        assert_eq!(
+            store.vectors.as_deref().map_or(0, |vectors| vectors.bytes),
+            bytes
+        );
+    }
+
+    fn set(
+        store: &mut AttributeStore,
+        key: u64,
+        pairs: &[(u16, Value)],
+    ) {
+        let mut attrs = FxHashMap::default();
+        attrs.insert(key, pairs.to_vec());
+        store.insert_attrs(&attrs).unwrap();
+    }
+
+    /// Constraint 1: a vecf32 value is kept once, in its attribute's store;
+    /// the span holds a 12-byte marker, and no block heap holds a copy.
+    #[test]
+    fn a_vector_is_kept_once_in_its_attributes_store() {
+        let v = vecf32(&[1.0, -2.5, 3.25]);
+        let mut store = AttributeStore::new();
+        set(
+            &mut store,
+            7,
+            &[
+                (0, Value::Int(1)),
+                (1, v.clone()),
+                (2, Value::String(ArcStr::from("s"))),
+            ],
+        );
+
+        assert_eq!(tag_of(&store, 7, 1), Some(Tag::Vector));
+        assert_eq!(stored_vector(&store, 7, 1), Some(vec![1.0, -2.5, 3.25]));
+        let block = store.data.block(0).unwrap();
+        assert!(
+            block
+                .heap
+                .iter()
+                .all(|value| !matches!(value, Value::VecF32(_))),
+            "a block heap holds a vector"
+        );
+        assert_eq!(block.heap.len(), 1, "only the string is out of line");
+
+        // Every read path returns the value that was written.
+        assert_eq!(store.get_attr_by_idx(7, 1), Some(v.clone()));
+        let all: Vec<_> = store.get_all_attrs_by_id(7).collect();
+        assert_eq!(all[1], (1, v.clone()));
+        let mut batch = Vec::new();
+        store.get_attrs_by_idx_batch_into(&[7, 8], 1, &Value::Null, &mut batch);
+        assert_eq!(batch, [v, Value::Null]);
+        let mut ints = Vec::new();
+        assert!(!store.get_int_attrs_by_idx_batch_into(&[7], 1, &mut ints, |_| {}));
+        assert_eq!(store.attr_count(7), 3);
+        assert_eq!(store.get_attr_ids(7).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    /// Target 4: a store that never held a vector allocates nothing for
+    /// vectors, and its entities cost what they cost before.
+    #[test]
+    fn an_entity_without_a_vector_costs_nothing_more() {
+        let mut store = AttributeStore::new();
+        set(&mut store, 1, &[(0, Value::Int(1)), (1, Value::Float(2.0))]);
+        assert!(store.vectors.is_none());
+        assert_eq!(store.entity_memory_usage(1), 2 * size_of::<PackedAttr>());
+        assert_eq!(
+            store.structural_memory_usage(),
+            store.data.structural_memory_usage()
+        );
+
+        // An entity with a vector costs its marker and its allocation.
+        set(&mut store, 2, &[(1, vecf32(&[1.0; 16]))]);
+        assert_eq!(
+            store.entity_memory_usage(2),
+            size_of::<PackedAttr>() + SharedVector::new(&[1.0; 16]).allocation_bytes()
+        );
+        assert_eq!(store.entity_memory_usage(1), 2 * size_of::<PackedAttr>());
+    }
+
+    /// Every write path keeps the markers and the stores in step: SET in
+    /// place and through a merge, a vector replaced by another value and
+    /// back, REMOVE (null), the row path, and DELETE.
+    #[test]
+    fn writes_keep_each_marker_and_its_vector_together() {
+        let mut store = AttributeStore::new();
+        set(
+            &mut store,
+            1,
+            &[(0, Value::Int(1)), (1, vecf32(&[1.0, 2.0]))],
+        );
+        set(&mut store, 2, &[(1, vecf32(&[3.0]))]);
+        assert_in_step(&store, 8, 3);
+
+        // In place: a vector for a vector, then an int for a vector.
+        set(&mut store, 1, &[(1, vecf32(&[5.0, 6.0, 7.0]))]);
+        set(&mut store, 2, &[(1, Value::Int(4))]);
+        assert_in_step(&store, 8, 3);
+        assert_eq!(stored_vector(&store, 1, 1), Some(vec![5.0, 6.0, 7.0]));
+        assert_eq!(store.get_attr_by_idx(2, 1), Some(Value::Int(4)));
+
+        // In place: a vector for an int.
+        set(&mut store, 2, &[(1, vecf32(&[8.0]))]);
+        assert_in_step(&store, 8, 3);
+        assert_eq!(store.get_attr_by_idx(2, 1), Some(vecf32(&[8.0])));
+
+        // REMOVE, on its own and beside a new attribute (a merge).
+        set(&mut store, 1, &[(1, Value::Null)]);
+        set(&mut store, 2, &[(1, Value::Null), (2, vecf32(&[9.0]))]);
+        assert_in_step(&store, 8, 3);
+        assert_eq!(store.get_attr_by_idx(1, 1), None);
+        assert_eq!(store.get_attr_by_idx(2, 2), Some(vecf32(&[9.0])));
+
+        // The row path: a vector, a null and a string in one record.
+        let rows = [
+            vecf32(&[1.5]),
+            Value::Null,
+            Value::Null,
+            vecf32(&[2.5]),
+            Value::String(ArcStr::from("x")),
+            Value::Null,
+        ];
+        store.insert_attrs_rows(&[3, 4], &[0, 1, 2], &rows).unwrap();
+        store
+            .insert_attrs_rows(&[2], &[2], &[Value::String(ArcStr::from("y"))])
+            .unwrap();
+        assert_in_step(&store, 8, 3);
+        assert_eq!(store.get_attr_by_idx(3, 0), Some(vecf32(&[1.5])));
+        assert_eq!(store.get_attr_by_idx(4, 0), Some(vecf32(&[2.5])));
+        assert_eq!(
+            store.get_attr_by_idx(4, 1),
+            Some(Value::String(ArcStr::from("x")))
+        );
+
+        // DELETE.
+        let deleted: RoaringTreemap = [2u64, 3, 4].into_iter().collect();
+        store.remove_all(&deleted);
+        assert_in_step(&store, 8, 3);
+        assert!(!store.holds_vectors());
+    }
+
+    /// Compaction and `trim` move span entries, markers included, without
+    /// touching the stores: every marker still reads its vector.
+    #[test]
+    fn compaction_and_trim_keep_each_marker_with_its_vector() {
+        let mut store = AttributeStore::new();
+        for key in 0..4u64 {
+            set(&mut store, key, &[(0, vecf32(&[key as f32]))]);
+        }
+        // Grow entity 1's set one attribute at a time: each write relocates
+        // its span, abandoning the old one, until the block compacts.
+        for k in 1..=100u16 {
+            let mut pairs = vec![(0, vecf32(&[1.0, f32::from(k)]))];
+            pairs.extend((1..k).map(|i| (i, Value::Int(i64::from(i)))));
+            set(&mut store, 1, &pairs);
+        }
+        let block = store.data.block(0).unwrap();
+        // Entity 1 alone wrote 5,050 entries; a smaller arena was compacted.
+        assert!(block.arena.len() < 5_050, "the block compacted");
+        store.trim();
+        assert_in_step(&store, 4, 100);
+        assert_eq!(store.get_attr_by_idx(1, 0), Some(vecf32(&[1.0, 100.0])));
+        for key in [0, 2, 3] {
+            assert_eq!(store.get_attr_by_idx(key, 0), Some(vecf32(&[key as f32])));
+        }
+    }
+
+    /// A version's vectors are its own: writes to a newer version, replacing,
+    /// adding and deleting vectors, leave the older one reading what it read.
+    #[test]
+    fn a_new_version_keeps_its_own_vectors() {
+        let mut v1 = AttributeStore::new();
+        set(&mut v1, 1, &[(0, vecf32(&[1.0]))]);
+        let mut v2 = v1.new_version();
+        set(&mut v2, 1, &[(0, vecf32(&[2.0]))]);
+        set(&mut v2, 2, &[(0, vecf32(&[3.0]))]);
+        assert_eq!(v1.get_attr_by_idx(1, 0), Some(vecf32(&[1.0])));
+        assert_eq!(v1.get_attr_by_idx(2, 0), None);
+        assert_eq!(v2.get_attr_by_idx(1, 0), Some(vecf32(&[2.0])));
+
+        let mut v3 = v2.new_version();
+        v3.remove_all(&[1u64, 2].into_iter().collect());
+        assert!(!v3.holds_vectors());
+        assert_eq!(v2.get_attr_by_idx(2, 0), Some(vecf32(&[3.0])));
+        for version in [&v1, &v2, &v3] {
+            assert_in_step(version, 4, 1);
+        }
+    }
+
+    /// Replacing an entity's whole attribute set, as the importers and the
+    /// decoder do, replaces its vectors too: a vector the new set lacks goes.
+    #[test]
+    fn replacing_a_whole_span_replaces_its_vectors() {
+        let mut store = AttributeStore::new();
+        set(&mut store, 1, &[(0, vecf32(&[1.0])), (1, vecf32(&[2.0]))]);
+        store.import_attrs_resolved(&mut vec![(1, vec![(1, vecf32(&[3.0]))])]);
+        assert_in_step(&store, 2, 2);
+        assert_eq!(store.get_attr_by_idx(1, 0), None);
+        assert_eq!(store.get_attr_by_idx(1, 1), Some(vecf32(&[3.0])));
+
+        let mut attrs = FxHashMap::default();
+        attrs.insert(1u64, vec![(0, Value::Int(4)), (1, Value::Null)]);
+        store.import_attrs(&attrs);
+        assert_in_step(&store, 2, 2);
+        assert!(!store.holds_vectors());
+        assert_eq!(store.get_attr_by_idx(1, 0), Some(Value::Int(4)));
+    }
+
+    /// Constraint 21: the encoding of an entity with a vector is the value's
+    /// own encoding, as when the value sat in the heap, at dense and sparse
+    /// ids, and decoding it puts the vector back in its store.
+    #[test]
+    fn vectors_encode_as_values_and_decode_into_their_store() {
+        for step in [1u64, 100] {
+            let max_id = 4 * step;
+            let mut store = AttributeStore::new();
+            let data: Vec<(u64, Vec<(u16, Value)>)> = (0..=max_id)
+                .step_by(step as usize)
+                .map(|id| {
+                    (
+                        id,
+                        vec![(0, Value::Int(id as i64)), (1, vecf32(&[id as f32, 0.5]))],
+                    )
+                })
+                .collect();
+            store.import_attrs_resolved(&mut data.clone());
+
+            let deleted = RoaringTreemap::new();
+            let mut expected = Recorder::default();
+            for id in 0..=max_id {
+                expected.write_unsigned(id);
+                if id % step == 0 {
+                    expected.write_unsigned(2);
+                    expected.write_unsigned(0);
+                    Value::Int(id as i64).encode(&mut expected);
+                    expected.write_unsigned(1);
+                    vecf32(&[id as f32, 0.5]).encode(&mut expected);
+                } else {
+                    expected.write_unsigned(0);
+                }
+            }
+            let mut got = Recorder::default();
+            store.encode_with_range(&mut got, &deleted, max_id, max_id + 1, 0);
+            assert_eq!(got.ops, expected.ops, "every {step}th id");
+
+            let mut decoded = AttributeStore::new();
+            let mut r = Replay {
+                ops: got.ops.into(),
+            };
+            decoded.decode_with_count(&mut r, max_id + 1, 2).unwrap();
+            assert_in_step(&decoded, max_id + 1, 2);
+            for (id, pairs) in data {
+                assert_eq!(decoded.get_all_attrs_by_id(id).collect::<Vec<_>>(), pairs);
+            }
+        }
+    }
+
+    /// A write's vector that nothing else holds, as a vector a query just
+    /// built, is stored as it is, not copied, by SET (`insert_attrs`) and by
+    /// CREATE (`import_attrs`): the store becomes its only holder once the
+    /// write's value is dropped.
+    #[test]
+    fn a_vector_nothing_else_holds_is_stored_not_copied() {
+        let writes: [fn(&mut AttributeStore, &FxHashMap<u64, Vec<(u16, Value)>>); 2] = [
+            |store, attrs| {
+                store.insert_attrs(attrs).unwrap();
+            },
+            |store, attrs| {
+                store.import_attrs(attrs);
+            },
+        ];
+        for write in writes {
+            let mut store = AttributeStore::new();
+            let built = SharedVector::new(&[1.0; 32]);
+            let floats = (*built).as_ptr();
+            let mut attrs = FxHashMap::default();
+            attrs.insert(1, vec![(0, Value::VecF32(built)), (1, Value::Int(2))]);
+            write(&mut store, &attrs);
+            drop(attrs);
+            let stored = store.vector_stores().unwrap().attribute(0).unwrap();
+            let stored = stored.get(1).unwrap();
+            assert_eq!((**stored).as_ptr(), floats);
+            assert_eq!(stored.holders(), 1);
+            assert_eq!(store.get_attr_by_idx(1, 1), Some(Value::Int(2)));
+        }
+    }
+
+    /// Constraint 20 for `SET b.v = a.v`: the value read from `a` shares
+    /// `a`'s stored vector, and storing it in `b` copies it into an allocation
+    /// of `b`'s own, so the memory the stores report, which counts a vector
+    /// once per id, is exactly what they free.
+    #[test]
+    fn a_vector_set_from_another_entitys_is_its_own_allocation() {
+        let mut store = AttributeStore::new();
+        set(&mut store, 1, &[(0, vecf32(&[1.0; 32]))]);
+        let read = store.get_attr_by_idx(1, 0).unwrap();
+        let stores = store.vector_stores().unwrap().attribute(0).unwrap();
+        let Value::VecF32(shared) = &read else {
+            panic!("a vector reads as a vecf32")
+        };
+        assert_eq!(
+            (**shared).as_ptr(),
+            (**stores.get(1).unwrap()).as_ptr(),
+            "a read shares the stored vector"
+        );
+        set(&mut store, 2, &[(0, read)]);
+        let stores = store.vector_stores().unwrap().attribute(0).unwrap();
+        assert_ne!(
+            (**stores.get(1).unwrap()).as_ptr(),
+            (**stores.get(2).unwrap()).as_ptr(),
+            "b's vector is its own allocation"
+        );
+
+        let reported = store.structural_memory_usage() - store.data.structural_memory_usage()
+            + store.entity_memory_usage(1)
+            + store.entity_memory_usage(2)
+            - 2 * size_of::<PackedAttr>();
+        let vectors = store.vectors.take();
+        let count = counting_allocator::start();
+        drop(vectors);
+        assert_eq!(count.live_bytes(), -(reported as isize));
+    }
+
+    /// A list stored with a vector read from an entity keeps that vector's
+    /// values after the entity's vector changes: the store replaces its own
+    /// handle, and the list's handle keeps the old allocation.
+    #[test]
+    fn a_list_keeps_its_vector_after_the_attribute_changes() {
+        let mut store = AttributeStore::new();
+        set(&mut store, 1, &[(0, vecf32(&[1.0, 2.0]))]);
+        let read = store.get_attr_by_idx(1, 0).unwrap();
+        let list = Value::List(Arc::new(
+            [read.clone(), Value::List(Arc::new(once(read).collect()))]
+                .into_iter()
+                .collect(),
+        ));
+        set(&mut store, 1, &[(1, list.clone())]);
+        set(&mut store, 1, &[(0, vecf32(&[9.0]))]);
+        assert_eq!(store.get_attr_by_idx(1, 1), Some(list));
+        assert_eq!(store.get_attr_by_idx(1, 0), Some(vecf32(&[9.0])));
+    }
+
+    /// Note 3 of the vector stores: the memory report counts a stored vector
+    /// once, its whole allocation under its entity, whoever else holds it. A
+    /// reader's handle does not move it, as it would an amortized share.
+    #[test]
+    fn a_readers_handle_does_not_move_the_memory_report() {
+        let mut store = AttributeStore::new();
+        set(&mut store, 1, &[(0, vecf32(&[1.0; 64]))]);
+        let report = |store: &AttributeStore| {
+            (
+                store.structural_memory_usage(),
+                store.entity_memory_usage(1),
+            )
+        };
+        let before = report(&store);
+        let read = store.get_attr_by_idx(1, 0).unwrap();
+        let older = store.new_version();
+        assert_eq!(report(&store), before);
+        assert_eq!(
+            before.1,
+            size_of::<PackedAttr>() + SharedVector::new(&[1.0; 64]).allocation_bytes()
+        );
+        drop((read, older));
     }
 }

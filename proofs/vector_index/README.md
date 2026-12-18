@@ -1,9 +1,10 @@
 # vector_index: the native vector index of #4030
 
-This project holds the Lean side of the native vector index (#4030). It has two parts:
+This project holds the Lean side of the native vector index (#4030). It has three parts:
 
 - [`VectorIndex/Statements.lean`](VectorIndex/Statements.lean) is the first Lean block of #4030's Statements, copied verbatim. It defines the operations callers use (`Engine`), what the index must hold at a version (`expected`), and the versions callers can reach (`Published`). It has no proofs and changes only when #4030's text does.
 - [`VectorIndex/Store.lean`](VectorIndex/Store.lean) models the vector store, `VectorStore` in `graph/src/graph/vector_store.rs`, and proves what it reads back.
+- [`VectorIndex/Attributes.lean`](VectorIndex/Attributes.lean) models how the attribute store (`graph/src/graph/attribute_store.rs`) keeps vecf32 values in those stores, and proves its writes keep each vector with its marker.
 
 Build it with `lake build` here, or `bash proofs/lean_ci.sh vector_index` from the repository root. It needs Lean core only, no Mathlib.
 
@@ -79,6 +80,34 @@ No:
 - **The prefetch.** Its hints change nothing a program observes but timing. A test checks that every version fetches the same allocations and bits after it, with the same counts, length, bytes and root, and that it keeps no memory; its control, a prefetch that takes a count, must fail. Another test records the lines it asks for: those a fetch reads, stage by stage, at the cache level each stage names.
 
 Each of these has a `[NOT COVERED]` row naming the test that checks it.
+
+## Vectors in the attribute store
+
+An entity's span holds an entry per attribute: a value stored in its block, or a vector marker. The marked vector is in the attribute's `VectorStore`, under the entity's id. The model is one version: spans and stores are functions, and a vector (`V`) and every other value (`B`) are abstract.
+
+`InStep` says each marker has its vector, and each vector its marker.
+
+**1. Does every write keep them in step?**
+
+Yes, from the empty store (`inStep_empty`):
+
+- `inStep_setAttr`, `inStep_write`: setting attributes, as `insert_attrs` and `insert_attrs_rows` do. A vector, another value, and null (REMOVE) are each one case.
+- `inStep_clear`: `remove_all` (DELETE).
+- `inStep_replace`: replacing an entity's whole set, as the importers and the decoder do.
+
+**2. Does a read return what was written?**
+
+Yes:
+
+- `read_setAttr_self`, `read_setAttr_other`: after a write, the attribute written reads its new value, and nothing else changes.
+- `read_write_mem`, `read_write_absent`: the same for a write of several attributes, which must be distinct.
+- `read_clear_self`, `read_clear_other`: after DELETE, the entity reads nothing, and the other entities are unchanged.
+- `read_replace_mem`, `read_replace_absent`: after a replace, the entity reads exactly the new set.
+- `marker_has_vector`: a marker's vector is always there, so `EntityVectors::get`'s `expect` never fires.
+
+**What it rests on.** `holds_vectors` answers from a byte count, outside the model. When it says "no vector", a write skips its removals. The write theorems take as a hypothesis (`GuardSound`) that it says so only when no vector is held. The rows that depend on it are `CONDITIONAL`. The unit test `writes_keep_each_marker_and_its_vector_together` checks the byte count against the vectors held.
+
+The model's span is a function, so it keeps one entry per attribute. The Rust's spans match it only because every write names each attribute at most once. Every span write requires that, and `update_vectors` asserts it in debug builds. The same `CONDITIONAL` rows name this condition too.
 
 ## Adding coverage rows
 
