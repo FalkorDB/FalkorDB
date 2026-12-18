@@ -9,6 +9,7 @@ use crate::{
     graph_core::{
         ThreadedGraph, c_graph_key, c_graph_name, profile_mut, register_graph, up_to_nul,
     },
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
 };
 use parking_lot::RwLock;
@@ -26,7 +27,7 @@ pub fn graph_profile(
     let query = up_to_nul(args.next_str()?);
 
     // The key the graph lives at, not C's name for it — see `graph_query`.
-    let key_name: Arc<str> = Arc::from(key_str.to_string());
+    let key_name = KeyName::new(key_str.as_slice());
 
     // Try read-only key access first.
     let read_key = ctx.open_key(&key_str);
@@ -52,19 +53,20 @@ pub fn graph_profile(
 
     // Creating: a new graph lands at C's key, not the addressed one — see `graph_query`.
     let name = c_graph_name(&key_str);
-    let key_name: Arc<str> = Arc::from(name.as_str());
+    let created_at = c_graph_key(ctx, &key_str);
+    let key_name = KeyName::new(created_at.as_slice());
     let graph = Arc::new(RwLock::new(ThreadedGraph::new(
         *CONFIGURATION_CACHE_SIZE.lock(ctx) as usize,
         &name,
     )));
     // Stored under C's key, not the addressed one — see `c_graph_key`. Opened before
     // the profile runs, for the reason given in `graph_query`.
-    let create_key = ctx.open_key_writable(&c_graph_key(ctx, &key_str))?;
+    let create_key = ctx.open_key_writable(&created_at)?;
     let result = profile_mut(ctx, &graph, query, &key_name, timeout);
     drop(key);
     create_key
         .set_value(&GRAPH_TYPE, graph.clone())
         .map_err(wrong_type_compat)?;
-    register_graph(name, graph);
+    register_graph(ctx, key_name, graph);
     result
 }

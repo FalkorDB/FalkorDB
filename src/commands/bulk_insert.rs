@@ -6,6 +6,7 @@ use crate::{
     graph_core::{
         BlockedClient, ThreadedGraph, c_graph_key, c_graph_name, ffi, key_of_write, register_graph,
     },
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
     telemetry,
 };
@@ -303,17 +304,12 @@ fn discard_created_graph(
 ) {
     // The graph was created under C's name, so that — not the addressed key — is
     // where it was stored, and what its telemetry stream is named after.
-    let name: Arc<str> = Arc::from(c_graph_name(key_str));
+    let name = KeyName::new(c_graph_key(ctx, key_str).as_slice());
     let Ok(live) = key_of_write(ctx, graph, &name) else {
         return;
     };
     telemetry::delete_stream(ctx, &name);
-    let key = if live == name {
-        // The exact bytes, which `name` may only approximate.
-        c_graph_key(ctx, key_str)
-    } else {
-        ValkeyString::create_from_slice(ctx.get_raw(), live.as_bytes())
-    };
+    let key = ValkeyString::create_from_slice(ctx.get_raw(), live.as_bytes());
     if let Ok(key) = ctx.open_key_writable(&key) {
         let _ = key.delete();
     }
@@ -869,7 +865,8 @@ pub fn graph_bulk_insert(
     } else {
         // Created under C's name and stored at the key rebuilt from it, not at
         // the key the command addressed — see `c_graph_key`.
-        let key = ctx.open_key_writable(&c_graph_key(ctx, &key_str))?;
+        let created_at = c_graph_key(ctx, &key_str);
+        let key = ctx.open_key_writable(&created_at)?;
         let name = c_graph_name(&key_str);
         let g = Arc::new(RwLock::new(ThreadedGraph::new(
             *CONFIGURATION_CACHE_SIZE.lock(ctx) as usize,
@@ -877,7 +874,7 @@ pub fn graph_bulk_insert(
         )));
         key.set_value(&GRAPH_TYPE, g.clone())
             .map_err(wrong_type_compat)?;
-        register_graph(name, g.clone());
+        register_graph(ctx, KeyName::new(created_at.as_slice()), g.clone());
         g
     };
 
@@ -971,15 +968,12 @@ pub fn graph_bulk_insert(
     // The key the graph is stored at now, which the worker asks about again before it
     // publishes: the addressed key for an existing graph, C's name for one this batch
     // created (see `c_graph_key`).
-    let admitted: Arc<str> = Arc::from(if begin {
-        c_graph_name(&key_str)
+    let admitted = if begin {
+        KeyName::new(c_graph_key(ctx, &key_str).as_slice())
     } else {
-        key_str.to_string_lossy()
-    });
-    // The cleanup path re-opens the key by name, so it also needs the exact bytes:
-    // `to_string` goes through `to_string_lossy`, and a non-UTF-8 graph name would come
-    // back with replacement characters and delete a *different* key than the one this
-    // batch created.
+        KeyName::new(key_str.as_slice())
+    };
+    // For the cleanup path, which takes the graph this batch created back out.
     let key_bytes: Vec<u8> = key_str.as_slice().to_vec();
     spawn(
         move || {
@@ -1080,9 +1074,8 @@ pub fn graph_bulk_insert(
                     }
                 }
                 // The batch was admitted on the main thread, and a `RENAME`, `MOVE`
-                // or `FLUSHALL` may have run since; the registry check above cannot
-                // see the last two, nor tell where a renamed graph lives. Ask the
-                // keyspace, before anything is published: the index documents
+                // or `FLUSHALL` may have run since; the registry check above only says
+                // that some key holds the graph, not which. Ask for the key, before anything is published: the index documents
                 // below cannot be taken back.
                 let live = match key_of_write(&Context::new(ts_ctx), &graph, &admitted) {
                     Ok(live) => live,
