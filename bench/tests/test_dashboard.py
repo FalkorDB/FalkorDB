@@ -438,15 +438,17 @@ def _vector_load() -> list[str]:
         f"fell short of the rate by more than {p.rate_slack:.0%}",
         f"UNWINDs of {vector.BATCH:,} during the load: {p.knn_ratio:g}x and {p.unwind_floor_ms:g}",
         f"CREATE and SET: {p.knn_ratio:g}x and {p.tail_floor_ms:g} ms",
-        f"KNN p99 no worse by {p.tail_floor_ms:g} ms, p99.9 by {p.load_p999_floor_ms:g} ms",
+        f"KNN p99 no worse by {p.tail_floor_ms:g} ms, p99.9 by {p.load_p999_floor_ms:g} ms, or by "
+        f"{p.load_floor_share:.0%} of the baseline's",
+        f"rounded up to {p.read_interval_step_ms:g} ms",
         f"one vector or an UNWIND of {vector.BATCH:,}",
         f"past {p.growth_ratio:g}x its cost at a fifth of it and by {p.growth_floor_ms:g} ms or "
         f"{p.unwind_floor_ms:g} ms",
         f"fewer than {p.min_merges} merges published",
         f"lower than its by {p.lower_by:.0%}; against another baseline it regresses more than "
         f"{p.lower_by:.0%} above",
-        f"over {p.delete_rounds} rounds a side, regresses past the baseline's by more than "
-        f"{p.peak_spreads:g}x the larger spread",
+        f"over {p.delete_rounds} rounds a side, regresses where any round is past the baseline's "
+        f"same round by more than {p.peak_tolerance_bytes / 1e6:g} MB",
         "Constraint 17:",  # #4030's number, not a constant
         f"during a {p.big_write:,}-vector write past {p.writer_ratio:g}x",
         f"under one writer and by {p.tail_floor_ms:g} ms",

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import multiprocessing
 import os
 import queue
@@ -63,9 +64,8 @@ class Params:
     idle_passes: int = 3  # Target 2's idle latency: passes over the queries
     write_rate: float = 500.0  # Target 2's p99.9: single-vector writes per second ...
     write_window_s: float = 180.0  # ... for this long (scaled, 30 s at least), beside one reader
-    rate_slack: float = (
-        0.05  # ... the window is the target's load when it reaches the rate less this
-    )
+    # ... the window is the target's load when it reaches the rate less this share
+    rate_slack: float = 0.05
     min_merges: int = 3  # ... a window the merge keeps up with: merges published, no write waits
     paced_rate: float = 50.0  # Target 3's own cost: writes per second, slow enough that none waits
     paced_writes: int = 2_000  # at 1M; scaled with --vectors
@@ -75,10 +75,18 @@ class Params:
     deleted: float = 0.05  # Targets 1 and 4: the share of the load deleted, then merged
     big_write: int = 100_000  # Constraint 17's write, at 1M; scaled with --vectors
     delete_rounds: int = 2  # Target 4: the deletes and their merge, this many times a side ...
-    peak_spreads: float = 2.0  # ... and the peak's tolerance: this many times the larger spread
+    # ... each round's peak against the baseline's same round, within this. Fixed from an
+    # equal-engine run (today's main against v6.4.0, both RediSearch, run 50071858907): the
+    # paired round differences were -11.2 and -4.0 MB, twice their spread 14.4 MB, set at 14 MB
+    # (#4030, Target 4).
+    peak_tolerance_bytes: int = 14_000_000
     lower_by: float = 0.02  # Target 4: memory per vector is lower when lower by this share
     recall_margin: float = 0.001  # Target 1: the least recall gap judged ...
     recall_se: float = 2.0  # ... and the standard errors of the paired per-query gap it must pass
+    # Reader windows count the reads a client would have made while one was held (coordinated
+    # omission): a client asking every interval, the larger of the two sides' idle KNN p99 in
+    # the run, rounded up to this step.
+    read_interval_step_ms: float = 0.5
     index_workers: int = 0  # INDEX_WORKER_THREADS: #4030's targets are against RediSearch at 0
     # The latency gates: past ratio x the baseline and by more than the floor (kit.crossed).
     knn_ratio: float = 1.1  # Target 2: KNN p50 and p99 on one graph; Target 3: write p99
@@ -87,6 +95,8 @@ class Params:
     tail_floor_ms: float = 0.2  # p99.9 under a writer, single-write p99, Target 5's p99
     unwind_floor_ms: float = 5.0  # Target 3: p99 of the UNWINDs of 1,000
     load_p999_floor_ms: float = 0.5  # Target 5: KNN p99.9 during the load (ratio 1, "no worse")
+    load_floor_share: float = 0.05  # ... Target 5's floors: the larger of these and this share of
+    # the baseline's value
     growth_ratio: float = 1.1  # Target 3: a write's own cost, the full load against a fifth
     growth_floor_ms: float = 0.05
     settle_samples: int = 5  # settled: 1 s samples in a row under settle_cpu cores, RSS within 1%
@@ -187,6 +197,60 @@ def pct(values, q: float) -> float | None:
     return float(np.percentile(values, q, method="nearest")) if len(values) else None
 
 
+def omitted(ms, interval_ms: float) -> np.ndarray:
+    """The reads a client asking every `interval_ms` would have started while each of these was
+    held, each waiting what was left: T - interval, T - 2 interval, ... while at least one
+    interval (HdrHistogram's recordValueWithExpectedInterval). One reader that waits for its
+    answer asks nothing while the server holds it, so a 60 s stall is otherwise one sample."""
+    ms = np.asarray(ms, dtype=np.float64)
+    extra = np.maximum(np.floor(ms / interval_ms).astype(np.int64) - 1, 0)
+    which = np.repeat(np.arange(len(ms)), extra)
+    step = np.arange(len(which)) - np.repeat(np.cumsum(extra) - extra, extra) + 1
+    return ms[which] - step * interval_ms
+
+
+WINDOWS = ("reads during load", "reads under one writer", "reads during big write")
+
+
+def windows(sides: dict, step: float) -> dict:
+    """Each side's reader windows turned into their numbers (`window`), with one interval for
+    both sides, kept in each side's measures; returns the reads themselves."""
+    cm, bm = (sides[w].m if w in sides else {} for w in kit.SIDES)
+    interval, reads = read_interval(cm, bm, step), {}
+    for which, side in sides.items():
+        for name in WINDOWS:
+            if isinstance(side.m.get(name), dict) and "ms" in side.m[name]:
+                reads[f"{which}-{name.replace(' ', '-')}"] = np.asarray(side.m[name]["ms"])
+                side.m[name] = window(side.m[name], interval)
+                side.m["read interval ms"] = interval
+    return reads
+
+
+def read_interval(cm: dict, bm: dict, step: float) -> float | None:
+    """The interval of the client the reader windows stand for: the larger of the two sides'
+    idle KNN p99 in this run, rounded up to `step`."""
+    idle = [v for v in (get(cm, "idle", "p99"), get(bm, "idle", "p99")) if v is not None]
+    return math.ceil(max(idle) / step) * step if idle else None
+
+
+def window(reads: dict, interval: float | None) -> dict:
+    """A reader window's numbers from its reads: percentiles with the reads a client asking every
+    `interval` would have made (none without an interval), and the reads' own percentiles,
+    their longest and their count."""
+    ms = np.asarray(reads["ms"], dtype=np.float64)
+    extra = omitted(ms, interval) if interval else np.empty(0)
+    own = stats(ms)
+    return {
+        **stats(np.concatenate([ms, extra])),
+        "n": len(ms),
+        "omitted": len(extra),
+        "raw p99": own["p99"],
+        "raw p999": own["p999"],
+        "longest": own["max"],
+        "errors": reads["errors"],
+    }
+
+
 def stats(ms) -> dict:
     return {
         "n": len(ms),
@@ -242,13 +306,14 @@ class Reader:
             raise RuntimeError(f"the reader did not start (exit code {self.proc.exitcode})")
 
     def during(self, start: float, end: float) -> dict:
-        """Stop; the reads, and the failed reads, in flight at some time inside [start, end]: a
-        read that began before a write and was held until after it counts."""
+        """Stop; the reads (their ms), and the count of failed reads, in flight at some time inside
+        [start, end]: a read that began before a write and was held until after it counts. The
+        window's numbers come once both sides ran (`window`)."""
         self.stop.set()
         starts, ms, errors = self.out.get(timeout=600)
         self.proc.join(60)
         inside = [m for s, m in zip(starts, ms, strict=True) if s <= end and s + m / 1e3 >= start]
-        return {**stats(inside), "errors": sum(s <= end and e >= start for s, e in errors)}
+        return {"ms": inside, "errors": sum(s <= end and e >= start for s, e in errors)}
 
 
 class PeakRss:
@@ -782,7 +847,15 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
             p.knn_ratio,
             tail,
         ),
-        ("k", "Target 5 KNN p99 during the load", "p99_ms", "reads during load", "p99", 1.0, tail),
+        (
+            "k",
+            "Target 5 KNN p99 during the load",
+            "p99_ms",
+            "reads during load",
+            "p99",
+            1.0,
+            load_floor(get(bm, "reads during load", "p99"), tail, p.load_floor_share),
+        ),
         (
             "k",
             "Target 5 KNN p99.9 during the load",
@@ -790,7 +863,9 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
             "reads during load",
             "p999",
             1.0,
-            p.load_p999_floor_ms,
+            load_floor(
+                get(bm, "reads during load", "p999"), p.load_p999_floor_ms, p.load_floor_share
+            ),
         ),
     ]
     at_k = [f for f in found if f["name"] == f"Target 1 recall@{truth.K}, loaded, ef {k}"]
@@ -850,15 +925,14 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
             lambda m: waited(get(m, "one writer", "stats"), p.min_merges),
         )
     )
-    windows = ("reads during load", "reads under one writer", "reads during big write")
     found.append(
         held(
             "KNN reads in each window: some, and none failed",
             cm,
             bm,
             lambda m: (
-                int(all(get(m, w, "n") and not get(m, w, "errors") for w in windows))
-                if any(w in m for w in windows)
+                int(all(get(m, w, "n") and not get(m, w, "errors") for w in WINDOWS))
+                if any(w in m for w in WINDOWS)
                 else None
             ),
         )
@@ -905,10 +979,12 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
     )
     found.append(
         peak(
-            f"Target 4 peak RSS while {p.deleted:.0%} deletes merge, {p.delete_rounds} rounds",
+            f"Target 4 peak RSS from the first {p.deleted:.0%} delete until settled, each of "
+            f"{p.delete_rounds} rounds against the baseline's (within "
+            f"{p.peak_tolerance_bytes / 1e6:g} MB)",
             get(cm, "delete peaks"),
             get(bm, "delete peaks"),
-            p.peak_spreads,
+            p.peak_tolerance_bytes,
         )
     )
     # Constraint 17's bar is Target 2's: 1.2x the baseline's p99.9 under one writer
@@ -932,6 +1008,25 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
             direction="lower_is_worse",
         )
     )
+    # Each reader window as measured, beside the judged percentiles that count held reads
+    for name, label in zip(
+        WINDOWS, ("during the load", "under one writer", "during the big write"), strict=True
+    ):
+        for metric, key, what, direction in (
+            ("p99_ms", "raw p99", "p99 of the reads alone", "higher_is_worse"),
+            ("p999_ms", "raw p999", "p99.9 of the reads alone", "higher_is_worse"),
+            ("max_ms", "longest", "the longest read", "higher_is_worse"),
+            ("count", "n", "reads completed", "lower_is_worse"),
+        ):
+            found.append(
+                kit.finding(
+                    f"KNN {label}, k {k}: {what} (reported)",
+                    metric,
+                    *both(name, key),
+                    "info",
+                    direction=direction,
+                )
+            )
     # A side whose one-writer window was not the target's load: Target 2's p99.9 compares
     # both windows, Constraint 17's bar is the baseline's
     invalid = [not at_load(m, p) for m in (cm, bm)]
@@ -946,15 +1041,27 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
     return found
 
 
-def peak(name: str, c: list | None, b: list | None, spreads: float) -> dict:
-    """Mean peak against mean peak, past `spreads` times the larger spread between rounds."""
-    if not c or not b or len(c) < 2 or len(b) < 2:
-        return kit.finding(
-            name, "rss_bytes", np.mean(c) if c else None, np.mean(b) if b else None, "info"
-        )
-    gap, tolerance = np.mean(c) - np.mean(b), spreads * max(np.ptp(c), np.ptp(b))
-    status = "regression" if gap > tolerance else "improvement" if gap < -tolerance else "ok"
-    return kit.finding(name, "rss_bytes", np.mean(c), np.mean(b), status)
+def peak(name: str, c: list | None, b: list | None, tolerance: float) -> dict:
+    """Round by round: each candidate peak against the baseline's peak of the same round. A
+    regression when any round is past it by more than `tolerance`, an improvement when every
+    round is below it by more; the row shows the round furthest above."""
+    if not c or not b or len(c) != len(b):
+        return kit.finding(name, "rss_bytes", max(c) if c else None, max(b) if b else None, "info")
+    gaps = [ci - bi for ci, bi in zip(c, b, strict=True)]
+    worst = int(np.argmax(gaps))
+    status = (
+        "regression"
+        if gaps[worst] > tolerance
+        else "improvement"
+        if max(gaps) < -tolerance
+        else "ok"
+    )
+    return kit.finding(name, "rss_bytes", float(c[worst]), float(b[worst]), status)
+
+
+def load_floor(baseline: float | None, floor: float, share: float) -> float:
+    """Target 5's floor: the larger of the absolute floor and `share` of the baseline's value."""
+    return max(floor, share * baseline) if baseline is not None else floor
 
 
 def get(m: dict, *path):
@@ -1011,6 +1118,11 @@ def summary(plan: Plan | None, sides: dict, found: list[dict], v640: bool) -> st
     idle = [[x["p99"] for x in sides[w].m.get("idle passes", [])] for w in kit.SIDES if w in sides]
     if all(idle) and len(idle) == 2:
         text += f"; idle KNN p99 over {p.idle_passes} passes: candidate {min(idle[0]):.2f}-{max(idle[0]):.2f} ms, baseline {min(idle[1]):.2f}-{max(idle[1]):.2f} ms"
+    interval = next(
+        (s.m["read interval ms"] for s in sides.values() if s.m.get("read interval ms")), None
+    )
+    if interval:
+        text += f"; reader windows count a client asking every {interval:g} ms (held reads stand for the reads it would have made)"
     return text + (
         "; the targets judged against v6.4.0."
         if v640
@@ -1090,10 +1202,16 @@ def main(argv: list[str] | None = None) -> int:
         if error:
             errors.append(error)
         v640 = args.baseline.endswith(V640_DIGEST)
+        raw = Path(args.out) / "raw"
+        raw.mkdir(parents=True, exist_ok=True)
+        artifacts = ["raw/measures.json", "raw/rows.csv"]
+        reads = windows(sides, params.read_interval_step_ms)
+        if reads:  # every read of every window, for a later look
+            np.savez_compressed(raw / "reads.npz", **reads)
+            artifacts.append("raw/reads.npz")
         found = []
         if plan and len(sides) == 2:
             found = judge(plan, sides["candidate"], sides["baseline"], v640)
-        raw = Path(args.out) / "raw"
         measures = {w: s.m for w, s in sides.items()}
         (raw / "measures.json").write_text(
             json.dumps({"params": asdict(params), "sides": measures}, indent=1, default=str)
@@ -1110,7 +1228,7 @@ def main(argv: list[str] | None = None) -> int:
             findings=[{k: v for k, v in f.items() if k != BAR} for f in rank(found)],
             summary=summary(plan, sides, found, v640),
             errors=errors,
-            artifacts=["raw/measures.json", "raw/rows.csv"],
+            artifacts=artifacts,
         )
 
     started = kit.utc_now()

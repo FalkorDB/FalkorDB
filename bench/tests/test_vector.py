@@ -294,14 +294,18 @@ def test_the_one_writer_window_needs_merges_and_no_waits():
     assert status(None) == ("info", status(None)[1]) and "not reported" in status(None)[1]
 
 
-def test_the_delete_peak_is_judged_against_twice_the_spread_between_rounds():
-    def status(candidate):
-        return check.peak("peak", candidate, [100.0, 104.0], 2.0)["status"]
+def test_the_delete_peak_is_judged_round_by_round_within_a_fixed_tolerance():
+    def row(candidate):
+        return check.peak("peak", candidate, [100.0, 104.0], 14.0)
 
-    assert status([109.0, 110.0]) == "ok"  # 7.5 over, inside 2 x 4
-    assert status([114.0, 112.0]) == "regression"  # 11 over
-    assert status([90.0, 91.0]) == "improvement"
-    assert check.peak("peak", [110.0], [100.0, 104.0], 2.0)["status"] == "info"  # one round
+    assert row([114.0, 90.0])["status"] == "ok"  # round 1 at the tolerance, not past it
+    assert row([90.0, 118.5])["status"] == "regression"  # round 2 past it, round 1 well under
+    found = row([90.0, 118.5])
+    assert (found["candidate"], found["baseline"]) == (118.5, 104.0)  # the round furthest above
+    assert row([85.0, 89.0])["status"] == "improvement"  # every round lower by more
+    assert row([85.0, 95.0])["status"] == "ok"  # one round lower by less
+    assert row([110.0])["status"] == "info"  # rounds that do not pair
+    assert check.Params().peak_tolerance_bytes == 14_000_000  # 2 x |-11.2 - -4.0| MB, rounded
 
 
 class Clock:
@@ -336,6 +340,78 @@ def test_one_graph_again_is_seals_merged_and_still_for_2_seconds(monkeypatch):
     clock.now = 0.0
     with pytest.raises(RuntimeError, match="one graph"):
         check.merged(Merging(clock, [(0, 4, 3)]), 60)  # a sealed P never merges
+
+
+def hdr(ms, interval):
+    """HdrHistogram's recordValueWithExpectedInterval, one value at a time."""
+    out = []
+    for value in ms:
+        missing = value - interval
+        while missing >= interval:
+            out.append(missing)
+            missing -= interval
+    return out
+
+
+def test_a_held_read_stands_for_the_reads_a_client_would_have_made():
+    ms = [0.4, 1.0, 1.9, 2.0, 7.5, 60.0]
+    assert check.omitted(ms, 1.0).tolist() == pytest.approx(hdr(ms, 1.0))
+    assert check.omitted(ms, 0.5).tolist() == pytest.approx(hdr(ms, 0.5))
+    assert check.omitted([], 1.0).tolist() == []
+    assert check.omitted(ms, 1e9).tolist() == []
+
+
+def test_a_window_with_one_stall_reads_as_the_stall():
+    """Constraint 17 at 1M on today's engine: about 5,900 quick reads and one held for 58.8 s.
+    Read as one sample in 5,900 its p99.9 is the quick reads'; with the omitted reads it is the
+    stall's, and the reads alone stay beside it."""
+    window = check.window({"ms": [0.55] * 5_900 + [58_800.0], "errors": 0}, 1.0)
+    assert window["n"] == 5_901 and window["omitted"] == 58_799
+    assert window["p999"] > 50_000 and window["p50"] > 20_000
+    assert window["raw p999"] < 1 and window["longest"] == 58_800.0
+
+
+def test_both_sides_count_omitted_reads_at_one_interval_from_their_idle_p99():
+    c = side({}, idle={"p99": 0.61}, **{"reads during load": {"ms": [0.5, 3.0], "errors": 0}})
+    b = side({}, idle={"p99": 0.48}, **{"reads during load": {"ms": [0.5, 3.0], "errors": 1}})
+    reads = check.windows({"candidate": c, "baseline": b}, 0.5)
+    assert c.m["read interval ms"] == b.m["read interval ms"] == 1.0  # 0.61 rounded up to 0.5s
+    assert c.m["reads during load"]["omitted"] == b.m["reads during load"]["omitted"] == 2
+    assert b.m["reads during load"]["errors"] == 1 and "ms" not in c.m["reads during load"]
+    assert reads["candidate-reads-during-load"].tolist() == [0.5, 3.0]
+    assert check.read_interval({"idle": {"p99": 1.01}}, {}, 0.5) == 1.5
+    assert check.read_interval({}, {}, 0.5) is None
+
+
+def test_target_5_floors_are_the_larger_of_five_percent_and_the_absolute_floor():
+    p = plan()
+
+    def status(c, b):
+        rows = check.judge(
+            p,
+            full_side(**{"reads during load": {"p99": c, "p999": c}}),
+            full_side(**{"reads during load": {"p99": b, "p999": b}}),
+        )
+        # p99, then p99.9
+        return [f["status"] for f in rows if f["name"].startswith("Target 5 KNN p99")]
+
+    assert status(1.15, 1.0) == ["ok", "ok"]  # 0.15 ms: under both 0.2 and 0.5
+    assert status(1.3, 1.0) == ["regression", "ok"]
+    assert status(490.0, 480.0) == ["ok", "ok"]  # 2% of 480 ms: noise
+    assert status(510.0, 480.0) == ["regression", "regression"]  # past 24 ms
+    assert check.load_floor(None, 0.2, 0.05) == 0.2
+
+
+def test_every_read_window_reports_its_reads_alone():
+    window = {"n": 9, "errors": 0, "raw p99": 1.0, "raw p999": 2.0, "longest": 3.0}
+    every = {name: window for name in check.WINDOWS}
+    rows = [
+        f
+        for f in check.judge(plan(), side({}, **every), side({}, **every))
+        if f["name"].startswith("KNN ") and "(reported)" in f["name"]
+    ]
+    assert len(rows) == 4 * len(check.WINDOWS) and {f["status"] for f in rows} == {"info"}
+    assert {f["metric"] for f in rows} == {"p99_ms", "p999_ms", "max_ms", "count"}
 
 
 def test_a_failed_or_missing_read_window_is_a_regression():
@@ -379,8 +455,10 @@ def test_a_read_window_counts_the_reads_in_flight_inside_it():
         proc=SimpleNamespace(join=lambda t: None),
         out=Queue((starts, ms, errors)),
     )
-    window = check.Reader.during(me, 10.0, 20.0)
-    assert window["n"] == 3 and window["max"] == 6000.0 and window["errors"] == 1
+    reads = check.Reader.during(me, 10.0, 20.0)
+    assert sorted(reads["ms"]) == [1.0, 3000.0, 6000.0] and reads["errors"] == 1
+    window = check.window(reads, None)  # no interval: no read stands for another
+    assert window["n"] == 3 and window["longest"] == 6000.0 and window["omitted"] == 0
 
 
 def test_a_sparse_cell_writes_exactly_its_vectors(monkeypatch):

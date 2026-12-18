@@ -787,20 +787,22 @@ against them.
 | Target 3 own cost, one vector / UNWIND of 1,000, full load over a fifth (`growth_ratio`) | the candidate's own p50 grows past 1.1x and 0.05 ms / 5 ms |
 | Target 3 own cost: no paced write waited; Target 2 load: 3 merges or more, no write waited (`invariant`) | the candidate's counters say otherwise (read at the window's end); "not reported" (info) where there are none |
 | KNN reads in each window (`invariant`) | a reader window held no read, or a read failed |
+| KNN in each window: p99 and p99.9 of the reads alone, the longest read (`max_ms`), reads completed (`count`) | never: info, beside the judged percentiles, which count held reads (method, below) |
 | Target 4 memory per vector, dense ids (`bytes_per_vector`) | against v6.4.0: it is not lower than the baseline's by 2% (holding is `improvement`); against another baseline: it is more than 2% above |
 | Target 4 memory per vector, sparse ids; peak RSS during the load | never: info |
-| Target 4 RSS peak from the first delete until settled, 2 rounds (`rss_bytes`) | the mean peak is past the baseline's by more than 2x the larger spread between rounds |
-| Target 5 KNN p99 / p99.9 during the load | worse than the baseline's by 0.2 / 0.5 ms; p50 is info |
+| Target 4 RSS peak from the first delete until settled, 2 rounds (`rss_bytes`) | in any round, the peak is past the baseline's peak of the same round by more than 14 MB. The tolerance is fixed from an equal-engine run, today's main against v6.4.0, both RediSearch: twice the spread of their paired round differences. The row shows the round furthest above |
+| Target 5 KNN p99 / p99.9 during the load | worse than the baseline's by more than 0.2 / 0.5 ms or 5% of the baseline's value, whichever is larger; p50 is info |
 | Constraint 17 KNN p99.9 during the 100,000-vector write | past 1.2x the baseline's p99.9 under one writer (Target 2's bar) and 0.2 ms |
 
 The floors are noise allowances: #4030 leaves the judgment of what is real to CI's statistics.
-The four metrics `recall`, `p999_ms`, `bytes_per_vector` and `rss_bytes` came into the
-contract with this scenario.
+The six metrics `recall`, `p999_ms`, `bytes_per_vector`, `rss_bytes`, `max_ms` and `count`
+came into the contract with this scenario.
 
-**Method and limits.** The summary line gives the scale, the machine, the widest recall bar
-and the spread of idle p99 over the three passes.
+**Method and limits.** The summary line gives the scale, the machine, the widest recall bar,
+the spread of idle p99 over the three passes and the reader windows' interval.
 
 - One run per side and no re-run, but for the deletes (2 rounds): a check takes 1.5 to 4.5 VM hours. The baseline's 1M runs at 0 workers took 1,014 to 1,079 s per SIFT build or load, and 2,103 to 2,578 s for Cohere's, as #4030 measured. Hence the timeouts: 150 minutes for `vector-sift-cos`, 210 for `vector-sift-l2` with its load phases, 270 for Cohere's.
+- A reader waits for each answer before it asks again, so a read the server holds for 60 s is one sample where a client asking at a steady rate would have waited 60,000 times. Each reader window adds the reads that client would have made while a read was held, at T minus one interval, minus two, and so on (HdrHistogram's `recordValueWithExpectedInterval`). The interval is the larger of the two sides' idle KNN p99 in the run, rounded up to 0.5 ms, the same for both sides; the summary line names it. The window's reads, as measured, are in `raw/reads.npz`.
 - Latency is compared at the same parameters (k 40), which #4030 counts as equal recall where the candidate's recall at that ef is not lower. Where it is lower, the rows say so instead of judging.
 - The client is pinned to `PERF_CLIENT_CPUS` and the servers to `PERF_SERVER_CPUS`. The exact search, the reader process and the writer share the client's CPUs.
 - The 100,000-vector write is one query of 60 MB of text for SIFT, so its parsing is part of it on both sides.
