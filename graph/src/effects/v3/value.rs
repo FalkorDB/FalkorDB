@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use thin_vec::ThinVec;
 
-use crate::runtime::value::{Point, Value};
+use crate::runtime::value::{Point, SharedVector, Value};
 
 use crate::graph::graphblas::serialization::si_type;
 
@@ -267,11 +267,11 @@ fn read_one(
             let n = r.u32()?;
             // Exact, not a lower bound: every element is one `f32`.
             let n = r.guard_count(u64::from(n), size_of::<f32>())?;
-            let mut v = ThinVec::with_capacity(n);
+            let mut v = Vec::with_capacity(n);
             for _ in 0..n {
                 v.push(r.f32()?);
             }
-            Value::VecF32(Arc::new(v))
+            Value::VecF32(SharedVector::new(&v))
         }
         si_type::T_DATETIME => Value::Datetime(r.i64()?),
         si_type::T_DATE => Value::Date(r.i64()?),
@@ -351,7 +351,7 @@ mod tests {
                 latitude: 32.07,
                 longitude: 34.79,
             }),
-            Value::VecF32(Arc::new([1.5_f32, -2.5].into_iter().collect())),
+            Value::VecF32(SharedVector::new(&[1.5, -2.5])),
             Value::Datetime(1_700_000_000),
             Value::Date(19_000),
             Value::Time(3_600),
@@ -364,6 +364,48 @@ mod tests {
             assert_eq!(Value::decode(&mut r).unwrap(), case);
             assert!(r.is_empty(), "{case:?} left {} bytes", r.remaining());
         }
+    }
+
+    /// Constraint 21: a vector's effects bytes are main's (the tag, the count,
+    /// then each float's bits, little-endian), and decode back bit for bit.
+    #[test]
+    fn a_vector_encodes_to_mains_effects_bytes_and_back() {
+        let value = Value::VecF32(SharedVector::new(&[
+            1.5,
+            -2.5,
+            -0.0,
+            f32::INFINITY,
+            f32::from_bits(0x7fc0_0001),
+            f32::from_bits(1),
+        ]));
+        let mut buf = Vec::new();
+        value.encode(&mut buf).unwrap();
+        #[rustfmt::skip]
+        let expected = [
+            0x00, 0x00, 0x04, 0x00, // T_VECTOR_F32 = 1 << 18
+            6, 0, 0, 0,
+            0x00, 0x00, 0xc0, 0x3f, // 1.5
+            0x00, 0x00, 0x20, 0xc0, // -2.5
+            0x00, 0x00, 0x00, 0x80, // -0.0
+            0x00, 0x00, 0x80, 0x7f, // inf
+            0x01, 0x00, 0xc0, 0x7f, // NaN, payload 1
+            0x01, 0x00, 0x00, 0x00, // the smallest subnormal
+        ];
+        assert_eq!(buf, expected);
+        let mut r = Reader::new(&buf);
+        let Ok(Value::VecF32(decoded)) = Value::decode(&mut r) else {
+            panic!("not a vector");
+        };
+        assert!(r.is_empty());
+        let Value::VecF32(original) = &value else {
+            unreachable!()
+        };
+        assert!(
+            decoded
+                .iter()
+                .map(|f| f.to_bits())
+                .eq(original.iter().map(|f| f.to_bits()))
+        );
     }
 
     #[test]

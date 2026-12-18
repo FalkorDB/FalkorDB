@@ -74,6 +74,7 @@
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::array::from_fn;
+use std::fmt::{self, Debug, Formatter};
 use std::mem::{size_of, take};
 use std::ops::Deref;
 use std::process::abort;
@@ -217,6 +218,26 @@ impl SharedVector {
     #[cfg(test)]
     fn holders(&self) -> usize {
         self.header().holders.load(Ordering::Acquire)
+    }
+
+    /// Bytes of this vector's allocation one holder accounts for: the
+    /// allocation divided by its holders, every leaf of every live version
+    /// among them, as a `Value`'s amortized size divides an `Arc`'s by its
+    /// strong count. The share moves as holders come and go. `self` is a
+    /// holder, so the count is at least 1, and nothing it guards is read:
+    /// `Relaxed`.
+    pub(crate) fn amortized_bytes(&self) -> usize {
+        self.allocation_bytes() / self.header().holders.load(Ordering::Relaxed)
+    }
+}
+
+impl Debug for SharedVector {
+    /// The floats, as a slice prints them.
+    fn fmt(
+        &self,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
+        Debug::fmt(self.as_slice(), f)
     }
 }
 
@@ -1039,7 +1060,8 @@ impl VectorStores {
 }
 
 /// A test-only global allocator: the system's, plus a per-thread count of the
-/// bytes live, off unless a test turns it on for its own thread with
+/// bytes live and of the allocations made, off unless a test turns it on for
+/// its own thread with
 /// [`counting_allocator::start`]. It is the allocator of the graph crate's
 /// unit-test binary, so every allocation of the code under test is counted,
 /// as each reaches Redis's allocator in the module (Constraint 20).
@@ -1054,6 +1076,8 @@ pub mod counting_allocator {
     thread_local! {
         /// This thread's live bytes while counting, `None` while not.
         static LIVE_BYTES: Cell<Option<isize>> = const { Cell::new(None) };
+        /// This thread's allocations while counting, freed or not.
+        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     }
 
     fn note(delta: isize) {
@@ -1072,6 +1096,9 @@ pub mod counting_allocator {
             let block = unsafe { System.alloc(layout) };
             if !block.is_null() {
                 note(layout.size() as isize);
+                if matches!(LIVE_BYTES.try_with(|live| live.get().is_some()), Ok(true)) {
+                    let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+                }
             }
             block
         }
@@ -1094,10 +1121,11 @@ pub mod counting_allocator {
     /// `Send`: the count belongs to the thread that started it.
     pub struct Count(PhantomData<*const ()>);
 
-    /// Starts counting this thread's live bytes from zero.
+    /// Starts counting this thread's live bytes and allocations from zero.
     #[must_use]
     pub fn start() -> Count {
         LIVE_BYTES.with(|live| live.set(Some(0)));
+        ALLOCATIONS.with(|count| count.set(0));
         Count(PhantomData)
     }
 
@@ -1106,6 +1134,14 @@ pub mod counting_allocator {
         #[must_use]
         pub fn live_bytes(&self) -> isize {
             LIVE_BYTES.with(Cell::get).unwrap_or_default()
+        }
+
+        /// Allocations this thread made since [`start`], freed or not: an
+        /// allocation freed before the check shows here, not in
+        /// [`Count::live_bytes`].
+        #[must_use]
+        pub fn allocations(&self) -> usize {
+            ALLOCATIONS.with(Cell::get)
         }
     }
 

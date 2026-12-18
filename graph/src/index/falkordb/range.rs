@@ -947,7 +947,7 @@ impl RangeIndex {
 mod tests {
     use super::*;
     use crate::graph::graph::{NodeId, RelationshipId};
-    use crate::runtime::value::Point;
+    use crate::runtime::value::{Point, SharedVector};
     use std::sync::Arc;
     use thin_vec::ThinVec;
 
@@ -1546,7 +1546,7 @@ mod tests {
             Value::Node(NodeId::from(1)),
             Value::Relationship(RelationshipId::from(1)),
             Value::Path(Arc::default()),
-            Value::VecF32(Arc::default()),
+            Value::VecF32(SharedVector::new(&[])),
             Value::Point(Point {
                 latitude: 1.0,
                 longitude: 2.0,

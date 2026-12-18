@@ -49,7 +49,7 @@ use rquickjs::{Array, Ctx, IntoJs, Object, Value as JsValue};
 
 use crate::graph::graph::Graph;
 use crate::runtime::runtime::Runtime;
-use crate::runtime::value::{Point, Value};
+use crate::runtime::value::{Point, SharedVector, Value};
 
 /// The deepest a value may nest when it crosses into or out of a UDF: `[]` and
 /// `{}` are depth 1, `[[]]` is depth 2.
@@ -334,7 +334,7 @@ fn js_to_value_level(
                 let item: f64 = arr.get(i).map_err(|e| format!("VecF32 item error: {e}"))?;
                 vec.push(item as f32);
             }
-            return Ok(Value::VecF32(Arc::new(vec.into())));
+            return Ok(Value::VecF32(SharedVector::new(&vec)));
         }
         let mut items = Vec::with_capacity(arr.len());
         for i in 0..arr.len() {
