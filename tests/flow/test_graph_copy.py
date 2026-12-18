@@ -412,6 +412,13 @@ class testGraphCopy():
         assert self.conn.ping()
 
     def test_12_copy_keeps_vectors(self):
+        # an earlier test leaves a replicated server, started without DEBUG,
+        # which a spawned server then refuses; this one reloads, so it starts
+        # its own
+        self.env.stop()
+        type(self).env, type(self).db = Env(enableDebugCommand=True)
+        type(self).conn = self.env.getConnection()
+
         # vecf32 values are kept apart from an entity's other properties;
         # a copy, and a reload of it, must carry them at dense ids (every :D)
         # and sparse ones (one :V in a hundred)
