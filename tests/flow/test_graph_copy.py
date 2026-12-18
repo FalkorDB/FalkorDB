@@ -5,6 +5,7 @@ import time
 
 import pytest
 from graph_utils import graph_eq
+from index_utils import wait_on_index
 from redis import BusyLoadingError, ResponseError
 from constraint_utils import create_constraint
 from common import Env, FalkorDB, SANITIZER
@@ -430,9 +431,12 @@ class testGraphCopy():
         dense_expected = [[i, [float(i)]] for i in range(300)]
         src.query("""CREATE VECTOR INDEX FOR (n:V) ON (n.v)
                      OPTIONS {dimension: 2, similarityFunction: 'euclidean'}""")
+        # the index builds in the background, on creation and on each load
+        wait_on_index(src, "V", timeout=60)
 
         self.graph_copy("vectors_src", "vectors_dst")
         dst = self.db.select_graph("vectors_dst")
+        wait_on_index(dst, "V", timeout=60)
         self.assert_graph_eq(src, dst)
 
         q = "MATCH (n:V)-[r:R]->() WHERE n.v IS NOT NULL RETURN n.i, n.v, r.v ORDER BY n.i"
@@ -449,6 +453,7 @@ class testGraphCopy():
         assert src.query("MATCH (n:V {i: 0}) RETURN n.v").result_set == [[[0.0, 0.5]]]
 
         self.conn.execute_command("DEBUG", "RELOAD")
+        wait_on_index(src, "V", timeout=60)
         assert dst.query("MATCH (n:V {i: 0}) RETURN n.v").result_set == [[[7.0, 7.0]]]
         assert dst.query(dense).result_set == dense_expected
         assert src.query(q).result_set == expected
