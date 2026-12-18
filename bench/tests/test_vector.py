@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import time
 from types import SimpleNamespace
 
@@ -130,7 +131,8 @@ def test_the_writes_after_the_last_recall_use_rows_no_state_holds():
     assert not live & set(p.deleted.tolist())
     assert set(range(1000, 3100)) <= live  # the own-cost writes come before the last recall
     assert not set(p.pool.tolist()) & live
-    assert len(set(p.pool.tolist())) == len(p.pool) == p.writer + 2 * p.single + p.big
+    each = p.writer + 2 * p.single + p.big  # every round of the windows its own rows
+    assert len(set(p.pool.tolist())) == len(p.pool) == check.ROUNDS * each
     assert len({tuple(v) for v in p.all[p.pool].tolist()}) == len(p.pool)  # distinct vectors
     with pytest.raises(data.DataError):
         few = data.Vectors(p.vectors.base, p.vectors.extra[:2000], p.vectors.queries)
@@ -141,16 +143,21 @@ def side(hits, **m):
     return SimpleNamespace(hits=hits, m=m)
 
 
-def test_the_single_writes_are_the_same_rows_every_run():
-    p = plan()
-    creates, sets, targets = p.singles()
-    assert len(creates) == len(sets) == len(targets) == p.single
-    used = set(p.pool[: p.big + p.writer].tolist())
-    assert not used & set(creates.tolist()) and not used & set(sets.tolist())
-    assert not set(creates.tolist()) & set(sets.tolist())
-    assert set(targets.tolist()) <= set(p.live["deleted"].tolist())  # loaded nodes, not deleted
-    again = plan().singles()
-    assert all(np.array_equal(x, y) for x, y in zip((creates, sets, targets), again, strict=True))
+def test_each_round_writes_its_own_rows_the_same_every_run():
+    p, again = plan(), plan()
+    rows = []
+    for w in range(check.ROUNDS):
+        creates, sets, targets = p.singles(w)
+        assert len(creates) == len(sets) == len(targets) == p.single
+        assert len(p.big_rows(w)) == p.big and len(p.writer_rows(w)) == p.writer
+        assert set(targets.tolist()) <= set(p.live["deleted"].tolist())  # loaded, not deleted
+        rows += [p.big_rows(w), p.writer_rows(w), creates, sets]
+        same = (again.big_rows(w), again.writer_rows(w), *again.singles(w))
+        mine = (p.big_rows(w), p.writer_rows(w), creates, sets, targets)
+        assert all(np.array_equal(x, y) for x, y in zip(mine, same, strict=True))
+    every = np.concatenate(rows)
+    assert len(set(every.tolist())) == len(every) == len(p.pool)  # no row written twice
+    assert not np.array_equal(p.singles(0)[2], p.singles(1)[2])  # each round sets other nodes
 
 
 def test_recall_is_judged_paired_over_the_same_queries():
@@ -612,3 +619,306 @@ def test_an_error_inside_a_graph_reply_is_a_failed_query(monkeypatch):
     check._reader(0, ["KNN"], stop, SimpleNamespace(put=out.append))
     starts, ms, errors = out[1]
     assert out[0] == "reading" and len(starts) == len(ms) == 1 and len(errors) == 1
+
+
+def test_cpu_steal_is_read_for_the_server_cpus_only():
+    stat = (
+        "cpu  100 0 50 800 10 0 5 40 0 0\n"
+        "cpu0 10 0 5 80 1 0 1 3 0 0\n"
+        "cpu1 20 0 5 70 1 0 1 7 0 0\n"
+        "cpu2 70 0 40 650 8 0 3 30 0 0\n"
+        "intr 12345\n"
+    )
+    assert check.steal_ticks(stat, [0, 1]) == (10, 100 + 104)
+    assert check.steal_ticks(stat, []) == (40, 1005)  # no CPUs named: the all-CPU line
+    assert check.steal_ticks(stat, [7]) is None and check.steal_ticks(None, [0]) is None
+    assert check.steal_share((10, 200), (40, 300)) == 0.3
+    assert check.steal_share(None, (40, 300)) is None and check.steal_share((1, 5), (1, 5)) is None
+
+
+class Controls:
+    """A control whose runs take these ms, in order."""
+
+    def __init__(self, *ms):
+        self.ms = iter(ms)
+
+    def run(self):
+        return next(self.ms)
+
+
+def test_each_block_keeps_the_mean_of_the_two_controls_beside_it(monkeypatch):
+    monkeypatch.setattr(check, "stat_now", lambda cpus: None)
+    blocks = check.Blocks(None, [], 5)
+    blocks.control = Controls(100.0, 102.0, 104.0, 106.0, 108.0)  # drifting 2% a block
+    a, b, ran = side({}), side({}), []
+    steps = [(x, "w", lambda x=x: ran.append(x)) for x in check.order(a, b, "ABBA")]
+    blocks.group("writer", steps)
+    assert ran == [a, b, b, a]
+    assert a.m["control"]["w"] == [101.0, 107.0] and b.m["control"]["w"] == [103.0, 105.0]
+    assert blocks.report["groups"]["writer"] == [100.0, 102.0, 104.0, 106.0, 108.0]
+    assert check.drift(a.m["control"]["w"], b.m["control"]["w"]) == 0.0  # linear: cancelled
+    assert a.m["steal"]["w"] == [None, None]
+
+
+def test_drift_the_alternation_did_not_cancel():
+    """(cB1 + cB2) / (cA1 + cA2) - 1 over the neighbour means."""
+    assert check.drift([101.0, 107.0], [103.0, 105.0]) == 0.0  # a steady drift
+    step = [100.0, 100.0, 110.0, 110.0, 110.0]  # one step, inside the first pair
+    a, b = (
+        [(step[0] + step[1]) / 2, (step[3] + step[4]) / 2],
+        [(step[1] + step[2]) / 2, (step[2] + step[3]) / 2],
+    )
+    assert check.drift(a, b) == pytest.approx((105 + 110) / (100 + 110) - 1)  # 2.4%: left over
+    assert check.drift(None, [1.0]) is None and check.drift([1.0], []) is None
+    assert check.control({"control": {"x": [1.0, None]}}, "x") is None  # a block with no control
+    assert check.control({"control": {"x": [1.0], "y": [2.0]}}, "x", "y") == [1.0, 2.0]
+    assert check.spread([100.0, 101.0, 99.0, 100.0, 100.5]) == pytest.approx(0.02)
+
+
+LABELS = ("idle", "loads", "writer", "singles", "big", "own 200k", "own 1M")
+
+
+def bare(name):
+    """A row's name without the note at its end."""
+    return re.sub(r" \([^()]*\)$", "", name)
+
+
+def each(value):
+    """One list per block label, each its own."""
+    return {label: list(value) for label in LABELS}
+
+
+def numbers():
+    """Every timed row's measure, 1.0 on both sides: each row judged."""
+    one = {"p50": 1.0, "p99": 1.0, "p999": 1.0}
+    keys = ("idle", "reads during load", "writes of 1000", "single writes", "single sets")
+    keys += ("reads under one writer", "own 1M", "own 200k", "own unwind 1M", "own unwind 200k")
+    return {k: dict(one) for k in keys}
+
+
+def test_a_window_whose_drift_passes_half_its_margin_is_not_judged():
+    p = plan()
+
+    statuses = {}
+
+    def flagged(drift, labels, side="baseline"):
+        """The rows set aside when these labels' controls on this side drift so."""
+        m = {w: {"control": each([100.0, 100.0]), **numbers()} for w in ("c", "b")}
+        m["c"]["reads during big write"] = {"p999": 1.0}
+        for label in labels:
+            m["b" if side == "baseline" else "c"]["control"][label] = [100.0 * (1 + drift)] * 2
+        found = check.judge(p, full_side(**m["c"]), full_side(**m["b"]))
+        statuses.update({bare(f["name"]): f["status"] for f in found})
+        return {bare(f["name"]) for f in found if check.DRIFTED in f["name"]}
+
+    idle = {"Target 2 KNN p50, one graph, k 40", "Target 2 KNN p99, one graph, k 40"}
+    load5 = {"Target 5 KNN p99 during the load, k 40", "Target 5 KNN p99.9 during the load, k 40"}
+    unwind = {"Target 3 write p99, UNWIND of 1,000, during the load"}
+    singles = {"Target 3 write p99, one vector CREATE", "Target 3 write p99, one vector SET"}
+    writer = {"Target 2 KNN p99.9 under one writer, k 40"}
+    own = {
+        "Target 3 a write's own cost (p50), one vector, the full load over a fifth of it",
+        "Target 3 a write's own cost (p50), UNWIND of 1,000, the full load over a fifth of it",
+    }
+    c17 = {f for f in flagged(0.11, ["writer"]) if f.startswith("Constraint 17")}
+    assert len(c17) == 1
+    flagged(0.0, [])
+    every = idle | load5 | unwind | singles | writer | own | c17
+    assert all(statuses[name] != "info" for name in every)  # all judged, so each can be set aside
+    for labels, drift, rows in (
+        (["idle"], 0.04, set()),  # under half of 10%
+        (["idle"], 0.06, idle),
+        (["idle"], -0.06, idle),  # either way
+        (["loads"], 0.03, load5),  # Target 5's 2.5%, not the UNWIND's 5%
+        (["loads"], 0.06, load5 | unwind),
+        (["singles"], 0.06, singles),
+        (["writer"], 0.06, set()),  # a 1.2x bar: 10%
+        (["writer"], 0.11, writer | c17),  # Constraint 17's bar is the baseline's writer
+        (["big"], 0.11, set()),  # the baseline's big writes judge nothing
+        (["big", "singles"], 0.02, set()),
+    ):
+        assert flagged(drift, labels) == rows, (labels, drift)
+    assert flagged(0.13, ["big"], "candidate") == c17  # 100/113: the baseline 11.5% faster
+    assert flagged(0.06, ["own 1M"], "candidate") == own  # the candidate's 1M over its 200k
+    assert flagged(0.06, ["own 1M"]) == set()  # the baseline's own cost is not judged
+    found = check.judge(p, full_side(**{"control": each([1.0])}), full_side())
+    controls = [f for f in found if f["name"].startswith("Control beside")]
+    steal = [f for f in found if f["name"].startswith("CPU steal")]
+    assert len(controls) == len(steal) == 6
+    assert {f["metric"] for f in controls} == {"control_ms"}
+    assert {f["metric"] for f in steal} == {"steal_share"}
+    assert {f["status"] for f in steal + controls} == {"info"}
+
+
+def test_rows_set_aside_for_drift_come_first_of_the_info_rows_and_are_counted(monkeypatch):
+    monkeypatch.setattr(check.kit, "machine", lambda: {"type": "n4-standard-16"})
+    p = plan()
+    m = {w: {"control": each([100.0, 100.0]), **numbers()} for w in ("c", "b")}
+    m["b"]["control"]["idle"] = [106.0, 106.0]
+    for x in ("steal", "control"):  # near-zero steal: ratios far from 1
+        m["c"].setdefault(x, {})
+    m["c"]["steal"] = each([0.003])
+    m["b"]["steal"] = each([0.001])
+    found = check.judge(p, full_side(**m["c"]), full_side(**m["b"]))
+    kept = check.kit.select(check.rank(found))
+    names = [f["name"] for f in kept]
+    assert sum(check.DRIFTED in n for n in names) == 2  # both of Target 2's rows survive the cut
+    info = [f for f in check.rank(found) if f["status"] == "info"]
+    assert check.DRIFTED in info[0]["name"] and check.DRIFTED in info[1]["name"]
+    assert info[-1]["metric"] in ("control_ms", "steal_share")
+    assert "2 not judged (drift)" in check.summary(p, {}, found, True)
+
+
+def test_counters_count_in_every_window_of_a_side():
+    ok = {"vector_merge_publish": 3, "vector_seal": 3, "vector_write_wait": 0}
+    assert check.waited([ok, ok], 3) == 1
+    assert check.waited([ok, {**ok, "vector_write_wait": 1}], 3) == 0
+    assert check.waited([ok, None], 3) is None and check.waited([], 3) is None
+
+
+def test_the_summary_says_when_the_control_is_too_noisy_for_target_5s_flag(monkeypatch):
+    monkeypatch.setattr(check.kit, "machine", lambda: {"type": "n4-standard-16"})
+    p = plan()
+    quiet = {"repeats": [20000.0, 20100.0], "spread": 0.005}
+    assert "can't be trusted" not in check.summary(p, {}, [], True, quiet)
+    assert "A B B A on one VM" in check.summary(p, {}, [], True, quiet)
+    loud = {"repeats": [20000.0, 20400.0], "spread": 0.02}
+    assert "Target 5's 2.5% flag can't be trusted" in check.summary(p, {}, [], True, loud)
+
+
+def test_the_longest_summary_fits_the_contracts_limit(monkeypatch):
+    """At 1M with every clause and wide numbers, the interval at the end is not cut."""
+    monkeypatch.setattr(check.kit, "machine", lambda: {"type": "n4-standard-16"})
+    p = plan()
+    p.n, p.vectors.queries = 1_000_000, np.zeros((10_000, 4), dtype=np.float32)
+    idle = [{"p99": 123.45}, {"p99": 1234.56}]
+    sides = {
+        w: SimpleNamespace(m={"idle blocks": idle, "read interval ms": 12.5})
+        for w in check.kit.SIDES
+    }
+    found = [{"status": "ok", "name": "x", check.BAR: 0.00123}] * 99
+    found += [{"status": "info", "name": f"x ({check.DRIFTED})"}] * 99
+    loud = {"repeats": [20000.0] * 5, "spread": 0.1234}
+    for v640 in (True, False):
+        text = check.summary(p, sides, found, v640, loud)
+        assert len(text) <= check.kit.SUMMARY_LIMIT, len(text)
+        assert "every 12.5 ms" in text and "can't be trusted" in text
+
+
+class Conn:
+    """The control's end of its pipe: these asks, then the stop."""
+
+    def __init__(self, *asks):
+        self.asks, self.sent = [*asks, None], []
+
+    def recv(self):
+        return self.asks.pop(0)
+
+    def send(self, value):
+        self.sent.append(value)
+
+
+def test_the_control_pins_itself_to_one_server_cpu_and_times_its_work(monkeypatch):
+    pinned = []
+    monkeypatch.setattr(
+        check.os, "sched_setaffinity", lambda pid, cpus: pinned.append(cpus), raising=False
+    )
+    monkeypatch.setattr(check.os, "sched_getaffinity", lambda pid: {3}, raising=False)
+    conn = Conn((1, 0), (0, 5000), (2, 300))
+    check._control(conn, 128, 1 << 20, 3)
+    assert pinned == [[3]] and conn.sent[0] == ("ready", [3])
+    assert len(conn.sent) == 4 and all(isinstance(t, float) and t > 0 for t in conn.sent[1:])
+
+
+def test_the_scan_reads_every_row_and_the_gathers_the_order_given():
+    x = np.arange(24, dtype=np.float32).reshape(6, 4)
+    q, buf = np.zeros(4, dtype=np.float32), np.empty((4, 4), dtype=np.float32)
+    assert check.scan(x, q, buf) == float((x.astype(np.float64) ** 2).sum())  # across two chunks
+    order = np.array([5, 0, 3, 1, 4, 2])
+    assert check.gather(x, order, 8, buf) == float(x[[5, 0, 3, 1, 4, 2, 5, 0], 0].sum())
+
+
+class Sides(SimpleNamespace):
+    """A side that records its steps."""
+
+    def __getattr__(self, name):
+        def step(*args):
+            shown = [
+                a if isinstance(a, int | str) else "keep" if isinstance(a, dict) else "x"
+                for a in args
+            ]
+            self.log.append((self.which, name, *shown))
+            if name == "load_window" and args[0] is not None:
+                args[0][self.which] = SimpleNamespace(
+                    stop=lambda: self.log.append((self.which, "stop"))
+                )
+            if name == "small":
+                return SimpleNamespace(stop=lambda: self.log.append((self.which, "stop 200k")))
+            if name == "warm":
+                self.m["warm pass s"] = 1.0
+            return None
+
+        return step
+
+
+def test_the_windows_alternate_a_b_b_a_and_each_side_writes_the_same_rounds(monkeypatch):
+    monkeypatch.setattr(check, "unwind", lambda rows, vectors: f"rows from {rows[0]}")
+    log, groups = [], []
+    a = Sides(which="candidate", log=log, m={})
+    b = Sides(which="baseline", log=log, m={})
+    blocks = SimpleNamespace(
+        group=lambda name, steps: groups.append(name) or [f() for _, _, f in steps]
+    )
+    check.alternated(plan(), a, b, blocks)
+    assert groups == ["loads", "idle", "own candidate", "own baseline", "writer", "singles", "big"]
+    steps = [entry[:2] for entry in log]
+    loads = [e for e in log if e[1] == "load_window"]
+    assert loads == [  # each side once alone, once beside the baseline's first, still up
+        ("candidate", "load_window", "x", False),
+        ("baseline", "load_window", "keep", False),
+        ("baseline", "load_window", "x", True),
+        ("candidate", "load_window", "keep", False),
+    ]
+    p = plan()
+    big = [(e[0], e[-1]) for e in log if e[1] == "big_write"]
+    texts = [f"rows from {p.big_rows(w)[0]}" for w in (0, 0, 1, 1)]
+    assert big == list(zip(("candidate", "baseline", "baseline", "candidate"), texts, strict=True))
+    assert texts[0] != texts[2]
+    idle = [w for w, step in steps if step == "idle"]
+    assert idle == ["candidate", "baseline", "baseline", "candidate"] * 2
+    for name in ("writer", "singles"):
+        assert [(e[0], e[-1]) for e in log if e[1] == name] == [
+            ("candidate", 0),
+            ("baseline", 0),
+            ("baseline", 1),
+            ("candidate", 1),
+        ]
+    own = [(e[0], e[3], e[4]) for e in log if e[1] == "own_block"]
+    halves = [("200k", 0), ("1M", 0), ("1M", 1), ("200k", 1)]  # A B B A: 200k, 1M, 1M, 200k
+    assert own == [(w, *h) for w in ("candidate", "baseline") for h in halves]
+    built, deletes, sparse = (
+        [w for w, s in steps if s == name] for name in ("built", "deletes", "sparse")
+    )
+    assert built == deletes == sparse == ["candidate", "baseline"]  # one side at a time
+    assert steps.index(("candidate", "stop")) > steps.index(("candidate", "big_write"))
+    assert steps[-2:] == [("candidate", "sparse"), ("baseline", "sparse")]
+
+
+def test_a_control_calibrates_once_and_keeps_its_work():
+    control = check.Control(4, 0.2, 1 << 20, None)
+    try:
+        work = control.work
+        assert all(isinstance(n, int) and n >= 1 for n in work)
+        assert control.run() > 0 and control.run() > 0 and control.work == work
+    finally:
+        control.close()
+    assert not control.proc.is_alive()
+
+
+def test_the_up_to_four_servers_take_four_ports(monkeypatch, tmp_path):
+    monkeypatch.setattr(check, "Server", lambda *args: args[-1])  # the port slot it was given
+    slots = []
+    for slot, which in enumerate(check.kit.SIDES):
+        side = check.Side(which, "image", plan(), tmp_path, None, slot)
+        slots += [side.server("loaded-1"), side.server("loaded-2", second=True)]
+    assert sorted(slots) == [0, 1, 2, 3]

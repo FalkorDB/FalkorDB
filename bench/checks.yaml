@@ -123,10 +123,11 @@
   machine_type: n4-standard-16
 
 # The 1M vector scenario (#4311): one dataset and metric per check, both images on one VM,
-# a fresh server per phase. On demand: run them with `/perf <check> baseline 6.4.0`, the
-# targets' baseline. Timeouts: the release at 0 workers took 1,014-1,079 s per 1M SIFT
-# build or load, and 2,103-2,578 s for Cohere's (#4030's measurements), times two sides,
-# plus vector-sift-l2's load phases and margin: bench/README.md, "Vector scenario"
+# vector-sift-l2's timed windows alternated A B B A. On demand: run them with
+# `/perf <check> baseline 6.4.0`, the targets' baseline. Timeouts: the release at 0 workers
+# took 1,014-1,079 s per 1M SIFT build or load, and 2,103-2,578 s for Cohere's (#4030's
+# measurements), times two sides, plus vector-sift-l2's loads, controls and margin:
+# bench/README.md, "Vector scenario"
 - name: vector-sift-l2
   runner: vm
   command: uv run --project bench --frozen --group vector bench vector --check vector-sift-l2

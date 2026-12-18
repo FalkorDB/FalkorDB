@@ -452,6 +452,11 @@ def _vector_load() -> list[str]:
         "Constraint 17:",  # #4030's number, not a constant
         f"during a {p.big_write:,}-vector write past {p.writer_ratio:g}x",
         f"under one writer and by {p.tail_floor_ms:g} ms",
+        f"a fixed control of about {p.control_s:g} s",
+        "half its bar's margin",  # drift_share 0.5; the shares below follow it
+        f"({p.drift_share * (p.knn_ratio - 1):.0%} for the {p.knn_ratio:g}x bars, "
+        f"{p.drift_share * (p.writer_ratio - 1):.0%} for the {p.writer_ratio:g}x ones, "
+        f"{p.drift_share * p.load_floor_share:.1%} for Target 5)",
     ]
 
 

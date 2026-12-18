@@ -1,13 +1,16 @@
 """`bench vector`: the 1M vector scenario (#4311), candidate against baseline.
 
-Each target of #4030's Statements, measured on both images on the same VM, one image at a
-time, a fresh server per phase. What each phase measures, the parameters and the rules:
-bench/README.md, "Vector scenario". Raw numbers: <out>/raw/measures.json and raw/rows.csv.
+Each target of #4030's Statements, measured on both images on the same VM. `vector-sift-l2`
+alternates them, A B B A with the candidate first, a fixed control beside every block; the
+recall-only checks run one image after the other. What each phase measures, the parameters and
+the rules: bench/README.md, "Vector scenario". Raw numbers: <out>/raw/measures.json and
+raw/rows.csv.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import json
 import math
@@ -17,8 +20,10 @@ import queue
 import sys
 import threading
 import time
+from collections import defaultdict
 from dataclasses import asdict
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +55,8 @@ VECTORS = 1_000_000  # loaded, unless --vectors says fewer
 # pending approval): a merge published a new main; a P was sealed; a write waited (once a write).
 STATS = ("vector_merge_publish", "vector_seal", "vector_write_wait")
 BAR = "bar"  # a recall finding's gap bar: kept in raw/rows.csv, left out of result.json
+ROUNDS = 2  # each side's whole windows in an A B B A group: the same writes, round by round
+CONTROL_CHUNK = 1 << 24  # bytes the control's scan and gathers work through at a time
 
 
 @dataclass(frozen=True)
@@ -61,7 +68,6 @@ class Params:
     ef_runtime: int = 10
     ks: tuple[int, ...] = (10, 40, 100)  # recall@10 from the first 10 rows of k = ef
     k_latency: int = 40  # latency is judged at k 40 (ef 40, recall about .96)
-    idle_passes: int = 3  # Target 2's idle latency: passes over the queries
     write_rate: float = 500.0  # Target 2's p99.9: single-vector writes per second ...
     write_window_s: float = 180.0  # ... for this long (scaled, 30 s at least), beside one reader
     # ... the window is the target's load when it reaches the rate less this share
@@ -102,6 +108,19 @@ class Params:
     settle_samples: int = 5  # settled: 1 s samples in a row under settle_cpu cores, RSS within 1%
     settle_cpu: float = 0.02
     settle_timeout_s: float = 1800.0
+    # The alternation (README, "Method"): read-only blocks of whole passes over the queries,
+    # about this long each (scaled with --vectors, 5 s at least) ...
+    read_block_s: float = 45.0
+    # ... and a fixed control before each group's first block and after every block: about this
+    # long (scaled, 2 s at least), single-thread on one server CPU, half a streaming scan of
+    # control_bytes, half random gathers of one dataset vector each
+    control_s: float = 20.0
+    control_bytes: int = 1 << 30
+    control_repeats: int = 5  # back to back at the start: the control's own spread ...
+    control_spread_max: float = 0.0125  # ... at most this, or Target 5's flag can't be trusted
+    # A window is not judged where the drift its alternation did not cancel passes this share
+    # of its bar's margin: 5% for the 1.1x bars, 10% for the 1.2x ones, 2.5% for Target 5
+    drift_share: float = 0.5
 
 
 def cpus(spec: str | None) -> list[int]:
@@ -210,6 +229,7 @@ def omitted(ms, interval_ms: float) -> np.ndarray:
 
 
 WINDOWS = ("reads during load", "reads under one writer", "reads during big write")
+DRIFTED = "drift the interleaving did not cancel"  # a row's note where its window drifted
 
 
 def windows(sides: dict, step: float) -> dict:
@@ -344,14 +364,172 @@ class PeakRss:
             raise RuntimeError(f"RSS sampling stopped early: {self.error!r}") from self.error
 
 
+def steal_ticks(text: str | None, cpu_list: list[int]) -> tuple[int, int] | None:
+    """(steal, every) jiffy from /proc/stat, summed over these CPUs' lines (the all-CPU line when
+    none are named): user nice system idle iowait irq softirq steal, the first eight fields."""
+    if not text:
+        return None
+    want = {f"cpu{c}" for c in cpu_list} or {"cpu"}
+    steal = total = 0
+    seen = False
+    for line in text.splitlines():
+        name, *fields = line.split() or [""]
+        if name in want:
+            values = [int(x) for x in fields[:8]]
+            steal, total, seen = steal + values[7], total + sum(values), True
+    return (steal, total) if seen else None
+
+
+def stat_now(cpu_list: list[int]) -> tuple[int, int] | None:
+    path = Path("/proc/stat")  # Linux only: elsewhere no steal is recorded
+    return steal_ticks(path.read_text() if path.exists() else None, cpu_list)
+
+
+def steal_share(before, after) -> float | None:
+    """The share of the CPUs' time stolen between two readings."""
+    if before is None or after is None or after[1] <= before[1]:
+        return None
+    return (after[0] - before[0]) / (after[1] - before[1])
+
+
+def scan(x: np.ndarray, q: np.ndarray, buf: np.ndarray) -> float:
+    """One streaming pass over x: every row's squared distance to q, a chunk at a time, in
+    elementwise numpy (no BLAS: one thread)."""
+    total = 0.0
+    for start in range(0, len(x), len(buf)):
+        part = buf[: min(len(buf), len(x) - start)]
+        np.subtract(x[start : start + len(part)], q, out=part)
+        np.square(part, out=part)
+        total += float(part.sum())
+    return total
+
+
+def gather(x: np.ndarray, order: np.ndarray, n: int, buf: np.ndarray) -> float:
+    """n rows of x read in a fixed random order: each a dataset vector's bytes at an address the
+    one before does not predict (memory latency, where the scan is bandwidth)."""
+    total, done = 0.0, 0
+    while done < n:
+        start = done % len(order)
+        k = min(len(buf), n - done, len(order) - start)
+        np.take(x, order[start : start + k], axis=0, out=buf[:k], mode="clip")
+        total += float(buf[:k, 0].sum())
+        done += k
+    return total
+
+
+def _control(conn, dim: int, size: int, cpu: int | None) -> None:
+    """The control's process: pinned to `cpu`, a fixed array of `size` bytes in rows of `dim`;
+    each (scans, gathers) asked of it answered with the seconds it took."""
+    if cpu is not None and hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(0, [cpu])
+    rows = max(1, size // (4 * dim))
+    x = np.random.default_rng(SEED).standard_normal((rows, dim), dtype=np.float32)
+    order = np.random.default_rng(SEED + 1).permutation(rows)
+    buf = np.empty((max(1, min(rows, CONTROL_CHUNK // (4 * dim))), dim), dtype=np.float32)
+    q = x[0].copy()
+    conn.send(
+        ("ready", sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None)
+    )
+    while (work := conn.recv()) is not None:
+        scans, gathers = work
+        t0 = time.perf_counter()
+        for _ in range(scans):
+            scan(x, q, buf)
+        gather(x, order, gathers, buf)
+        conn.send(time.perf_counter() - t0)
+
+
+class Control:
+    """The fixed control (README, "Method"): the same work every time on one server CPU, timed.
+    Its work is calibrated once to about `seconds`, half scan and half gathers, then kept."""
+
+    def __init__(self, dim: int, seconds: float, size: int, cpu: int | None):
+        ctx = multiprocessing.get_context("spawn")
+        self.conn, child = ctx.Pipe()
+        self.proc = ctx.Process(target=_control, args=(child, dim, size, cpu), daemon=True)
+        self.proc.start()
+        self.pinned = self.answer()[1]
+        rows = max(1, size // (4 * dim))
+        scan_s, gather_s = self.ask((1, 0)), self.ask((0, rows)) / rows
+        self.work = (max(1, round(seconds / 2 / scan_s)), max(1, round(seconds / 2 / gather_s)))
+
+    def answer(self, timeout_s: float = 900.0):
+        try:
+            if self.conn.poll(timeout_s):
+                return self.conn.recv()
+        except EOFError:
+            pass
+        self.close()
+        raise RuntimeError(f"the control did not answer (exit code {self.proc.exitcode})")
+
+    def ask(self, work: tuple[int, int]) -> float:
+        self.conn.send(work)
+        return self.answer()
+
+    def run(self) -> float:
+        """The fixed work's time, ms."""
+        return self.ask(self.work) * 1e3
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError, ValueError):  # a control already gone
+            self.conn.send(None)
+        self.proc.join(5)
+        if self.proc.is_alive():
+            self.proc.kill()
+
+
+def spread(values: list[float]) -> float:
+    """Back-to-back repeats' spread: (longest - shortest) / median."""
+    return float((max(values) - min(values)) / np.median(values))
+
+
+class Blocks:
+    """Alternated blocks (README, "Method"): the control before a group's first block and after
+    each block. Each block keeps, on its side under its label, the mean of the two controls
+    beside it and the CPU steal through it."""
+
+    def __init__(self, control: Control | None, cpu_list: list[int], repeats: int):
+        self.control, self.cpus = control, cpu_list
+        self.report: dict = {"groups": {}}
+        if control:
+            runs = [control.run() for _ in range(repeats)]
+            self.report.update(
+                work=list(control.work), pinned=control.pinned, repeats=runs, spread=spread(runs)
+            )
+
+    def measure(self) -> float | None:
+        return self.control.run() if self.control else None
+
+    def group(self, name: str, steps) -> None:
+        """steps: (side, label, block) in their order."""
+        seq = [self.measure()]
+        for side, label, block in steps:
+            before = stat_now(self.cpus)
+            block()
+            after = stat_now(self.cpus)
+            seq.append(self.measure())
+            near = None if None in seq[-2:] else (seq[-2] + seq[-1]) / 2
+            side.m.setdefault("control", {}).setdefault(label, []).append(near)
+            side.m.setdefault("steal", {}).setdefault(label, []).append(steal_share(before, after))
+        self.report["groups"][name] = seq
+
+
+def order(a, b, pattern: str) -> list:
+    """A and B in an alternation's order, e.g. "ABBA"."""
+    return [a if x == "A" else b for x in pattern]
+
+
 class Server:
     """A fresh server from the image: its own server binary, the module, THREAD_COUNT given."""
 
-    def __init__(self, image: str, name: str, threads: int, raw: Path, memory: str | None):
+    def __init__(
+        self, image: str, name: str, threads: int, raw: Path, memory: str | None, slot: int = 0
+    ):
         env = kit.image_env(image)
         binary = f"{env.get('FALKORDB_SERVER') or 'redis'}-server"
         host = sys.platform == "linux"  # Docker Desktop publishes instead
-        argv = ["--port", str(PORT if host else 6379), "--bind", "127.0.0.1" if host else "0.0.0.0"]
+        port = PORT + slot  # a port per server up at once
+        argv = ["--port", str(port if host else 6379), "--bind", "127.0.0.1" if host else "0.0.0.0"]
         argv += ["--save", "", "--appendonly", "no", "--protected-mode", "no"]
         argv += ["--loadmodule", IMAGE_MODULE, "THREAD_COUNT", str(threads)]
         argv += ["INDEX_WORKER_THREADS", str(Params.index_workers)]
@@ -363,7 +541,7 @@ class Server:
             entrypoint=binary,
             command=argv,
             cpus=os.environ.get("PERF_SERVER_CPUS"),
-            port=PORT if host else 6379,
+            port=port if host else 6379,
             host_network=host,
             extra=["--memory", memory] if memory else [],
         )
@@ -400,7 +578,8 @@ class Plan:
     def __post_init__(self):
         p, scale = self.params, self.n / VECTORS
         self.paced = max(100, round(p.paced_writes * scale)) if self.full else 0
-        self.unwinds = max(2, round(p.paced_unwinds * scale)) if self.full else 0
+        # an even count: each graph's own cost comes in two blocks, half the UNWINDs each
+        self.unwinds = 2 * max(1, round(p.paced_unwinds * scale / 2)) if self.full else 0
         self.own = self.paced + self.unwinds * BATCH  # extras each own-cost phase writes
         if self.own > len(self.vectors.extra):
             raise data.DataError(
@@ -410,6 +589,8 @@ class Plan:
         self.window = max(30.0, p.write_window_s * scale)
         self.writer = round(p.write_rate * self.window)
         self.single = max(BATCH, round(p.single_writes * scale))  # each loop: the same writes
+        self.read_block = max(5.0, p.read_block_s * scale)
+        self.control_s = max(2.0, p.control_s * scale)
         self.all = np.concatenate([self.vectors.base[: self.n], self.vectors.extra])
         rng = np.random.default_rng(SEED)
         self.deleted = np.sort(rng.choice(self.n, round(self.n * p.deleted), replace=False))
@@ -424,10 +605,12 @@ class Plan:
             "deleted": np.flatnonzero(~dead),
         }
         # distinct vectors not in the graph, for the writes after the last recall: the extras
-        # left, the deleted rows, then loaded rows with noise, as many as the writes need. The
-        # big write takes the first, the one writer the next, the timed single writes the rest.
+        # left, the deleted rows, then loaded rows with noise, as many as the writes need. Each
+        # of the ROUNDS a side writes takes its own: the big writes first, then the one writer's,
+        # then the single writes' (CREATEs, then SETs).
         self.pool = np.concatenate([np.arange(self.n + self.own, len(self.all)), self.deleted])
-        need = (self.writer + 2 * self.single + self.big - len(self.pool)) if self.full else 0
+        per_round = self.big + self.writer + 2 * self.single
+        need = (ROUNDS * per_round - len(self.pool)) if self.full else 0
         if need > 0:
             copies = self.all[rng.choice(self.n, need)].astype(np.float64)
             noise = rng.normal(0.0, 0.01 * float(self.all[: self.n].std()), copies.shape)
@@ -436,14 +619,23 @@ class Plan:
             self.all = np.concatenate([self.all, noisy.astype(np.float32)])
         self._truth: dict[str, truth.Truth] = {}
 
-    def singles(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Target 3's single writes: the rows the CREATEs write, the rows the SETs write and the
-        nodes they set. Fixed, so both sides write the same and SET and Constraint 17 meet the
-        same graph."""
-        rest = self.pool[self.big + self.writer :]
+    def big_rows(self, w: int) -> np.ndarray:
+        """Constraint 17's write in round w."""
+        return self.pool[w * self.big : (w + 1) * self.big]
+
+    def writer_rows(self, w: int) -> np.ndarray:
+        """The one writer's rows in round w."""
+        start = ROUNDS * self.big + w * self.writer
+        return self.pool[start : start + self.writer]
+
+    def singles(self, w: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Target 3's single writes in round w: the rows the CREATEs write, the rows the SETs
+        write and the nodes they set. Fixed, so both sides write the same, round by round."""
+        start = ROUNDS * (self.big + self.writer) + 2 * w * self.single
         live = self.live["deleted"]
-        targets = np.random.default_rng(SEED).choice(live[live < self.n], self.single)
-        return rest[: self.single], rest[self.single : 2 * self.single], targets
+        targets = np.random.default_rng(SEED + w).choice(live[live < self.n], self.single)
+        creates = self.pool[start : start + self.single]
+        return creates, self.pool[start + self.single : start + 2 * self.single], targets
 
     def truth(self, state: str) -> truth.Truth:
         """The exact top 10 of the state's rows; 'built' and 'loaded' hold the same rows."""
@@ -455,17 +647,28 @@ class Plan:
 
 
 class Side:
-    """One image through every phase; `m` holds what it measured, as JSON."""
+    """One image's servers and steps; `m` holds what it measured, as JSON."""
 
-    def __init__(self, which: str, image: str, plan: Plan, raw: Path, memory: str | None = None):
+    def __init__(
+        self,
+        which: str,
+        image: str,
+        plan: Plan,
+        raw: Path,
+        memory: str | None = None,
+        slot: int = 0,
+    ):
         self.which, self.image, self.plan, self.p = which, image, plan, plan.params
-        self.memory = memory
+        self.memory, self.slot = memory, slot
         self.m: dict = {"phases": []}
         self.hits: dict[str, np.ndarray] = {}  # "<state> k<k>" -> per-query hits
+        self.ms: defaultdict[str, list[float]] = defaultdict(list)  # a side's blocks, pooled
         self.threads = len(cpus(os.environ.get("PERF_SERVER_CPUS"))) or os.cpu_count() or 1
         self.raw = raw
 
-    def server(self, phase: str) -> Server:
+    def server(self, phase: str, second: bool = False) -> Server:
+        """A fresh server; up to two a side at once (the 1M graph, and a second load or the 200k
+        graph beside it), each on its own port."""
         self.m["phases"].append(phase)
         return Server(
             self.image,
@@ -473,16 +676,28 @@ class Side:
             self.threads,
             self.raw,
             self.memory,
+            self.slot + 2 * second,
         )
 
     def run(self) -> None:
-        kit.pull(self.image)
+        """The recall-only checks: every phase on this image, one after the other."""
+        plan = self.plan
         self.built()
-        if self.plan.full:
-            self.at_200k()
-        self.loaded()
-        if self.plan.full:
-            self.sparse()
+        s = self.server("loaded")
+        try:
+            s.query(self.index())
+            self.ready(s)
+            with PeakRss(s.port) as load:
+                t0 = time.monotonic()
+                self.m["writes of 1000"] = stats(self.load(s, plan.n))
+                end = time.monotonic()
+            self.m["load s"], self.m["load peak"] = end - t0, load.peak
+            self.m["rss index"] = self.settle(s)
+            self.m["load count loaded"] = self.count_ok(s)  # the ids the deletes use
+            self.recall(s, "loaded")
+            self.deletes(s, 1)
+        finally:
+            s.stop()
 
     # --- phases ---
 
@@ -507,83 +722,145 @@ class Side:
         finally:
             s.stop()
 
-    def at_200k(self) -> None:
-        """Target 3's own cost at a fifth of the load: paced single writes on a settled index."""
-        s = self.server("200k")
+    def deletes(self, s: Server, rounds: int) -> None:
+        """Target 4's peak and the deleted state: the deletes and their merge, `rounds` times."""
+        plan = self.plan
+        peaks = [self.delete(s, plan.deleted)]  # ids = rows, as count_ok checked
+        self.m["rss deleted"] = self.settle(s)
+        self.recall(s, "deleted")
+        for _ in range(rounds - 1):  # Target 4: each round against the baseline's same round
+            ids = self.reinsert(s, plan.deleted)
+            self.settle(s)
+            peaks.append(self.delete(s, ids))
+            self.settle(s)
+        self.m["delete peaks"] = peaks
+
+    # --- vector-sift-l2's blocks (alternated) ---
+
+    def add(self, name: str, part: dict) -> None:
+        """A reader window's reads, pooled with this side's other blocks of the same window."""
+        pooled = self.m.setdefault(name, {"ms": [], "errors": 0})
+        pooled["ms"] += part["ms"]
+        pooled["errors"] += part["errors"]
+
+    def load_window(self, kept: dict | None, second: bool = False) -> None:
+        """One whole 1M load through writes beside one reader, on a fresh server with the index:
+        Target 5 and Target 3's UNWIND p99. The server stays up in `kept` when given; `second`:
+        on the side's second port, beside its first load still up."""
+        plan, p = self.plan, self.p
+        s: Server | None = self.server(f"loaded-{len(self.m.get('load s', [])) + 1}", second)
+        try:
+            s.query(self.index())
+            self.ready(s)
+            reader = Reader(s.port, self.knn_texts(p.k_latency))
+            with PeakRss(s.port) as load:
+                t0 = time.monotonic()
+                self.ms["writes of 1000"] += self.load(s, plan.n)
+                end = time.monotonic()
+                self.m["writes of 1000"] = stats(self.ms["writes of 1000"])
+            self.m.setdefault("load s", []).append(end - t0)
+            self.m.setdefault("load peaks", []).append(load.peak)
+            self.m["load peak"] = max(self.m["load peaks"])
+            self.add("reads during load", reader.during(t0, end))
+            self.m["rss index"] = self.settle(s)
+            count = self.count_ok(s)  # every load: the ids the deletes and SETs use
+            self.m["load count loaded"] = min(count, self.m.get("load count loaded", 1))
+            if kept is not None:
+                kept[self.which], s = s, None
+        finally:
+            if s is not None:
+                s.stop()
+
+    def warm(self, s: Server) -> None:
+        """The loaded state's recall: a pass at k 40 (its time sizes the read-only blocks), then
+        the other ks. Recall is the same answer at any speed, so it is not alternated."""
+        k = self.p.k_latency
+        found, ms = self.knn_pass(s, k)
+        self.score("loaded", k, found)
+        self.m["warm pass s"] = sum(ms) / 1e3
+        self.recall(s, "loaded", skip=k)
+
+    def idle(self, s: Server, passes: int) -> None:
+        """One read-only block: whole passes over the queries at k 40 (Target 2's p50 and p99)."""
+        ms = [x for _ in range(passes) for x in self.knn_pass(s, self.p.k_latency)[1]]
+        self.m.setdefault("idle blocks", []).append(stats(ms))
+        self.ms["idle"] += ms
+        self.m["idle"] = stats(self.ms["idle"])
+
+    def small(self) -> Server:
+        """Target 3's 200k graph: a fifth of the load on a settled index, up for its blocks."""
+        s = self.server("200k", second=True)
         try:
             s.query(self.index())
             self.ready(s)
             self.load(s, self.plan.n // 5)
             self.settle(s)
-            self.own_cost(s, "200k")
-        finally:
+        except BaseException:
             s.stop()
+            raise
+        return s
 
-    def loaded(self) -> None:
-        """The index first, then the load through writes, then deletes: the other two states."""
-        s, plan, p = self.server("loaded"), self.plan, self.p
-        try:
-            s.query(self.index())
-            self.ready(s)
-            reader = Reader(s.port, self.knn_texts(p.k_latency)) if plan.full else None
-            with PeakRss(s.port) as load:
-                t0 = time.monotonic()
-                writes = self.load(s, plan.n)
-                end = time.monotonic()
-                self.m["writes of 1000"] = stats(writes)  # kept if the sampler then fails
-            self.m["load s"], self.m["load peak"] = end - t0, load.peak
-            if reader:
-                self.m["reads during load"] = reader.during(t0, end)
-            self.m["rss index"] = self.settle(s)
-            self.m["load count loaded"] = self.count_ok(s)  # the ids the deletes and SETs use
-            if plan.full:
-                passes = [self.knn_pass(s, p.k_latency) for _ in range(p.idle_passes)]
-                self.m["idle passes"] = [stats(ms) for _, ms in passes]
-                self.m["idle"] = stats([x for _, ms in passes for x in ms])
-                self.score("loaded", p.k_latency, passes[0][0])
-            self.recall(s, "loaded", skip=p.k_latency if plan.full else None)
-            if plan.full:
-                self.own_cost(s, "1M")
-                self.settle(s)
-            peaks = [self.delete(s, plan.deleted)]  # ids = rows, as count_ok checked
-            self.m["rss deleted"] = self.settle(s)
-            self.recall(s, "deleted")
-            for _ in range(p.delete_rounds - 1 if plan.full else 0):  # Target 4: the spread
-                ids = self.reinsert(s, plan.deleted)
-                self.settle(s)
-                peaks.append(self.delete(s, ids))
-                self.settle(s)
-            self.m["delete peaks"] = peaks
-            if plan.full:
-                self.after(s)
-        finally:
-            s.stop()
+    def own_block(self, s: Server, at: str, half: int) -> None:
+        """Half of Target 3's own-cost writes on one graph: paced single writes, then paced
+        UNWINDs, so that none waits. The graph's other half is its other block."""
+        plan, p = self.plan, self.p
+        index_stats(s.r, reset=True)
+        singles = np.array_split(np.arange(plan.n, plan.n + plan.paced), 2)[half]
+        self.ms[f"own {at}"] += self.paced(s, singles)
+        self.m[f"own {at}"] = stats(self.ms[f"own {at}"])
+        chunks = np.split(np.arange(plan.n + plan.paced, plan.n + plan.own), plan.unwinds)
+        mine = chunks[half * plan.unwinds // 2 : (half + 1) * plan.unwinds // 2]
+        ms, t0 = [], time.monotonic()
+        for i, rows in enumerate(mine):
+            text = unwind(rows, plan.all[rows])
+            time.sleep(max(0.0, t0 + i * p.paced_unwind_gap_s - time.monotonic()))
+            t1 = time.monotonic()
+            s.query(text)
+            ms.append((time.monotonic() - t1) * 1e3)
+        self.ms[f"own unwind {at}"] += ms
+        self.m[f"own unwind {at}"] = stats(self.ms[f"own unwind {at}"])
+        self.m.setdefault(f"own stats {at}", []).append(merged(s.r, p.settle_timeout_s))
+        self.settle(s)
 
-    def after(self, s: Server) -> None:
-        """The writes after the last recall: Target 2's p99.9, Target 3's p99, Constraint 17."""
+    def writer(self, s: Server, w: int) -> None:
+        """One writer window, round w: single-vector writes at Target 2's rate beside one reader
+        (Target 2's p99.9), the merge counters read at its end; then the server settles."""
         p, plan = self.p, self.plan
-        big, rows = plan.pool[: plan.big], plan.pool[plan.big : plan.big + plan.writer]
         reader = Reader(s.port, self.knn_texts(p.k_latency))
         index_stats(s.r, reset=True)
         t0 = time.monotonic()
+        rows = plan.writer_rows(w)
         sent = len(self.paced(s, rows, rate=p.write_rate, until=t0 + plan.window))
         end = time.monotonic()
         counts = index_stats(s.r)  # at the window's end: a merge after it does not count
-        self.m["reads under one writer"] = reader.during(t0, end)
-        self.m["one writer"] = {"rate": sent / (end - t0), "writes": sent, "stats": counts}
+        self.add("reads under one writer", reader.during(t0, end))
+        one = self.m.setdefault("one writer", {"rates": [], "writes": [], "stats": []})
+        one["rates"].append(sent / (end - t0))
+        one["rate"] = min(one["rates"])  # each window must reach the rate
+        one["writes"].append(sent)
+        one["stats"].append(counts)
         self.settle(s)
-        creates, sets, targets = plan.singles()
-        self.m["single writes"] = stats([self.write_one(s, int(row)) for row in creates])
-        self.m["single sets"] = stats(
-            [self.write_set(s, int(t), int(row)) for t, row in zip(targets, sets, strict=True)]
-        )
+
+    def singles(self, s: Server, w: int) -> None:
+        """One single-write window, round w: CREATEs back to back, then SETs (Target 3's p99)."""
+        creates, sets, targets = self.plan.singles(w)
+        self.ms["single writes"] += [self.write_one(s, int(row)) for row in creates]
+        self.ms["single sets"] += [
+            self.write_set(s, int(t), int(row)) for t, row in zip(targets, sets, strict=True)
+        ]
+        self.m["single writes"] = stats(self.ms["single writes"])
+        self.m["single sets"] = stats(self.ms["single sets"])
         self.settle(s)
-        text = unwind(big, plan.all[big])  # built before the window opens
-        reader = Reader(s.port, self.knn_texts(p.k_latency))
+
+    def big_write(self, s: Server, text: str) -> None:
+        """Constraint 17's write beside one reader (its text built before the window opens)."""
+        reader = Reader(s.port, self.knn_texts(self.p.k_latency))
         t0 = time.monotonic()
         s.query(text)
-        self.m["big write s"] = time.monotonic() - t0
-        self.m["reads during big write"] = reader.during(t0, t0 + self.m["big write s"])
+        took = time.monotonic() - t0
+        self.m.setdefault("big write s", []).append(took)
+        self.add("reads during big write", reader.during(t0, t0 + took))
+        self.settle(s)
 
     def sparse(self) -> None:
         """Target 4's sparse cell, reported: 1 vector per 100 entities, with and without the index."""
@@ -629,21 +906,6 @@ class Side:
         t0 = time.monotonic()
         s.query(text)
         return (time.monotonic() - t0) * 1e3
-
-    def own_cost(self, s: Server, at: str) -> None:
-        """Target 3's own cost: paced single writes, then paced UNWINDs, so that none waits."""
-        plan = self.plan
-        index_stats(s.r, reset=True)
-        self.m[f"own {at}"] = stats(self.paced(s, np.arange(plan.n, plan.n + plan.paced)))
-        rows = np.arange(plan.n + plan.paced, plan.n + plan.own)
-        ms, t0 = [], time.monotonic()
-        for i, text in enumerate(unwind(c, plan.all[c]) for c in np.split(rows, plan.unwinds)):
-            time.sleep(max(0.0, t0 + i * self.p.paced_unwind_gap_s - time.monotonic()))
-            t1 = time.monotonic()
-            s.query(text)
-            ms.append((time.monotonic() - t1) * 1e3)
-        self.m[f"own unwind {at}"] = stats(ms)
-        self.m[f"own stats {at}"] = merged(s.r, self.p.settle_timeout_s)
 
     def write_set(self, s: Server, node: int, row: int) -> float:
         """One vector SET on a node loaded first (its id is its row, as count_ok checked)."""
@@ -764,6 +1026,66 @@ class Side:
                 return rss
             time.sleep(1.0)
         raise RuntimeError(f"the server did not settle in {p.settle_timeout_s:.0f} s")
+
+
+def alternated(plan: Plan, a: Side, b: Side, blocks: Blocks) -> None:
+    """Every target of vector-sift-l2 on both images on one VM, alternated A B B A with A the
+    candidate (bench/README.md, "Method"). The builds, the deletes (whose peaks are judged) and
+    the sparse cell stay one side at a time; every timed window alternates, whole."""
+    p = plan.params
+    for side in (a, b):
+        side.built()
+    kept: dict[str, Server] = {}
+    small: dict[str, Server] = {}
+    rounds = (0, 0, 1, 1)  # A B B A: both sides write round 0, then round 1
+    try:
+        # Target 5 and the UNWIND p99: four whole loads, never cut. Each side loads once alone
+        # and once beside a resident 1M graph, the baseline's first, which stays up for what
+        # follows, as does the candidate's second
+        loads = ((a, None, False), (b, kept, False), (b, None, True), (a, kept, False))
+        blocks.group(
+            "loads",
+            [(x, "loads", partial(x.load_window, keep, second)) for x, keep, second in loads],
+        )
+        for x in (a, b):
+            x.warm(kept[x.which])
+        passes = max(1, round(plan.read_block / a.m["warm pass s"]))  # the same work both sides
+        blocks.group(
+            "idle",
+            [(x, "idle", partial(x.idle, kept[x.which], passes)) for x in order(a, b, "ABBAABBA")],
+        )
+        for x in (a, b):
+            small[x.which] = x.small()
+        for x in (a, b):  # Target 3's own cost: each side's 200k graph against its 1M graph
+            graphs = {"200k": small[x.which], "1M": kept[x.which]}
+            own = (("200k", 0), ("1M", 0), ("1M", 1), ("200k", 1))
+            blocks.group(
+                f"own {x.which}",
+                [(x, f"own {at}", partial(x.own_block, graphs[at], at, h)) for at, h in own],
+            )
+        for x in (a, b):
+            small.pop(x.which).stop()
+        for x in (a, b):
+            x.deletes(kept[x.which], p.delete_rounds)
+        for name in ("writer", "singles"):
+            steps = [
+                (x, name, partial(getattr(x, name), kept[x.which], w))
+                for x, w in zip(order(a, b, "ABBA"), rounds, strict=True)
+            ]
+            blocks.group(name, steps)
+        texts = [unwind(plan.big_rows(w), plan.all[plan.big_rows(w)]) for w in range(ROUNDS)]
+        blocks.group(
+            "big",
+            [
+                (x, "big", partial(x.big_write, kept[x.which], texts[w]))
+                for x, w in zip(order(a, b, "ABBA"), rounds, strict=True)
+            ],
+        )
+    finally:
+        for s in (*small.values(), *kept.values()):
+            s.stop()
+    for x in (a, b):
+        x.sparse()
 
 
 # --- judging ------------------------------------------------------------------
@@ -1038,7 +1360,108 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
         else f
         for f in found
     ]
-    return found
+    return found + drifted(found, cm, bm, p)
+
+
+def drifted(found: list[dict], cm: dict, bm: dict, p: Params) -> list[dict]:
+    """The alternation's own rows, and its flags (in place): a window whose drift the alternation
+    did not cancel passes `drift_share` of its bar's margin is not judged."""
+    margin = {r: p.drift_share * (r - 1) for r in (p.knn_ratio, p.writer_ratio, p.growth_ratio)}
+    knn, writer, growth = margin[p.knn_ratio], margin[p.writer_ratio], margin[p.growth_ratio]
+    # (what the control compares, the first blocks, the second, [(rows it flags, past this)])
+    groups = [
+        (
+            "KNN on one graph",
+            control(cm, "idle"),
+            control(bm, "idle"),
+            [("Target 2 KNN p50, one graph", knn), ("Target 2 KNN p99, one graph", knn)],
+        ),
+        (
+            "the four loads",
+            control(cm, "loads"),
+            control(bm, "loads"),
+            [
+                (f"Target 3 write p99, UNWIND of {BATCH:,}", knn),
+                ("Target 5 KNN p99", p.drift_share * p.load_floor_share),
+            ],
+        ),
+        (
+            "the one-writer windows",
+            control(cm, "writer"),
+            control(bm, "writer"),
+            [("Target 2 KNN p99.9 under one writer", writer)],
+        ),
+        (
+            "the single-write windows",
+            control(cm, "singles"),
+            control(bm, "singles"),
+            [("Target 3 write p99, one vector", knn)],
+        ),
+        (
+            "Constraint 17: the candidate's big writes, the baseline's one-writer windows",
+            control(cm, "big"),
+            control(bm, "writer"),
+            [("Constraint 17", writer)],
+        ),
+        (
+            "Target 3's own cost: the candidate's 200k blocks, its 1M blocks",
+            control(cm, "own 200k"),
+            control(cm, "own 1M"),
+            [("Target 3 a write's own cost", growth)],
+        ),
+    ]
+    rows = []
+    for what, first, second, flags in groups:
+        mean = [float(np.mean(x)) if x else None for x in (first, second)]
+        rows.append(
+            kit.finding(
+                f"Control beside the blocks, {what} (reported)", "control_ms", *mean, "info"
+            )
+        )
+        d = drift(first, second)
+        flagged = tuple(prefix for prefix, share in flags if d is not None and abs(d) > share)
+        for i, f in enumerate(found):
+            if flagged and f["name"].startswith(flagged) and f["status"] != "info":
+                name = f"{f['name']} (not judged: {DRIFTED})"
+                found[i] = {**f, "name": name, "status": "info"}
+    for what, labels in (
+        ("KNN on one graph", ("idle",)),
+        ("the four loads", ("loads",)),
+        ("the one-writer windows", ("writer",)),
+        ("the single-write windows", ("singles",)),
+        ("the big writes", ("big",)),
+        ("the own-cost blocks", ("own 200k", "own 1M")),
+    ):
+        rows.append(
+            kit.finding(
+                f"CPU steal on the server CPUs, {what}, the highest block (reported)",
+                "steal_share",
+                most(cm, labels),
+                most(bm, labels),
+                "info",
+            )
+        )
+    return rows
+
+
+def control(m: dict, *labels: str) -> list[float] | None:
+    """The controls beside a side's blocks under these labels; None where any is missing."""
+    values = [v for label in labels for v in (get(m, "control", label) or [])]
+    return values if values and None not in values else None
+
+
+def drift(first: list[float] | None, second: list[float] | None) -> float | None:
+    """The drift an alternation did not cancel: the mean control beside the second blocks over
+    the mean beside the first, less 1. For A B B A, (cB1 + cB2) / (cA1 + cA2) - 1."""
+    if not first or not second:
+        return None
+    return float(np.mean(second) / np.mean(first) - 1)
+
+
+def most(m: dict, labels: tuple[str, ...]) -> float | None:
+    """The highest CPU steal share through a side's blocks under these labels."""
+    values = [v for label in labels for v in (get(m, "steal", label) or []) if v is not None]
+    return max(values) if values else None
 
 
 def peak(name: str, c: list | None, b: list | None, tolerance: float) -> dict:
@@ -1078,11 +1501,15 @@ def held(name: str, cm: dict, bm: dict, measure) -> dict:
     return kit.finding(name + suffix, "invariant", cv, bv, status, direction="lower_is_worse")
 
 
-def waited(counts: dict | None, merges: int) -> int | None:
-    """1 when no write waited and at least `merges` merges published; None: not reported."""
-    if counts is None:
+def waited(counts: dict | list | None, merges: int) -> int | None:
+    """1 when no write waited and at least `merges` merges published, in every window counted
+    (a side's blocks keep a list); None: not reported."""
+    many = counts if isinstance(counts, list) else [counts]
+    if not many or None in many:
         return None
-    return int(counts["vector_write_wait"] == 0 and counts["vector_merge_publish"] >= merges)
+    return int(
+        all(c["vector_write_wait"] == 0 and c["vector_merge_publish"] >= merges for c in many)
+    )
 
 
 def at_load(m: dict, p: Params) -> bool:
@@ -1102,31 +1529,46 @@ def unfair(row: dict, k: int) -> dict:
     }
 
 
-def summary(plan: Plan | None, sides: dict, found: list[dict], v640: bool) -> str:
-    """The method and its limits in one line: scale, rounds, spread, the baseline's standing."""
+def summary(
+    plan: Plan | None, sides: dict, found: list[dict], v640: bool, control: dict | None = None
+) -> str:
+    """The method and its limits in one line, within the contract's SUMMARY_LIMIT: scale, the
+    alternation and its control, spread, the reader windows' interval, the baseline's standing."""
     if plan is None:
         return "no measurement: the datasets or the flags failed (see the error)"
     p, held = plan.params, sum(f["status"] in ("ok", "improvement") for f in found)
     bars = [f[BAR] for f in found if BAR in f]
+    aside = sum(DRIFTED in f["name"] for f in found)
+    drifted = f", {aside} not judged (drift)" if aside else ""
+    method = (
+        "A B B A on one VM, candidate first"
+        if plan.full
+        else "One image after the other, a fresh server per phase"
+    )
     text = (
         f"{plan.dataset} {plan.metric}, {plan.n:,} vectors, {len(plan.vectors.queries):,} queries, "
         f"M {p.m} efConstruction {p.ef_construction} efRuntime {p.ef_runtime}, on {kit.machine()['type']}: "
-        f"{held} of {len(found)} rows held. One run per side, a fresh server per phase"
+        f"{held} of {len(found)} rows held{drifted}. {method}"
     )
+    repeats = (control or {}).get("repeats")
+    if repeats:
+        text += f"; control {np.median(repeats) / 1e3:.1f} s, spread {control['spread']:.2%} over {len(repeats)}"
+        if control["spread"] > p.control_spread_max:
+            text += f" (past {p.control_spread_max:.2%}: Target 5's {p.drift_share * p.load_floor_share:.1%} flag can't be trusted)"
     if bars:
-        text += f"; recall gaps count past {max(bars):.4f} at most (2 SE of the paired gap, or {p.recall_margin:g})"
-    idle = [[x["p99"] for x in sides[w].m.get("idle passes", [])] for w in kit.SIDES if w in sides]
+        text += f"; recall gaps count past {max(bars):.4f} (2 SE or {p.recall_margin:g})"
+    idle = [[x["p99"] for x in sides[w].m.get("idle blocks", [])] for w in kit.SIDES if w in sides]
     if all(idle) and len(idle) == 2:
-        text += f"; idle KNN p99 over {p.idle_passes} passes: candidate {min(idle[0]):.2f}-{max(idle[0]):.2f} ms, baseline {min(idle[1]):.2f}-{max(idle[1]):.2f} ms"
+        text += f"; idle KNN p99 per block: candidate {min(idle[0]):.2f}-{max(idle[0]):.2f} ms, baseline {min(idle[1]):.2f}-{max(idle[1]):.2f}"
     interval = next(
         (s.m["read interval ms"] for s in sides.values() if s.m.get("read interval ms")), None
     )
     if interval:
-        text += f"; reader windows count a client asking every {interval:g} ms (held reads stand for the reads it would have made)"
+        text += f"; a held read counts as reads every {interval:g} ms"
     return text + (
         "; the targets judged against v6.4.0."
         if v640
-        else "; baseline not v6.4.0: a regression check against it, not the targets."
+        else "; a regression check: baseline not v6.4.0."
     )
 
 
@@ -1138,7 +1580,9 @@ def loads(m: dict) -> int | None:
 
 
 def rank(findings: list[dict]) -> list[dict]:
-    """Regressions worst first (furthest past their threshold), then the rest as judged."""
+    """Regressions worst first (furthest past their threshold), then the rest as judged. Of the
+    info rows, which result.json keeps only so many of, a row drift set aside comes first and
+    the control and CPU steal beside the blocks last."""
 
     def worse(f):
         r, t = f.get("ratio"), f.get("threshold") or 1.0
@@ -1146,7 +1590,12 @@ def rank(findings: list[dict]) -> list[dict]:
             return 0.0
         return -(t / r if f["direction"] == "lower_is_worse" and r else r / t)
 
-    return sorted(findings, key=worse)
+    def tier(f):
+        return (
+            0 if DRIFTED in f["name"] else 2 if f["metric"] in ("control_ms", "steal_share") else 1
+        )
+
+    return sorted(findings, key=lambda f: (tier(f), worse(f)))
 
 
 # --- the check ----------------------------------------------------------------
@@ -1180,13 +1629,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     dataset, metric, full = CHECKS[args.check]
-    params, sides, errors, plan = Params(), {}, [], None
+    params, sides, errors, plan, blocks = Params(), {}, [], None, None
     client_cpus = cpus(os.environ.get("PERF_CLIENT_CPUS"))
     if client_cpus and hasattr(os, "sched_setaffinity"):
         os.sched_setaffinity(0, client_cpus)  # the readers inherit it
 
     def work():
-        nonlocal plan
+        nonlocal plan, blocks
         if kit.input_errors(args):
             return
         raw = Path(args.out) / "raw"
@@ -1194,9 +1643,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.queries:
             vectors.queries = vectors.queries[: args.queries]
         plan = Plan(dataset, metric, full, min(args.vectors, len(vectors.base)), params, vectors)
-        for which in kit.SIDES:
-            sides[which] = Side(which, getattr(args, which), plan, raw, args.memory)
-            sides[which].run()
+        for slot, which in enumerate(kit.SIDES):
+            sides[which] = Side(which, getattr(args, which), plan, raw, args.memory, slot)
+            kit.pull(sides[which].image)
+        if not full:
+            for side in sides.values():
+                side.run()
+            return
+        server = cpus(os.environ.get("PERF_SERVER_CPUS"))
+        dim, size = plan.all.shape[1], params.control_bytes
+        control = Control(dim, plan.control_s, size, server[0] if server else None)
+        try:
+            blocks = Blocks(control, server, params.control_repeats)
+            alternated(plan, sides["candidate"], sides["baseline"], blocks)
+        finally:
+            control.close()
 
     def build(error):
         if error:
@@ -1213,8 +1674,13 @@ def main(argv: list[str] | None = None) -> int:
         if plan and len(sides) == 2:
             found = judge(plan, sides["candidate"], sides["baseline"], v640)
         measures = {w: s.m for w, s in sides.items()}
+        report = blocks.report if blocks else None
         (raw / "measures.json").write_text(
-            json.dumps({"params": asdict(params), "sides": measures}, indent=1, default=str)
+            json.dumps(
+                {"params": asdict(params), "sides": measures, "control": report},
+                indent=1,
+                default=str,
+            )
         )
         with (raw / "rows.csv").open("w", newline="") as f:
             fields = [*kit.finding("", "recall", 0, 0, "ok"), BAR]
@@ -1226,7 +1692,7 @@ def main(argv: list[str] | None = None) -> int:
             args,
             started=started,
             findings=[{k: v for k, v in f.items() if k != BAR} for f in rank(found)],
-            summary=summary(plan, sides, found, v640),
+            summary=summary(plan, sides, found, v640, report),
             errors=errors,
             artifacts=artifacts,
         )
