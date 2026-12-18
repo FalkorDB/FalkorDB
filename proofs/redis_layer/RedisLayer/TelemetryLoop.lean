@@ -171,7 +171,7 @@ inductive Act
   | write                -- delete freed streams, resolve, group, `stream_entries`
   deriving DecidableEq, Repr
 
--- RUST src/telemetry.rs `flusher_loop` [PROVEN] Telemetry.iter/iterSteps/groupOrder (#3844: no role/pause branch, freed streams deleted first): iter_disconnected, iter_write_iff, iterSteps_disconnected, iterSteps_delete_before_write, iterSteps_serves_pending, group_keeps_order, drain_bound
+-- RUST src/telemetry.rs `flusher_loop` [PROVEN] Telemetry.iter/iterSteps/groupOrder (#3844: no role/pause branch, freed streams deleted first; #3424 runs keyed by graph alone — every entry of one graph was resolved to one (db, name) — group_keeps_order over any key type): iter_disconnected, iter_write_iff, iterSteps_disconnected, iterSteps_delete_before_write, iterSteps_serves_pending, group_keeps_order, drain_bound
 /-- After the batch is collected. Since #3844 there is no role or pause check: the stream
 is node-local and written through the key API, which propagates nothing. -/
 def iter (disconnected anyAlive : Bool) : Act :=
