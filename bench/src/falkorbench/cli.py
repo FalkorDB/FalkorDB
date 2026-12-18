@@ -696,6 +696,19 @@ PASS_THROUGH = {
 }
 
 
+@cli.command(context_settings=PASS_THROUGH, add_help_option=False)
+@click.argument("argv", nargs=-1, type=click.UNPROCESSED)
+def vector(argv):
+    """The 1M vector scenario (#4311): candidate against baseline, one dataset and metric per check.
+
+    Takes the contract's flags and --check (`bench vector --help`); always writes
+    <out>/result.json and exits 0 when it did. See bench/README.md, "Vector scenario".
+    """
+    from falkorbench.vector import check as vector_check  # the vector group's numpy and pyarrow
+
+    raise SystemExit(vector_check.main(list(argv)))
+
+
 @nightly.command("store", context_settings=PASS_THROUGH)
 @click.argument("args", nargs=-1, type=click.UNPROCESSED)
 def nightly_store_command(args):

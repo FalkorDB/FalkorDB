@@ -50,6 +50,41 @@ SOAK_RULES = (
     "every time it was checked (at least 10 times) in every run; a check recorded only when it "
     "fails cannot show that."
 )
+VECTOR_RULES = (
+    "Recall@10 over 1,000,000 vectors (SIFT1M, or Cohere's 768 d) in three index states: built "
+    "by CREATE INDEX, loaded through writes, and after 5% of them are deleted; at ef 10, 40 and "
+    "100 (the first 10 rows of k = ef), with the same M, efConstruction and efRuntime on both "
+    "sides, against exact search over the same vectors. A recall regresses when it is lower than "
+    "the baseline's by more than 2 standard errors of the per-query gap and by more than 0.001. "
+    "At once: a load that does not hold every row once, read back bit for bit. These are "
+    "#4030's targets against v6.4.0; against another baseline, a regression check. On demand: "
+    "never at night or in the release gate."
+)
+VECTOR_LOAD_RULES = (
+    " Latency, at k 40, regresses past a ratio of the baseline's and by more than a floor; a KNN "
+    "row is info where the candidate's recall at ef 40 is lower. KNN p50 and p99 on one graph: "
+    "1.1x and 0.05 ms. KNN p99.9 under one writer of 500 single-vector writes a second for 180 "
+    "s: 1.2x and 0.2 ms, info where either side's writer fell short of the rate by more than 5% "
+    "(and Constraint 17's bar too, when the baseline's did). Write p99, UNWINDs of 1,000 during the load: 1.1x and 5 ms; one-vector "
+    "CREATE and SET: 1.1x and 0.2 ms. During the full-speed load, KNN p99 no worse by 0.2 ms, "
+    "p99.9 by 0.5 ms, or by 5% of the baseline's where that is larger; p50 is info. Every reader "
+    "window counts the reads a client asking once an interval would have made while a read was "
+    "held (the interval: the larger idle KNN p99 of the two sides, rounded up to 0.5 ms); the "
+    "reads alone, the longest and their count are info. A write's own cost (p50), one vector or an UNWIND of 1,000, "
+    "with the full load regresses past 1.1x its cost at a fifth of it and by 0.05 ms or 5 ms, the "
+    "candidate alone. At once, where the index counts its merges: a paced write that waited, or "
+    "a one-writer window with fewer than 3 merges published or a write that waited. Memory per "
+    "vector (settled RSS with the index minus without) holds against v6.4.0 only when lower "
+    "than its by 2%; against another baseline it regresses more than 2% above. The RSS peak "
+    "from the first delete until the server settles (the index one graph again, then quiet), "
+    "over 2 rounds a side, regresses where any round is past the baseline's same round by more "
+    "than 14 MB. Constraint 17: KNN p99.9 during a 100,000-vector write past 1.2x the baseline's "
+    "p99.9 under one writer and by 0.2 ms. Every timed window alternates the two images on one "
+    "VM, A B B A with the candidate first, and a fixed control of about 20 s runs before and "
+    "after every block; a window whose drift the alternation did not cancel passes half its "
+    "bar's margin (5% for the 1.1x bars, 10% for the 1.2x ones, 2.5% for Target 5) is info. "
+    "The control and CPU steal per window are info."
+)
 RULES = {
     "micro-hw": (
         "Each benchmark query runs 2 times a side on one C4 VM; a row is one query (reads or "
@@ -87,6 +122,9 @@ RULES = {
     ),
     # One check per soak scenario (bench/checks.yaml), all under the same rules.
     **dict.fromkeys((f"soak-s{n:02d}" for n in range(1, 13)), SOAK_RULES),
+    # The vector scenario (#4311): recall in every check, the load targets in vector-sift-l2.
+    **dict.fromkeys(("vector-sift-cos", "vector-cohere-l2", "vector-cohere-cos"), VECTOR_RULES),
+    "vector-sift-l2": VECTOR_RULES + VECTOR_LOAD_RULES,
     "fuzz": (
         "The control epoch (4 runs: candidate, baseline, baseline, candidate) checks invariants. "
         "A data invariant (writes add up, upsert edges complete) or a crash on the candidate "

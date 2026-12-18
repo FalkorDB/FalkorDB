@@ -160,9 +160,10 @@ def parse(text: str, valid: list[str]) -> Request:
 
 
 def valid_checks(registry_json: str | None) -> list[str]:
-    """micro-hw and every usable bench/checks.yaml entry, in the nightly's plan order."""
+    """micro-hw and every usable bench/checks.yaml entry, in the nightly's plan order: an
+    `on_demand` one too, which `all` leaves out but a request may name."""
     registry = json.loads(registry_json) if registry_json and registry_json.strip() else None
-    plan = merge.build_plan(registry, "")
+    plan = [*merge.MICRO_TIER.values(), *merge.read_registry(registry)[0]]
     return [row["check"] for row in plan if row.get("runner") and not row.get("error")]
 
 

@@ -49,6 +49,13 @@ fuzz = [
     { include-group = "soak" },
     "hiredis>=3.2.0",
 ]
+# `uv run --project bench --group vector bench vector`: exact search over 1M vectors
+# (numpy), Cohere's parquet files (pyarrow), and hiredis for the KNN clients
+vector = [
+    "numpy>=2.3.5",
+    "hiredis>=3.2.0",
+    "pyarrow>=26.0.1",
+]
 
 [build-system]
 requires = ["hatchling"]
