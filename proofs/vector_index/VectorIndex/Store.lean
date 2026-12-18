@@ -4,7 +4,7 @@
 A model of `VectorStore`'s radix tree: leaves of 32 slots under inner nodes of 256
 children, the root's height growing with the largest id set. A vector is abstract (`V`):
 the model says which vector each id holds in one version. The allocation, its count and
-the byte count are not modelled (README, "What the model does not cover").
+the byte count and the prefetch are not modelled (README, "What the model does not cover").
 
 Each Rust array is a function `Nat → Option _`, and writing slot `i` is `upd`.
 -/
@@ -524,7 +524,7 @@ theorem wf_remove (h : Nat) (t : Tree V h) (id : Nat) (hw : WF h t) :
               remove_live_pos h c id (hch _ c e).2 (by simpa using ho)⟩
           · rw [upd_other _ _ hie] at e'; exact hch i c' e'
 
-/-! ## The directory -/
+/-! ## The directory, for the prefetch -/
 
 -- RUST graph/src/graph/vector_store.rs `Inner::directory` [PROVEN] get_directory_span, get_directory
 /-- `Inner::directory`: the node one level above the leaves on `id`'s path, if there is
@@ -537,7 +537,7 @@ def directory : (h : Nat) → Tree V h → Nat → Option (Tree V 1)
     | none => none
     | some c => directory (h + 1) c id
 
-/-- The walk to the directory and then one slot down reaches the leaf a read
+/-- The prefetch's walk, to the directory and then one slot down, reaches the leaf a read
     does. -/
 theorem get_directory (h : Nat) (t : Tree V (h + 1)) (id : Nat) :
     get (h + 1) t id =
@@ -952,6 +952,10 @@ theorem fresh_refines (ops : List (Op V)) :
 -- RUST graph/src/graph/vector_store.rs `<SharedVector as Clone>::clone` [NOT COVERED] the allocation and its holder count are raw memory, outside the model; tested by a_shared_vector_is_one_cache_line_aligned_allocation and memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `<SharedVector as Drop>::drop` [NOT COVERED] the allocation and its holder count are raw memory, outside the model; tested by a_shared_vector_is_one_cache_line_aligned_allocation and memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `<SharedVector as Deref>::deref` [NOT COVERED] the allocation and its holder count are raw memory, outside the model; tested by a_shared_vector_is_one_cache_line_aligned_allocation and memory_usage_is_what_the_allocator_holds
+-- RUST graph/src/graph/vector_store.rs `prefetch_line` [NOT COVERED] a cache hint: changes nothing a program observes but timing; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
+-- RUST graph/src/graph/vector_store.rs `prefetch_lines` [NOT COVERED] a cache hint: changes nothing a program observes but timing; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
+-- RUST graph/src/graph/vector_store.rs `prefetch_under` [NOT COVERED] cache hints only: changes nothing a program observes but timing; the walk it takes is get_directory_span; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
+-- RUST graph/src/graph/vector_store.rs `VectorStore::prefetch` [NOT COVERED] cache hints only: changes nothing a program observes but timing; the walk it takes is get_directory_span; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
 -- RUST graph/src/graph/vector_store.rs `chain_bytes` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `VectorStore::memory_usage` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `VectorStores::memory_usage` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds

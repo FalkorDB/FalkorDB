@@ -3,8 +3,8 @@
 //!
 //! The native vector index stores entity ids and links, never vectors
 //! (Constraint 1). A search at version V reads each candidate's vector from V's
-//! store: [`VectorStore::fetch`] hands back slices that borrow from the
-//! version, never copies.
+//! store: [`VectorStore::prefetch`] starts the loads, and [`VectorStore::fetch`]
+//! hands back slices that borrow from the version, never copies.
 //!
 //! ## One allocation per vector
 //!
@@ -14,7 +14,8 @@
 //! header needs only its fields' alignment, so an allocator that returns less
 //! (a libc-malloc server, until #3612) costs the line alignment, never
 //! soundness. Nothing writes the floats after construction.
-//! A read takes the length from the header.
+//! A read takes the length from the header, so the prefetch loads the header
+//! line before the floats.
 //! Versions share the allocation by count: every leaf that holds the vector,
 //! in any version, holds one count, and the last holder to go frees it.
 //!
@@ -98,6 +99,10 @@ const LEAF_SLOTS: usize = 1 << LEAF_BITS;
 /// Id bits an inner node resolves, and its children.
 const INNER_BITS: u32 = 8;
 const INNER_SLOTS: usize = 1 << INNER_BITS;
+
+/// Ids handled per batch by [`VectorStore::prefetch`]'s stages.
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
+const PREFETCH_BATCH: usize = 32;
 
 /// The header at the start of a vector's allocation; the floats start
 /// [`VECTOR_HEADER_BYTES`] in.
@@ -249,6 +254,97 @@ impl Deref for SharedVector {
 
     fn deref(&self) -> &[f32] {
         self.as_slice()
+    }
+}
+
+/// The cache a prefetch loads a line into, for [`prefetch_line`] and
+/// [`prefetch_lines`], the crate's one prefetch helper (the vector store's, and
+/// the vector search's from #4314).
+///
+/// | level | aarch64 | x86_64 |
+/// |---|---|---|
+/// | [`CacheLevel::L1`] | `prfm pldl1keep` | `prefetcht0` |
+/// | [`CacheLevel::L2`] | `prfm pldl2keep` | `prefetcht1` |
+///
+/// Other targets, and Miri, emit nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
+pub enum CacheLevel {
+    /// The first level: for the few lines a read needs first, such as the
+    /// path to a vector and its header.
+    L1,
+    /// The second: for a batch's vectors. Measured for #4339 on an Apple M5, a
+    /// fetch of 32 random vectors from memory, each then read in full, took
+    /// 0.47-0.52x the time without a prefetch with the floats sent here,
+    /// against 0.61-0.82x with them sent to the first level, at d128 and
+    /// d768. A d128 batch fits the first level and still gained, so the
+    /// limit is more likely the misses the first level keeps in flight; that
+    /// was not measured, nor was x86_64.
+    L2,
+}
+
+/// Starts loading the cache line holding `address` into `level` (see
+/// [`CacheLevel`] for the instruction). A hint only: it never faults,
+/// whatever the address, and changes nothing a program can observe but
+/// timing.
+#[inline]
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
+pub fn prefetch_line(
+    address: *const u8,
+    level: CacheLevel,
+) {
+    #[cfg(test)]
+    tests::note_prefetch(address, level);
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    // SAFETY: a prefetch never faults, whatever the address; SSE is part of
+    // the x86_64 baseline.
+    unsafe {
+        use std::arch::x86_64::{_MM_HINT_T0, _MM_HINT_T1, _mm_prefetch};
+        match level {
+            CacheLevel::L1 => _mm_prefetch::<_MM_HINT_T0>(address.cast()),
+            CacheLevel::L2 => _mm_prefetch::<_MM_HINT_T1>(address.cast()),
+        }
+    }
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    // SAFETY: `prfm` never faults, whatever the address, and writes no
+    // register or memory.
+    unsafe {
+        use std::arch::asm;
+        match level {
+            CacheLevel::L1 => asm!(
+                "prfm pldl1keep, [{address}]",
+                address = in(reg) address,
+                options(nostack, preserves_flags, readonly),
+            ),
+            CacheLevel::L2 => asm!(
+                "prfm pldl2keep, [{address}]",
+                address = in(reg) address,
+                options(nostack, preserves_flags, readonly),
+            ),
+        }
+    }
+    #[cfg(not(all(any(target_arch = "x86_64", target_arch = "aarch64"), not(miri))))]
+    let _ = (address, level);
+}
+
+/// Starts loading into `level` each cache line that holds any of the `bytes`
+/// bytes from `start`: the line holding `start` through the line holding the
+/// last byte, whether or not `start` is on a line. Nothing for 0 bytes.
+#[inline]
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
+pub fn prefetch_lines(
+    start: *const u8,
+    bytes: usize,
+    level: CacheLevel,
+) {
+    if bytes == 0 {
+        return;
+    }
+    let end = start.wrapping_add(bytes);
+    let mut line = start.wrapping_sub(start.addr() % CACHE_LINE);
+    while line < end {
+        prefetch_line(line, level);
+        line = line.wrapping_add(CACHE_LINE);
     }
 }
 
@@ -668,6 +764,73 @@ impl Root {
     }
 }
 
+/// [`VectorStore::prefetch`] under `root`, in batches, in four stages per
+/// batch so that each stage's loads overlap across the batch:
+/// 1. walk to each id's directory, through nodes expected in cache, and
+///    prefetch the slot that points at its leaf;
+/// 2. read the leaf pointer, and prefetch the leaf's slot;
+/// 3. read the vector pointer, and prefetch the vector's header line;
+/// 4. read the length from the header, and prefetch every line of the floats
+///    into the second level (see [`CacheLevel::L2`]).
+///
+/// The first three stages load into the first level.
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
+fn prefetch_under(
+    root: &Root,
+    ids: &[u64],
+) {
+    for batch in ids.chunks(PREFETCH_BATCH) {
+        let mut leaves: [Option<&Leaf>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
+        match root {
+            Root::Empty => return,
+            // One leaf: no directory to walk.
+            Root::Leaf(_) => {
+                for (leaf, &id) in leaves.iter_mut().zip(batch) {
+                    *leaf = root.leaf(id);
+                }
+            }
+            Root::Inner { node, height } => {
+                let mut directories: [Option<&Leaves>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
+                for (directory, &id) in directories.iter_mut().zip(batch) {
+                    *directory = if spans(*height, id) {
+                        node.directory(id, *height)
+                    } else {
+                        None
+                    };
+                    if let Some(directory) = directory {
+                        prefetch_line((&raw const directory[index(id, 1)]).cast(), CacheLevel::L1);
+                    }
+                }
+                for ((leaf, directory), &id) in leaves.iter_mut().zip(directories).zip(batch) {
+                    *leaf = directory.and_then(|directory| directory[index(id, 1)].as_deref());
+                }
+            }
+        }
+        for (leaf, &id) in leaves.iter().zip(batch) {
+            if let Some(leaf) = leaf {
+                prefetch_line(
+                    (&raw const leaf.vectors[leaf_slot(id)]).cast(),
+                    CacheLevel::L1,
+                );
+            }
+        }
+        let mut vectors: [Option<&SharedVector>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
+        for ((vector, leaf), &id) in vectors.iter_mut().zip(leaves).zip(batch) {
+            *vector = leaf.and_then(|leaf| leaf.vectors[leaf_slot(id)].as_ref());
+            if let Some(vector) = vector {
+                prefetch_line(vector.header.as_ptr().cast(), CacheLevel::L1);
+            }
+        }
+        for vector in vectors.iter().flatten() {
+            prefetch_lines(
+                vector.as_ptr().cast(),
+                vector.len() * size_of::<f32>(),
+                CacheLevel::L2,
+            );
+        }
+    }
+}
+
 /// One vector attribute of one entity kind, keyed by entity id: a radix tree
 /// of leaves of 32 vectors under inner nodes of 256, copied on write per path
 /// (see the module docs).
@@ -778,6 +941,18 @@ impl VectorStore {
             self.len -= 1;
         }
         removed
+    }
+
+    /// Starts loading each id's path and then its vector, so that a
+    /// [`Self::fetch`] of the same ids soon after finds them in cache: the
+    /// directory's slot, the leaf's and the vector's header into the first
+    /// level, then every line of the floats into the second. Changes nothing.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
+    pub fn prefetch(
+        &self,
+        ids: &[u64],
+    ) {
+        prefetch_under(&self.root, ids);
     }
 
     /// Replaces `out`'s contents with each id's vector at this version, in
@@ -943,6 +1118,7 @@ pub mod counting_allocator {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet};
     use std::ptr::null;
 
@@ -1075,6 +1251,7 @@ mod tests {
             let above = top.checked_mul(2).map_or(top, |doubled| doubled + 1);
             let asked = [top, above, 0, top / 2, top];
             let mut out = vec![None; 9];
+            store.prefetch(&asked);
             store.fetch(&asked, &mut out);
             assert_eq!(out.len(), asked.len(), "fetch replaces what `out` held");
             for (&id, got) in asked.iter().zip(&out) {
@@ -1286,6 +1463,253 @@ mod tests {
         assert!(error.contains("older version's id"), "{error}");
     }
 
+    /// Everything a version shows at `ids`: each vector's address, bits and
+    /// holder count, then the version's length, bytes, root, and the root's
+    /// holder count.
+    type Shown = (
+        Vec<Option<(usize, Vec<u32>, usize)>>,
+        u64,
+        usize,
+        *const (),
+        usize,
+    );
+
+    fn shown(
+        store: &VectorStore,
+        ids: &[u64],
+    ) -> Shown {
+        let vectors = fetched(store, ids)
+            .into_iter()
+            .zip(ids)
+            .map(|(got, &id)| {
+                got.map(|(address, bits)| (address, bits, store.get(id).unwrap().holders()))
+            })
+            .collect();
+        (
+            vectors,
+            store.len(),
+            store.memory_usage(),
+            store.root_address(),
+            match &store.root {
+                Root::Empty => 0,
+                Root::Leaf(leaf) => Arc::strong_count(leaf),
+                Root::Inner { node, .. } => Arc::strong_count(node),
+            },
+        )
+    }
+
+    /// Builds versions of every root height, some sharing paths and parted by
+    /// writes and deletes, and records what each shows. Then runs `prefetch` on every
+    /// version, over every id at once and over batches of each size around
+    /// [`PREFETCH_BATCH`], and compares. The first difference is the error.
+    fn prefetch_changes_nothing(
+        mut prefetch: impl FnMut(&VectorStore, &[u64])
+    ) -> Result<(), String> {
+        // Lengths from no float to 769, so a vector's floats end inside a line
+        // as well as on one.
+        let length = |id: u64| [0, 1, 16, 128, 769][(id % 5) as usize];
+        let build = |ids: &mut dyn Iterator<Item = u64>| {
+            let mut store = VectorStore::new();
+            for id in ids {
+                store.set(id, vector(id, length(id)));
+            }
+            store
+        };
+        let base = build(
+            &mut (0..2_000)
+                .chain((1..100).map(|k| k * 997))
+                .chain((1..20).map(|k| k << 22)),
+        );
+        let mut newer = base.clone();
+        for id in [5, 500, 2_100, 997 * 3, 1 << 40, u64::MAX] {
+            newer.set(id, vector(id ^ 1, 128));
+        }
+        let mut newest = newer.clone();
+        for id in (32..64).chain([0, 997 * 4, 2 << 22, 1 << 40]) {
+            newest.remove(id);
+        }
+        // Versions sharing paths, parted by writes and deletes, then one store
+        // of each root height.
+        let mut versions = vec![VectorStore::new(), base, newer, newest];
+        for &top in &edge_ids() {
+            versions.push(build(&mut [top / 3, top / 2, top].into_iter()));
+        }
+        let heights: BTreeSet<Option<u32>> = versions.iter().map(|v| v.root.height()).collect();
+        assert_eq!(heights.len(), 10, "empty and every height: {heights:?}");
+        // Every id any version holds, ids absent from present leaves, ids past
+        // a short root's span, and repeats.
+        let held: BTreeSet<u64> = versions
+            .iter()
+            .flat_map(|v| v.walked().into_keys())
+            .collect();
+        let asked: Vec<u64> = held
+            .iter()
+            .rev()
+            .copied()
+            .chain([2_001, 2_031, 1 << 21, 1 << 50, u64::MAX - 1, 7, 7, 0])
+            .collect();
+        let before: Vec<Shown> = versions.iter().map(|v| shown(v, &asked)).collect();
+
+        let count = counting_allocator::start();
+        for version in &versions {
+            for len in [0, 1, PREFETCH_BATCH - 1, PREFETCH_BATCH, PREFETCH_BATCH + 1] {
+                prefetch(version, &asked[..len]);
+            }
+            prefetch(version, &asked);
+        }
+        let allocated = count.live_bytes();
+        drop(count);
+
+        for (index, (version, was)) in versions.iter().zip(&before).enumerate() {
+            let now = shown(version, &asked);
+            if let Some(((id, was), now)) = asked
+                .iter()
+                .zip(&was.0)
+                .zip(&now.0)
+                .find(|((_, was), now)| was != now)
+            {
+                return Err(format!(
+                    "version {index}: id {id} changed: {was:?} -> {now:?}"
+                ));
+            }
+            if (was.1, was.2, was.3, was.4) != (now.1, now.2, now.3, now.4) {
+                return Err(format!(
+                    "version {index}: its length, bytes, root or root's holders changed"
+                ));
+            }
+            version.walked();
+        }
+        if allocated != 0 {
+            return Err(format!("the prefetch kept {allocated} bytes"));
+        }
+        // Not vacuous: each version but the empty one holds some asked id, and
+        // the versions differ.
+        assert!(
+            before
+                .iter()
+                .skip(1)
+                .all(|shown| shown.0.iter().any(Option::is_some))
+        );
+        assert!(before.windows(2).all(|pair| pair[0].0 != pair[1].0));
+        Ok(())
+    }
+
+    /// After `prefetch`, every version fetches exactly what it fetched before,
+    /// the same allocations and bits, and holds the same counts, length, bytes
+    /// and root; the prefetch keeps no memory.
+    #[test]
+    fn a_prefetch_changes_nothing_any_version_shows() {
+        prefetch_changes_nothing(VectorStore::prefetch).unwrap();
+    }
+
+    /// The control: the same check, with a prefetch that takes one more count
+    /// on a vector it loads, must fail.
+    #[test]
+    fn the_prefetch_check_fails_on_a_prefetch_that_takes_a_count() {
+        let mut taken = Vec::new();
+        let error = prefetch_changes_nothing(|store, ids| {
+            store.prefetch(ids);
+            taken.extend(ids.iter().find_map(|&id| store.get(id)).cloned());
+        })
+        .expect_err("the control must fail");
+        assert!(error.contains("changed"), "{error}");
+        assert!(!taken.is_empty(), "the control took counts");
+    }
+
+    thread_local! {
+        /// The lines `prefetch_line` was asked for on this thread, while
+        /// [`prefetched`] records them.
+        static PREFETCHED: RefCell<Option<Vec<(usize, CacheLevel)>>> = const { RefCell::new(None) };
+    }
+
+    /// Called by every [`prefetch_line`] in a test build.
+    pub(super) fn note_prefetch(
+        address: *const u8,
+        level: CacheLevel,
+    ) {
+        PREFETCHED.with_borrow_mut(|lines| {
+            if let Some(lines) = lines {
+                lines.push((address.addr(), level));
+            }
+        });
+    }
+
+    /// The lines `run` asked to prefetch, in order.
+    fn prefetched(run: impl FnOnce()) -> Vec<(usize, CacheLevel)> {
+        PREFETCHED.set(Some(Vec::new()));
+        run();
+        PREFETCHED.take().expect("recording")
+    }
+
+    /// The prefetch asks for the lines a fetch reads, one stage at a time
+    /// across the batch: each id's directory slot, then each leaf slot, then
+    /// each vector's header, into the first level; then every line of each
+    /// vector's floats into the second. An absent id stops where its path
+    /// does (a fetch still reads an empty slot of a present leaf), and an id
+    /// past the root's span asks for nothing.
+    #[test]
+    fn a_prefetch_loads_the_lines_a_fetch_reads() {
+        use CacheLevel::{L1, L2};
+
+        fn lines(
+            store: &VectorStore,
+            ids: &[u64],
+            directory_slot: impl Fn(u64) -> Option<usize>,
+        ) -> Vec<(usize, CacheLevel)> {
+            let held = || ids.iter().filter_map(|&id| store.get(id).map(|v| (id, v)));
+            let slots = ids.iter().filter_map(|&id| directory_slot(id));
+            let leaf_slots = ids.iter().filter_map(|&id| {
+                store
+                    .root
+                    .leaf(id)
+                    .map(|leaf| (&raw const leaf.vectors[leaf_slot(id)]).addr())
+            });
+            let headers = held().map(|(_, v)| v.header.as_ptr().addr());
+            let floats = held().flat_map(|(_, v)| {
+                let start = v.as_ptr().addr();
+                (start - start % CACHE_LINE..start + v.len() * size_of::<f32>()).step_by(CACHE_LINE)
+            });
+            slots
+                .chain(leaf_slots)
+                .chain(headers)
+                .map(|line| (line, L1))
+                .chain(floats.map(|line| (line, L2)))
+                .collect()
+        }
+
+        // One leaf: no directory stage; 5 is in the leaf but holds nothing,
+        // and 40 is past its span.
+        let mut leaf = VectorStore::new();
+        for id in [1, 2] {
+            leaf.set(id, vector(id, 100));
+        }
+        let asked = [2, 40, 1, 5];
+        let expected = lines(&leaf, &asked, |_| None);
+        assert_eq!(prefetched(|| leaf.prefetch(&asked)), expected);
+        // 100 floats from a line's start are 7 lines.
+        assert_eq!(
+            expected.iter().filter(|(_, level)| *level == L2).count(),
+            14
+        );
+
+        // A directory over leaves: 77 is under it but in no leaf, and 1 << 40
+        // is past its span.
+        let mut store = VectorStore::new();
+        for id in [3, 40, 5_000] {
+            store.set(id, vector(id, 100));
+        }
+        let Root::Inner { node, height: 1 } = &store.root else {
+            panic!("a directory root")
+        };
+        let asked = [5_000, 77, 3, 1 << 40];
+        let expected = lines(&store, &asked, |id| {
+            let directory = node.directory(id, 1).filter(|_| spans(1, id))?;
+            Some((&raw const directory[index(id, 1)]).addr())
+        });
+        assert_eq!(expected.len(), 3 + 2 + 2 + 14);
+        assert_eq!(prefetched(|| store.prefetch(&asked)), expected);
+    }
+
     /// A delete of an absent id copies no path.
     #[test]
     fn a_remove_of_an_absent_id_copies_nothing() {
@@ -1359,6 +1783,7 @@ mod tests {
                 );
                 let ids: Vec<u64> = model.keys().copied().chain([3_001, 1 << 33]).collect();
                 let mut out = Vec::new();
+                store.prefetch(&ids);
                 store.fetch(&ids, &mut out);
                 assert!(
                     out.iter()
@@ -1477,5 +1902,65 @@ mod tests {
             (2, 1)
         );
         assert!(newer.attribute(3).is_none());
+    }
+
+    /// jemalloc's size class of an `n`-byte request: 8, then multiples of 16 to
+    /// 128, then four classes per doubling.
+    const fn jemalloc_class(n: usize) -> usize {
+        if n <= 8 {
+            return 8;
+        }
+        if n <= 128 {
+            return n.div_ceil(16) * 16;
+        }
+        let spacing = 1usize << ((n - 1).ilog2() + 1 - 3);
+        n.div_ceil(spacing) * spacing
+    }
+
+    /// Target 4, reported: the store's own bytes per vector, its nodes only,
+    /// at dense ids and at one vector per 100 ids, requested and in jemalloc's
+    /// classes. The vectors' own allocations are what they are without the
+    /// store: 64 bytes of header plus the floats.
+    #[test]
+    fn the_stores_own_cost_per_vector() {
+        fn structure(ids: impl Iterator<Item = u64>) -> (u64, f64, f64) {
+            let shared = vector(0, 1);
+            let mut store = VectorStore::default();
+            for id in ids {
+                store.set(id, shared.clone());
+            }
+            let (mut leaves, mut inner, mut class) = (0, 0, 0);
+            let mut visit = |bytes, vector: Option<(u64, &SharedVector)>| {
+                if vector.is_none() {
+                    if bytes == Leaf::BYTES {
+                        leaves += 1;
+                    } else {
+                        inner += 1;
+                    }
+                    class += jemalloc_class(bytes);
+                }
+            };
+            match &store.root {
+                Root::Empty => {}
+                Root::Leaf(leaf) => leaf.walk(0, &mut visit),
+                Root::Inner { node, height } => node.walk(*height, 0, &mut visit),
+            }
+            let nodes = store.memory_usage() - store.len() as usize * shared.allocation_bytes();
+            assert_eq!(nodes, leaves * Leaf::BYTES + inner * Inner::BYTES);
+            let per_vector = |bytes: usize| bytes as f64 / store.len() as f64;
+            (store.len(), per_vector(nodes), per_vector(class))
+        }
+        let (dense, dense_requested, dense_class) = structure(0..1_000_000);
+        let (sparse, sparse_requested, sparse_class) = structure((0..100_000).map(|k| k * 100));
+        println!(
+            "vector store, its own bytes per vector (requested / jemalloc class): \
+             dense {dense} vectors {dense_requested:.1} / {dense_class:.1}; \
+             1 per 100 ids, {sparse} vectors {sparse_requested:.1} / {sparse_class:.1}; \
+             leaf {} B, inner node {} B",
+            Leaf::BYTES,
+            Inner::BYTES,
+        );
+        assert!(dense_requested < 10.0, "dense: {dense_requested}");
+        assert!(sparse_requested < 320.0, "1 per 100: {sparse_requested}");
     }
 }
