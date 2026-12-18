@@ -233,3 +233,40 @@ class testBFS(FlowTestsBase):
         expected_result = [[['b'], ['e']]]
         assert actual_result.result_set == expected_result
 
+    def test08_bfs_unbounded_with_cycles_and_parallel_edges(self):
+        graph = self.db.select_graph("proc_bfs_cycle")
+        graph.query("MATCH (n:BfsCycle) DETACH DELETE n")
+        graph.query("MATCH (n:BfsWide) DETACH DELETE n")
+        graph.query(
+            """CREATE (a:BfsCycle {id: 0}), (b:BfsCycle {id: 1}), (c:BfsCycle {id: 2})
+               CREATE (a)-[:BFS_CYCLE]->(b), (a)-[:BFS_CYCLE]->(b),
+                      (b)-[:BFS_CYCLE]->(c), (c)-[:BFS_CYCLE]->(a)"""
+        )
+
+        query = """MATCH (a:BfsCycle {id: 0})
+                   CALL algo.BFS(a, -1, 'BFS_CYCLE') YIELD nodes
+                   RETURN [n IN nodes | n.id]"""
+        assert graph.query(query).result_set == [[[1, 2]]]
+
+        query = """MATCH (a:BfsCycle {id: 0})
+                   CALL algo.BFS(a, 1, 'BFS_CYCLE') YIELD nodes
+                   RETURN [n IN nodes | n.id]"""
+        assert graph.query(query).result_set == [[[1]]]
+
+        graph.query("MATCH (n:BfsCycle {id: 2}) DETACH DELETE n")
+        query = """MATCH (a:BfsCycle {id: 0})
+                   CALL algo.BFS(a, -1, 'BFS_CYCLE') YIELD nodes
+                   RETURN [n IN nodes | n.id]"""
+        assert graph.query(query).result_set == [[[1]]]
+
+        graph.query(
+            """CREATE (a:BfsWide {id: 0})
+               WITH a UNWIND range(1, 70) AS i
+               CREATE (b:BfsWide {id: i})
+               CREATE (a)-[:BFS_WIDE]->(b)"""
+        )
+        query = """MATCH (a:BfsWide {id: 0})
+                   CALL algo.BFS(a, -1, 'BFS_WIDE') YIELD nodes
+                   RETURN size(nodes)"""
+        assert graph.query(query).result_set == [[70]]
+
