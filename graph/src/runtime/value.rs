@@ -2276,14 +2276,13 @@ fn decode_value(
             if dim > (bytes.len() - 4) / 4 {
                 return Err(format!("vector dim {dim} exceeds its buffer"));
             }
-            let mut v = Vec::with_capacity(dim);
-            for i in 0..dim {
+            let vector = SharedVector::try_from_fn(dim, |i| {
                 let off = 4 + i * 4;
                 if off + 4 > bytes.len() {
-                    return Err("vector data truncated".into());
+                    return Err(String::from("vector data truncated"));
                 }
-                v.push(f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()));
-            }
+                Ok(f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()))
+            })?;
             // Both writers emit exactly `4 + 4 * dim` bytes, so a longer buffer
             // is corrupt: `dim` floats would silently restore a truncated vector.
             if bytes.len() != 4 + 4 * dim {
@@ -2292,7 +2291,7 @@ fn decode_value(
                     bytes.len()
                 ));
             }
-            Ok(Value::VecF32(SharedVector::new(&v)))
+            Ok(Value::VecF32(vector))
         }
         si_type::T_DATETIME => Ok(Value::Datetime(r.read_signed()?)),
         si_type::T_DATE => Ok(Value::Date(r.read_signed()?)),
@@ -3381,7 +3380,13 @@ mod shared_vector_tests {
                 Op::Buffer(payload.to_vec())
             ]
         );
+        let count = counting_allocator::start();
         let decoded = Value::decode(&mut tape).unwrap();
+        assert_eq!(
+            count.allocations(),
+            1,
+            "the floats go straight into the vector"
+        );
         assert!(tape.0.is_empty());
         assert_eq!(bits(&decoded), bits(&value));
     }

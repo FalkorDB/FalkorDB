@@ -267,11 +267,7 @@ fn read_one(
             let n = r.u32()?;
             // Exact, not a lower bound: every element is one `f32`.
             let n = r.guard_count(u64::from(n), size_of::<f32>())?;
-            let mut v = Vec::with_capacity(n);
-            for _ in 0..n {
-                v.push(r.f32()?);
-            }
-            Value::VecF32(SharedVector::new(&v))
+            Value::VecF32(SharedVector::try_from_fn(n, |_| r.f32())?)
         }
         si_type::T_DATETIME => Value::Datetime(r.i64()?),
         si_type::T_DATE => Value::Date(r.i64()?),
@@ -287,6 +283,7 @@ fn read_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::vector_store::counting_allocator;
 
     // ── SIValue ──
 
@@ -393,9 +390,15 @@ mod tests {
         ];
         assert_eq!(buf, expected);
         let mut r = Reader::new(&buf);
+        let count = counting_allocator::start();
         let Ok(Value::VecF32(decoded)) = Value::decode(&mut r) else {
             panic!("not a vector");
         };
+        assert_eq!(
+            count.allocations(),
+            1,
+            "the floats go straight into the vector"
+        );
         assert!(r.is_empty());
         let Value::VecF32(original) = &value else {
             unreachable!()

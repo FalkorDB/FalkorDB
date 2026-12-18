@@ -158,6 +158,44 @@ impl SharedVector {
         Self { header }
     }
 
+    /// A new allocation of `len` floats, float `i` being `next(i)`, each
+    /// written straight into the allocation: a decoder needs no buffer of its
+    /// own to copy from.
+    ///
+    /// # Errors
+    /// The first error `next` returns. The allocation is freed first.
+    pub fn try_from_fn<E>(
+        len: usize,
+        mut next: impl FnMut(usize) -> Result<f32, E>,
+    ) -> Result<Self, E> {
+        let layout = Self::layout(len);
+        // SAFETY: the layout's size is at least the header's, so not zero.
+        let Some(block) = NonNull::new(unsafe { alloc(layout) }) else {
+            handle_alloc_error(layout)
+        };
+        let header = block.cast::<VectorHeader>();
+        // SAFETY: as in `new`: `block` starts a fresh allocation of `layout`,
+        // aligned for the header.
+        unsafe {
+            header.write(VectorHeader {
+                holders: AtomicUsize::new(1),
+                len,
+            });
+        }
+        // On an error this drops and frees the allocation; its drop reads the
+        // header only, never a float not yet written.
+        let vector = Self { header };
+        // SAFETY: the floats start `VECTOR_HEADER_BYTES` into the allocation.
+        let floats = unsafe { block.add(VECTOR_HEADER_BYTES).cast::<f32>() };
+        for i in 0..len {
+            let value = next(i)?;
+            // SAFETY: float `i` of `len` lies inside the allocation, aligned
+            // for `f32`, and nothing reads it before this returns.
+            unsafe { floats.add(i).write(value) };
+        }
+        Ok(vector)
+    }
+
     /// The layout of a vector of `len` floats: the header, then the floats,
     /// asking for a cache line's alignment.
     fn layout(len: usize) -> Layout {
@@ -1237,6 +1275,27 @@ mod tests {
                 Root::Inner { node, .. } => Arc::as_ptr(node).cast(),
             }
         }
+    }
+
+    #[test]
+    fn a_vector_built_in_place_allocates_once_and_an_error_frees_it() {
+        let floats = [1.5, -2.5, f32::NAN, -0.0];
+        let count = counting_allocator::start();
+        let built = SharedVector::try_from_fn(floats.len(), |i| Ok::<_, ()>(floats[i])).unwrap();
+        assert_eq!(count.allocations(), 1, "no buffer besides the vector's own");
+        assert_eq!(
+            built.iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
+            floats.iter().map(|f| f.to_bits()).collect::<Vec<_>>()
+        );
+        drop(built);
+
+        let failed =
+            SharedVector::try_from_fn(
+                floats.len(),
+                |i| if i == 2 { Err(i) } else { Ok(floats[i]) },
+            );
+        assert_eq!(failed.err(), Some(2));
+        assert_eq!(count.live_bytes(), 0, "an error frees the allocation");
     }
 
     #[test]
