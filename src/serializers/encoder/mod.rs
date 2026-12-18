@@ -5,6 +5,7 @@ use valkey_module::raw::RedisModuleIO;
 
 use super::buffered_io::BufferedWriter;
 use super::{Header, Schema};
+use crate::graph_registry::KeyName;
 
 /// Encode a full graph into a single RDB key (v19 format, single-key mode).
 ///
@@ -12,7 +13,7 @@ use super::{Header, Schema};
 pub fn rdb_save_graph(
     rdb: *mut RedisModuleIO,
     graph: &Graph,
-    graph_name: &str,
+    graph_name: &KeyName,
 ) {
     let payloads = build_payloads(graph);
     rdb_save_graph_key(rdb, graph, graph_name, &payloads, 1);
@@ -22,7 +23,7 @@ pub fn rdb_save_graph(
 pub fn rdb_save_graph_key(
     rdb: *mut RedisModuleIO,
     graph: &Graph,
-    graph_name: &str,
+    graph_name: &KeyName,
     payloads: &[PayloadEntry],
     key_count: u64,
 ) {
@@ -49,7 +50,14 @@ pub fn pipe_save_graph(
     let payloads = build_payloads(graph);
     let mut w = super::buffered_io::PipeWriter::new(fd);
     let global_attrs = graph.build_global_attrs();
-    encode_graph(&mut w, graph, graph.name(), &payloads, 1, &global_attrs);
+    encode_graph(
+        &mut w,
+        graph,
+        &KeyName::new(graph.name().as_bytes()),
+        &payloads,
+        1,
+        &global_attrs,
+    );
     w.finish();
 }
 
@@ -63,7 +71,14 @@ pub fn vec_save_graph(graph: &Graph) -> Vec<u8> {
     let payloads = build_payloads(graph);
     let mut w = super::buffered_io::VecWriter::new();
     let global_attrs = graph.build_global_attrs();
-    encode_graph(&mut w, graph, graph.name(), &payloads, 1, &global_attrs);
+    encode_graph(
+        &mut w,
+        graph,
+        &KeyName::new(graph.name().as_bytes()),
+        &payloads,
+        1,
+        &global_attrs,
+    );
     w.into_vec()
 }
 
@@ -71,7 +86,7 @@ pub fn vec_save_graph(graph: &Graph) -> Vec<u8> {
 fn encode_graph(
     w: &mut dyn Writer,
     graph: &Graph,
-    graph_name: &str,
+    graph_name: &KeyName,
     payloads: &[PayloadEntry],
     key_count: u64,
     global_attrs: &[ArcStr],

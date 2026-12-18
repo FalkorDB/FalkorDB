@@ -15,6 +15,7 @@ use crate::divergence_guard;
 use crate::{
     config::CONFIGURATION_CACHE_SIZE,
     graph_core::{ThreadedGraph, c_graph_key, c_graph_name, register_graph},
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
 };
 use graph::effects::{EffectsPayload, error::ApplyError};
@@ -56,11 +57,12 @@ pub fn graph_effect(
         // name, from the one every other command would have made — and this is
         // the replication path, so the divergence would be between a replica
         // and the master it is meant to be copying.
-        let create_key = ctx.open_key_writable(&c_graph_key(ctx, &key_str))?;
+        let created_at = c_graph_key(ctx, &key_str);
+        let create_key = ctx.open_key_writable(&created_at)?;
         create_key
             .set_value(&GRAPH_TYPE, g.clone())
             .map_err(wrong_type_compat)?;
-        register_graph(name, g.clone());
+        register_graph(ctx, KeyName::new(created_at.as_slice()), g.clone());
         g
     };
 

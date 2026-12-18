@@ -20,6 +20,7 @@ use super::Schema;
 use super::buffered_io::{BufferedReader, StreamReader, is_tagged_restore_payload};
 use super::{DECODE_MIN_VERSION, ENCODING_VERSION};
 use super::{DECODE_STATE, PendingGraph};
+use crate::graph_registry::KeyName;
 
 pub(super) mod validate;
 use validate::{check_assembled, check_directory, check_header, label_matrix_count, tensor_count};
@@ -145,8 +146,9 @@ pub fn check_encoding_version(encver: i32) -> Result<(), String> {
 /// `DECODE_STATE` for multi-key graphs (key_count > 1).
 pub fn rdb_load_graph(
     rdb: *mut RedisModuleIO,
+    db: i32,
     encver: i32,
-    key_name: &str,
+    key_name: &KeyName,
     cache_size: usize,
 ) -> Result<LoadedKey, String> {
     check_encoding_version(encver)?;
@@ -174,11 +176,14 @@ pub fn rdb_load_graph(
         // `hdr.graph_name`, and the finished graph is installed under that
         // name, so any other key holding a slice of it is a virtual key and
         // has to be deleted once the load ends.
-        if key_name != hdr.graph_name {
-            decode_state.meta_keys.push(key_name.to_string());
+        if *key_name != hdr.graph_name {
+            decode_state.meta_keys.push((db, key_name.clone()));
         }
 
-        let is_first_key = !decode_state.pending.contains_key(&hdr.graph_name);
+        // A graph's virtual keys are always in its own database, so the db
+        // tells apart two graphs of one name that the stream interleaves.
+        let graph_key = (db, hdr.graph_name.clone());
+        let is_first_key = !decode_state.pending.contains_key(&graph_key);
 
         if is_first_key {
             // First key: initialize the pending graph.
@@ -225,51 +230,50 @@ pub fn rdb_load_graph(
                 adj_matrix: VersionedMatrix::<bool>::new(0, 0),
                 lbls_matrix: VersionedMatrix::<bool>::new(0, 0),
             };
-            decode_state.pending.insert(hdr.graph_name.clone(), pg);
+            decode_state.pending.insert(graph_key.clone(), pg);
         } else {
             // Subsequent key: just decrement keys_remaining.
-            if let Some(pg) = decode_state.pending.get_mut(&hdr.graph_name) {
+            if let Some(pg) = decode_state.pending.get_mut(&graph_key) {
                 pg.keys_remaining -= 1;
             }
         }
 
         // Decode this key's payloads into the pending graph.
         {
-            let pg = decode_state
-                .pending
-                .get_mut(&hdr.graph_name)
-                .ok_or_else(|| {
-                    format!(
-                        "pending graph {} not found while loading multi-key RDB payload",
-                        hdr.graph_name
-                    )
-                })?;
+            let pg = decode_state.pending.get_mut(&graph_key).ok_or_else(|| {
+                format!(
+                    "pending graph {} (db {}) not found while loading multi-key RDB payload",
+                    hdr.graph_name, graph_key.0
+                )
+            })?;
             decode_payloads_into_pending(&mut r, &payloads, pg, &hdr)?;
         }
 
         // If all keys have been loaded, finalize immediately.
         // This avoids depending on aux_load ordering between module types.
         let should_finalize = {
-            let pg = decode_state.pending.get(&hdr.graph_name).ok_or_else(|| {
+            let pg = decode_state.pending.get(&graph_key).ok_or_else(|| {
                 format!(
-                    "pending graph {} disappeared during multi-key RDB load",
-                    hdr.graph_name
+                    "pending graph {} (db {}) disappeared during multi-key RDB load",
+                    hdr.graph_name, graph_key.0
                 )
             })?;
             pg.keys_remaining == 0
         };
         if should_finalize {
-            let graph_name = hdr.graph_name.clone();
-            let pg = decode_state.pending.remove(&graph_name).ok_or_else(|| {
-                format!("pending graph {graph_name} not found at multi-key RDB finalization")
+            let pg = decode_state.pending.remove(&graph_key).ok_or_else(|| {
+                format!(
+                    "pending graph {} (db {}) not found at multi-key RDB finalization",
+                    hdr.graph_name, graph_key.0
+                )
             })?;
             let graph = finalize_pending_graph(pg)?;
             // Store the finalized graph in DECODE_STATE for the caller to retrieve.
-            decode_state.finalized.insert(graph_name, graph);
+            decode_state.finalized.insert(graph_key, graph);
         }
 
         return Ok(LoadedKey::Partial {
-            is_virtual: key_name != hdr.graph_name,
+            is_virtual: *key_name != hdr.graph_name,
         });
     }
 
@@ -337,7 +341,7 @@ pub fn rdb_load_graph(
     )?;
 
     let mut graph = Graph::restore(
-        &hdr.graph_name,
+        hdr.graph_name.text(),
         cache_size,
         hdr.node_count,
         hdr.edge_count,
@@ -429,7 +433,7 @@ pub fn finalize_pending_graph(pg: PendingGraph) -> Result<Graph, String> {
     let rel_attrs = pg.rel_attrs;
 
     let mut graph = Graph::restore(
-        &pg.header.graph_name,
+        pg.header.graph_name.text(),
         pg.cache_size,
         pg.header.node_count,
         pg.header.edge_count,
@@ -753,7 +757,7 @@ mod tests {
         let mut w = VecWriter::new();
         Encode::<19>::encode(
             &Header {
-                graph_name: "g".to_string(),
+                graph_name: KeyName::new(b"g"),
                 node_count: 2,
                 edge_count: 1,
                 deleted_node_count: 0,
