@@ -11,8 +11,9 @@
 //!   1 when q·c is 0, as `simsimd`'s cosine, or when one vector's norm underflows to 0;
 //! - ip: the negated dot product.
 //!
-//! Sums that overflow f32 give inf or NaN for euclidean and ip, which the search orders; cosine
-//! then gives 0, as `simsimd`'s does.
+//! Sums that overflow f32 (components above about 1e19) give inf or NaN for euclidean and ip,
+//! which the search orders. Cosine then has no meaningful value: ours gives 0 when q·c overflows
+//! too, and 1 when only a norm does; `simsimd`'s gives 0 or inf, by level.
 //!
 //! **Constraint 18.** A [`Kernel`]'s value for (q, c) is the same on every call and every thread,
 //! and the same in each lane of a 4-candidate call ([`Kernel::many`]) as from [`Kernel::one`]: a
@@ -227,7 +228,7 @@ pub fn simsimd_distance(
 }
 
 /// The cosine search distance from the sums q·c, q·q and c·c, with `simsimd`'s conventions, and
-/// a norm that underflows to 0 taken as a zero vector.
+/// a norm that underflows to 0 taken as a zero vector. A NaN from overflowing sums clips to 0.
 fn cosine(
     qc: f32,
     qq: f32,
@@ -599,8 +600,8 @@ mod tests {
     /// Cosine's edge cases follow `simsimd`'s: 0 for two zero vectors, and 1 for one zero vector
     /// or orthogonal vectors, so a zero vector ranks as orthogonal to every query, also beside
     /// other lanes. In ours a vector against itself is exactly 0, where `simsimd`'s approximate
-    /// square root leaves a residue within its tolerance, and a norm that underflows to 0 counts
-    /// as a zero vector.
+    /// square root leaves a residue within its tolerance, a norm that underflows to 0 counts as a
+    /// zero vector, and overflowing sums give the values the module doc states.
     #[test]
     fn cosine_edge_cases_follow_simsimd() {
         let zero = [0.0f32; 21];
@@ -620,10 +621,16 @@ mod tests {
                 assert_eq!(kernel.score(q, [c, &v, c, &w])[2], want, "{kernel:?}");
             }
         }
+        // Overflowing sums, as the module doc says: q·q alone (1e40), and q·c too (opposite).
+        let (huge, mut lone) = ([2e19f32; 21], [0.0f32; 21]);
+        lone[0] = 1e20;
+        let opposite = huge.map(|x| -x);
         for kernel in kernels(Metric::Cosine) {
             // A vector against itself, and one whose norm underflows (1e-46 is below f32's least).
             assert_eq!(kernel.one(&v, &v), 0.0, "{kernel:?}");
             assert_eq!(kernel.one(&tiny, &v), 1.0, "{kernel:?}");
+            assert_eq!(kernel.one(&lone, &w), 1.0, "{kernel:?}");
+            assert_eq!(kernel.one(&huge, &opposite), 0.0, "{kernel:?}");
         }
         let (_, tolerance) = reference(Metric::Cosine, &v, &v);
         let simsimd = f64::from(simsimd_distance(Metric::Cosine, &v, &v));
