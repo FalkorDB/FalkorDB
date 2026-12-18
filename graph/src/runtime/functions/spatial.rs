@@ -21,6 +21,8 @@
 //! - Reject inputs of mismatched dimension with `"Vector dimension mismatch"`.
 //! - Are pinned by `tests/flow/test_vecsim.py::test01_vector_distance`.
 
+use std::convert::Infallible;
+
 use super::{FnType, Functions, Type};
 use crate::runtime::{
     runtime::Runtime,
@@ -90,8 +92,10 @@ pub fn register(funcs: &mut Functions) {
                             return Err("vecf32 expects an array of numbers".to_string());
                         }
                     }
-                    let floats: Vec<f32> = vec.iter().map(|v| v.get_numeric() as f32).collect();
-                    Ok(Value::VecF32(SharedVector::new(&floats)))
+                    let Ok(vector) = SharedVector::try_from_fn(vec.len(), |i| {
+                        Ok::<_, Infallible>(vec[i].get_numeric() as f32)
+                    });
+                    Ok(Value::VecF32(vector))
                 }
                 Some(Value::Null) => Ok(Value::Null),
                 _ => unreachable!(),
