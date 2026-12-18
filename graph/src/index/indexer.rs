@@ -75,6 +75,7 @@ pub use super::{
 };
 use crate::graph::graph::Graph;
 use crate::mvcc_stats::{self, Event};
+use crate::runtime::value::SharedVector;
 
 #[derive(Clone)]
 pub enum IndexOptions {
@@ -711,14 +712,14 @@ impl Indexer {
     /// distance. Returns an empty iterator if no index exists for
     /// `label`.
     ///
-    /// Takes the vector by `Arc` so the underlying `f32` buffer can be
+    /// Takes a count of the vector so the underlying `f32` buffer stays
     /// pinned for the iterator's lifetime — see
     /// [`super::Index::vector_query`].
     pub fn vector_query(
         &self,
         label: &ArcStr,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: SharedVector,
         k: usize,
     ) -> Result<VectorScoredIdIter, String> {
         if let Some(index) = self.index.get(label) {
@@ -733,7 +734,7 @@ impl Indexer {
         &self,
         label: &ArcStr,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: SharedVector,
         k: usize,
     ) -> Result<VectorScoredEdgeTripleIter, String> {
         if let Some(index) = self.index.get(label) {

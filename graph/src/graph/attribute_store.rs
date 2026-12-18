@@ -1583,6 +1583,7 @@ impl Decode<19> for AttributeStore {
 mod tests {
     use super::*;
     use crate::graph::schema::NameList;
+    use crate::runtime::value::SharedVector;
 
     fn name(s: &str) -> ArcStr {
         ArcStr::from(s)
@@ -1713,7 +1714,7 @@ mod tests {
                     .into_iter()
                     .collect(),
             )),
-            Value::VecF32(Arc::new([1.0f32, -2.5].into_iter().collect())),
+            Value::VecF32(SharedVector::new(&[1.0, -2.5])),
         ];
         let mut store = TestStore::new();
         let pairs: Vec<(u16, Value)> = values

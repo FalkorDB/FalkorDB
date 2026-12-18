@@ -956,6 +956,9 @@ theorem fresh_refines (ops : List (Op V)) :
 -- RUST graph/src/graph/vector_store.rs `prefetch_lines` [NOT COVERED] a cache hint: changes nothing a program observes but timing; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
 -- RUST graph/src/graph/vector_store.rs `prefetch_under` [NOT COVERED] cache hints only: changes nothing a program observes but timing; the walk it takes is get_directory_span; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
 -- RUST graph/src/graph/vector_store.rs `VectorStore::prefetch` [NOT COVERED] cache hints only: changes nothing a program observes but timing; the walk it takes is get_directory_span; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
+-- RUST graph/src/graph/vector_store.rs `SharedVector::try_from_fn` [NOT COVERED] allocation and in-place writes are outside the model; tested by a_vector_built_in_place_allocates_once_and_an_error_frees_it
+-- RUST graph/src/graph/vector_store.rs `SharedVector::amortized_bytes` [NOT COVERED] bytes and the holder count are outside the model; tested by a_vector_counts_its_allocation_split_among_its_holders
+-- RUST graph/src/graph/vector_store.rs `<SharedVector as Debug>::fmt` [NOT COVERED] formatting is outside the model; tested by a_vector_prints_as_its_floats
 -- RUST graph/src/graph/vector_store.rs `chain_bytes` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `VectorStore::memory_usage` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `VectorStores::memory_usage` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds

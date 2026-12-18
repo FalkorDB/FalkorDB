@@ -49,7 +49,7 @@ use rquickjs::{Array, Ctx, IntoJs, Object, Value as JsValue};
 
 use crate::graph::graph::Graph;
 use crate::runtime::runtime::Runtime;
-use crate::runtime::value::{Point, Value};
+use crate::runtime::value::{Point, SharedVector, Value};
 
 /// The deepest a value may nest when it crosses into or out of a UDF: `[]` and
 /// `{}` are depth 1, `[[]]` is depth 2.
@@ -327,14 +327,13 @@ fn js_to_value_level(
         if let Ok(ftype) = arr.as_object().get::<_, String>("__falkor_type")
             && ftype == "vecf32"
         {
-            let mut vec = Vec::with_capacity(arr.len());
-            for i in 0..arr.len() {
-                // Any f32 round-trips, including inf / NaN, which `vecf32()`
-                // accepts too (as in C).
+            // Any f32 round-trips, including inf / NaN, which `vecf32()`
+            // accepts too (as in C).
+            let vector = SharedVector::try_from_fn(arr.len(), |i| {
                 let item: f64 = arr.get(i).map_err(|e| format!("VecF32 item error: {e}"))?;
-                vec.push(item as f32);
-            }
-            return Ok(Value::VecF32(Arc::new(vec.into())));
+                Ok::<_, String>(item as f32)
+            })?;
+            return Ok(Value::VecF32(vector));
         }
         let mut items = Vec::with_capacity(arr.len());
         for i in 0..arr.len() {
