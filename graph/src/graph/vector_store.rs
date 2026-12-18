@@ -1641,6 +1641,44 @@ mod tests {
         PREFETCHED.take().expect("recording")
     }
 
+    /// `prefetch_lines` asks for every line its range touches, once each and
+    /// at the level given, starting from the line that holds the first byte:
+    /// a range that starts inside a line still reaches its last line, and an
+    /// empty range asks for nothing, wherever it starts.
+    #[test]
+    fn prefetch_lines_asks_for_every_line_its_range_touches() {
+        #[repr(align(64))]
+        struct Lines([u8; 10 * CACHE_LINE]);
+        let buffer = Lines([0; 10 * CACHE_LINE]);
+        let base = buffer.0.as_ptr();
+        // (offset of the first byte, bytes, lines touched)
+        let ranges = [
+            (0, 0, 0..0),
+            (16, 0, 0..0),
+            (0, 1, 0..1),
+            (0, 64, 0..1),
+            (0, 65, 0..2),
+            (63, 1, 0..1),
+            (63, 2, 0..2),
+            (16, 64, 0..2),
+            (64, 64, 1..2),
+            (16, 512, 0..9),
+            (0, 512, 0..8),
+        ];
+        for level in [CacheLevel::L1, CacheLevel::L2] {
+            for (offset, bytes, touched) in ranges.clone() {
+                let expected: Vec<_> = touched
+                    .map(|line| (base.addr() + line * CACHE_LINE, level))
+                    .collect();
+                assert_eq!(
+                    prefetched(|| prefetch_lines(base.wrapping_add(offset), bytes, level)),
+                    expected,
+                    "{bytes} bytes from offset {offset}"
+                );
+            }
+        }
+    }
+
     /// The prefetch asks for the lines a fetch reads, one stage at a time
     /// across the batch: each id's directory slot, then each leaf slot, then
     /// each vector's header, into the first level; then every line of each
