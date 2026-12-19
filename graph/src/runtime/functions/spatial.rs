@@ -76,6 +76,18 @@ const fn numeric(value: &Value) -> Option<f64> {
     }
 }
 
+// Keep point.distance on the exact evaluation path. A range scan skips
+// non-point values before type checking can report an invalid argument.
+#[inline]
+fn eval_point_distance(args: &[Value]) -> Result<Value, String> {
+    let mut iter = args.iter();
+    match (iter.next(), iter.next()) {
+        (Some(Value::Point(p1)), Some(Value::Point(p2))) => Ok(Value::Float(p1.distance(p2))),
+        (Some(Value::Null), _) | (_, Some(Value::Null)) => Ok(Value::Null),
+        _ => unreachable!(),
+    }
+}
+
 pub fn register(funcs: &mut Functions) {
     cypher_fn!(funcs, "vecf32",
         args: [Type::union([
@@ -125,12 +137,18 @@ pub fn register(funcs: &mut Functions) {
         ],
         ret: Type::union([Type::Float, Type::Null]),
         fn distance(_, args) {
-            let mut iter = args.iter();
-            match (iter.next(), iter.next()) {
-                (Some(Value::Point(p1)), Some(Value::Point(p2))) => Ok(Value::Float(p1.distance(p2))),
-                (Some(Value::Null), _) | (_, Some(Value::Null)) => Ok(Value::Null),
-                _ => unreachable!(),
-            }
+            eval_point_distance(args)
+        }
+    );
+
+    cypher_fn!(funcs, "point.distance",
+        args: [
+            Type::union([Type::Point, Type::Null]),
+            Type::union([Type::Point, Type::Null]),
+        ],
+        ret: Type::union([Type::Float, Type::Null]),
+        fn point_distance(_, args) {
+            eval_point_distance(args)
         }
     );
 

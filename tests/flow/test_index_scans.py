@@ -286,6 +286,27 @@ class testIndexScanFlow():
         # One index scan should be performed.
         assert plan.count("Node By Index Scan") == 1
 
+    def test_point_distance_alias_validates_with_node_index(self):
+        self.graph.query("""
+            CREATE (:DistanceAlias {i: 0, loc: point({latitude: 30.03, longitude: 30.04})}),
+                   (:DistanceAlias {i: 1, loc: point({latitude: 35.03, longitude: 35.04})}),
+                   (:DistanceAlias {i: 2})
+        """)
+        p = "point({latitude: 30.03, longitude: 30.04})"
+        query = (f"MATCH (n:DistanceAlias) WHERE point.distance(n.loc, {p}) < 1000 "
+                 f"RETURN n.i, distance(n.loc, {p}) ORDER BY n.i")
+        scan_plan = str(self.graph.explain(query))
+        self.env.assertNotContains("Node By Index Scan", scan_plan)
+        expected = self.graph.query(query).result_set
+        self.env.assertEqual(expected, [[0, 0]])
+        create_node_range_index(self.graph, "DistanceAlias", "loc", sync=True)
+        plan = str(self.graph.explain(query))
+        self.env.assertNotContains("Node By Index Scan", plan)
+        self.env.assertEqual(self.graph.query(query).result_set, expected)
+        self.graph.query("CREATE (:DistanceAlias {i: 3, loc: 1})")
+        with self.env.assertRaises(ResponseError):
+            self.graph.query(query)
+
     def test13_point_index_scan(self):
         # create index
         create_node_range_index(self.graph, 'restaurant', 'location', sync=True)
