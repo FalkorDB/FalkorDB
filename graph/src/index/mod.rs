@@ -87,7 +87,7 @@ use redisearch::{
     RediSearch_IndexRelease, RediSearch_IterateQuery, RediSearch_MemUsage,
     RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
     RediSearch_ResultsIteratorNext, RediSearch_TagFieldSetCaseSensitive,
-    RediSearch_TagFieldSetSeparator, RediSearch_TextFieldSetWeight,
+    RediSearch_TagFieldSetSeparator, RediSearch_TextFieldSetWeight, RediSearch_ValidateLanguage,
     RediSearch_VecSimTieredParams_Init, RediSearch_VectorFieldSetParams, SPEC_MAX_FIELD_ID,
     SPEC_WIDEFIELD_THRESHOLD, VecSimAlgo, VecSimMetric, VecSimParams, VecSimType,
 };
@@ -637,6 +637,15 @@ pub const RADIUS_SLACK_REL: f64 = 1e-6;
 #[must_use]
 pub fn search_radius(radius_m: f64) -> f64 {
     radius_m.mul_add(1.0 + RADIUS_SLACK_REL, RADIUS_SLACK_M)
+}
+
+/// Whether RediSearch has a stemmer for `language`, compared without case: the
+/// languages an index can be created with.
+#[must_use]
+pub fn is_supported_language(language: &str) -> bool {
+    // A lookup in RediSearch's static language table: it needs no GIL and
+    // keeps nothing.
+    CString::new(language).is_ok_and(|c| unsafe { RediSearch_ValidateLanguage(c.as_ptr()) } == 0)
 }
 
 // ---- Document-key hex encoding ----

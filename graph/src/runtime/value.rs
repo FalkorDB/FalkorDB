@@ -40,7 +40,8 @@ use crate::{
     graph::{
         graph::{LabelId, NodeId, RelationshipId},
         graphblas::serialization::{
-            Decode, Encode, Reader, Writer, check_count_fits, decode_capacity, si_type,
+            Decode, Encode, Reader, Writer, check_count_fits, decode_capacity, read_cstring,
+            si_type,
         },
     },
     runtime::{
@@ -2223,12 +2224,7 @@ fn decode_value(
         si_type::T_DOUBLE => Ok(Value::Float(r.read_double()?)),
         // T_STRING or T_INTERN_STRING (T_INTERN | T_STRING = (1<<19) | (1<<11) = 526336)
         t if t == si_type::T_STRING || t == (si_type::T_INTERN | si_type::T_STRING) => {
-            let buf = r.read_buffer()?;
-            let s = if buf.last() == Some(&0) {
-                String::from_utf8_lossy(&buf[..buf.len() - 1]).to_string()
-            } else {
-                String::from_utf8_lossy(&buf).to_string()
-            };
+            let s = read_cstring(r)?;
             if t == (si_type::T_INTERN | si_type::T_STRING) {
                 Ok(Value::String(
                     crate::runtime::string_pool::global().intern(ArcStr::from(s)),
@@ -2915,6 +2911,30 @@ mod nesting_tests {
             err,
             "array count 3 exceeds the 16 bytes left in the payload"
         );
+    }
+
+    /// Both engines write a string as its bytes and a NUL, as C's `strlen + 1`.
+    /// One without the NUL was written by neither, so it is refused rather than
+    /// loaded as the bytes that are there; an empty string still has its NUL.
+    #[test]
+    fn a_string_without_its_nul_is_refused() {
+        for (bytes, decoded) in [
+            (&b"one\0"[..], Ok(Value::String("one".into()))),
+            (&b"\0"[..], Ok(Value::String("".into()))),
+            (
+                &b"onX"[..],
+                Err("string of 3 bytes is not NUL-terminated".to_string()),
+            ),
+            (
+                &b""[..],
+                Err("string of 0 bytes is not NUL-terminated".to_string()),
+            ),
+        ] {
+            let mut t = Tape::default();
+            t.write_unsigned(si_type::T_STRING);
+            t.write_buffer(bytes);
+            assert_eq!(Value::decode(&mut t), decoded, "{bytes:?}");
+        }
     }
 
     /// `[[...[1]...]]` with `depth` lists, built without recursion.

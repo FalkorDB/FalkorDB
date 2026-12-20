@@ -442,7 +442,7 @@ def decodeUncapped : Nat → List (Tok F) → Option (V F × List (Tok F))
       | .d f :: r => some (.float f, r) | _ => none
     else if tag = T_STRING ∨ tag = T_INTERN + T_STRING then match rest with
       | .buf b :: r =>
-        some (.str (co.fromUtf8Lossy (if b.getLast? = some 0 then b.dropLast else b)), r)
+        if b.getLast? = some 0 then some (.str (co.fromUtf8Lossy b.dropLast), r) else none
       | _ => none
     else if tag = T_ARRAY then match rest with
       | .u len :: r => (decodeN fuel len r).map (fun (l, r') => (.list l, r'))

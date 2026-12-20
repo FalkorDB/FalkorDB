@@ -212,14 +212,48 @@ unsafe extern "C" fn graph_rdb_load(
             Box::into_raw(boxed).cast()
         }
         Err(e) => {
-            // Must go to the *Redis* log, not stderr: Redis answers a failed module load
-            // with "Check for modules log above for additional clues", and a daemonized
-            // server with --logfile discards stderr entirely — so an `eprintln!` here left
-            // every rejected RDB unattributable.
-            log_warning(format!("graph rdb_load rejected the payload: {e}"));
+            log_rejected_key(rdb, &key_name, &e);
             null_mut()
         }
     }
+}
+
+/// Log why a load callback refused the value of `key_name`, in C's words.
+///
+/// To the *Redis* log, not stderr: Redis answers a failed module load with
+/// "Check for modules log above for additional clues", and a daemonized server
+/// with --logfile discards stderr entirely, so an `eprintln!` left every
+/// rejected RDB unattributable. A value that ended early gets no line: Redis
+/// reports the short read itself, as it does for C.
+fn log_rejected_key(
+    rdb: *mut RedisModuleIO,
+    key_name: &KeyName,
+    reason: &str,
+) {
+    if !raw::is_io_error(rdb) {
+        log_warning(format!(
+            "Failed loading graph key '{}': {}",
+            log_text(key_name.text()),
+            log_text(reason)
+        ));
+    }
+}
+
+/// `text` as it may go into a module log line. `RedisModule_Log` takes the
+/// whole message as its printf format, and as a C string: a `%` in a key or
+/// label name would run as a directive (a crash, or a write through `%n`), and a
+/// NUL panics the logger, so `%` is doubled and control characters are written
+/// as escapes (which also keeps a line break from starting a record of its own).
+fn log_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '%' => out.push_str("%%"),
+            c if c.is_control() => out.extend(c.escape_debug()),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[unsafe(no_mangle)]
@@ -353,7 +387,9 @@ unsafe extern "C" fn graph_aux_load(
         };
 
         let repo = get_udf_repo();
-        let mut libs = Vec::with_capacity(count as usize);
+        // The count is read from the file: it bounds the loop, which stops at
+        // the first missing library, and sizes nothing.
+        let mut libs = Vec::new();
         for _ in 0..count {
             let name = match load_string_buffer(rdb) {
                 Ok(buf) => strip_trailing_nul(buf.as_ref()),
@@ -377,8 +413,11 @@ unsafe extern "C" fn graph_aux_load(
             0
         })
     } else {
-        // AFTER_RDB: Read placeholder, finalize pending multi-key graphs.
-        let _ = load_unsigned(rdb);
+        // AFTER_RDB: Read placeholder, finalize pending multi-key graphs. A
+        // file that ends here fails the load, as it does in C.
+        if load_unsigned(rdb).is_err() {
+            return 1;
+        }
         finalize_pending_graphs();
         0
     }
@@ -846,8 +885,10 @@ pub fn finalize_pending_graphs() {
         match serializers::decoder::finalize_pending_graph(pg) {
             Ok(graph) => install_graph(graph_name.1.text(), graph, placeholder),
             Err(e) => log_warning(format!(
-                "FalkorDB: failed to finalize graph '{}' in database {}: {e}",
-                graph_name.1, graph_name.0
+                "FalkorDB: failed to finalize graph '{}' in database {}: {}",
+                log_text(graph_name.1.text()),
+                graph_name.0,
+                log_text(&e)
             )),
         }
     }
@@ -879,7 +920,8 @@ fn install_graph(
         placeholder_tg.graph = mvcc;
     } else {
         log_warning(format!(
-            "FalkorDB: WARNING - no placeholder pointer for graph '{graph_name}', graph data will be lost"
+            "FalkorDB: WARNING - no placeholder pointer for graph '{}', graph data will be lost",
+            log_text(graph_name)
         ));
     }
 }
@@ -1061,7 +1103,7 @@ unsafe extern "C" fn graphmeta_rdb_load(
             Box::into_raw(Box::new(0u8)).cast()
         }
         Err(e) => {
-            log_warning(format!("graphmeta rdb_load rejected the payload: {e}"));
+            log_rejected_key(rdb, &key_name, &e);
             null_mut()
         }
     }
@@ -1100,7 +1142,9 @@ unsafe extern "C" fn graphmeta_aux_load(
     _encver: i32,
     when: i32,
 ) -> i32 {
-    let _ = load_unsigned(rdb);
+    if load_unsigned(rdb).is_err() {
+        return 1;
+    }
     if when == raw::Aux::After as i32 {
         finalize_pending_graphs();
     }
@@ -1137,3 +1181,16 @@ pub static GRAPHMETA_TYPE: ValkeyType = ValkeyType::new(
         unlink2: None,
     },
 );
+
+#[cfg(test)]
+mod tests {
+    use super::log_text;
+
+    #[test]
+    fn log_text_escapes_what_the_logger_would_read_as_format_or_c_string() {
+        assert_eq!(log_text("g"), "g");
+        assert_eq!(log_text("g%s%n"), "g%%s%%n");
+        assert_eq!(log_text("g\0x\ny"), "g\\0x\\ny");
+        assert_eq!(log_text("label 'é'"), "label 'é'");
+    }
+}

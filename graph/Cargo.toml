@@ -31,7 +31,7 @@ csv = "1.4.0"
 # Nested-dissection ordering for the CCH index: MIT, from FalkorDB's fork of feral,
 # branch falkordb/i64, with 64-bit indices (FALKORDB.md there lists every change).
 feral-metis = { git = "https://github.com/FalkorDB/feral", rev = "f1271891d4719ff070e2eaf4a7641a7052604bcd" }
-itertools = "0.15.0"
+itertools = "0.16.0"
 json-escape = "0.3.1"
 lru = "0.19.0"
 num_enum = "0.7.6"

@@ -225,7 +225,7 @@ def branchOut : Op → Option (List Var)
 def idsMinus (xs ys : List Var) : List Var := xs.filter fun v => !ys.any (·.id == v.id)
 
 -- RUST graph/src/planner/optimizer/push_filters_down.rs `branch_visible_variables` [PROVEN] PushPlan.bv (ids only, #3281: lone node's variables plus children's): bv_sub_gv (never more than collect_subtree_variables), bv_rebinding_kept, fixed3352_inherits_outputs, main_3352_fixed; Helpers.visT_reset, visT_semi_first, visT_plain, visT_pattern_predicate (Project/Aggregate hide their subtree, SemiApply/AntiSemiApply/OrApplyMultiplexer expose only child 0)
--- RUST graph/src/planner/optimizer/push_filters_down.rs `routing_targets` [PROVEN] #4101 extraction of push_filters_down's child/vars/locked computation, unchanged: PushPlan.bv (branch_visible_variables, ids only), main_write_excluded, main_left_untouched (siblings of a writing branch locked); Passes.routesScoped_sound, id_only_routing_unsound
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `routing_targets` [PROVEN] #4101 extraction of push_filters_down's child/vars/locked computation, unchanged (#3305: its exclusion list is now blocks_filters, blocksFilters_eq): PushPlan.bv (branch_visible_variables, ids only), main_write_excluded, main_left_untouched (siblings of a writing branch locked); Passes.routesScoped_sound, id_only_routing_unsound
 /-- `branch_visible_variables` (push_filters_down.rs, #3281): an env-resetting
 operator's named outputs (`branch_output_variables(_, false)`: no copies); otherwise
 the variables of the lone operator (`collect_subtree_variables` of a one-node tree, its
@@ -300,6 +300,14 @@ def hasWrite : Op → Bool
 /-- push_filters_down.rs before #3582 (the kinds that occur here). -/
 def excluded : Op → Bool
   | .project _ _ | .aggregate _ _ _ | .merge _ _ | .argument | .optional _ _ | .optApply _ _ _ => true
+  | _ => false
+
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `blocks_filters` [PROVEN] PushPlan.blocksFilters (the kinds in the model: Project/Aggregate/Merge/Create/Commit/Argument/Optional; Delete/Set/Remove/ForEach/IncludePending/SemiApply/AntiSemiApply/OrApplyMultiplexer not in Op): blocksFilters_eq (= excluded || isWriteOp, the test routing_targets applies), pushAt_main_blocked (a Filter over one stays put; planner_build PlanStack K.block for optimizer_depth_bound)
+/-- `blocks_filters` (push_filters_down.rs, #3305): the operators a `Filter` directly above
+never moves past, on the kinds the model has (a two-child `Optional` is `optApply`). -/
+def blocksFilters : Op → Bool
+  | .project _ _ | .aggregate _ _ _ | .merge _ _ | .create _ _ | .commit _ | .argument
+  | .optional _ _ | .optApply _ _ _ => true
   | _ => false
 
 -- RUST graph/src/planner/optimizer/push_filters_down.rs `is_write` [PROVEN] PushPlan.isWriteOp (Create/Merge/Commit; Delete/Set/Remove/ForEach/CreateIndex/DropIndex not in the model), used by pushAt under Cfg.main: main_write_excluded, main_left_untouched
@@ -526,6 +534,16 @@ theorem main_left_untouched (inh : List Var) (p : Expr) (l r : Op) (hr : hasWrit
 /-- The filter over a write operator itself stays put (`Create`, `Commit`, `Merge`). -/
 theorem main_write_excluded (inh : List Var) (p : Expr) (c : Op) (hc : isWriteOp c = true) :
     pushAt .main inh p c = .filter p c := by
+  unfold pushAt; simp [hc, Cfg.main]
+
+/-- `blocks_filters` is the test `routing_targets` applies under `Cfg.main`. -/
+theorem blocksFilters_eq (c : Op) : blocksFilters c = (excluded c || isWriteOp c) := by
+  cases c <;> rfl
+
+/-- A `Filter` directly over a `blocks_filters` operator stays where it is. -/
+theorem pushAt_main_blocked (inh : List Var) (p : Expr) (c : Op) (hc : blocksFilters c = true) :
+    pushAt .main inh p c = .filter p c := by
+  rw [blocksFilters_eq] at hc
   unfold pushAt; simp [hc, Cfg.main]
 
 /-! ## `branch_visible_variables` and a two-child `Optional` ending the walk
