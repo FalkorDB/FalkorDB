@@ -58,9 +58,10 @@ RELEASE=1 pytest tests/tck/test_tck.py -s
 TCK_INCLUDE=tests/tck/features/expressions/list pytest tests/tck/test_tck.py -s
 ```
 
-**MVCC and concurrency tests:**
+**MVCC and concurrency tests** are flow tests:
 ```bash
-RELEASE=1  pytest tests/test_mvcc.py tests/test_concurrency.py -vv
+RELEASE=1 VERBOSE=0 TEST=test_mvcc ./flow.sh
+RELEASE=1 VERBOSE=0 TEST=test_concurrency ./flow.sh
 ```
 
 **Flow tests:**

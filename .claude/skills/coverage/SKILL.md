@@ -1,6 +1,6 @@
 ---
 name: coverage
-description: Measure FalkorDB code coverage with LLVM source-based instrumentation across Rust unit tests, Python MVCC/concurrency tests, flow tests, and TCK - producing an lcov report. Use when asked to measure/report test coverage or reproduce the CI coverage job locally.
+description: Measure FalkorDB code coverage with LLVM source-based instrumentation across Rust unit tests, flow tests, and TCK - producing an lcov report. Use when asked to measure/report test coverage or reproduce the CI coverage job locally.
 allowed-tools: Bash
 ---
 
@@ -27,9 +27,8 @@ COV_RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definitio
 RUSTFLAGS="$COV_RUSTFLAGS" RUSTDOCFLAGS="$COV_RUSTFLAGS" cargo build
 RUSTFLAGS="$COV_RUSTFLAGS" RUSTDOCFLAGS="$COV_RUSTFLAGS" cargo test -p graph
 
-# instrumented Python + flow + TCK suites (module already built above)
+# instrumented flow + TCK suites (module already built above)
 source venv/bin/activate 2>/dev/null || source /data/venv/bin/activate
-pytest tests/test_mvcc.py tests/test_concurrency.py -vv
 ./flow.sh
 pytest tests/tck/test_tck.py -s
 
@@ -69,7 +68,6 @@ docker run --rm -v $(pwd):/workspace -w /workspace falkordb-dev bash -c "
   RUSTFLAGS=\"\$CF\" RUSTDOCFLAGS=\"\$CF\" cargo build
   RUSTFLAGS=\"\$CF\" RUSTDOCFLAGS=\"\$CF\" cargo test -p graph
   source /data/venv/bin/activate
-  pytest tests/test_mvcc.py tests/test_concurrency.py -vv
   ./flow.sh
   pytest tests/tck/test_tck.py -s
   TEST_OBJECTS=''

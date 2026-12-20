@@ -16,7 +16,7 @@
             "type": "debugpy",
             "request": "launch",
             "module": "pytest",
-            "args": ["${workspaceFolder}/tests/test_mvcc.py", "-s", "-vv"],
+            "args": ["${workspaceFolder}/tests/flow/test_mvcc.py", "-s", "-vv"],
         },
         {
             "type": "antlr-debug",

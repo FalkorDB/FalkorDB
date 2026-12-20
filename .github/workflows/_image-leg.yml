@@ -302,7 +302,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # e2e, TCK, MVCC and concurrency suites against the RC image, amd64 only.
+  # The TCK suite against the RC image, amd64 only.
   test-image:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -348,11 +348,6 @@ jobs:
             docker exec "$SERVICE_CONTAINER" test -s "/usr/local/share/licenses/falkordb/$license"
           done
       # The Rust unit tests run once, in build-engine (_ci-pipeline.yml).
-      - name: Run pytest tests against the RC image
-        id: pytest
-        run: |
-          . /data/venv/bin/activate
-          pytest tests/test_mvcc.py tests/test_concurrency.py -vv
       - name: Run TCK tests against the RC image
         id: tck
         run: |

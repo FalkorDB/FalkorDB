@@ -2,7 +2,7 @@
 
 Every flow test does `from common import *`, so this module is the one
 import they all share. The orchestration itself lives in `tests/infra`
-(shared with the e2e/TCK/MVCC suites); this file only re-exports it
+(shared with the root TCK, LDBC and overflow-crash suites); this file only re-exports it
 alongside the falkordb and redis-py names the tests expect.
 """
 
@@ -115,7 +115,7 @@ def assert_error_reply(env, conn, *cmd):
     return msg
 
 
-# ──── The root suites' server (e2e, functions, TCK, MVCC, concurrency) ──────
+# ──── The root suites' server (TCK, LDBC, overflow crashes) ─────────────
 #
 # These suites are not pytest classes with an Env of their own: they bring one
 # server up per module with start_server() and talk to it through the module
