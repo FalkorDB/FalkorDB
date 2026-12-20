@@ -55,7 +55,7 @@ them; CI's matrix uses the same list. It supports env vars for narrowing/debuggi
 - `RELEASE=1` — run against `target/release` instead of `target/debug`
 - `FALKORDB_SERVER=redis` — spawn `redis-server` (from `PATH`) instead of
   the default `valkey-server`; also honored by `tests/common.py`
-  (function tests), which runs `/usr/local/bin/<server>-server`. The
+  (MVCC/concurrency tests), which runs `/usr/local/bin/<server>-server`. The
   toolchain image ships both. CI runs Valkey, and Redis per `redis_leg`
   in `.github/workflows/_ci-pipeline.yml`.
   Local runs only: with `FALKORDB_TEST_IMAGE` set (flow.sh) or `EXISTING_ENV=1`
