@@ -359,6 +359,31 @@ impl Optimizer {
     }
 }
 
+/// Operators a `Filter` directly above never moves past.
+///
+/// `optimizer_depth_bound` reads this too: a filter can only be split over the
+/// levels between it and the first of these.
+pub(in crate::planner) const fn blocks_filters(ir: &IR) -> bool {
+    matches!(
+        ir,
+        IR::Project { .. }
+            | IR::Aggregate { .. }
+            | IR::Merge { .. }
+            | IR::Create(_)
+            | IR::Delete { .. }
+            | IR::Set(_)
+            | IR::Remove(_)
+            | IR::Commit
+            | IR::ForEach { .. }
+            | IR::Argument(_)
+            | IR::IncludePending { .. }
+            | IR::SemiApply
+            | IR::AntiSemiApply
+            | IR::OrApplyMultiplexer(_)
+            | IR::Optional(_)
+    )
+}
+
 /// A subtree the conjuncts of a `Filter` can move into: an input of the
 /// operator directly beneath the `Filter`.
 struct RoutingTarget {
@@ -381,27 +406,11 @@ fn routing_targets(
 ) -> Vec<RoutingTarget> {
     // Collect children and the variables they provide
     let mut children = Vec::new();
-    for child in plan.node(idx).children().filter(|c| {
-        c.num_children() > 0
-            && !matches!(
-                c.data(),
-                IR::Project { .. }
-                    | IR::Aggregate { .. }
-                    | IR::Merge { .. }
-                    | IR::Create(_)
-                    | IR::Delete { .. }
-                    | IR::Set(_)
-                    | IR::Remove(_)
-                    | IR::Commit
-                    | IR::ForEach { .. }
-                    | IR::Argument(_)
-                    | IR::IncludePending { .. }
-                    | IR::SemiApply
-                    | IR::AntiSemiApply
-                    | IR::OrApplyMultiplexer(_)
-                    | IR::Optional(_)
-            )
-    }) {
+    for child in plan
+        .node(idx)
+        .children()
+        .filter(|c| c.num_children() > 0 && !blocks_filters(c.data()))
+    {
         for grandchild in child.children() {
             // `resets_env` branches expose only their named outputs, so
             // they must not inherit Argument-propagated variables below.
