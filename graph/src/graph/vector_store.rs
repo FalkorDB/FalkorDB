@@ -204,7 +204,7 @@ impl SharedVector {
 
     /// Bytes this vector's allocation requested from the allocator: its
     /// layout's size, so what the store counts is what `new` allocated.
-    fn allocation_bytes(&self) -> usize {
+    pub(crate) fn allocation_bytes(&self) -> usize {
         Self::layout(self.len()).size()
     }
 
@@ -253,16 +253,6 @@ impl SharedVector {
     #[cfg(test)]
     fn holders(&self) -> usize {
         self.header().holders.load(Ordering::Acquire)
-    }
-
-    /// Bytes of this vector's allocation one holder accounts for: the
-    /// allocation divided by its holders, every leaf of every live version
-    /// among them, as a `Value`'s amortized size divides an `Arc`'s by its
-    /// strong count. The share moves as holders come and go. `self` is a
-    /// holder, so the count is at least 1, and nothing it guards is read:
-    /// `Relaxed`.
-    pub(crate) fn amortized_bytes(&self) -> usize {
-        self.allocation_bytes() / self.header().holders.load(Ordering::Relaxed)
     }
 }
 
