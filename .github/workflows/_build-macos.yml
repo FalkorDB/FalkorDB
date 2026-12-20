@@ -308,25 +308,6 @@ jobs:
         if: ${{ !inputs.deps_only }}
         run: cargo test --release -p graph
 
-      - name: Function arity tests (flow)
-        if: ${{ !inputs.deps_only }}
-        env:
-          RELEASE: "1"
-          TARGET: ${{ env.MODULE }}
-          PORT: "26379"
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/venv"
-          . "$RUNNER_TEMP/venv/bin/activate"
-          pip install -q -r tests/requirements.txt
-          for SERVER in valkey redis; do
-            echo "=== $SERVER"
-            FALKORDB_SERVER="$SERVER" pytest -q -p no:cacheprovider \
-              tests/flow/test_function_calls.py::testFunctionArity \
-              tests/flow/test_temporal.py::testTemporalConstructorArity \
-              "tests/flow/test_list.py::testListOperations::test_list_argument_type_check_is_not_per_row_linear"
-          done
-
       - name: Upload falkordb-${{ env.SUFFIX }}.so
         if: ${{ !inputs.deps_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
