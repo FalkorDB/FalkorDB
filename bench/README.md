@@ -728,8 +728,11 @@ Against v6.4.0, known by its digest, the rows are #4030's targets. Against anoth
 such as `main` built with the feature, the same rows are a regression check, as #4030 asks of
 a build pull request. The one change is that memory per vector must be no more than 2% above the
 baseline's, rather than 2% below it. Today's engine and v6.4.0 both run RediSearch, so a run of
-today's main against v6.4.0 shows two targets that only the native index can meet as
-regressions: memory per vector lower than v6.4.0's, and Constraint 17.
+today's main against v6.4.0 shows three targets that only the native index can meet as
+regressions: memory per vector lower than v6.4.0's, Constraint 17, and Target 3's own cost, a
+write slowing as the graph grows from a fifth of the load to all of it. RediSearch's slows on
+both sides: in run 50342249493, one vector 1.17x and an UNWIND of 1,000 1.46x on today's main,
+1.15x and 1.57x on v6.4.0, against the target's 1.1x.
 
 **Phases** (`check.py`: `Side` the steps, `alternated` the order). The recall-only checks run
 phases 1 and 3 on each side in turn: the load, recall, one round of deletes.
@@ -771,24 +774,31 @@ alternates the images on one VM, A B B A with the candidate first, with both ser
 one active at a time on the same CPUs. A steady drift cancels in A B B A; a change of pace that
 is not steady does not, so a fixed control measures it:
 
-- **The control**: about 20 s of the same work, single-thread, pinned to one of the server's
-  CPUs with every server settled. Half is a streaming scan over a fixed 1 GB array, half random
-  gathers of one dataset vector each (512 B for SIFT) in a fixed order: memory bandwidth and
-  memory latency. Its work is calibrated once at the start, then fixed; its time is the
-  measure. It runs before each group's first block and after every block, and each block keeps
-  the mean of the two runs beside it.
+- **The control**: about 20 s of the same work, single-thread, pinned to the last of the
+  server's CPUs, off CPU 0's core (CPU 11 of 0-3,8-11 on an n4-standard-16), with every server
+  settled. Half is a streaming scan over a fixed 1 GB array, half random gathers of one dataset
+  vector each (512 B for SIFT) in a fixed order: memory bandwidth and memory latency. Its work
+  is calibrated once at the start, then fixed; its time is the measure. It runs before each
+  group's first block and after every block, and each block keeps the mean of the two runs
+  beside it. The two halves are timed apart and reported per window as info; only the whole
+  control flags a window.
+- **Its own σ**: at the start, one run dropped (in run 50342249493 the first took 19.2 s, the
+  four after it 18.2 to 18.8 s), then 5 back to back. σ is their standard deviation over
+  their mean.
 - **Drift**: per window, the mean control beside the baseline's blocks over the mean beside the
   candidate's, less 1 ((cB1 + cB2) / (cA1 + cA2) - 1 for A B B A). Past half the bar's margin
   (5% for the 1.1x bars, 10% for the 1.2x ones, 2.5% for Target 5) the window's rows are info,
-  "not judged: drift the interleaving did not cancel". Constraint 17 compares the candidate's
-  big writes with the baseline's one-writer windows, so its drift does too; Target 3's own cost
-  compares the candidate's 1M blocks with its 200k blocks.
-- **Its own spread**: 5 runs back to back at the start. Their spread (longest less shortest,
-  over the median) must be at most 1.25% for Target 5's 2.5% flag to mean anything; the
-  summary says when it is not.
+  "not judged: drift the interleaving did not cancel". Target 5's flag widens to 2 standard
+  errors of the loads' drift where the control's own σ makes that more: max(2.5%, 2 × 0.61 ×
+  σ). The loads' A B B A drift over five controls c0 to c4, each block the mean of the two
+  beside it, is (2 c2 - c0 - c4) / 4, whose standard error is √6 / 4 = 0.61 of one control's σ.
+  Constraint 17 compares the candidate's big writes with the baseline's one-writer windows, so
+  its drift does too; Target 3's own cost compares the candidate's 1M blocks with its 200k
+  blocks.
 - **Steal**: the server CPUs' steal share from `/proc/stat` through each block, reported.
 
-Every block's control and steal are in `raw/measures.json`, with the control's runs in order.
+Every block's control, its halves and the steal are in `raw/measures.json`, with the control's
+runs in order.
 
 **Recall** at ef 10, 40 and 100 is read from the first 10 rows of k = 10, 40 and 100: both
 engines search with max(efRuntime, k), so one index serves every ef. The ground truth is
@@ -810,7 +820,7 @@ against them.
 | Target 3 write p99: UNWIND of 1,000 / one CREATE / one SET | past 1.1x and 5 ms / 0.2 ms / 0.2 ms |
 | Target 3 own cost, one vector / UNWIND of 1,000, full load over a fifth (`growth_ratio`) | the candidate's own p50 grows past 1.1x and 0.05 ms / 5 ms |
 | any timed row above | info, "not judged: drift the interleaving did not cancel", where its window's drift passes half the bar's margin (Method) |
-| control beside the blocks (`control_ms`), CPU steal (`steal_share`), per window | never: info |
+| control beside the blocks and its scan and gather halves (`control_ms`), CPU steal (`steal_share`), per window | never: info |
 | Target 3 own cost: no paced write waited; Target 2 load: 3 merges or more, no write waited (`invariant`) | the candidate's counters say otherwise (read at the window's end); "not reported" (info) where there are none |
 | KNN reads in each window (`invariant`) | a reader window held no read, or a read failed |
 | KNN in each window: p99 and p99.9 of the reads alone, the longest read (`max_ms`), reads completed (`count`) | never: info, beside the judged percentiles, which count held reads (method, below) |
@@ -825,14 +835,14 @@ The eight metrics `recall`, `p999_ms`, `bytes_per_vector`, `rss_bytes`, `max_ms`
 `control_ms` and `steal_share` came into the contract with this scenario.
 
 **Method and limits.** The summary line gives the scale, the machine, the method, the
-control's length and spread, how many rows drift set aside, the widest recall bar, the spread of idle p99 over each side's
+control's length and σ, Target 5's drift flag, how many rows drift set aside, the widest recall bar, the spread of idle p99 over each side's
 blocks and the reader windows' interval.
 
-- One run, no re-run: a check takes 1.5 to 4.5 VM hours, `vector-sift-l2` about 2 h 10 min with its alternation and controls. The baseline's 1M runs at 0 workers took 1,014 to 1,079 s per SIFT build or load, and 2,103 to 2,578 s for Cohere's, as #4030 measured. Hence the timeouts: 150 minutes for `vector-sift-cos`, 210 for `vector-sift-l2` with its load phases, 270 for Cohere's.
+- One run, no re-run: a check takes 1.5 to 4.5 VM hours, `vector-sift-l2` about 2 h with its alternation and controls (run 50342249493: its Run step 1 h 57 min, the whole workflow run 2 h 1 min). The baseline's 1M runs at 0 workers took 1,014 to 1,079 s per SIFT build or load, and 2,103 to 2,578 s for Cohere's, as #4030 measured. Hence the timeouts: 150 minutes for `vector-sift-cos`, 210 for `vector-sift-l2` with its load phases, 270 for Cohere's.
 - A reader waits for each answer before it asks again, so a read the server holds for 60 s is one sample where a client asking at a steady rate would have waited 60,000 times. Each reader window adds the reads that client would have made while a read was held, at T minus one interval, minus two, and so on (HdrHistogram's `recordValueWithExpectedInterval`). The interval is the larger of the two sides' idle KNN p99 in the run, rounded up to 0.5 ms, the same for both sides; the summary line names it. The window's reads, as measured, are in `raw/reads.npz`.
 - Latency is compared at the same parameters (k 40), which #4030 counts as equal recall where the candidate's recall at that ef is not lower. Where it is lower, the rows say so instead of judging.
-- The client is pinned to `PERF_CLIENT_CPUS` and the servers to `PERF_SERVER_CPUS`, which every server shares, one active at a time (`THREAD_COUNT` unchanged), so the settle between blocks keeps the idle one quiet. The control runs on the first server CPU. The exact search, the reader process and the writer share the client's CPUs.
-- Not split across VMs. A `vector-sift-l2` run alone takes about 2 h 10 min; should that matter, its windows can be split by window, each VM alternating both images under its own control (one the four loads and the read-only blocks, one the writes and the deletes: about 80 min). Splitting by side cannot: a constant difference between two machines would go unseen.
+- The client is pinned to `PERF_CLIENT_CPUS` and the servers to `PERF_SERVER_CPUS`, which every server shares, one active at a time (`THREAD_COUNT` unchanged), so the settle between blocks keeps the idle one quiet. The control runs on the last server CPU. The exact search, the reader process and the writer share the client's CPUs.
+- Not split across VMs. A `vector-sift-l2` run alone takes about 2 h; should that matter, its windows can be split by window, each VM alternating both images under its own control (one the four loads and the read-only blocks, one the writes and the deletes: about 80 min). Splitting by side cannot: a constant difference between two machines would go unseen.
 - The 100,000-vector write is one query of 60 MB of text for SIFT, so its parsing is part of it on both sides.
 - The VM legs are x86. ARM is judged by one 1M run by hand before #4030 closes: the four checks on a `t2a-standard-16`, about 10 VM hours.
 - The datasets are pinned by size and sha256 in `data.py` and downloaded to `--cache` on first use: 168 MB for SIFT, 3.1 GB for Cohere.

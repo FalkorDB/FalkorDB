@@ -7,6 +7,7 @@ that has duplicate vectors (ties) and a zero vector (cosine's 1.0), over a live 
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import time
@@ -637,27 +638,111 @@ def test_cpu_steal_is_read_for_the_server_cpus_only():
 
 
 class Controls:
-    """A control whose runs take these ms, in order."""
+    """A control whose runs take these (scan, gather) ms, in order."""
 
-    def __init__(self, *ms):
-        self.ms = iter(ms)
+    work, pinned = (3, 7), [11]
+
+    def __init__(self, *halves):
+        self.halves = iter(halves)
 
     def run(self):
-        return next(self.ms)
+        return next(self.halves)
 
 
 def test_each_block_keeps_the_mean_of_the_two_controls_beside_it(monkeypatch):
     monkeypatch.setattr(check, "stat_now", lambda cpus: None)
     blocks = check.Blocks(None, [], 5)
-    blocks.control = Controls(100.0, 102.0, 104.0, 106.0, 108.0)  # drifting 2% a block
+    # drifting 2% a block: scans 1 ms a block, gathers 1 ms
+    blocks.control = Controls((60.0, 40.0), (61.0, 41.0), (62.0, 42.0), (63.0, 43.0), (64.0, 44.0))
     a, b, ran = side({}), side({}), []
     steps = [(x, "w", lambda x=x: ran.append(x)) for x in check.order(a, b, "ABBA")]
     blocks.group("writer", steps)
     assert ran == [a, b, b, a]
     assert a.m["control"]["w"] == [101.0, 107.0] and b.m["control"]["w"] == [103.0, 105.0]
+    assert a.m["control scan"]["w"] == [60.5, 63.5] and b.m["control scan"]["w"] == [61.5, 62.5]
+    assert a.m["control gather"]["w"] == [40.5, 43.5] and b.m["control gather"]["w"] == [41.5, 42.5]
     assert blocks.report["groups"]["writer"] == [100.0, 102.0, 104.0, 106.0, 108.0]
+    assert blocks.report["halves"]["writer"][1] == [61.0, 41.0]
     assert check.drift(a.m["control"]["w"], b.m["control"]["w"]) == 0.0  # linear: cancelled
     assert a.m["steal"]["w"] == [None, None]
+
+
+def test_the_controls_first_run_is_dropped_and_its_sigma_taken_from_the_rest():
+    runs = [(150.0, 50.0), (60.0, 40.0), (61.0, 41.0), (59.0, 39.0)]  # the first one cold
+    blocks = check.Blocks(Controls(*runs), [11], 3, warmups=1)
+    report = blocks.report
+    assert report["warmups"] == [200.0] and report["repeats"] == [100.0, 102.0, 98.0]
+    assert report["repeat_halves"] == [[60.0, 40.0], [61.0, 41.0], [59.0, 39.0]]
+    assert report["sigma"] == pytest.approx(0.02)  # sd 2 over the mean 100
+    assert report["work"] == [3, 7] and report["pinned"] == [11]
+    assert check.sigma([100.0]) is None
+
+
+def test_target_5s_flag_widens_to_two_standard_errors_of_the_loads_drift():
+    p = check.Params()
+    assert check.load_flag(p, None) == 0.025
+    assert check.load_flag(p, 0.0147) == 0.025  # run 50342249493's last four: 1.79% is under it
+    assert check.load_flag(p, 0.03) == pytest.approx(2 * 0.61 * 0.03)
+
+
+def test_an_a_b_b_a_drift_has_a_standard_error_of_0_61_control_sigma(monkeypatch):
+    """The 0.61 in Target 5's flag, from Blocks and drift: five controls of independent noise."""
+    monkeypatch.setattr(check, "stat_now", lambda cpus: None)
+    sd, trials = 0.02, 4000
+    noise = np.random.default_rng(0).normal(1.0, sd, (trials, 5))
+    drifts = []
+    for row in noise:
+        blocks = check.Blocks(None, [], 0)
+        blocks.control = Controls(*((x * 100.0, 0.0) for x in row))
+        a, b = side({}), side({})
+        blocks.group("loads", [(x, "loads", lambda: None) for x in check.order(a, b, "ABBA")])
+        drifts.append(check.drift(a.m["control"]["loads"], b.m["control"]["loads"]))
+    assert np.std(drifts) / sd == pytest.approx(check.Params().abba_se, rel=0.05)
+
+
+def test_a_run_gives_the_controls_sigma_to_the_judge_and_the_summary(monkeypatch, tmp_path):
+    """main's wiring: the control on the last server CPU, its warm-up dropped, the sigma of the
+    rest to judge (Target 5's flag) and to the summary."""
+    monkeypatch.setenv("PERF_SERVER_CPUS", "0-3,8-11")
+    monkeypatch.delenv("PERF_CLIENT_CPUS", raising=False)
+    monkeypatch.setattr(check.kit, "machine", lambda: {"type": "n4-standard-16"})
+    monkeypatch.setattr(check.kit, "pull", lambda image: None)
+    monkeypatch.setattr(check.kit, "remove_labelled", lambda label: None)
+    monkeypatch.setattr(check.data, "load", lambda name, cache: plan().vectors)
+    monkeypatch.setattr(
+        check, "Side", lambda which, image, *rest: SimpleNamespace(image=image, m={}, hits={})
+    )
+    monkeypatch.setattr(check, "alternated", lambda plan, a, b, blocks: None)
+    on, judged = [], []
+    monkeypatch.setattr(check, "judge", lambda plan, c, b, v640, sd: judged.append(sd) or [])
+    runs = [(150.0, 50.0), (60.0, 40.0), (61.0, 41.0), (59.0, 39.0), (60.0, 40.0), (60.0, 40.0)]
+
+    class Control(Controls):
+        def __init__(self, dim, seconds, size, cpu):
+            on.append(cpu)
+            super().__init__(*runs)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(check, "Control", Control)
+    image = "ghcr.io/falkordb/falkordb-server@sha256:" + "a" * 64
+    v640 = "falkordb/falkordb-server@" + check.V640_DIGEST
+    args = ["--check", "vector-sift-l2", "--vectors", "1000", "--mode", "nightly"]
+    args += ["--candidate", image, "--baseline", v640, "--out", str(tmp_path)]
+    assert check.main([*args, "--cache", str(tmp_path / "cache")]) == 0
+    result = json.loads((tmp_path / "result.json").read_text())
+    assert result["error"] is None and on == [11]
+    assert judged == [pytest.approx(math.sqrt(2) / 100)]  # 100, 102, 98, 100, 100: the warm-up out
+    assert "σ 1.41% over 5 after a warm-up, Target 5's flag 2.5%" in result["summary"]
+    report = json.loads((tmp_path / "raw" / "measures.json").read_text())["control"]
+    assert report["warmups"] == [200.0] and report["pinned"] == [11]
+
+
+def test_the_control_runs_off_cpu_0s_core():
+    assert check.control_cpu(check.cpus("0-3,8-11")) == 11  # n4-standard-16: 3 and 11 one core
+    assert check.control_cpu(check.cpus("0,2")) == 2
+    assert check.control_cpu([]) is None
 
 
 def test_drift_the_alternation_did_not_cancel():
@@ -730,6 +815,7 @@ def test_a_window_whose_drift_passes_half_its_margin_is_not_judged():
         (["idle"], 0.06, idle),
         (["idle"], -0.06, idle),  # either way
         (["loads"], 0.03, load5),  # Target 5's 2.5%, not the UNWIND's 5%
+        (["loads"], -0.03, load5),
         (["loads"], 0.06, load5 | unwind),
         (["singles"], 0.06, singles),
         (["writer"], 0.06, set()),  # a 1.2x bar: 10%
@@ -741,13 +827,45 @@ def test_a_window_whose_drift_passes_half_its_margin_is_not_judged():
     assert flagged(0.13, ["big"], "candidate") == c17  # 100/113: the baseline 11.5% faster
     assert flagged(0.06, ["own 1M"], "candidate") == own  # the candidate's 1M over its 200k
     assert flagged(0.06, ["own 1M"]) == set()  # the baseline's own cost is not judged
-    found = check.judge(p, full_side(**{"control": each([1.0])}), full_side())
+    halves = {"control scan": each([0.6]), "control gather": each([0.4])}
+    found = check.judge(p, full_side(**{"control": each([1.0]), **halves}), full_side())
     controls = [f for f in found if f["name"].startswith("Control beside")]
     steal = [f for f in found if f["name"].startswith("CPU steal")]
-    assert len(controls) == len(steal) == 6
-    assert {f["metric"] for f in controls} == {"control_ms"}
+    split = {f["name"]: f for f in found if f["name"].startswith("Control's")}
+    assert len(controls) == len(steal) == 6 and len(split) == 12
+    assert {f["metric"] for f in controls + list(split.values())} == {"control_ms"}
     assert {f["metric"] for f in steal} == {"steal_share"}
-    assert {f["status"] for f in steal + controls} == {"info"}
+    assert {f["status"] for f in steal + controls + list(split.values())} == {"info"}
+    scan = split["Control's scan half beside the blocks, KNN on one graph (reported)"]
+    gather = split["Control's gather half beside the blocks, KNN on one graph (reported)"]
+    assert (scan["candidate"], gather["candidate"], scan["baseline"]) == (0.6, 0.4, None)
+
+
+def test_target_5s_flag_takes_the_controls_own_sigma():
+    p = plan()
+
+    def flagged(drift, sd):
+        m = {w: {"control": each([100.0, 100.0]), **numbers()} for w in ("c", "b")}
+        m["b"]["control"]["loads"] = [100.0 * (1 + drift)] * 2
+        found = check.judge(p, full_side(**m["c"]), full_side(**m["b"]), True, sd)
+        return {bare(f["name"]) for f in found if check.DRIFTED in f["name"]}
+
+    load5 = {"Target 5 KNN p99 during the load, k 40", "Target 5 KNN p99.9 during the load, k 40"}
+    assert flagged(0.03, None) == flagged(0.03, 0.01) == load5  # 1.22% under 2.5%
+    assert flagged(0.03, 0.03) == set()  # 3.66%
+    assert flagged(0.04, 0.03) == load5
+
+
+def test_the_control_halves_are_reported_not_judged():
+    """A half that drifts with the whole control steady sets no row aside."""
+    p = plan()
+    m = {w: {"control": each([100.0, 100.0]), **numbers()} for w in ("c", "b")}
+    m["c"]["control scan"], m["b"]["control scan"] = each([50.0]), each([80.0])
+    m["c"]["control gather"], m["b"]["control gather"] = each([50.0]), each([20.0])
+    found = check.judge(p, full_side(**m["c"]), full_side(**m["b"]))
+    assert not [f for f in found if check.DRIFTED in f["name"]]
+    split = [f for f in found if f["name"].startswith("Control's")]
+    assert {f["status"] for f in split} == {"info"} and len(split) == 12
 
 
 def test_rows_set_aside_for_drift_come_first_of_the_info_rows_and_are_counted(monkeypatch):
@@ -776,14 +894,15 @@ def test_counters_count_in_every_window_of_a_side():
     assert check.waited([ok, None], 3) is None and check.waited([], 3) is None
 
 
-def test_the_summary_says_when_the_control_is_too_noisy_for_target_5s_flag(monkeypatch):
+def test_the_summary_gives_the_controls_sigma_and_target_5s_flag(monkeypatch):
     monkeypatch.setattr(check.kit, "machine", lambda: {"type": "n4-standard-16"})
     p = plan()
-    quiet = {"repeats": [20000.0, 20100.0], "spread": 0.005}
-    assert "can't be trusted" not in check.summary(p, {}, [], True, quiet)
-    assert "A B B A on one VM" in check.summary(p, {}, [], True, quiet)
-    loud = {"repeats": [20000.0, 20400.0], "spread": 0.02}
-    assert "Target 5's 2.5% flag can't be trusted" in check.summary(p, {}, [], True, loud)
+    quiet = {"repeats": [20000.0, 20100.0], "sigma": 0.005, "warmups": [21000.0]}
+    text = check.summary(p, {}, [], True, quiet)
+    assert "A B B A on one VM" in text
+    assert "control 20.1 s, σ 0.50% over 2 after a warm-up, Target 5's flag 2.5%" in text
+    loud = {"repeats": [20000.0, 20400.0], "sigma": 0.03, "warmups": []}
+    assert "σ 3.00% over 2, Target 5's flag 3.7%" in check.summary(p, {}, [], True, loud)
 
 
 def test_the_longest_summary_fits_the_contracts_limit(monkeypatch):
@@ -798,11 +917,11 @@ def test_the_longest_summary_fits_the_contracts_limit(monkeypatch):
     }
     found = [{"status": "ok", "name": "x", check.BAR: 0.00123}] * 99
     found += [{"status": "info", "name": f"x ({check.DRIFTED})"}] * 99
-    loud = {"repeats": [20000.0] * 5, "spread": 0.1234}
+    loud = {"repeats": [123456.0] * 5, "sigma": 0.1234, "warmups": [1.0]}
     for v640 in (True, False):
         text = check.summary(p, sides, found, v640, loud)
         assert len(text) <= check.kit.SUMMARY_LIMIT, len(text)
-        assert "every 12.5 ms" in text and "can't be trusted" in text
+        assert "every 12.5 ms" in text and "Target 5's flag 15.1%" in text
 
 
 class Conn:
@@ -824,10 +943,14 @@ def test_the_control_pins_itself_to_one_server_cpu_and_times_its_work(monkeypatc
         check.os, "sched_setaffinity", lambda pid, cpus: pinned.append(cpus), raising=False
     )
     monkeypatch.setattr(check.os, "sched_getaffinity", lambda pid: {3}, raising=False)
-    conn = Conn((1, 0), (0, 5000), (2, 300))
+    conn = Conn((1, 0), (0, 50_000), (2, 300))
     check._control(conn, 128, 1 << 20, 3)
     assert pinned == [[3]] and conn.sent[0] == ("ready", [3])
-    assert len(conn.sent) == 4 and all(isinstance(t, float) and t > 0 for t in conn.sent[1:])
+    halves = conn.sent[1:]  # (scan s, gather s) for each ask
+    assert len(halves) == 3 and all(len(h) == 2 and min(h) >= 0 for h in halves)
+    assert halves[0][0] > 0 and halves[1][1] > 0 and min(halves[2]) > 0
+    # no gathers, no scans: next to nothing beside the other half
+    assert halves[0][1] < halves[0][0] / 10 and halves[1][0] < halves[1][1] / 10
 
 
 def test_the_scan_reads_every_row_and_the_gathers_the_order_given():
@@ -909,7 +1032,7 @@ def test_a_control_calibrates_once_and_keeps_its_work():
     try:
         work = control.work
         assert all(isinstance(n, int) and n >= 1 for n in work)
-        assert control.run() > 0 and control.run() > 0 and control.work == work
+        assert min(control.run()) > 0 and min(control.run()) > 0 and control.work == work
     finally:
         control.close()
     assert not control.proc.is_alive()

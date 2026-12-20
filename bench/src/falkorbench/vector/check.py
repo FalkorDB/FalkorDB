@@ -24,6 +24,7 @@ from collections import defaultdict
 from dataclasses import asdict
 from dataclasses import dataclass
 from functools import partial
+from operator import itemgetter
 from pathlib import Path
 
 import numpy as np
@@ -57,6 +58,9 @@ STATS = ("vector_merge_publish", "vector_seal", "vector_write_wait")
 BAR = "bar"  # a recall finding's gap bar: kept in raw/rows.csv, left out of result.json
 ROUNDS = 2  # each side's whole windows in an A B B A group: the same writes, round by round
 CONTROL_CHUNK = 1 << 24  # bytes the control's scan and gathers work through at a time
+HALVES = ("scan", "gather")  # the control's two halves, timed apart
+# Where a block keeps the controls beside it (Side.m), and the part of a control each key takes
+PARTS = (("control", sum), *((f"control {h}", itemgetter(i)) for i, h in enumerate(HALVES)))
 
 
 @dataclass(frozen=True)
@@ -116,11 +120,19 @@ class Params:
     # control_bytes, half random gathers of one dataset vector each
     control_s: float = 20.0
     control_bytes: int = 1 << 30
-    control_repeats: int = 5  # back to back at the start: the control's own spread ...
-    control_spread_max: float = 0.0125  # ... at most this, or Target 5's flag can't be trusted
+    # At the start, this many runs dropped (run 50342249493's first took 19.2 s, the four after
+    # it 18.2 to 18.8 s) ...
+    control_warmups: int = 1
+    control_repeats: int = 5  # ... then this many back to back: the control's own sigma
     # A window is not judged where the drift its alternation did not cancel passes this share
-    # of its bar's margin: 5% for the 1.1x bars, 10% for the 1.2x ones, 2.5% for Target 5
+    # of its bar's margin: 5% for the 1.1x bars, 10% for the 1.2x ones, 2.5% for Target 5 ...
     drift_share: float = 0.5
+    # ... Target 5's widened to this many standard errors of the loads' drift where that is
+    # more. The loads' A B B A drift over five controls c0..c4, each block the mean of the two
+    # beside it, is (2 c2 - c0 - c4) / 4: its standard error is sqrt(6) / 4 = 0.61 of one
+    # control's sigma
+    drift_ses: float = 2.0
+    abba_se: float = 0.61
 
 
 def cpus(spec: str | None) -> list[int]:
@@ -419,7 +431,7 @@ def gather(x: np.ndarray, order: np.ndarray, n: int, buf: np.ndarray) -> float:
 
 def _control(conn, dim: int, size: int, cpu: int | None) -> None:
     """The control's process: pinned to `cpu`, a fixed array of `size` bytes in rows of `dim`;
-    each (scans, gathers) asked of it answered with the seconds it took."""
+    each (scans, gathers) asked of it answered with the seconds each half took."""
     if cpu is not None and hasattr(os, "sched_setaffinity"):
         os.sched_setaffinity(0, [cpu])
     rows = max(1, size // (4 * dim))
@@ -435,8 +447,9 @@ def _control(conn, dim: int, size: int, cpu: int | None) -> None:
         t0 = time.perf_counter()
         for _ in range(scans):
             scan(x, q, buf)
+        t1 = time.perf_counter()
         gather(x, order, gathers, buf)
-        conn.send(time.perf_counter() - t0)
+        conn.send((t1 - t0, time.perf_counter() - t1))
 
 
 class Control:
@@ -450,7 +463,7 @@ class Control:
         self.proc.start()
         self.pinned = self.answer()[1]
         rows = max(1, size // (4 * dim))
-        scan_s, gather_s = self.ask((1, 0)), self.ask((0, rows)) / rows
+        scan_s, gather_s = self.ask((1, 0))[0], self.ask((0, rows))[1] / rows
         self.work = (max(1, round(seconds / 2 / scan_s)), max(1, round(seconds / 2 / gather_s)))
 
     def answer(self, timeout_s: float = 900.0):
@@ -462,13 +475,14 @@ class Control:
         self.close()
         raise RuntimeError(f"the control did not answer (exit code {self.proc.exitcode})")
 
-    def ask(self, work: tuple[int, int]) -> float:
+    def ask(self, work: tuple[int, int]) -> tuple[float, float]:
         self.conn.send(work)
         return self.answer()
 
-    def run(self) -> float:
-        """The fixed work's time, ms."""
-        return self.ask(self.work) * 1e3
+    def run(self) -> tuple[float, float]:
+        """The fixed work's two halves (HALVES), ms."""
+        scan_s, gather_s = self.ask(self.work)
+        return scan_s * 1e3, gather_s * 1e3
 
     def close(self) -> None:
         with contextlib.suppress(OSError, ValueError):  # a control already gone
@@ -483,21 +497,50 @@ def spread(values: list[float]) -> float:
     return float((max(values) - min(values)) / np.median(values))
 
 
+def sigma(values: list[float]) -> float | None:
+    """Back-to-back repeats' standard deviation over their mean; None under two."""
+    return float(np.std(values, ddof=1) / np.mean(values)) if len(values) >= 2 else None
+
+
+def load_flag(p: Params, sd: float | None) -> float:
+    """The drift past which Target 5's rows are not judged: half its 5% margin, or `drift_ses`
+    standard errors of the loads' drift where the control's own sigma makes that more."""
+    least = p.drift_share * p.load_floor_share
+    return least if sd is None else max(least, p.drift_ses * p.abba_se * sd)
+
+
+def control_cpu(server: list[int]) -> int | None:
+    """The control's CPU: the last of the server's. vm.py gives the server whole cores from the
+    first, so this one is off CPU 0 and off its core (11 of 0-3,8-11 on an n4-standard-16)."""
+    return server[-1] if server else None
+
+
 class Blocks:
     """Alternated blocks (README, "Method"): the control before a group's first block and after
     each block. Each block keeps, on its side under its label, the mean of the two controls
-    beside it and the CPU steal through it."""
+    beside it, whole ("control") and by half ("control scan", "control gather"), and the CPU
+    steal through it."""
 
-    def __init__(self, control: Control | None, cpu_list: list[int], repeats: int):
+    def __init__(
+        self, control: Control | None, cpu_list: list[int], repeats: int, warmups: int = 0
+    ):
         self.control, self.cpus = control, cpu_list
-        self.report: dict = {"groups": {}}
+        self.report: dict = {"groups": {}, "halves": {}}
         if control:
+            warm = [control.run() for _ in range(warmups)]
             runs = [control.run() for _ in range(repeats)]
+            whole = [sum(r) for r in runs]
             self.report.update(
-                work=list(control.work), pinned=control.pinned, repeats=runs, spread=spread(runs)
+                work=list(control.work),
+                pinned=control.pinned,
+                warmups=[sum(r) for r in warm],
+                repeats=whole,
+                repeat_halves=[list(r) for r in runs],
+                spread=spread(whole),
+                sigma=sigma(whole),
             )
 
-    def measure(self) -> float | None:
+    def measure(self) -> tuple[float, float] | None:
         return self.control.run() if self.control else None
 
     def group(self, name: str, steps) -> None:
@@ -508,10 +551,13 @@ class Blocks:
             block()
             after = stat_now(self.cpus)
             seq.append(self.measure())
-            near = None if None in seq[-2:] else (seq[-2] + seq[-1]) / 2
-            side.m.setdefault("control", {}).setdefault(label, []).append(near)
+            pair = seq[-2:]
+            for key, part in PARTS:
+                near = None if None in pair else (part(pair[0]) + part(pair[1])) / 2
+                side.m.setdefault(key, {}).setdefault(label, []).append(near)
             side.m.setdefault("steal", {}).setdefault(label, []).append(steal_share(before, after))
-        self.report["groups"][name] = seq
+        self.report["groups"][name] = [None if x is None else sum(x) for x in seq]
+        self.report["halves"][name] = [None if x is None else list(x) for x in seq]
 
 
 def order(a, b, pattern: str) -> list:
@@ -1111,9 +1157,12 @@ def recall(name: str, c: np.ndarray, b: np.ndarray, margin: float, se: float) ->
     return {**found, BAR: float(bar)}
 
 
-def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
+def judge(
+    plan: Plan, c: Side, b: Side, v640: bool = True, control_sd: float | None = None
+) -> list[dict]:
     """Every target's finding (bench/README.md, "Vector scenario", the rules). Against another
-    baseline than v6.4.0 each is a regression check: memory per vector no higher, not lower."""
+    baseline than v6.4.0 each is a regression check: memory per vector no higher, not lower.
+    `control_sd`: the control's own sigma, which can widen Target 5's drift flag."""
     p, cm, bm = plan.params, c.m, b.m
     found = [held("load: every row once, read back bit for bit", cm, bm, loads)]
     for state in STATES:
@@ -1360,64 +1409,73 @@ def judge(plan: Plan, c: Side, b: Side, v640: bool = True) -> list[dict]:
         else f
         for f in found
     ]
-    return found + drifted(found, cm, bm, p)
+    return found + drifted(found, cm, bm, p, control_sd)
 
 
-def drifted(found: list[dict], cm: dict, bm: dict, p: Params) -> list[dict]:
+def drifted(
+    found: list[dict], cm: dict, bm: dict, p: Params, control_sd: float | None = None
+) -> list[dict]:
     """The alternation's own rows, and its flags (in place): a window whose drift the alternation
-    did not cancel passes `drift_share` of its bar's margin is not judged."""
+    did not cancel passes `drift_share` of its bar's margin is not judged (Target 5's: `load_flag`)."""
     margin = {r: p.drift_share * (r - 1) for r in (p.knn_ratio, p.writer_ratio, p.growth_ratio)}
     knn, writer, growth = margin[p.knn_ratio], margin[p.writer_ratio], margin[p.growth_ratio]
     # (what the control compares, the first blocks, the second, [(rows it flags, past this)])
     groups = [
         (
             "KNN on one graph",
-            control(cm, "idle"),
-            control(bm, "idle"),
+            (cm, "idle"),
+            (bm, "idle"),
             [("Target 2 KNN p50, one graph", knn), ("Target 2 KNN p99, one graph", knn)],
         ),
         (
             "the four loads",
-            control(cm, "loads"),
-            control(bm, "loads"),
+            (cm, "loads"),
+            (bm, "loads"),
             [
                 (f"Target 3 write p99, UNWIND of {BATCH:,}", knn),
-                ("Target 5 KNN p99", p.drift_share * p.load_floor_share),
+                ("Target 5 KNN p99", load_flag(p, control_sd)),
             ],
         ),
         (
             "the one-writer windows",
-            control(cm, "writer"),
-            control(bm, "writer"),
+            (cm, "writer"),
+            (bm, "writer"),
             [("Target 2 KNN p99.9 under one writer", writer)],
         ),
         (
             "the single-write windows",
-            control(cm, "singles"),
-            control(bm, "singles"),
+            (cm, "singles"),
+            (bm, "singles"),
             [("Target 3 write p99, one vector", knn)],
         ),
         (
             "Constraint 17: the candidate's big writes, the baseline's one-writer windows",
-            control(cm, "big"),
-            control(bm, "writer"),
+            (cm, "big"),
+            (bm, "writer"),
             [("Constraint 17", writer)],
         ),
         (
             "Target 3's own cost: the candidate's 200k blocks, its 1M blocks",
-            control(cm, "own 200k"),
-            control(cm, "own 1M"),
+            (cm, "own 200k"),
+            (cm, "own 1M"),
             [("Target 3 a write's own cost", growth)],
         ),
     ]
     rows = []
-    for what, first, second, flags in groups:
-        mean = [float(np.mean(x)) if x else None for x in (first, second)]
-        rows.append(
-            kit.finding(
-                f"Control beside the blocks, {what} (reported)", "control_ms", *mean, "info"
+    for what, (m1, label1), (m2, label2), flags in groups:
+        first, second = control(m1, label1), control(m2, label2)
+        for (key, _), title in zip(
+            PARTS, ("Control", *(f"Control's {h} half" for h in HALVES)), strict=True
+        ):
+            mean = [
+                float(np.mean(x)) if x else None
+                for x in (control(m1, label1, key=key), control(m2, label2, key=key))
+            ]
+            rows.append(
+                kit.finding(
+                    f"{title} beside the blocks, {what} (reported)", "control_ms", *mean, "info"
+                )
             )
-        )
         d = drift(first, second)
         flagged = tuple(prefix for prefix, share in flags if d is not None and abs(d) > share)
         for i, f in enumerate(found):
@@ -1444,9 +1502,10 @@ def drifted(found: list[dict], cm: dict, bm: dict, p: Params) -> list[dict]:
     return rows
 
 
-def control(m: dict, *labels: str) -> list[float] | None:
-    """The controls beside a side's blocks under these labels; None where any is missing."""
-    values = [v for label in labels for v in (get(m, "control", label) or [])]
+def control(m: dict, *labels: str, key: str = "control") -> list[float] | None:
+    """The controls beside a side's blocks under these labels (or one half of them, by `key`);
+    None where any is missing."""
+    values = [v for label in labels for v in (get(m, key, label) or [])]
     return values if values and None not in values else None
 
 
@@ -1533,7 +1592,8 @@ def summary(
     plan: Plan | None, sides: dict, found: list[dict], v640: bool, control: dict | None = None
 ) -> str:
     """The method and its limits in one line, within the contract's SUMMARY_LIMIT: scale, the
-    alternation and its control, spread, the reader windows' interval, the baseline's standing."""
+    alternation, its control's sigma and Target 5's flag, the reader windows' interval, the baseline's
+    standing."""
     if plan is None:
         return "no measurement: the datasets or the flags failed (see the error)"
     p, held = plan.params, sum(f["status"] in ("ok", "improvement") for f in found)
@@ -1552,9 +1612,12 @@ def summary(
     )
     repeats = (control or {}).get("repeats")
     if repeats:
-        text += f"; control {np.median(repeats) / 1e3:.1f} s, spread {control['spread']:.2%} over {len(repeats)}"
-        if control["spread"] > p.control_spread_max:
-            text += f" (past {p.control_spread_max:.2%}: Target 5's {p.drift_share * p.load_floor_share:.1%} flag can't be trusted)"
+        text += f"; control {np.median(repeats) / 1e3:.1f} s"
+        if (sd := control.get("sigma")) is not None:
+            warm = " after a warm-up" if control.get("warmups") else ""
+            text += (
+                f", σ {sd:.2%} over {len(repeats)}{warm}, Target 5's flag {load_flag(p, sd):.1%}"
+            )
     if bars:
         text += f"; recall gaps count past {max(bars):.4f} (2 SE or {p.recall_margin:g})"
     idle = [[x["p99"] for x in sides[w].m.get("idle blocks", [])] for w in kit.SIDES if w in sides]
@@ -1652,9 +1715,9 @@ def main(argv: list[str] | None = None) -> int:
             return
         server = cpus(os.environ.get("PERF_SERVER_CPUS"))
         dim, size = plan.all.shape[1], params.control_bytes
-        control = Control(dim, plan.control_s, size, server[0] if server else None)
+        control = Control(dim, plan.control_s, size, control_cpu(server))
         try:
-            blocks = Blocks(control, server, params.control_repeats)
+            blocks = Blocks(control, server, params.control_repeats, params.control_warmups)
             alternated(plan, sides["candidate"], sides["baseline"], blocks)
         finally:
             control.close()
@@ -1671,10 +1734,11 @@ def main(argv: list[str] | None = None) -> int:
             np.savez_compressed(raw / "reads.npz", **reads)
             artifacts.append("raw/reads.npz")
         found = []
-        if plan and len(sides) == 2:
-            found = judge(plan, sides["candidate"], sides["baseline"], v640)
-        measures = {w: s.m for w, s in sides.items()}
         report = blocks.report if blocks else None
+        if plan and len(sides) == 2:
+            sd = (report or {}).get("sigma")
+            found = judge(plan, sides["candidate"], sides["baseline"], v640, sd)
+        measures = {w: s.m for w, s in sides.items()}
         (raw / "measures.json").write_text(
             json.dumps(
                 {"params": asdict(params), "sides": measures, "control": report},

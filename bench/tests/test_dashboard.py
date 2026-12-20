@@ -456,7 +456,8 @@ def _vector_load() -> list[str]:
         "half its bar's margin",  # drift_share 0.5; the shares below follow it
         f"({p.drift_share * (p.knn_ratio - 1):.0%} for the {p.knn_ratio:g}x bars, "
         f"{p.drift_share * (p.writer_ratio - 1):.0%} for the {p.writer_ratio:g}x ones, "
-        f"{p.drift_share * p.load_floor_share:.1%} for Target 5)",
+        f"{p.drift_share * p.load_floor_share:.1%} for Target 5, or {p.drift_ses:g} x "
+        f"{p.abba_se:g} of the control's own σ where larger)",
     ]
 
 

@@ -82,8 +82,9 @@ VECTOR_LOAD_RULES = (
     "p99.9 under one writer and by 0.2 ms. Every timed window alternates the two images on one "
     "VM, A B B A with the candidate first, and a fixed control of about 20 s runs before and "
     "after every block; a window whose drift the alternation did not cancel passes half its "
-    "bar's margin (5% for the 1.1x bars, 10% for the 1.2x ones, 2.5% for Target 5) is info. "
-    "The control and CPU steal per window are info."
+    "bar's margin (5% for the 1.1x bars, 10% for the 1.2x ones, 2.5% for Target 5, or 2 x 0.61 "
+    "of the control's own σ where larger) is info. The control, its scan and gather halves, and "
+    "CPU steal per window are info."
 )
 RULES = {
     "micro-hw": (
