@@ -18,27 +18,42 @@ structure Utf8 where
   valid : Bytes → Prop
   lossy : Bytes → Bytes
   lossy_valid : ∀ s, valid s → lossy s = s
-  /-- `"no"` is ASCII, hence valid UTF-8 (so `strip` returns it whole). -/
+  /-- `"no"` is ASCII, hence valid UTF-8 (so `cstr` returns it whole). -/
   valid_no : valid PHON_OFF
 
 variable (U : Utf8)
 
--- RUST src/serializers/mod.rs `<Header as Encode<19>>::encode::null_terminated` [PROVEN] Serial.nullTerm: strip_nullTerm
--- RUST src/serializers/mod.rs `null_terminated` [PROVEN] Serial.nullTerm: strip_nullTerm
+-- RUST src/serializers/mod.rs `<Header as Encode<19>>::encode::null_terminated` [PROVEN] Serial.nullTerm: cstr_nullTerm, cstrB_nullTerm
+-- RUST src/serializers/mod.rs `null_terminated` [PROVEN] Serial.nullTerm: cstr_nullTerm, cstrB_nullTerm
 def nullTerm (s : Bytes) : Bytes := s ++ [0]
 
--- RUST src/serializers/mod.rs `strip_null_terminator` [PROVEN] Serial.strip: strip_nullTerm, strip_noterm
-def strip (b : Bytes) : Bytes :=
-  if b.getLast? = some 0 then U.lossy b.dropLast else U.lossy b
+-- RUST graph/src/graph/graphblas/serialization.rs `read_cstring_bytes` [PROVEN] Serial.cstrB/rdCB (#4341: the buffer must end in its NUL, which is dropped; exact bytes): cstrB_nullTerm, cstrB_noterm_refused
+/-- `read_cstring_bytes` on the buffer read: refused unless it ends in NUL, else that NUL dropped.
+(It replaces `strip_null_terminator`, which took a buffer without the NUL whole.) -/
+def cstrB (b : Bytes) : Option Bytes :=
+  if b.getLast? = some 0 then some b.dropLast else none
 
-/-- A name survives `null_terminated` → `strip_null_terminator`, including one that
-itself ends in NUL (only the added terminator is removed). -/
-theorem strip_nullTerm (s : Bytes) (h : U.valid s) : strip U (nullTerm s) = s := by
-  simp [strip, nullTerm, U.lossy_valid s h]
+-- RUST graph/src/graph/graphblas/serialization.rs `read_cstring` [PROVEN] Serial.cstr/rdCS (read_cstring_bytes, then String::from_utf8_lossy): cstr_nullTerm, cstr_noterm_refused
+/-- `read_cstring`: `read_cstring_bytes`, then `String::from_utf8_lossy`. -/
+def cstr (b : Bytes) : Option Bytes := (cstrB b).map U.lossy
 
-/-- A C-written name without terminator is taken whole. -/
-theorem strip_noterm (b : Bytes) (h : b.getLast? ≠ some 0) : strip U b = U.lossy b := by
-  simp [strip, h]
+@[simp] theorem cstrB_nullTerm (s : Bytes) : cstrB (nullTerm s) = some s := by
+  simp [cstrB, nullTerm]
+
+@[simp] theorem cstr_nullTerm_lossy (s : Bytes) : cstr U (nullTerm s) = some (U.lossy s) := by
+  simp [cstr]
+
+/-- A name survives `null_terminated` → `read_cstring`, including one that itself ends in NUL
+(only the added terminator is removed). -/
+theorem cstr_nullTerm (s : Bytes) (h : U.valid s) : cstr U (nullTerm s) = some s := by
+  simp [U.lossy_valid s h]
+
+/-- **#4341**: a buffer without its terminating NUL (an empty one included) is refused. -/
+theorem cstrB_noterm_refused (b : Bytes) (h : b.getLast? ≠ some 0) : cstrB b = none := by
+  simp [cstrB, h]
+
+theorem cstr_noterm_refused (b : Bytes) (h : b.getLast? ≠ some 0) : cstr U b = none := by
+  simp [cstr, cstrB_noterm_refused b h]
 
 /-! ## Token decoders -/
 
@@ -61,6 +76,18 @@ def rdB : Dec Bytes
   | .buf b :: ts => some (b, ts)
   | _ => none
 
+def failD {α} : Dec α := fun _ => none
+
+/-- `read_cstring_bytes(r)`. -/
+def rdCB : Dec Bytes
+  | .buf b :: ts => (cstrB b).map (·, ts)
+  | _ => none
+
+/-- `read_cstring(r)`. -/
+def rdCS : Dec Bytes
+  | .buf b :: ts => (cstr U b).map (·, ts)
+  | _ => none
+
 /-- `for _ in 0..n { … }` collecting into a `Vec`. -/
 theorem Dec.bind_apply {α β} (p : Dec α) (f : α → Dec β) (ts : List W) :
     Dec.bind p f ts = match p ts with
@@ -72,6 +99,12 @@ theorem Dec.bind_some {α β} (p : Dec α) (f : α → Dec β) (ts ts' : List W)
 @[simp] theorem rdU_u (n : Nat) (ts : List W) : rdU (.u n :: ts) = some (n, ts) := rfl
 @[simp] theorem rdD_d (n : Nat) (ts : List W) : rdD (.d n :: ts) = some (n, ts) := rfl
 @[simp] theorem rdB_buf (b : Bytes) (ts : List W) : rdB (.buf b :: ts) = some (b, ts) := rfl
+@[simp] theorem rdCB_nullTerm (s : Bytes) (ts : List W) :
+    rdCB (.buf (nullTerm s) :: ts) = some (s, ts) := by simp [rdCB]
+@[simp] theorem rdCS_nullTerm (s : Bytes) (ts : List W) :
+    rdCS U (.buf (nullTerm s) :: ts) = some (U.lossy s, ts) := by simp [rdCS]
+theorem rdCS_valid (s : Bytes) (h : U.valid s) (ts : List W) :
+    rdCS U (.buf (nullTerm s) :: ts) = some (s, ts) := by simp [U.lossy_valid s h]
 @[simp] theorem pure'_apply {α} (a : α) (ts : List W) : pure' a ts = some (a, ts) := rfl
 
 def rdMany {α} (p : Dec α) : Nat → Dec (List α)
@@ -112,27 +145,33 @@ def encH (h : Header) : List W :=
   [.buf (nullTerm h.name), .u h.nc, .u h.ec, .u h.dnc, .u h.dec, .u h.lc, .u h.rc]
     ++ (h.multiEdge.map fun b => [W.u (b2u b)]).flatten ++ [.u h.kc]
 
--- RUST src/serializers/mod.rs `<Header as Decode<19>>::decode` [PROVEN] Serial.decH: decH_encH, decH_flag_nonzero; #4120 vec_for_entries (capacity_to_reserve + try_reserve) refuses only a count the bytes left cannot hold at 8 bytes an entry (value_math vecForEntries_none_iff/vecForEntries_admits, arrGuard_sound), which the reads would fail on anyway: encoded schemas still pass
+-- RUST src/serializers/mod.rs `<Header as Decode<19>>::decode` [PROVEN] Serial.decH: decH_encH, decH_flag_nonzero; #4341 the name is read_cstring_bytes (exact bytes; no NUL refused): decH_name_unterminated_refused; #4120 vec_for_entries (capacity_to_reserve + try_reserve) refuses only a count the bytes left cannot hold at 8 bytes an entry (value_math vecForEntries_none_iff/vecForEntries_admits, arrGuard_sound), which the reads would fail on anyway: encoded schemas still pass
 def decH : Dec Header :=
-  Dec.bind rdB fun nb =>
+  Dec.bind rdCB fun nb =>
   Dec.bind rdU fun nc => Dec.bind rdU fun ec => Dec.bind rdU fun dnc =>
   Dec.bind rdU fun dec => Dec.bind rdU fun lc => Dec.bind rdU fun rc =>
   Dec.bind (rdMany (Dec.bind rdU fun f => pure' (decide (f ≠ 0))) rc) fun me =>
   Dec.bind rdU fun kc =>
-  pure' ⟨strip U nb, nc, ec, dnc, dec, lc, rc, me, kc⟩
+  pure' ⟨nb, nc, ec, dnc, dec, lc, rc, me, kc⟩
 
 /-- **Header round trip**, given the invariant that there is one multi-edge flag per
-relationship type (which `fromGraph` establishes). -/
-theorem decH_encH (h : Header) (hv : U.valid h.name) (hme : h.multiEdge.length = h.rc)
-    (ts : List W) : decH U (encH h ++ ts) = some (h, ts) := by
+relationship type (which `fromGraph` establishes). The name is any byte string (since #4341
+it is read as exact bytes, so it need not be UTF-8). -/
+theorem decH_encH (h : Header) (hme : h.multiEdge.length = h.rc)
+    (ts : List W) : decH (encH h ++ ts) = some (h, ts) := by
   obtain ⟨name, nc, ec, dnc, dec, lc, rc, me, kc⟩ := h
-  simp only at hv hme
+  simp only at hme
   subst hme
   have hm := rdMany_enc (Dec.bind rdU fun f => pure' (decide (f ≠ 0))) (fun b => [W.u (b2u b)]) me
     (by intro b _ ts; cases b <;> simp [Dec.bind, rdU, pure', b2u]) (W.u kc :: ts)
-  simp only [decH, encH, Dec.bind, rdB, rdU, List.cons_append, List.append_assoc, List.nil_append]
+  simp only [decH, encH, Dec.bind, rdCB_nullTerm, rdU, List.cons_append, List.append_assoc, List.nil_append]
   rw [hm]
-  simp [pure', strip_nullTerm U name hv]
+  simp [pure']
+
+/-- **#4341**: a header whose name buffer does not end in NUL is refused. -/
+theorem decH_name_unterminated_refused (nb : Bytes) (hb : nb.getLast? ≠ some 0) (ts : List W) :
+    decH (.buf nb :: ts) = none := by
+  simp [decH, Dec.bind, rdCB, cstrB_noterm_refused nb hb]
 
 -- RUST src/serializers/mod.rs `Header::from_graph` [PROVEN] Serial.fromGraph: fromGraph_inv (flag count = rc)
 /-- `Header::from_graph`: the flags come from the same tensor list as the count. -/
