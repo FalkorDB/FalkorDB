@@ -439,6 +439,19 @@ class GraphValue:
                 return
         raise ValueError(f'{first}..{last} spans RDB strings')
 
+    def insert_uint_after(self, name, value):
+        """insert an unsigned value right after 'name', fixing the RDB string
+        length around it; field offsets after it are stale afterwards"""
+        f = self.fields[name]
+        at = f.off + f.size
+        data = bytes([TAG_UNSIGNED]) + value.to_bytes(8, 'little')
+        for q, d, e in self.chunks:
+            if d <= at <= e:
+                self.buf[at:at] = data
+                self.buf[q:d] = rdb_len_bytes((e - d) + len(data))
+                return
+        raise ValueError(f'{name} is in no RDB string')
+
     def find(self, suffix, value):
         """names of the fields ending with 'suffix' whose value is 'value'"""
         return [n for n, f in self.fields.items()

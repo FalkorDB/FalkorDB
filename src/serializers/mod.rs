@@ -642,11 +642,17 @@ fn decode_schema_entry(
         };
         // No status field: see `encode_constraint_block`. Both engines write only active
         // constraints, so anything present here is operational by construction.
+        // `GRAPH.CONSTRAINT CREATE` and `DROP` take 1 to 255 properties, none
+        // twice (C keeps the count in a byte): a constraint outside that could
+        // never be dropped.
         let fields_count = r.read_unsigned()?;
-        if fields_count == 0 {
-            return Err("invalid constraint: bad attribute count 0".to_string());
+        if !(1..=255).contains(&fields_count) {
+            return Err(format!(
+                "invalid constraint: bad attribute count {fields_count}"
+            ));
         }
         let mut properties = vec_for_entries(r, "constraint field", fields_count, 8)?;
+        let mut attr_ids = Vec::with_capacity(properties.capacity());
         for _ in 0..fields_count {
             // Compared as read, before any narrowing: an id the dictionary does
             // not have names no attribute.
@@ -655,6 +661,12 @@ fn decode_schema_entry(
                 .ok()
                 .and_then(|i| attribute_names.get(i))
                 .ok_or_else(|| format!("invalid constraint: unknown attribute {attr_id}"))?;
+            if attr_ids.contains(&attr_id) {
+                return Err(format!(
+                    "invalid constraint: attribute {attr_id} listed twice"
+                ));
+            }
+            attr_ids.push(attr_id);
             properties.push(name.clone());
         }
         let mut c = Constraint::new(
@@ -864,20 +876,35 @@ mod tests {
             w.into_vec()
         };
 
-        let cases: Vec<(&str, Vec<u8>)> = vec![
-            ("attribute count", counts_then_nothing(&[u64::MAX])),
-            ("node schema count", counts_then_nothing(&[0, u64::MAX])),
+        // Refused at the count, before anything is reserved: the slice knows
+        // what is left. A constraint's field count is first held to the 1 to 255
+        // properties a constraint can have.
+        let past_payload = "count 18446744073709551615 exceeds the";
+        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+            (
+                "attribute count",
+                counts_then_nothing(&[u64::MAX]),
+                past_payload,
+            ),
+            (
+                "node schema count",
+                counts_then_nothing(&[0, u64::MAX]),
+                past_payload,
+            ),
             (
                 "relationship schema count",
                 counts_then_nothing(&[0, 0, u64::MAX]),
+                past_payload,
             ),
             (
                 "stopword count",
                 with_index_entry(&|w| w.write_unsigned(u64::MAX)),
+                past_payload,
             ),
             (
                 "constraint count",
                 with_constraint_entry(&|w| w.write_unsigned(u64::MAX)),
+                past_payload,
             ),
             (
                 "constraint field count",
@@ -886,17 +913,14 @@ mod tests {
                     w.write_unsigned(0); // of type unique
                     w.write_unsigned(u64::MAX); // fields
                 }),
+                "bad attribute count 18446744073709551615",
             ),
         ];
-        for (what, bytes) in cases {
+        for (what, bytes, expected) in cases {
             let err = Schema::decode(&mut BufferedReader::from_slice(&bytes))
                 .err()
                 .unwrap_or_else(|| panic!("a {what} the payload cannot back was accepted"));
-            // refused at the count, before anything is reserved: the slice knows what is left
-            assert!(
-                err.contains("count 18446744073709551615 exceeds the"),
-                "{what}: unexpected error: {err}"
-            );
+            assert!(err.contains(expected), "{what}: unexpected error: {err}");
         }
     }
 

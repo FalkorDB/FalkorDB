@@ -1075,13 +1075,23 @@ def constraint_without_attributes(gv):
     return "invalid constraint: bad attribute count"
 
 
-def constraint_attribute_count_past_its_attributes(gv):
-    # 257 narrows to the healthy 1 in C (a uint8_t); here it reads past the
-    # constraint's one attribute.
+def constraint_attribute_count_past_255(gv):
+    # CREATE and DROP take at most 255 properties, and C keeps the count in a
+    # byte: refused before any attribute is read.
     c = f"{_schema(gv, 'N')}.constraint[0]"
     assert gv.fields[f"{c}.attribute_count"].value == 1
-    gv.set_uint(f"{c}.attribute_count", 257)
-    return None
+    gv.set_uint(f"{c}.attribute_count", 256)
+    return "invalid constraint: bad attribute count 256"
+
+
+def constraint_attribute_twice(gv):
+    # CREATE refuses a property named twice, and DROP could not name such a
+    # constraint.
+    c = f"{_schema(gv, 'N')}.constraint[0]"
+    assert gv.fields[f"{c}.attribute_count"].value == 1
+    gv.set_uint(f"{c}.attribute_count", 2)
+    gv.insert_uint_after(f"{c}.attribute[0]", gv.fields[f"{c}.attribute[0]"].value)
+    return "listed twice"
 
 
 def constraint_attribute_wraps(gv):
@@ -1252,8 +1262,8 @@ MALFORMED = [
     deleted_nodes_buffer_size, deleted_node_id_out_of_range, deleted_edge_id_out_of_range,
     duplicate_attribute_name, unterminated_attribute_name, duplicate_label,
     schema_out_of_order, unknown_constraint_type, constraint_unknown_attribute,
-    constraint_without_attributes, constraint_attribute_count_past_its_attributes,
-    constraint_attribute_wraps, unique_constraint_without_index, duplicate_constraint,
+    constraint_without_attributes, constraint_attribute_count_past_255,
+    constraint_attribute_twice, constraint_attribute_wraps, unique_constraint_without_index, duplicate_constraint,
     unsupported_index_language, invalid_index_field_type, invalid_vector_metric,
     label_count_disagrees_with_schema, relation_count_past_the_payload,
     label_matrix_unknown_label, label_matrix_negative_label, label_matrix_missing,
