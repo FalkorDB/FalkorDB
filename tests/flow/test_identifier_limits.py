@@ -6,6 +6,8 @@ from index_utils import *
 from click.testing import CliRunner
 from falkordb_bulk_loader.bulk_insert import bulk_insert
 
+from checked_query import delete_graph, query, query_exception
+
 GRAPH_ID = "identifier_limits"
 
 
@@ -373,3 +375,39 @@ class testLongClauseChains:
         q = f"WITH 1 AS seed WHERE {where} {long_chain_unwinds(5500)} RETURN count(*)"
         assert self.graph.query(q).result_set == [[1]]
         self.server_is_up()
+
+
+# The same chains through checked_query, so each read also runs through
+# GRAPH.RECORD and RO_QUERY at full depth.
+class testLongClauseChainsChecked:
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("long_chains_checked")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_long_clause_chains_run(self):
+        # Every clause stacks an operator on the previous clause's, and the
+        # optimizer and runtime recurse once per operator: 2000 chained UNWINDs,
+        # or about 300 OPTIONAL MATCH ... WHERE / CALL {} clauses, overflowed a
+        # worker's stack and took the server down. C runs these; so must we.
+        query(self.graph, "CREATE (:N {v: 1})-[:R]->(:N {v: 2})", write=True)
+        unwinds = lambda n: " ".join(f"UNWIND [1] AS x{i}" for i in range(n))
+        assert query(self.graph, f"{unwinds(2000)} RETURN count(*)").result_set == [[1]]
+        q = "MATCH (a) " + " ".join(
+            f"OPTIONAL MATCH (a)-->(b{i}) WHERE b{i}.v > 0" for i in range(400)
+        )
+        assert query(self.graph, f"{q} RETURN count(*)").result_set == [[2]]
+        q = "UNWIND [1] AS x0 " + " ".join(
+            f"CALL {{ WITH x{i} RETURN x{i} + 1 AS x{i + 1} }}" for i in range(400)
+        )
+        assert query(self.graph, f"{q} RETURN x400").result_set == [[401]]
+        # far past anything C runs, it is a clean error and the server stays up
+        query_exception(
+            self.graph,
+            f"{unwinds(10001)} RETURN count(*)",
+            "Query nesting exceeds the maximum depth of 10000",
+        )
+        assert query(self.graph, "RETURN 1").result_set == [[1]]
