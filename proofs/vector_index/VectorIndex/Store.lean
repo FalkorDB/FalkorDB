@@ -1,10 +1,11 @@
 /-!
 # The vector store's tree (`graph/src/graph/vector_store.rs`)
 
-A model of `VectorStore`'s radix tree: leaves of 32 slots under inner nodes of 256
-children, the root's height growing with the largest id set. A vector is abstract (`V`):
-the model says which vector each id holds in one version. The allocation, its count and
-the byte count and the prefetch are not modelled (README, "What the model does not cover").
+A model of `VectorStore`'s radix tree: leaves of 32 slots under directories of 256 leaves
+and upper nodes of 256 directories, under a root array with one upper node per 2^21 ids. A
+vector is abstract (`V`):
+the model says which vector each id holds in one version. The allocation, its count, the
+byte count and the prefetch are not modelled (README, "What the model does not cover").
 
 Each Rust array is a function `Nat → Option _`, and writing slot `i` is `upd`.
 -/
@@ -28,17 +29,15 @@ def leafSlot (id : Nat) : Nat := id % 32
 
 theorem leafSlot_lt (id : Nat) : leafSlot id < 32 := Nat.mod_lt _ (by decide)
 
--- RUST graph/src/graph/vector_store.rs `span_bits` [PROVEN] spanBits_eq
-/-- `span_bits`: the id bits a node `h` levels above the leaves resolves: a leaf 5 bits,
-    each inner level 8 more. -/
+/-- `Node::SPAN_BITS`: the id bits a node `h` levels above the leaves resolves: a leaf 5
+    bits, each inner level 8 more. -/
 def spanBits : Nat → Nat
   | 0 => 5
   | h + 1 => spanBits h + 8
 
--- RUST graph/src/graph/vector_store.rs `index` [PROVEN] index_lt, mod_span_succ
-/-- `index`: the child of `id` in an inner node whose children are `h` levels above the
-    leaves, the Rust's `index(id, h + 1)`: bits `spanBits h` to `spanBits h + 7` of the
-    id. -/
+-- RUST graph/src/graph/vector_store.rs `Inner::index` [PROVEN] index_lt, mod_span_succ
+/-- `Inner::index`: the child of `id` in an inner node whose children are `h` levels above
+    the leaves: bits `spanBits h` to `spanBits h + 7` of the id. -/
 def index (h id : Nat) : Nat := id / 2 ^ spanBits h % 256
 
 theorem index_lt (h id : Nat) : index h id < 256 := Nat.mod_lt _ (by decide)
@@ -61,23 +60,27 @@ structure Inner (C : Type) where
   live : Nat
 
 /-- The node `h` levels above the leaves: a `Leaf` at 0, an `Inner` over the level below
-    above it. The Rust keeps the root's height beside it and counts it down on each walk;
-    an inner node's `Children` hold leaves at height 1 and inner nodes above. -/
+    above it. The Rust's levels are `Leaf`, `Directory` (`Inner<Leaf>`) and `Upper`
+    (`Inner<Directory>`), heights 0, 1 and 2; the model is generic in the height as
+    `impl<Child: Node> Node for Inner<Child>` is generic in the child. -/
 def Tree (V : Type) : Nat → Type
   | 0 => Leaf V
   | h + 1 => Inner (Tree V h)
 
 variable {V : Type}
 
--- RUST graph/src/graph/vector_store.rs `Leaf::empty` [PROVEN] get_empty
--- RUST graph/src/graph/vector_store.rs `Inner::empty` [PROVEN] get_empty
-/-- `Leaf::empty`, `Inner::empty`: no vector, no child. -/
+-- RUST graph/src/graph/vector_store.rs `Node::empty` [PROVEN] get_empty
+-- RUST graph/src/graph/vector_store.rs `<Leaf as Node>::empty` [PROVEN] get_empty
+-- RUST graph/src/graph/vector_store.rs `<Inner<Child> as Node>::empty` [PROVEN] get_empty
+/-- `Node::empty`: no vector, no child. -/
 def empty : (h : Nat) → Tree V h
   | 0 => (⟨fun _ => none, 0⟩ : Leaf V)
   | _ + 1 => (⟨fun _ => none, 0⟩ : Inner _)
 
--- RUST graph/src/graph/vector_store.rs `Inner::leaf` [PROVEN] get_set_self, get_set_other
-/-- `Inner::leaf`, then the slot: the vector of `id` under a node of height `h`. -/
+-- RUST graph/src/graph/vector_store.rs `Node::leaf` [PROVEN] get_set_self, get_set_other
+-- RUST graph/src/graph/vector_store.rs `<Leaf as Node>::leaf` [PROVEN] get_set_self, get_set_other
+-- RUST graph/src/graph/vector_store.rs `<Inner<Child> as Node>::leaf` [PROVEN] get_set_self, get_set_other
+/-- `Node::leaf`, then the slot: the vector of `id` under a node of height `h`. -/
 def get : (h : Nat) → Tree V h → Nat → Option V
   | 0, t, id => Leaf.vectors t (leafSlot id)
   | h + 1, t, id =>
@@ -95,11 +98,11 @@ def Leaf.put (t : Leaf V) (slot : Nat) (v : V) : Leaf V × Option V :=
   (⟨upd t.vectors slot (some v), if (t.vectors slot).isNone then t.live + 1 else t.live⟩,
     t.vectors slot)
 
--- RUST graph/src/graph/vector_store.rs `Inner::leaf_mut` [PROVEN] get_set_self, get_set_other, wf_set
--- RUST graph/src/graph/vector_store.rs `child_mut` [PROVEN] get_set_self, get_set_other, wf_set
-/-- `Inner::leaf_mut` then `Leaf::put`: `id`'s vector set to `v` under a node of height
-    `h`, each missing child created by `child_mut` (one more live child), and the vector
-    replaced. -/
+-- RUST graph/src/graph/vector_store.rs `Node::leaf_mut` [PROVEN] get_set_self, get_set_other, wf_set
+-- RUST graph/src/graph/vector_store.rs `<Leaf as Node>::leaf_mut` [PROVEN] get_set_self, get_set_other, wf_set
+-- RUST graph/src/graph/vector_store.rs `<Inner<Child> as Node>::leaf_mut` [PROVEN] get_set_self, get_set_other, wf_set
+/-- `Node::leaf_mut` then `Leaf::put`: `id`'s vector set to `v` under a node of height `h`,
+    each missing child created (one more live child), and the vector replaced. -/
 def set : (h : Nat) → Tree V h → Nat → V → Tree V h × Option V
   | 0, t, id, v => Leaf.put t (leafSlot id) v
   | h + 1, t, id, v =>
@@ -155,7 +158,7 @@ theorem get_set_other (h : Nat) (t : Tree V h) (id id' : Nat) (v : V)
 
 The Rust keeps each node's live count equal to its present slots, uses no slot past the
 array's end, and never keeps a child that holds nothing. `holds_only` relies on the first,
-and the store on the last: a version holding no vector has no root. -/
+and the store on the last: an upper node that holds nothing leaves its root slot. -/
 
 /-- How many of `f 0`, …, `f (n - 1)` are present. -/
 def countSome {α : Type} (f : Nat → Option α) : Nat → Nat
@@ -313,10 +316,10 @@ theorem wf_set (h : Nat) (t : Tree V h) (id : Nat) (v : V) (hw : WF h t) :
 
 /-! ## Removing -/
 
--- RUST graph/src/graph/vector_store.rs `Leaf::holds_only` [PROVEN] holdsOnly_spec
--- RUST graph/src/graph/vector_store.rs `Inner::holds_only` [PROVEN] holdsOnly_spec
--- RUST graph/src/graph/vector_store.rs `Root::holds_only` [PROVEN] holdsOnly_spec
-/-- `Leaf::holds_only`, `Inner::holds_only`: one live entry, and it is on `id`'s path. -/
+-- RUST graph/src/graph/vector_store.rs `Node::holds_only` [PROVEN] holdsOnly_spec
+-- RUST graph/src/graph/vector_store.rs `<Leaf as Node>::holds_only` [PROVEN] holdsOnly_spec
+-- RUST graph/src/graph/vector_store.rs `<Inner<Child> as Node>::holds_only` [PROVEN] holdsOnly_spec
+/-- `Node::holds_only`: one live entry, and it is on `id`'s path. -/
 def holdsOnly : (h : Nat) → Tree V h → Nat → Bool
   | 0, t, id => Leaf.live t == 1 && (Leaf.vectors t (leafSlot id)).isSome
   | h + 1, t, id =>
@@ -361,11 +364,12 @@ theorem holdsOnly_spec (h : Nat) (t : Tree V h) (id : Nat) (hw : WF h t)
           countSome_one _ 256 _ (index_lt h id) (by simp [hc]) (hl ▸ h1) _ (index_lt h id') hi
         simp [this]
 
--- RUST graph/src/graph/vector_store.rs `Leaf::remove` [PROVEN] remove_removed, get_remove_self, get_remove_other, wf_remove, remove_live_pos
--- RUST graph/src/graph/vector_store.rs `Inner::remove` [PROVEN] remove_removed, get_remove_self, get_remove_other, wf_remove, remove_live_pos
-/-- `Inner::remove`, `Leaf::remove`: a child that holds only `id`'s vector is dropped whole (one live child
-    fewer), any other is descended into; a leaf clears the slot. Returns the vector
-    removed. -/
+-- RUST graph/src/graph/vector_store.rs `Node::remove` [PROVEN] remove_removed, get_remove_self, get_remove_other, wf_remove, remove_live_pos
+-- RUST graph/src/graph/vector_store.rs `<Leaf as Node>::remove` [PROVEN] remove_removed, get_remove_self, get_remove_other, wf_remove, remove_live_pos
+-- RUST graph/src/graph/vector_store.rs `<Inner<Child> as Node>::remove` [PROVEN] remove_removed, get_remove_self, get_remove_other, wf_remove, remove_live_pos
+/-- `Node::remove`: in an inner node, a child that holds only `id`'s vector is dropped
+    whole (one live child fewer), any other is descended into; a leaf clears the slot.
+    Returns the vector removed. -/
 def remove : (h : Nat) → Tree V h → Nat → Tree V h × Option V
   | 0, t, id =>
     match Leaf.vectors t (leafSlot id) with
@@ -524,343 +528,193 @@ theorem wf_remove (h : Nat) (t : Tree V h) (id : Nat) (hw : WF h t) :
               remove_live_pos h c id (hch _ c e).2 (by simpa using ho)⟩
           · rw [upd_other _ _ hie] at e'; exact hch i c' e'
 
-/-! ## The directory, for the prefetch -/
-
--- RUST graph/src/graph/vector_store.rs `Inner::directory` [PROVEN] get_directory_span, get_directory
-/-- `Inner::directory`: the node one level above the leaves on `id`'s path, if there is
-    one; none for a leaf, which the Rust never asks. -/
-def directory : (h : Nat) → Tree V h → Nat → Option (Tree V 1)
-  | 0, _, _ => none
-  | 1, t, _ => some t
-  | h + 2, t, id =>
-    match Inner.children t (index (h + 1) id) with
-    | none => none
-    | some c => directory (h + 1) c id
-
-/-- The prefetch's walk, to the directory and then one slot down, reaches the leaf a read
-    does. -/
-theorem get_directory (h : Nat) (t : Tree V (h + 1)) (id : Nat) :
-    get (h + 1) t id =
-      match directory (h + 1) t id with
-      | none => none
-      | some d => get 1 d id := by
-  induction h with
-  | zero => rfl
-  | succ h ih =>
-    change Inner (Tree V (h + 1)) at t
-    obtain ⟨ch, live⟩ := t
-    simp only [get, directory]
-    cases ch (index (h + 1) id) with
-    | none => rfl
-    | some c => exact ih c
-
-/-! ## The root -/
-
-theorem spanBits_eq (h : Nat) : spanBits h = 5 + 8 * h := by
-  induction h with
-  | zero => rfl
-  | succ h ih => simp only [spanBits, ih]; omega
-
-/-- Ids in one directory's span, the same bits from 13 up, take the same child at every
-    level above it. -/
-theorem index_of_same_directory (h id id' : Nat)
-    (hs : id' / 2 ^ spanBits 1 = id / 2 ^ spanBits 1) : index (h + 1) id' = index (h + 1) id := by
-  have key : ∀ x, x / 2 ^ spanBits (h + 1) = x / 2 ^ spanBits 1 / 2 ^ (8 * h) := by
-    intro x
-    rw [Nat.div_div_eq_div_mul, ← Nat.pow_add, spanBits_eq, spanBits_eq]
-    congr 2
-    omega
-  simp only [index, key, hs]
-
-/-- The directory the walk finds for `id` serves every id of its span: through it, then one
-    slot down, each reads what a read does. A directory the walk missed would break this
-    for any id of the span that holds a vector, and a well-formed tree keeps no empty
-    node. -/
-theorem get_directory_span (h : Nat) (t : Tree V (h + 1)) (id id' : Nat)
-    (hs : id' / 2 ^ spanBits 1 = id / 2 ^ spanBits 1) :
-    get (h + 1) t id' =
-      match directory (h + 1) t id with
-      | none => none
-      | some d => get 1 d id' := by
-  induction h with
-  | zero => rfl
-  | succ h ih =>
-    change Inner (Tree V (h + 1)) at t
-    obtain ⟨ch, live⟩ := t
-    simp only [get, directory, index_of_same_directory h id id' hs]
-    cases ch (index (h + 1) id) with
-    | none => rfl
-    | some c => exact ih c
-
--- RUST graph/src/graph/vector_store.rs `spans` [PROVEN] spans_heightFor, spans_mono
-/-- `spans`: whether a root of height `h` resolves `id`, all its bits. The Rust tests
-    `id >> span_bits(height) == 0`, true when the shift is past 64 bits: the same for every
-    `u64`. -/
-def spans (h id : Nat) : Bool := id < 2 ^ spanBits h
-
-theorem spans_mono {h h' id : Nat} (hle : h ≤ h') (hs : spans h id) : spans h' id := by
-  simp only [spans, decide_eq_true_eq] at *
-  exact Nat.lt_of_lt_of_le hs
-    (Nat.pow_le_pow_right (by decide) (by rw [spanBits_eq, spanBits_eq]; omega))
-
--- RUST graph/src/graph/vector_store.rs `height_for` [PROVEN] spans_heightFor, heightFor_le_eight
-/-- `height_for`: the least height whose root spans `id`, from its significant bits. -/
-def heightFor (id : Nat) : Nat :=
-  let bits := if id = 0 then 0 else id.log2 + 1
-  if bits ≤ 5 then 0 else (bits - 5 + 7) / 8
-
-theorem spans_heightFor (id : Nat) : spans (heightFor id) id := by
-  simp only [spans, decide_eq_true_eq]
-  by_cases h0 : id = 0
-  · subst h0; exact Nat.two_pow_pos _
-  · have hlt : id < 2 ^ (id.log2 + 1) := Nat.lt_log2_self
-    refine Nat.lt_of_lt_of_le hlt (Nat.pow_le_pow_right (by decide) ?_)
-    simp only [heightFor, h0, ite_false, spanBits_eq]
-    split <;> omega
-
-/-- Every `u64` id fits under a root of height 8, so a root's height never passes 8 and
-    `index` never shifts a `u64` by 64 bits or more. -/
-theorem heightFor_le_eight (id : Nat) (h64 : id < 2 ^ 64) : heightFor id ≤ 8 := by
-  simp only [heightFor]
-  by_cases h0 : id = 0
-  · simp [h0]
-  · have := (Nat.log2_lt h0).2 h64
-    simp only [h0, ite_false]
-    split <;> omega
-
--- RUST graph/src/graph/vector_store.rs `Root::above` [PROVEN] getAt_above, wf_above
-/-- `Root::above`: a new root one level up, whose first child is `t`. -/
-def above (h : Nat) (t : Tree V h) : Tree V (h + 1) :=
-  (⟨upd (fun _ => none) 0 (some t), 1⟩ : Inner (Tree V h))
-
--- RUST graph/src/graph/vector_store.rs `Root::leaf` [PROVEN] getAt_above, storeGet_set_self, storeGet_set_other, storeGet_remove_other
-/-- `Root::leaf`, then the slot: `id`'s vector under a root of height `h`, none when the
-    root does not span it. -/
-def getAt (g : Σ h, Tree V h) (id : Nat) : Option V :=
-  if spans g.1 id then get g.1 g.2 id else none
-
-theorem getAt_above (h : Nat) (t : Tree V h) (id : Nat) :
-    getAt ⟨h + 1, above h t⟩ id = getAt ⟨h, t⟩ id := by
-  simp only [getAt, spans, decide_eq_true_eq]
-  have hpow : 2 ^ spanBits (h + 1) = 2 ^ spanBits h * 256 := by
-    simp only [spanBits, Nat.pow_add]
-  have hp : 0 < 2 ^ spanBits h := Nat.two_pow_pos _
-  by_cases hs : id < 2 ^ spanBits h
-  · have hin : id < 2 ^ spanBits (h + 1) := by rw [hpow]; omega
-    have hi : index h id = 0 := by simp [index, Nat.div_eq_of_lt hs]
-    simp [hs, hin, get, above, hi]
-  · simp only [hs, ite_false]
-    split
-    · next hin =>
-      have hlo : 1 ≤ id / 2 ^ spanBits h := (Nat.le_div_iff_mul_le hp).2 (by omega)
-      have hhi : id / 2 ^ spanBits h < 256 := (Nat.div_lt_iff_lt_mul hp).2 (by rw [hpow] at hin; omega)
-      have hi : index h id ≠ 0 := by simp only [index, Nat.mod_eq_of_lt hhi]; omega
-      simp [get, above, upd_other _ _ hi]
-    · rfl
-
-theorem wf_above (h : Nat) (t : Tree V h) (hw : WF h t) (hpos : 0 < liveOf h t) :
-    WF (h + 1) (above h t) ∧ 0 < liveOf (h + 1) (above h t) := by
-  have hc := countSome_upd (fun _ => (none : Option (Tree V h))) 0 (some t) 256 (by decide)
-  rw [countSome_none] at hc
-  refine ⟨⟨?_, fun j hj => ?_, fun i c e => ?_⟩, by simp [liveOf, above]⟩
-  · show 1 = countSome (upd (fun _ => none) 0 (some t)) 256
-    simp at hc; omega
-  · show upd (fun _ => none) 0 (some t) j = none
-    rw [upd_other _ _ (by omega)]
-  · change upd (fun _ => none) 0 (some t) i = some c at e
-    by_cases hi : i = 0
-    · subst hi; simp at e; subst e; exact ⟨hw, hpos⟩
-    · rw [upd_other _ _ hi] at e; exact nomatch e
-
 /-! ## The store -/
 
--- RUST graph/src/graph/vector_store.rs `Root::height` [PROVEN] grow_height, getAt_grow
-/-- `VectorStore`'s root: none (`Root::Empty`), or a tree with its height (`Root::height`). The vector count
-    and the bytes beside it are not modelled. -/
-abbrev Store (V : Type) := Option (Σ h, Tree V h)
+-- RUST graph/src/graph/vector_store.rs `root_slot` [PROVEN] storeGet_set_self, storeGet_set_other, storeGet_remove_other
+/-- `root_slot`: the root slot of `id`, its bits from 21 up. The slot's upper node, the
+    tree of height 2, resolves the 21 bits below. -/
+def rootSlot (id : Nat) : Nat := id / 2 ^ spanBits 2
 
-/-- What the Rust keeps of a version: a root holds something, and is well-formed. -/
-def StoreWF : Store V → Prop
-  | none => True
-  | some g => WF g.1 g.2 ∧ 0 < liveOf g.1 g.2
+/-- Two ids with the same root slot are the same id when their low 21 bits are the same. -/
+theorem low_ne_of_rootSlot_eq {id id' : Nat} (hne : id' ≠ id) (hs : rootSlot id' = rootSlot id) :
+    id' % 2 ^ spanBits 2 ≠ id % 2 ^ spanBits 2 := by
+  intro e
+  apply hne
+  simp only [rootSlot] at hs
+  calc id' = 2 ^ spanBits 2 * (id' / 2 ^ spanBits 2) + id' % 2 ^ spanBits 2 :=
+        (Nat.div_add_mod _ _).symm
+    _ = 2 ^ spanBits 2 * (id / 2 ^ spanBits 2) + id % 2 ^ spanBits 2 := by rw [hs, e]
+    _ = id := Nat.div_add_mod _ _
 
+/-- `VectorStore`'s root array: slot `i` holds the upper node of ids `i * 2^21` up to
+    `(i + 1) * 2^21 - 1`, if there is one. A slot past the array's end reads as none, as
+    `Vec::get` does, so the model's root is a function like every other array, and the
+    Rust's empty store, which has no array, is the function that is none everywhere. The
+    Rust frees the array when its vector count reaches 0, when every slot is already none:
+    the same map. The count and the bytes are not modelled. -/
+abbrev Store (V : Type) := Nat → Option (Tree V 2)
+
+/-- What the Rust keeps of a version: every upper node in the root is well-formed and
+    holds something; one left holding nothing leaves its slot. -/
+def StoreWF (s : Store V) : Prop := ∀ i t, s i = some t → WF 2 t ∧ 0 < liveOf 2 t
+
+-- RUST graph/src/graph/vector_store.rs `VectorStore::upper` [PROVEN] storeGet_new, storeGet_set_self, storeGet_set_other, storeGet_remove_self, storeGet_remove_other
 -- RUST graph/src/graph/vector_store.rs `VectorStore::get` [PROVEN] storeGet_new, storeGet_set_self, storeGet_set_other, storeGet_remove_self, storeGet_remove_other
-/-- `VectorStore::get`: `id`'s vector at this version. -/
-def storeGet : Store V → Nat → Option V
-  | none, _ => none
-  | some g, id => getAt g id
+/-- `VectorStore::get`: `VectorStore::upper`, then `Node::leaf` and the slot: `id`'s vector
+    at this version. -/
+def storeGet (s : Store V) (id : Nat) : Option V :=
+  match s (rootSlot id) with
+  | none => none
+  | some t => get 2 t id
 
 -- RUST graph/src/graph/vector_store.rs `VectorStore::new` [PROVEN] storeGet_new, storeWF_new
-theorem storeGet_new (id : Nat) : storeGet (none : Store V) id = none := rfl
+/-- `VectorStore::new`: no root array. -/
+def storeNew : Store V := fun _ => none
 
-theorem storeWF_new : StoreWF (none : Store V) := trivial
+theorem storeGet_new (id : Nat) : storeGet (storeNew : Store V) id = none := rfl
 
-/-- The root `n` levels up, each a new root above the last. -/
-def raise : (h : Nat) → Tree V h → Nat → (Σ h, Tree V h)
-  | h, t, 0 => ⟨h, t⟩
-  | h, t, n + 1 => raise (h + 1) (above h t) n
+theorem storeWF_new : StoreWF (storeNew : Store V) := fun _ _ e => nomatch e
 
--- RUST graph/src/graph/vector_store.rs `VectorStore::grow_to` [PROVEN] grow_height, getAt_grow, wf_grow
--- RUST graph/src/graph/vector_store.rs `Root::empty_of_height` [PROVEN] getAt_grow, wf_grow
-/-- `VectorStore::grow_to`: an empty root of height `n` in an empty store; else the root
-    raised until its height is at least `n`. -/
-def grow : Store V → Nat → (Σ h, Tree V h)
-  | none, n => ⟨n, empty n⟩
-  | some g, n => raise g.1 g.2 (n - g.1)
-
-theorem raise_height (h : Nat) (t : Tree V h) (k : Nat) : (raise h t k).1 = h + k := by
-  induction k generalizing h with
-  | zero => rfl
-  | succ k ih => simp only [raise, ih]; omega
-
-theorem grow_height (s : Store V) (n : Nat) : n ≤ (grow s n).1 := by
-  cases s with
-  | none => exact Nat.le_refl _
-  | some g => simp only [grow, raise_height]; omega
-
-theorem getAt_raise (h : Nat) (t : Tree V h) (k id : Nat) :
-    getAt (raise h t k) id = getAt ⟨h, t⟩ id := by
-  induction k generalizing h with
-  | zero => rfl
-  | succ k ih => simp only [raise, ih, getAt_above]
-
-theorem getAt_grow (s : Store V) (n id : Nat) : getAt (grow s n) id = storeGet s id := by
-  cases s with
-  | none => simp [grow, getAt, storeGet, get_empty]
-  | some g => exact getAt_raise g.1 g.2 _ id
-
-theorem wf_raise (h : Nat) (t : Tree V h) (k : Nat) (hw : WF h t) (hpos : 0 < liveOf h t) :
-    WF (raise h t k).1 (raise h t k).2 := by
-  induction k generalizing h with
-  | zero => exact hw
-  | succ k ih => exact ih (h + 1) (above h t) (wf_above h t hw hpos).1 (wf_above h t hw hpos).2
-
-theorem wf_grow (s : Store V) (n : Nat) (hw : StoreWF s) : WF (grow s n).1 (grow s n).2 := by
-  cases s with
-  | none => exact wf_empty n
-  | some g => exact wf_raise g.1 g.2 _ hw.1 hw.2
+/-- The upper node `VectorStore::set` writes for `id`: the slot's, or an empty one when the
+    slot has none (the array grown to hold the slot, any new slots empty). -/
+def upperFor (s : Store V) (id : Nat) : Tree V 2 :=
+  match s (rootSlot id) with
+  | some t => t
+  | none => empty 2
 
 -- RUST graph/src/graph/vector_store.rs `VectorStore::set` [PROVEN] run_refines, storeGet_set_self, storeGet_set_other, storeSet_replaced, storeWF_set
-/-- `VectorStore::set`: grow the root to span `id`, then set; and the vector replaced. -/
+/-- `VectorStore::set`: the tree's set in `id`'s upper node, written back to its slot; and
+    the vector replaced. -/
 def storeSet (s : Store V) (id : Nat) (v : V) : Store V × Option V :=
-  let g := grow s (heightFor id)
-  (some ⟨g.1, (set g.1 g.2 id v).1⟩, (set g.1 g.2 id v).2)
-
-theorem spans_grow (s : Store V) (id : Nat) : spans (grow s (heightFor id)).1 id :=
-  spans_mono (grow_height s _) (spans_heightFor id)
+  (upd s (rootSlot id) (some (set 2 (upperFor s id) id v).1), (set 2 (upperFor s id) id v).2)
 
 theorem storeGet_set_self (s : Store V) (id : Nat) (v : V) :
     storeGet (storeSet s id v).1 id = some v := by
-  simp [storeSet, storeGet, getAt, spans_grow, get_set_self]
+  simp [storeSet, storeGet, get_set_self]
 
 theorem storeSet_replaced (s : Store V) (id : Nat) (v : V) :
     (storeSet s id v).2 = storeGet s id := by
-  rw [← getAt_grow s (heightFor id) id]
-  simp [storeSet, getAt, spans_grow, set_replaced]
-
-/-- Ids below `2 ^ spanBits h` are their own low bits. -/
-theorem mod_of_spans {h id : Nat} (hs : spans h id) : id % 2 ^ spanBits h = id :=
-  Nat.mod_eq_of_lt (by simpa [spans] using hs)
+  simp only [storeSet, storeGet, upperFor]
+  cases s (rootSlot id) <;> simp [set_replaced, get_empty]
 
 theorem storeGet_set_other (s : Store V) (id id' : Nat) (v : V) (hne : id' ≠ id) :
     storeGet (storeSet s id v).1 id' = storeGet s id' := by
-  rw [← getAt_grow s (heightFor id) id']
-  simp only [storeSet, storeGet, getAt]
-  split
-  · next hs =>
-    rw [get_set_other _ _ _ _ _ (by rw [mod_of_spans hs, mod_of_spans (spans_grow s id)]; exact hne)]
-  · rfl
+  simp only [storeSet, storeGet]
+  by_cases hs : rootSlot id' = rootSlot id
+  · rw [hs, upd_same]
+    simp only
+    rw [get_set_other _ _ _ _ _ (low_ne_of_rootSlot_eq hne hs)]
+    simp only [upperFor]
+    cases s (rootSlot id) <;> simp [get_empty]
+  · rw [upd_other _ _ hs]
 
 theorem storeWF_set (s : Store V) (id : Nat) (v : V) (hw : StoreWF s) :
-    StoreWF (storeSet s id v).1 :=
-  ⟨wf_set _ _ id v (wf_grow s _ hw), set_live_pos _ _ id v (wf_grow s _ hw)⟩
+    StoreWF (storeSet s id v).1 := by
+  have hu : WF 2 (upperFor s id) := by
+    simp only [upperFor]
+    cases e : s (rootSlot id) with
+    | none => exact wf_empty 2
+    | some t => exact (hw _ t e).1
+  intro i t e
+  simp only [storeSet] at e
+  by_cases hi : i = rootSlot id
+  · subst hi
+    simp only [upd_same, Option.some.injEq] at e
+    subst e
+    exact ⟨wf_set 2 _ id v hu, set_live_pos 2 _ id v hu⟩
+  · rw [upd_other _ _ hi] at e
+    exact hw i t e
 
 -- RUST graph/src/graph/vector_store.rs `VectorStore::remove` [PROVEN] run_refines, storeRemove_removed, storeGet_remove_self, storeGet_remove_other, storeWF_remove
-/-- `VectorStore::remove`: nothing changes when `id` holds no vector; a root that holds only
-    `id`'s vector goes, leaving the store empty; else the tree's remove. And the vector
+/-- `VectorStore::remove`: nothing changes when `id` holds no vector; an upper node that
+    holds only `id`'s vector leaves its slot; else the tree's remove in it. And the vector
     removed. -/
 def storeRemove (s : Store V) (id : Nat) : Store V × Option V :=
-  match s with
-  | none => (none, none)
-  | some g =>
-    if (getAt g id).isNone then (s, none)
-    else if holdsOnly g.1 g.2 id then (none, get g.1 g.2 id)
-    else (some ⟨g.1, (remove g.1 g.2 id).1⟩, (remove g.1 g.2 id).2)
-
-/-- A vector found under a root is an id the root spans. -/
-theorem spans_of_getAt {g : Σ h, Tree V h} {id : Nat} (hn : ¬(getAt g id).isNone = true) :
-    spans g.1 id = true := by
-  cases e : spans g.1 id
-  · simp [getAt, e] at hn
-  · rfl
+  match s (rootSlot id) with
+  | none => (s, none)
+  | some t =>
+    if (get 2 t id).isNone then (s, none)
+    else if holdsOnly 2 t id then (upd s (rootSlot id) none, get 2 t id)
+    else (upd s (rootSlot id) (some (remove 2 t id).1), (remove 2 t id).2)
 
 theorem storeRemove_removed (s : Store V) (id : Nat) :
     (storeRemove s id).2 = storeGet s id := by
-  cases s with
+  simp only [storeRemove, storeGet]
+  cases s (rootSlot id) with
   | none => rfl
-  | some g =>
-    simp only [storeRemove, storeGet]
-    by_cases hn : (getAt g id).isNone = true
+  | some t =>
+    simp only
+    by_cases hn : (get 2 t id).isNone = true
     · rw [ite_eq_left hn]; exact (Option.isNone_iff_eq_none.1 hn).symm
     · rw [ite_eq_right hn]
-      have hs := spans_of_getAt hn
-      by_cases ho : holdsOnly g.1 g.2 id = true
-      · rw [ite_eq_left ho]; simp [getAt, hs]
-      · rw [ite_eq_right ho]; simp [getAt, hs, remove_removed]
+      by_cases ho : holdsOnly 2 t id = true
+      · rw [ite_eq_left ho]
+      · rw [ite_eq_right ho]; exact remove_removed 2 t id
 
 theorem storeGet_remove_self (s : Store V) (id : Nat) :
     storeGet (storeRemove s id).1 id = none := by
-  cases s with
-  | none => rfl
-  | some g =>
-    simp only [storeRemove]
-    by_cases hn : (getAt g id).isNone = true
-    · rw [ite_eq_left hn]; exact Option.isNone_iff_eq_none.1 hn
+  unfold storeRemove
+  cases e : s (rootSlot id) with
+  | none => simp [storeGet, e]
+  | some t =>
+    simp only
+    by_cases hn : (get 2 t id).isNone = true
+    · rw [ite_eq_left hn]; simp only [storeGet, e]; exact Option.isNone_iff_eq_none.1 hn
     · rw [ite_eq_right hn]
-      by_cases ho : holdsOnly g.1 g.2 id = true
-      · rw [ite_eq_left ho]; rfl
-      · rw [ite_eq_right ho]; simp [storeGet, getAt, get_remove_self]
+      by_cases ho : holdsOnly 2 t id = true
+      · rw [ite_eq_left ho]; simp [storeGet]
+      · rw [ite_eq_right ho]; simp [storeGet, get_remove_self]
 
 theorem storeGet_remove_other (s : Store V) (id id' : Nat) (hw : StoreWF s) (hne : id' ≠ id) :
     storeGet (storeRemove s id).1 id' = storeGet s id' := by
-  cases s with
+  unfold storeRemove
+  cases e : s (rootSlot id) with
   | none => rfl
-  | some g =>
-    obtain ⟨hwf, -⟩ := hw
-    simp only [storeRemove]
-    by_cases hn : (getAt g id).isNone = true
+  | some t =>
+    simp only
+    by_cases hn : (get 2 t id).isNone = true
     · rw [ite_eq_left hn]
     · rw [ite_eq_right hn]
-      have hs := spans_of_getAt hn
-      by_cases ho : holdsOnly g.1 g.2 id = true
-      · rw [ite_eq_left ho]
-        simp only [storeGet, getAt]
-        split
-        · next hs' =>
-          exact ((holdsOnly_spec _ _ id hwf ho).2 id'
-            (by rw [mod_of_spans hs, mod_of_spans hs']; exact hne)).symm
-        · rfl
-      · rw [ite_eq_right ho]
-        simp only [storeGet, getAt]
-        split
-        · next hs' =>
-          exact get_remove_other _ _ id id' hwf (by rw [mod_of_spans hs, mod_of_spans hs']; exact hne)
-        · rfl
+      by_cases hs : rootSlot id' = rootSlot id
+      · have hlow := low_ne_of_rootSlot_eq hne hs
+        have hwf := (hw _ t e).1
+        by_cases ho : holdsOnly 2 t id = true
+        · rw [ite_eq_left ho]
+          simp only [storeGet, hs, upd_same, e]
+          exact ((holdsOnly_spec 2 t id hwf ho).2 id' hlow).symm
+        · rw [ite_eq_right ho]
+          simp only [storeGet, hs, upd_same, e]
+          exact get_remove_other 2 t id id' hwf hlow
+      · by_cases ho : holdsOnly 2 t id = true
+        · rw [ite_eq_left ho]; simp only [storeGet, upd_other _ _ hs]
+        · rw [ite_eq_right ho]; simp only [storeGet, upd_other _ _ hs]
 
 theorem storeWF_remove (s : Store V) (id : Nat) (hw : StoreWF s) :
     StoreWF (storeRemove s id).1 := by
-  cases s with
-  | none => trivial
-  | some g =>
-    obtain ⟨hwf, hpos⟩ := hw
-    simp only [storeRemove]
-    by_cases hn : (getAt g id).isNone = true
-    · rw [ite_eq_left hn]; exact ⟨hwf, hpos⟩
+  unfold storeRemove
+  cases e : s (rootSlot id) with
+  | none => exact hw
+  | some t =>
+    simp only
+    by_cases hn : (get 2 t id).isNone = true
+    · rw [ite_eq_left hn]; exact hw
     · rw [ite_eq_right hn]
-      by_cases ho : holdsOnly g.1 g.2 id = true
-      · rw [ite_eq_left ho]; trivial
-      · rw [ite_eq_right ho]
-        exact ⟨wf_remove _ _ id hwf, remove_live_pos _ _ id hpos (by simpa using ho)⟩
+      intro i c ec
+      by_cases ho : holdsOnly 2 t id = true
+      · rw [ite_eq_left ho] at ec
+        simp only at ec
+        by_cases hi : i = rootSlot id
+        · subst hi; simp at ec
+        · rw [upd_other _ _ hi] at ec; exact hw i c ec
+      · rw [ite_eq_right ho] at ec
+        simp only at ec
+        by_cases hi : i = rootSlot id
+        · subst hi
+          simp only [upd_same, Option.some.injEq] at ec
+          subst ec
+          exact ⟨wf_remove 2 t id (hw _ t e).1,
+            remove_live_pos 2 t id (hw _ t e).2 (by simpa using ho)⟩
+        · rw [upd_other _ _ hi] at ec; exact hw i c ec
 
 -- RUST graph/src/graph/vector_store.rs `VectorStore::fetch` [PROVEN] storeFetch_length, storeFetch_getElem, fetchUnder_nil
 /-- `VectorStore::fetch`: each id's vector at this version, in order. That each is the
@@ -936,9 +790,9 @@ theorem run_refines (ops : List (Op V)) (s : Store V) (m : Nat → Option V) (hw
 
 /-- From an empty store. -/
 theorem fresh_refines (ops : List (Op V)) :
-    StoreWF (ops.foldl Op.apply none) ∧
-      ∀ id, storeGet (ops.foldl Op.apply none) id = ops.foldl Op.applyMap (fun _ => none) id :=
-  run_refines ops none _ trivial (fun _ => rfl)
+    StoreWF (ops.foldl Op.apply storeNew) ∧
+      ∀ id, storeGet (ops.foldl Op.apply storeNew) id = ops.foldl Op.applyMap (fun _ => none) id :=
+  run_refines ops storeNew _ storeWF_new (fun _ => rfl)
 
 /-! ## Rust functions covered without a declaration of their own -/
 
@@ -954,16 +808,15 @@ theorem fresh_refines (ops : List (Op V)) :
 -- RUST graph/src/graph/vector_store.rs `<SharedVector as Deref>::deref` [NOT COVERED] the allocation and its holder count are raw memory, outside the model; tested by a_shared_vector_is_one_cache_line_aligned_allocation and memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `prefetch_line` [NOT COVERED] a cache hint: changes nothing a program observes but timing; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
 -- RUST graph/src/graph/vector_store.rs `prefetch_lines` [NOT COVERED] a cache hint: changes nothing a program observes but timing; tested by a_prefetch_changes_nothing_any_version_shows, a_prefetch_loads_the_lines_a_fetch_reads and prefetch_lines_asks_for_every_line_its_range_touches
--- RUST graph/src/graph/vector_store.rs `prefetch_in_stages` [NOT COVERED] cache hints only: changes nothing a program observes but timing; the walk it takes is get_directory_span; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
--- RUST graph/src/graph/vector_store.rs `VectorStore::prefetch` [NOT COVERED] cache hints only: changes nothing a program observes but timing; the walk it takes is get_directory_span; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
+-- RUST graph/src/graph/vector_store.rs `prefetch_in_stages` [NOT COVERED] cache hints only: changes nothing a program observes but timing; the walk it takes is storeGet's, the root slot and then get 2; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
+-- RUST graph/src/graph/vector_store.rs `VectorStore::prefetch` [NOT COVERED] cache hints only: changes nothing a program observes but timing; the walk it takes is storeGet's, the root slot and then get 2; tested by a_prefetch_changes_nothing_any_version_shows and a_prefetch_loads_the_lines_a_fetch_reads
 -- RUST graph/src/graph/vector_store.rs `SharedVector::allocate` [NOT COVERED] raw allocation and header write are outside the model; tested through new and try_from_fn by a_shared_vector_is_one_cache_line_aligned_allocation and a_vector_built_in_place_allocates_once_and_an_error_frees_it
 -- RUST graph/src/graph/vector_store.rs `SharedVector::try_from_fn` [NOT COVERED] allocation and in-place writes are outside the model; tested by a_vector_built_in_place_allocates_once_and_an_error_frees_it
 -- RUST graph/src/graph/vector_store.rs `<SharedVector as Debug>::fmt` [NOT COVERED] formatting is outside the model; tested by a_vector_prints_as_its_floats
--- RUST graph/src/graph/vector_store.rs `chain_bytes` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `VectorStore::memory_usage` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
 -- RUST graph/src/graph/vector_store.rs `VectorStores::memory_usage` [NOT COVERED] bytes are outside the model; tested by memory_usage_is_what_the_allocator_holds
--- RUST graph/src/graph/vector_store.rs `VectorStore::len` [NOT COVERED] the vector count is outside the model; checked against a walk of the tree by every_height_reads_its_own_ids_and_no_others, versions_match_a_model_under_random_writes and a_write_changes_nothing_an_older_version_fetches, and against literal counts by vector_stores_find_each_attribute_and_copy_on_write
--- RUST graph/src/graph/vector_store.rs `VectorStore::is_empty` [NOT COVERED] the vector count is outside the model; every_height_reads_its_own_ids_and_no_others checks it once every id is removed
+-- RUST graph/src/graph/vector_store.rs `VectorStore::len` [NOT COVERED] the vector count is outside the model; checked against a walk of the tree by every_id_reads_its_own_vector_and_no_other, versions_match_a_model_under_random_writes and a_write_changes_nothing_an_older_version_fetches, and against literal counts by vector_stores_find_each_attribute_and_copy_on_write
+-- RUST graph/src/graph/vector_store.rs `VectorStore::is_empty` [NOT COVERED] the vector count is outside the model; every_id_reads_its_own_vector_and_no_other checks it once every id is removed
 -- RUST graph/src/graph/vector_store.rs `VectorStores::attribute` [NOT COVERED] binary search over the attributes, outside the model; tested by vector_stores_find_each_attribute_and_copy_on_write
 -- RUST graph/src/graph/vector_store.rs `VectorStores::attribute_mut` [NOT COVERED] sorted insert and copy-on-write of the attribute table, outside the model; tested by vector_stores_find_each_attribute_and_copy_on_write
 
