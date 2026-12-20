@@ -4,6 +4,7 @@ from rdb_payload import (GraphValue, crc64, module_type_id, rdb_len, rdb_len_byt
                          T_NULL, T_STRING, T_VECTOR_F32)
 from index_utils import create_node_range_index, create_node_vector_index
 from constraint_utils import create_mandatory_node_constraint, create_unique_node_constraint
+from infra.env import uses_existing_service
 import os
 import re
 import redis
@@ -1342,10 +1343,17 @@ class testRdbMalformed():
         gv.set_uint(f"{p}.type", T_NULL)
         gv.remove_value(f"{p}.value")
 
-        self.conn.restore("ok", 0, reframe(gv.buf, self.version))
         g = self.db.select_graph("ok")
-        res = g.ro_query(f"MATCH (n) WHERE id(n) = {node_id} RETURN n.{attr}")
-        assert res.result_set == [[None]]
+        node = f"MATCH (n) WHERE id(n) = {node_id} RETURN properties(n)"
+        self.conn.restore("ok", 0, reframe(self.value().buf, self.version))
+        want = g.ro_query(node).result_set[0][0]
+        assert attr in want, want
+        del want[attr]
+        self.conn.delete("ok")
+
+        # The node keeps every other attribute, with its value.
+        self.conn.restore("ok", 0, reframe(gv.buf, self.version))
+        assert g.ro_query(node).result_set == [[want]]
         assert g.ro_query("MATCH (n) RETURN count(n)").result_set == [[5]]
 
 
@@ -1405,8 +1413,9 @@ def _assert_truncated_load(conn, module_type):
 
 
 def _skip_unless_local():
-    if os.getenv("FALKORDB_TEST_IMAGE"):
-        pytest.skip("reads files from the local filesystem, which a container does not share")
+    if os.getenv("FALKORDB_TEST_IMAGE") or uses_existing_service():
+        pytest.skip("reads the server's files from the local filesystem, which a "
+                    "container or an existing server need not share")
     if SANITIZER:
         pytest.skip("the loading server exits under test; sanitizers report on exit")
 
@@ -1508,6 +1517,11 @@ class testRdbLoadDamagedVirtualKey():
         # graph is whole, and only the end of the file is missing.
         _, _, start, end = values[1]
         whole = values[-1][3]
+        # Virtual keys have generated names, so the graph's own key can be
+        # anywhere among them in the file.
+        main = [v[3] for v in values if v[0] == MALFORMED_GRAPH.encode()]
+        assert len(main) == 1, [v[:2] for v in values]
+        main_end = main[0]
         for cut in ((start + end) // 2, values[0][3] + 1, whole):
             with open(path, "wb") as f:
                 f.write(rdb[:cut])
@@ -1516,11 +1530,20 @@ class testRdbLoadDamagedVirtualKey():
             with pytest.raises(ResponseError):
                 self.conn.execute_command("DEBUG", "RELOAD", "NOSAVE")
             assert self.conn.ping()
-            if cut == whole:
-                # Every key of the graph loaded: it is installed like a graph
-                # saved in one key, not left an empty placeholder.
+            # No virtual key outlives the failed load: the graph's own key is
+            # the only one left, if the load read it.
+            if cut < main_end:
+                assert self.conn.keys("*") == [], cut
+            else:
+                assert self.conn.keys("*") == [MALFORMED_GRAPH], cut
                 res = g.ro_query("MATCH (n:N) RETURN count(n), sum(n.v)")
-                assert res.result_set == [[100, 5050]]
+                if cut == whole:
+                    # Every key of the graph loaded: it is installed like a
+                    # graph saved in one key, not left an empty placeholder.
+                    assert res.result_set == [[100, 5050]]
+                else:
+                    # It did not: nothing of it is published.
+                    assert res.result_set == [[0, 0]], cut
 
             with open(path, "wb") as f:
                 f.write(rdb)

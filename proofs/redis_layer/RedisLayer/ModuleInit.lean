@@ -99,15 +99,17 @@ theorem onLoading_only_end (s : Nat) : onLoading s = true ↔ s = 3 ∨ s = 4 :=
 /-- `on_loading` (#4341): `DECODE_STATE.lock().clear()` on `FAILED` (4) only. -/
 def onLoadingClearsDecode (subevent : Nat) : Bool := subevent == 4
 
-/-- The decode state `on_loading` leaves behind. -/
+/-- The last step of `on_loading`: the clear, applied to `ds`, the decode state
+`finalize_pending_graphs` and `delete_stale_virtual_keys` left (those two steps, which run
+first on `ENDED` and `FAILED`, are not modelled here). -/
 def onLoadingDecode {P H F} (subevent : Nat) (ds : Serial.DS P H F) : Serial.DS P H F :=
   if onLoadingClearsDecode subevent then ds.clear else ds
 
 theorem onLoadingClearsDecode_only_failed (s : Nat) : onLoadingClearsDecode s = true ↔ s = 4 := by
   simp [onLoadingClearsDecode]
 
-/-- After a failed load the decode state is empty again, as at start-up; any other subevent
-(`ENDED` included) leaves it as it was. -/
+/-- After a failed load the decode state is empty again, as at start-up; on any other subevent
+(`ENDED` included) the clear step leaves it as the earlier steps left it. -/
 theorem onLoading_clears_decode_state {P H F} (s : Nat) (ds : Serial.DS P H F) :
     onLoadingDecode s ds = (if s = 4 then Serial.DS.new else ds) := by
   by_cases h : s = 4 <;> simp [onLoadingDecode, onLoadingClearsDecode, h, Serial.DS.clear_eq_new]
