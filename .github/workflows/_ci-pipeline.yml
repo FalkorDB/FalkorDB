@@ -114,8 +114,9 @@ jobs:
       # the flow harness and its list, and Cargo manifests. So does any file
       # under tests/flow/ that is not a flow test file (a helper, fixture,
       # data file, or test_matrix_split.py), and a shared helper at the
-      # top of tests/ (conftest.py, record.py...). A changed listed test file is
-      # selected by the action itself.
+      # top of tests/ (conftest.py, record.py...). So does a flow test file
+      # added or renamed: Auryn has no coverage recorded for it to select it by.
+      # A changed flow test file is selected by the action itself.
       - name: Changes that need every flow test
         id: paths
         run: |
@@ -125,6 +126,7 @@ jobs:
           python3 tests/flow/test_matrix_split.py --list > "$RUNNER_TEMP/flow-files.txt"
           hit=$( { grep -E "$FORCE" "$RUNNER_TEMP/changed.txt" || true
                    grep -E '^tests/flow/' "$RUNNER_TEMP/changed.txt" | grep -vxFf "$RUNNER_TEMP/flow-files.txt" || true
+                   git diff --diff-filter=AR --name-only HEAD^1 HEAD | grep -E '^tests/flow/test_[^/]*\.py$' || true
                    grep -E '^tests/[^/]+\.py$' "$RUNNER_TEMP/changed.txt" | grep -vE '^tests/test_[^/]*\.py$' || true; } | head -5)
           if [ -n "$hit" ]; then
             echo "all=true" >> "$GITHUB_OUTPUT"
