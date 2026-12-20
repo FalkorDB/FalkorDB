@@ -71,3 +71,24 @@ def assert_result_set_equal_no_order(res, expected):
 
 def assert_float_equal(f1, f2):
     assert abs(f1 - f2) < 1e-10, f"Expected {f1} to be close to {f2}"
+
+
+def assert_nrm_rows(result_set, expected_vs):
+    """Assert n-r-m rows have correct labels, relation, and property values (ignoring IDs)."""
+    vs = sorted([row[0].properties["v"] for row in result_set])
+    assert vs == expected_vs
+    for row in result_set:
+        n, r, m = row
+        v = n.properties["v"]
+        assert n.labels == ["N"]
+        assert n.properties == {"v": v}
+        assert r.relation == "R"
+        assert r.properties == {"v": v}
+        assert m.labels == ["M"]
+        assert m.properties == {"v": v}
+
+
+def delete_graph(db, graph):
+    """Delete `graph` if it exists, so a test starts from an empty graph."""
+    if graph.name in db.list_graphs():
+        graph.delete()

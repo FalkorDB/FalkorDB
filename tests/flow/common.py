@@ -143,9 +143,9 @@ def start_server(release=None, moduleEnvs=()):
     if module_args and uses_existing_service():
         # The server is already up and its load-time args are fixed, so
         # load-time-only keys can't be applied: GRAPH.CONFIG SET rejects
-        # them outright. Drop them rather than failing the whole module; the
-        # suites that pass them already skip the tests that depend on them in
-        # this mode (see the EXISTING_ENV skip in tests/test_e2e.py).
+        # them outright. Drop them rather than failing the whole module; a
+        # suite that passes them must skip the tests that depend on them in
+        # this mode.
         mutable, immutable = partition(module_args)
         if immutable:
             warnings.warn(

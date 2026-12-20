@@ -9,8 +9,6 @@ from redis.exceptions import ResponseError
 
 
 def setup_module(module):
-    global is_extra
-    is_extra = "extra" in common.pytest_config.getoption("-m")
     common.start_server()
 
 

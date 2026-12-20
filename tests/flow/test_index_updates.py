@@ -5,6 +5,7 @@ from common import *
 from infra.clients import db_handle
 from index_utils import *
 from constraint_utils import create_mandatory_node_constraint
+from checked_query import delete_graph, query, query_exception
 
 GRAPH_ID = "G"
 labels = ["label_a", "label_b"]
@@ -814,3 +815,79 @@ class testNativeOnlyFeedFlow(FlowTestsBase):
         assert g.query(node_q).result_set == []
         assert g.query(edge_q).result_set == []
         g.delete()
+
+
+# Index creation and node mutations over 100000 nodes, checking node IDs and plan step counts. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testIndexLifecycleChecked(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("index_lifecycle_checked")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_index(self):
+        res = query(self.graph,
+            "UNWIND range(1, 100000) AS x CREATE (n:Node {vi: x, vs: tostring(x)})",
+            write=True,
+        )
+        assert res.nodes_created == 100000
+
+        res = query(self.graph, "MATCH (n:Node {vi: 5}) RETURN n")
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 5, "vs": "5"})]
+        ]
+
+        query(self.graph, "CREATE INDEX FOR (n:Node) ON (n.vi, n.vs)", write=True)
+
+        wait_for_indices_to_sync(self.graph)
+
+        res = query(self.graph, "MATCH (n:Node {vi: 5}) RETURN n", steps=2)
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 5, "vs": "5"})]
+        ]
+
+        res = query(self.graph, "MATCH (n:Node {vs: '5'}) RETURN n", steps=2)
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 5, "vs": "5"})]
+        ]
+
+        res = query(self.graph, "MATCH (n:Node {vi: 5}) SET n.vi = 0", write=True)
+        assert res.properties_set == 1
+
+        res = query(self.graph, "MATCH (n:Node {vi: 5}) RETURN n")
+        assert res.result_set == []
+
+        res = query(self.graph, "MATCH (n:Node {vi: 0}) RETURN n")
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 0, "vs": "5"})]
+        ]
+
+        res = query(self.graph, "MATCH (n:Node {vi: 0}) REMOVE n:Node", write=True)
+
+        res = query(self.graph, "MATCH (n:Node {vi: 0}) RETURN n")
+        assert res.result_set == []
+
+        res = query(self.graph, "MATCH (n {vi: 0}) SET n:Node", write=True)
+
+        res = query(self.graph, "MATCH (n:Node {vi: 0}) RETURN n")
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 0, "vs": "5"})]
+        ]
+
+        res = query(self.graph, "MATCH (n:Node {vi: 0}) DELETE n", write=True)
+        assert res.nodes_deleted == 1
+
+        res = query(self.graph, "MATCH (n:Node {vi: 0}) RETURN n")
+        assert res.result_set == []
+
+        res = query(self.graph, "CREATE (n:Node {vi: 5, vs: '5'})", write=True)
+        assert res.nodes_created == 1
+
+        res = query(self.graph, "MATCH (n:Node {vi: 5}) RETURN n")
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 5, "vs": "5"})]
+        ]
+
+        query(self.graph, "DROP INDEX FOR (n:Node) ON (n.vi, n.vs)", write=True)

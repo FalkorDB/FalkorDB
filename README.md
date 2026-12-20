@@ -424,7 +424,7 @@ pip install -r tests/requirements.txt
 
 - run unit tests with `cargo test -p graph`
 
-- run e2e and function tests with `pytest tests/test_e2e.py tests/test_functions.py -vv`
+- run function tests with `pytest tests/test_functions.py -vv`
 
 - run MVCC and concurrency tests with `pytest tests/test_mvcc.py tests/test_concurrency.py -vv`
 

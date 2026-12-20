@@ -1,5 +1,6 @@
 import math
 from common import *
+from checked_query import delete_graph, query, query_exception
 
 GRAPH_ID = "order_by_test"
 
@@ -314,3 +315,53 @@ class testOrderBy(FlowTestsBase):
                     assert top == full[7:7 + k]
         finally:
             g.delete()
+
+
+# ORDER BY aggregate binding. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testOrderByAggregateChecked(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("order_by_aggregate_checked")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_order_by_aggregate_matches_projection_only_on_equal_constants(self):
+        """An ORDER BY aggregate binds to a projected aggregate only when their
+        constants are equal values, as in C (#3236): `3` matches `3.0`, but `4.0`
+        does not match `3`, and `null` does not match `7`."""
+        query(self.graph, "UNWIND range(1, 6) AS i CREATE (:N {g: i % 2, v: i})", write=True)
+        try:
+            for order_by in [
+                "max(n.v % 4.0)",
+                "max(coalesce(n.x, null))",
+                "max(n.v % '3')",
+            ]:
+                try:
+                    self.graph.query(
+                        f"MATCH (n:N) RETURN n.g AS g, max(n.v % 3) AS m, max(coalesce(n.x, 7)) AS c ORDER BY {order_by}"
+                    )
+                except ResponseError as e:
+                    assert "failed to map aggregation expression" in str(e), order_by
+                else:
+                    assert False, f"ORDER BY {order_by} should be rejected"
+
+            for order_by in ["max(n.v % 3)", "max(n.v % 3.0)"]:
+                res = query(self.graph,
+                    f"MATCH (n:N) RETURN n.g AS g, max(n.v % 3) AS m ORDER BY {order_by} DESC, g"
+                )
+                assert res.result_set == [[0, 2], [1, 2]], order_by
+
+            # quantifiers that differ only in kind are different aggregates
+            projected = "max(all(x IN [1, 2] WHERE x > 1))"
+            query_exception(self.graph,
+                f"MATCH (n:N) RETURN n.g AS g, {projected} AS m ORDER BY max(any(x IN [1, 2] WHERE x > 1))",
+                "failed to map aggregation expression",
+            )
+            res = query(self.graph,
+                f"MATCH (n:N) RETURN n.g AS g, {projected} AS m ORDER BY {projected}, g"
+            )
+            assert res.result_set == [[0, False], [1, False]]
+        finally:
+            query(self.graph, "MATCH (n:N) DETACH DELETE n", write=True)

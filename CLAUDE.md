@@ -49,11 +49,11 @@ CXX=clang++ cargo clippy --all-targets
 cargo test -p graph
 ```
 
-**E2E and function tests (Python):**
+**Function tests (Python):**
 ```bash
 # Activate virtualenv first
 source venv/bin/activate
-RELEASE=1 pytest tests/test_e2e.py tests/test_functions.py -vv
+RELEASE=1 pytest tests/test_functions.py -vv
 ```
 
 **TCK (Technology Compatibility Kit) tests:**

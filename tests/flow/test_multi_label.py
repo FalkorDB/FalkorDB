@@ -1,4 +1,5 @@
 from common import *
+from checked_query import query, delete_graph
 from index_utils import *
 
 GRAPH_ID = "multi_label"
@@ -374,3 +375,32 @@ class testMultiLabel():
         # fallback: a null node mixed in with real ones stays three-valued
         res = g.query("MATCH (n:C) WITH n LIMIT 1 OPTIONAL MATCH (m:Nope) RETURN n:C, m:C")
         assert res.result_set == [[True, None]]
+
+
+# Node labels on unlabeled and multi-label nodes. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testNodeLabels(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("node_labels")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_node_labels(self):
+        res = query(self.graph, "CREATE ()", write=True)
+        assert res.result_set == []
+        assert res.nodes_created == 1
+
+        res = query(self.graph, "MATCH (n) RETURN labels(n)")
+        assert res.result_set == [[[]]]
+
+        res = query(self.graph, "MATCH (n) DELETE n", write=True)
+        assert res.nodes_deleted == 1
+
+        res = query(self.graph, "CREATE (:N:M)", write=True)
+        assert res.result_set == []
+        assert res.nodes_created == 1
+
+        res = query(self.graph, "MATCH (n) RETURN labels(n)")
+        assert res.result_set == [[["N", "M"]]]

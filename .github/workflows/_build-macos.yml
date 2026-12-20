@@ -308,7 +308,7 @@ jobs:
         if: ${{ !inputs.deps_only }}
         run: cargo test --release -p graph
 
-      - name: E2E and function tests
+      - name: Function tests
         if: ${{ !inputs.deps_only }}
         env:
           RELEASE: "1"
@@ -321,7 +321,7 @@ jobs:
           pip install -q -r tests/requirements.txt
           for SERVER in valkey redis; do
             echo "=== $SERVER"
-            FALKORDB_SERVER="$SERVER" pytest tests/test_e2e.py tests/test_functions.py -q -p no:cacheprovider
+            FALKORDB_SERVER="$SERVER" pytest tests/test_functions.py -q -p no:cacheprovider
           done
 
       - name: Upload falkordb-${{ env.SUFFIX }}.so

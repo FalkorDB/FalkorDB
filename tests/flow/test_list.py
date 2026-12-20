@@ -1,9 +1,9 @@
 import pytest
 from common import *
 from redis.client import NEVER_DECODE
-from hypothesis import given, strategies as st
+from hypothesis import given, settings, strategies as st
 
-from checked_query import query, query_exception, text_st
+from checked_query import query, query_exception, text_st, at_least_1_text_st
 
 GRAPH_ID = "graph_list"
 
@@ -87,6 +87,28 @@ class testGraphList(FlowTestsBase):
             assert sorted(self.db.list_graphs()) == sorted(graphs)
         finally:
             con.delete(*graphs, *others)
+
+    @settings(deadline=None)
+    @given(st.lists(at_least_1_text_st, unique=True))
+    def test_graph_list_random_names(self, a):
+        # Starts from an empty keyspace and leaves it empty, so the other
+        # tests in this class see no stray keys.
+        con = self.env.getConnection()
+        try:
+            for i in a:
+                self.db.select_graph(i).query("RETURN 1")
+                con.set(f"ng:{i}", "ng")
+            graphs = self.db.list_graphs()
+
+            assert len(graphs) == len(a)
+            for i in a:
+                assert i in graphs
+        finally:
+            for i in a:
+                con.delete(f"ng:{i}")
+                if i in self.db.list_graphs():
+                    self.db.select_graph(i).delete()
+
 
 # tests the list datatype
 class testList(FlowTestsBase):
@@ -1738,3 +1760,12 @@ class testListOperations(FlowTestsBase):
     def test_list_reverse(self, a):
         res = query(self.graph, "RETURN reverse($a)", params={"a": a})
         assert res.result_set == [[a[::-1] if a is not None else None]]
+
+    def test_nested_list(self):
+        lparen = "[" * 100
+        rparen = "]" * 100
+        res = query(self.graph, f"RETURN {lparen}1{rparen}")
+        expected = [1]
+        for _ in range(100):
+            expected = [expected]
+        assert res.result_set == [expected]

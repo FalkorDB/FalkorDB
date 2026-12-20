@@ -1,6 +1,6 @@
 ---
 name: test
-description: Run FalkorDB's test suites - Rust unit tests, Python e2e/function/MVCC/concurrency tests, openCypher TCK compliance tests, and flow tests. Use when asked to run, narrow down, or debug a failing test, or to decide which suite covers a change.
+description: Run FalkorDB's test suites - Rust unit tests, Python function/MVCC/concurrency tests, openCypher TCK compliance tests, and flow tests. Use when asked to run, narrow down, or debug a failing test, or to decide which suite covers a change.
 allowed-tools: Bash
 ---
 
@@ -19,11 +19,11 @@ built first (`cargo build`, see the `build` skill) for anything that loads
 cargo test -p graph
 ```
 
-## Python e2e / function / MVCC / concurrency tests
+## Python function / MVCC / concurrency tests
 
 ```bash
 source venv/bin/activate 2>/dev/null || source /data/venv/bin/activate
-pytest tests/test_e2e.py tests/test_functions.py -vv       # e2e + function tests
+pytest tests/test_functions.py -vv                         # function tests
 pytest tests/test_mvcc.py tests/test_concurrency.py -vv     # MVCC + concurrency tests
 ```
 Run a single file/suite by narrowing the `pytest` args, e.g.
@@ -56,7 +56,7 @@ them; CI's matrix uses the same list. It supports env vars for narrowing/debuggi
 - `RELEASE=1` — run against `target/release` instead of `target/debug`
 - `FALKORDB_SERVER=redis` — spawn `redis-server` (from `PATH`) instead of
   the default `valkey-server`; also honored by `tests/common.py`
-  (e2e/function tests), which runs `/usr/local/bin/<server>-server`. The
+  (function tests), which runs `/usr/local/bin/<server>-server`. The
   toolchain image ships both. CI runs Valkey, and Redis per `redis_leg`
   in `.github/workflows/_ci-pipeline.yml`.
   Local runs only: with `FALKORDB_TEST_IMAGE` set (flow.sh) or `EXISTING_ENV=1`

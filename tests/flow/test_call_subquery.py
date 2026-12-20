@@ -2,6 +2,7 @@ from common import *
 from collections import OrderedDict
 from index_utils import create_node_range_index
 from execution_plan_util import locate_operation, count_operation
+from checked_query import delete_graph, query, query_exception
 
 GRAPH_ID = "call_subquery"
 
@@ -3376,3 +3377,106 @@ updating clause.")
                MATCH p = ()-->()
                RETURN CASE WHEN false THEN p.name END AS x""",
             "Type mismatch: expected Map, Node, Edge, Datetime, Date, Time, Duration, Null, or Point but was Path")
+
+
+# OPTIONAL MATCH filter placement inside CALL {} bodies and UNION branches. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testCallSubqueryOptionalMatchFilters(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("call_subquery_optional_match_filters")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_call_optional_match_filter_not_pushed_with_outer_variable_ids(self):
+        """A filter in an OPTIONAL MATCH inside a CALL {} body must stay on the
+        body's own rows: variable ids are per scope, so the body's `n` must not
+        pass for an outer variable with the same id (#2728)."""
+        query(self.graph, "UNWIND range(1, 3) AS i CREATE (:A:B {id: i})", write=True)
+
+        res = query(self.graph,
+            "MATCH (x:A:B) CALL { OPTIONAL MATCH (n:A:B {id: 3}) RETURN n.id AS nid }"
+            " RETURN x.id, nid ORDER BY x.id"
+        )
+        assert res.result_set == [[1, 3], [2, 3], [3, 3]]
+
+        res = query(self.graph,
+            "MATCH (x:A:B) CALL { WITH x OPTIONAL MATCH (n:A:B) WHERE n.id = x.id + 1"
+            " RETURN n.id AS nid } RETURN x.id, nid ORDER BY x.id"
+        )
+        assert res.result_set == [[1, 2], [2, 3], [3, None]]
+
+        # The query from #2728.
+        res = query(self.graph,
+            """
+            UNWIND [1] AS alias0
+            CALL { WITH * RETURN alias0 AS alias1, range(0, 4) AS alias2, range(9, 16, 1) AS alias3 SKIP 0 }
+            CREATE ({id: 135})
+            WITH alias0, alias3, alias2, alias1 AS alias4,
+                 toBooleanOrNull(range(23, 9, -3)) AS alias5, localTime('12:00:00') AS alias6
+            WHERE true
+            CALL {
+                WITH alias3, alias2, alias6
+                OPTIONAL MATCH (n0)<-[r0:rt11]-(n1 {k6: '9'}), (n0), p0 = (n0)<-[:rt3]-()
+                WHERE size(r0.k9) >= 0
+                RETURN n1 AS n2, r0 AS r1, p0 AS p1, alias6 AS alias7, alias3 AS alias8,
+                       alias2 AS alias9, list.insertListElements(labels(n1), [0], 0, false) AS alias10
+            }
+            CALL db.relationshipTypes() YIELD relationshipType AS alias11
+            RETURN n2
+            """,
+            write=True,
+        )
+        assert res.result_set == []
+
+    def test_call_optional_match_filter_after_pattern_predicate(self):
+        """A pattern predicate (SemiApply / AntiSemiApply) in the left branch
+        contributes only its input's variables; its existence sub-plan's anonymous
+        entities must not pass for the body's variables (#2728)."""
+        query(self.graph,
+            "CREATE (a:A:B {id: 1})-[:R]->(:A:B {id: 2}), (:A:B {id: 3})", write=True
+        )
+
+        for pred in ["(x)-[:R]->()", "NOT (x)-[:R]->()", "(x)-[:R]->(:B) OR x.id > 2"]:
+            res = query(self.graph,
+                f"MATCH (x:A:B) WHERE {pred} CALL {{ OPTIONAL MATCH (n:A:B {{id: 3}})"
+                " RETURN n.id AS nid } RETURN x.id, nid ORDER BY x.id"
+            )
+            expected = {
+                "(x)-[:R]->()": [[1, 3]],
+                "NOT (x)-[:R]->()": [[2, 3], [3, 3]],
+                "(x)-[:R]->(:B) OR x.id > 2": [[1, 3], [3, 3]],
+            }[pred]
+            assert res.result_set == expected
+
+            res = query(self.graph,
+                f"MATCH (x:A:B) WHERE {pred} OPTIONAL MATCH (n:A:B) WHERE n.id = 3"
+                " RETURN x.id, n.id ORDER BY x.id"
+            )
+            assert res.result_set == [[r[0], 3] for r in expected]
+
+    def test_union_branch_optional_match_filter_keeps_anonymous_scan(self):
+        """A `WHERE` on an OPTIONAL MATCH inside a UNION branch of a CALL {} stays
+        above the anonymous node's scan: the branch's `_anon_0` shares its id with
+        an outer variable, and was pushed onto the scan's Argument, where it is
+        unbound ("Variable _anon_0 not found", #2742)."""
+        query(self.graph, "CREATE (:L {k0: true})", write=True)
+
+        body = """
+            MATCH (n0:L)
+            CALL { WITH * RETURN n0 AS n1 }
+            CALL {
+                WITH n0, n1
+                RETURN n0 AS n2
+                UNION
+                OPTIONAL MATCH ({k0: true}), ()
+                WHERE true
+                %s
+                RETURN null AS n2
+            }
+            RETURN id(n0), id(n1), id(n2) ORDER BY id(n2)
+        """
+        for barrier in ["", "CALL { RETURN 0 AS __barrier }"]:
+            res = query(self.graph, body % barrier)
+            assert res.result_set == [[0, 0, 0], [0, 0, None]]
