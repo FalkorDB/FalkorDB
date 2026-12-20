@@ -816,11 +816,11 @@ impl Block {
 }
 
 /// Where one entity's [`Tag::Vector`] markers are read: its id, and its
-/// kind's vector stores (`None` when the store holds no vector).
+/// kind's vector stores.
 #[derive(Clone, Copy)]
 struct EntityVectors<'a> {
     id: u64,
-    stores: Option<&'a VectorStores>,
+    stores: &'a VectorStores,
 }
 
 impl<'a> EntityVectors<'a> {
@@ -830,7 +830,7 @@ impl<'a> EntityVectors<'a> {
         attr: u16,
     ) -> &'a SharedVector {
         self.stores
-            .and_then(|stores| stores.attribute(attr))
+            .attribute(attr)
             .and_then(|store| store.get(self.id))
             .expect("a vector marker's vector is in its attribute's store")
     }
@@ -1158,10 +1158,11 @@ impl DataBlock {
 pub struct AttributeStore {
     /// Block-allocated per-entity attribute spans (COW across MVCC versions).
     data: DataBlock,
-    /// Every vecf32 value; `None` until the store first holds one. Behind
-    /// one pointer, so the store keeps its 24 bytes: a `Graph` holds two, and
-    /// its layout shifts with their size (#4343).
-    vectors: Option<Arc<Vectors>>,
+    /// Every vecf32 value, one store per attribute. A span holds a
+    /// [`Tag::Vector`] marker exactly where its store holds the entity's
+    /// vector. One pointer, so the store keeps its 24 bytes: a `Graph` holds
+    /// two, and its layout shifts with their size (#4343).
+    vectors: VectorStores,
     /// One past the highest entity id a decode may store, `u64::MAX` when
     /// unbounded. A restore payload names the entity of every span it
     /// carries, and the directory grows to reach it, so an id the header's
@@ -1169,24 +1170,11 @@ pub struct AttributeStore {
     id_bound: u64,
 }
 
-/// An attribute store's vecf32 values, shared by its versions like its spans.
-#[derive(Clone, Default)]
-struct Vectors {
-    /// One store per attribute, keyed by entity id. A span holds a
-    /// [`Tag::Vector`] marker exactly where its store holds the entity's
-    /// vector.
-    stores: VectorStores,
-    /// Bytes of the vectors' allocations in `stores`: the part of their
-    /// memory that is attribute values rather than structure. Zero exactly
-    /// when no vector is held.
-    bytes: usize,
-}
-
 impl Default for AttributeStore {
     fn default() -> Self {
         Self {
             data: DataBlock::default(),
-            vectors: None,
+            vectors: VectorStores::default(),
             id_bound: u64::MAX,
         }
     }
@@ -1216,15 +1204,15 @@ impl AttributeStore {
         self.clone()
     }
 
-    /// This version's vector stores, `None` when it holds no vector.
+    /// This version's vector stores.
     #[inline]
-    fn vector_stores(&self) -> Option<&VectorStores> {
-        self.vectors.as_deref().map(|vectors| &vectors.stores)
+    const fn vector_stores(&self) -> &VectorStores {
+        &self.vectors
     }
 
     /// Where `key`'s vector markers are read in this version.
     #[inline]
-    fn vectors_of(
+    const fn vectors_of(
         &self,
         key: u64,
     ) -> EntityVectors<'_> {
@@ -1236,9 +1224,7 @@ impl AttributeStore {
 
     /// Whether this version holds any vector.
     fn holds_vectors(&self) -> bool {
-        self.vectors
-            .as_deref()
-            .is_some_and(|vectors| vectors.bytes != 0)
+        !self.vectors.is_empty()
     }
 
     /// Puts `vector` in `attr`'s store as `key`'s vector, replacing any
@@ -1256,11 +1242,7 @@ impl AttributeStore {
         } else {
             SharedVector::new(vector)
         };
-        let vectors = Arc::make_mut(self.vectors.get_or_insert_with(Arc::default));
-        vectors.bytes += vector.allocation_bytes();
-        if let Some(old) = vectors.stores.attribute_mut(attr).set(key, vector) {
-            vectors.bytes -= old.allocation_bytes();
-        }
+        self.vectors.attribute_mut(attr).set(key, vector);
     }
 
     /// Removes `key`'s vector from `attr`'s store, if it holds one; a store
@@ -1270,18 +1252,12 @@ impl AttributeStore {
         key: u64,
         attr: u16,
     ) {
-        let Some(vectors) = &mut self.vectors else {
-            return;
-        };
-        if vectors
-            .stores
+        if self
+            .vectors
             .attribute(attr)
             .is_some_and(|store| store.get(key).is_some())
         {
-            let vectors = Arc::make_mut(vectors);
-            if let Some(old) = vectors.stores.attribute_mut(attr).remove(key) {
-                vectors.bytes -= old.allocation_bytes();
-            }
+            self.vectors.attribute_mut(attr).remove(key);
         }
     }
 
@@ -1655,17 +1631,13 @@ impl AttributeStore {
     }
 
     /// Allocated bytes not attributable to any live entity — see
-    /// [`DataBlock::structural_memory_usage`] — plus the vectors' own
-    /// structure: their box and their stores' nodes. Each vector's allocation
-    /// is its entity's, in [`Self::entity_memory_usage`].
+    /// [`DataBlock::structural_memory_usage`] — plus the vector stores' own
+    /// structure: their attribute table and nodes. Each vector's allocation is
+    /// its entity's, in [`Self::entity_memory_usage`].
     #[must_use]
     pub fn structural_memory_usage(&self) -> usize {
-        // An `Arc` allocation carries strong + weak refcounts ahead of its value.
-        const ARC_HDR: usize = 2 * size_of::<usize>();
-        self.data.structural_memory_usage()
-            + self.vectors.as_deref().map_or(0, |vectors| {
-                ARC_HDR + size_of::<Vectors>() + vectors.stores.memory_usage() - vectors.bytes
-            })
+        self.data.structural_memory_usage() + self.vectors.memory_usage()
+            - self.vectors.vector_bytes()
     }
 
     // ---- serialization -----------------------------------------------------
@@ -1841,6 +1813,7 @@ mod tests {
     use crate::graph::schema::NameList;
     use crate::graph::vector_store::{VectorStore, counting_allocator};
     use std::iter::once;
+    use std::mem::take;
 
     fn name(s: &str) -> ArcStr {
         ArcStr::from(s)
@@ -2764,7 +2737,7 @@ mod tests {
         key: u64,
         attr: u16,
     ) -> Option<Vec<f32>> {
-        let vector = store.vector_stores()?.attribute(attr)?.get(key)?;
+        let vector = store.vectors.attribute(attr)?.get(key)?;
         Some(vector.to_vec())
     }
 
@@ -2782,8 +2755,8 @@ mod tests {
             for attr in 0..attrs {
                 let marked = tag_of(store, key, attr) == Some(Tag::Vector);
                 let held = store
-                    .vector_stores()
-                    .and_then(|stores| stores.attribute(attr))
+                    .vectors
+                    .attribute(attr)
                     .and_then(|vectors| vectors.get(key));
                 assert_eq!(marked, held.is_some(), "id {key} attribute {attr}");
                 if let Some(held) = held {
@@ -2793,14 +2766,12 @@ mod tests {
             }
         }
         let held: u64 = (0..attrs)
-            .filter_map(|attr| store.vector_stores()?.attribute(attr))
+            .filter_map(|attr| store.vectors.attribute(attr))
             .map(VectorStore::len)
             .sum();
         assert_eq!(held, markers, "a vector without a marker");
-        assert_eq!(
-            store.vectors.as_deref().map_or(0, |vectors| vectors.bytes),
-            bytes
-        );
+        assert_eq!(store.vectors.vector_bytes(), bytes, "vector bytes");
+        assert_eq!(store.vectors.is_empty(), markers == 0);
     }
 
     fn set(
@@ -2860,7 +2831,7 @@ mod tests {
     fn an_entity_without_a_vector_costs_nothing_more() {
         let mut store = AttributeStore::new();
         set(&mut store, 1, &[(0, Value::Int(1)), (1, Value::Float(2.0))]);
-        assert!(store.vectors.is_none());
+        assert_eq!(store.vectors.memory_usage(), 0);
         assert_eq!(store.entity_memory_usage(1), 2 * size_of::<PackedAttr>());
         assert_eq!(
             store.structural_memory_usage(),
@@ -3075,7 +3046,7 @@ mod tests {
             attrs.insert(1, vec![(0, Value::VecF32(built)), (1, Value::Int(2))]);
             write(&mut store, &attrs);
             drop(attrs);
-            let stored = store.vector_stores().unwrap().attribute(0).unwrap();
+            let stored = store.vectors.attribute(0).unwrap();
             let stored = stored.get(1).unwrap();
             assert_eq!((**stored).as_ptr(), floats);
             assert_eq!(stored.holders(), 1);
@@ -3092,7 +3063,7 @@ mod tests {
         let mut store = AttributeStore::new();
         set(&mut store, 1, &[(0, vecf32(&[1.0; 32]))]);
         let read = store.get_attr_by_idx(1, 0).unwrap();
-        let stores = store.vector_stores().unwrap().attribute(0).unwrap();
+        let stores = store.vectors.attribute(0).unwrap();
         let Value::VecF32(shared) = &read else {
             panic!("a vector reads as a vecf32")
         };
@@ -3102,7 +3073,7 @@ mod tests {
             "a read shares the stored vector"
         );
         set(&mut store, 2, &[(0, read)]);
-        let stores = store.vector_stores().unwrap().attribute(0).unwrap();
+        let stores = store.vectors.attribute(0).unwrap();
         assert_ne!(
             (**stores.get(1).unwrap()).as_ptr(),
             (**stores.get(2).unwrap()).as_ptr(),
@@ -3113,7 +3084,7 @@ mod tests {
             + store.entity_memory_usage(1)
             + store.entity_memory_usage(2)
             - 2 * size_of::<PackedAttr>();
-        let vectors = store.vectors.take();
+        let vectors = take(&mut store.vectors);
         let count = counting_allocator::start();
         drop(vectors);
         assert_eq!(count.live_bytes(), -(reported as isize));

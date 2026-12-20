@@ -886,6 +886,8 @@ pub struct VectorStore {
     /// Bytes this version reaches: its nodes, `Arc` counts included, and its
     /// vectors' allocations, as requested from the allocator.
     bytes: usize,
+    /// The part of `bytes` that is its vectors' allocations.
+    vector_bytes: usize,
 }
 
 impl VectorStore {
@@ -900,7 +902,6 @@ impl VectorStore {
         self.len
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "only tests call it yet"))]
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -951,8 +952,12 @@ impl VectorStore {
         };
         let replaced = leaf.put(leaf_slot(id), vector);
         self.bytes += added;
+        self.vector_bytes += added;
         match &replaced {
-            Some(old) => self.bytes -= old.allocation_bytes(),
+            Some(old) => {
+                self.bytes -= old.allocation_bytes();
+                self.vector_bytes -= old.allocation_bytes();
+            }
             None => self.len += 1,
         }
         replaced
@@ -980,8 +985,9 @@ impl VectorStore {
                 Root::Inner { node, height } => Arc::make_mut(node).remove(id, *height, bytes),
             }
         };
-        if removed.is_some() {
+        if let Some(removed) = &removed {
             self.len -= 1;
+            self.vector_bytes -= removed.allocation_bytes();
         }
         removed
     }
@@ -1024,6 +1030,13 @@ impl VectorStore {
     pub const fn memory_usage(&self) -> usize {
         self.bytes
     }
+
+    /// The part of [`Self::memory_usage`] that is this version's vectors'
+    /// allocations rather than its nodes.
+    #[must_use]
+    pub const fn vector_bytes(&self) -> usize {
+        self.vector_bytes
+    }
 }
 
 /// Every vector attribute of one entity kind: one [`VectorStore`] per
@@ -1064,6 +1077,26 @@ impl VectorStores {
             }
         };
         &mut stores[index].1
+    }
+
+    /// Whether this version holds no vector, in any attribute.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.stores
+            .as_deref()
+            .is_none_or(|stores| stores.iter().all(|(_, store)| store.is_empty()))
+    }
+
+    /// The part of [`Self::memory_usage`] that is this version's vectors'
+    /// allocations, each counted once per id that holds it.
+    #[must_use]
+    pub fn vector_bytes(&self) -> usize {
+        self.stores.as_deref().map_or(0, |stores| {
+            stores
+                .iter()
+                .map(|(_, store)| store.vector_bytes())
+                .sum::<usize>()
+        })
     }
 
     /// Bytes this version reaches: the list of stores and each store's
@@ -1226,14 +1259,16 @@ mod tests {
 
     impl VectorStore {
         /// Walks the tree, checking each node's live count, that no node is
-        /// empty, and the store's length and bytes; returns the vectors by id.
+        /// empty, and the store's length, bytes and vector bytes; returns the
+        /// vectors by id.
         fn walked(&self) -> BTreeMap<u64, SharedVector> {
-            let mut bytes = 0;
+            let (mut bytes, mut vector_bytes) = (0, 0);
             let mut vectors = BTreeMap::new();
             let mut visit = |node_bytes: usize, vector: Option<(u64, &SharedVector)>| {
                 bytes += node_bytes;
                 if let Some((id, vector)) = vector {
                     bytes += vector.allocation_bytes();
+                    vector_bytes += vector.allocation_bytes();
                     vectors.insert(id, vector.clone());
                 }
             };
@@ -1244,6 +1279,10 @@ mod tests {
             }
             assert_eq!(self.len, vectors.len() as u64, "len against the walk");
             assert_eq!(self.bytes, bytes, "bytes against the walk");
+            assert_eq!(
+                self.vector_bytes, vector_bytes,
+                "vector bytes against the walk"
+            );
             assert_eq!(
                 self.len == 0,
                 matches!(self.root, Root::Empty),
