@@ -482,14 +482,15 @@ theorem getPlan_then_hit (cache : List (String × Nat)) (q : String) (u : Nat) :
     (getPlan (getPlan cache q u u).2 q u u).1 = true := by
   unfold getPlan; by_cases h : (q, u) ∈ cache <;> simp [h]
 
-/-- `get_plan` with the #3305 height guards. `depthOk`: `Planner::check_depth`
-on a freshly planned tree (miss path only); `heightOk`: `Planner::check_height`
-on the optimized tree (both paths). A rejection returns `Err` (`none`) before
-the miss path caches, so the cache is unchanged; otherwise it is `getPlan`. -/
+/-- `get_plan` with the #3305 height guards, both run inside `optimize` on either
+path: `depthOk` is `Planner::check_depth` on the planned (or cached) tree,
+`heightOk` is `Planner::check_height` on the optimized tree. A rejection returns
+`Err` (`none`) before the miss path caches, so the cache is unchanged; otherwise
+it is `getPlan`. -/
 def getPlanChecked (cache : List (String × Nat)) (q : String) (udf udfAfter : Nat)
     (depthOk heightOk : Bool) : Option Bool × List (String × Nat) :=
   if (q, udf) ∈ cache then
-    (if heightOk then some true else none, cache)
+    (if depthOk && heightOk then some true else none, cache)
   else if depthOk && heightOk then
     (some false, (getPlan cache q udf udfAfter).2)
   else (none, cache)

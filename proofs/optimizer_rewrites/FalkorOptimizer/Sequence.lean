@@ -38,7 +38,7 @@ def passes : List Pass :=
    .reduceVarLenPath, .utilizeIndex, .utilizeNodeById, .reorderLabels, .fuseOptionalTraverse,
    .reduceBoundEdge]
 
--- RUST graph/src/planner/optimizer/mod.rs `optimize` [PROVEN] Sequence.passes_order (exact order, reduce_var_len_path twice; #3889 adds replace_cartesian_with_index_seek: passes_index_seek_before_hash_join), applyAll_sound (each pass preserves R => optimize does), optimize_nested/optimize_plain
+-- RUST graph/src/planner/optimizer/mod.rs `optimize_tree` [PROVEN] Sequence.optimize (the body optimize had before #3305): passes_order (exact order, reduce_var_len_path twice; #3889 adds replace_cartesian_with_index_seek: passes_index_seek_before_hash_join), applyAll_sound, optimize_nested/optimize_plain
 -- RUST graph/src/planner/optimizer/mod.rs `Optimizer::run` [PROVEN] Sequence.passes_order, passes_index_seek_before_hash_join (the pass calls moved here from optimize, same order, #3468), optimize_sound
 theorem passes_order :
     passes.length = 16 ∧ passes.count .reduceVarLenPath = 2 ∧
@@ -88,6 +88,37 @@ theorem optimize_nested (m : OPlan P) (ns : List (OPlan P)) :
 
 theorem optimize_plain (p : P) : optimize run (.plain p) = .plain (applyAll run p) := by
   rw [optimize]
+
+-- RUST graph/src/planner/optimizer/mod.rs `optimize` [PROVEN] Sequence.optimizeChecked (#3305: check_depth, optimize_tree under with_optimizer_stack, which returns f(): planner_build PlanStack.withOptimizerStack_eq, then check_height): optimizeChecked_ok (both checks pass => optimize_tree's plan, so passes_order, applyAll_sound, optimize_nested/optimize_plain carry over), optimizeChecked_depth_err, optimizeChecked_height_err, optimizeChecked_some (any result is optimize_tree's plan)
+/-- `optimize` (mod.rs, #3305): `Planner::check_depth` on the input (`depthOk`), the
+passes (`optimize_tree`, i.e. `optimize`) on a stack sized for them, then
+`Planner::check_height` on the result (`heightOk`); `none` is the `Err`. -/
+def optimizeChecked (depthOk heightOk : OPlan P → Bool) (p : OPlan P) : Option (OPlan P) :=
+  if depthOk p then
+    if heightOk (optimize run p) then some (optimize run p) else none
+  else none
+
+theorem optimizeChecked_ok (depthOk heightOk : OPlan P → Bool) (p : OPlan P)
+    (hd : depthOk p = true) (hh : heightOk (optimize run p) = true) :
+    optimizeChecked run depthOk heightOk p = some (optimize run p) := by
+  simp [optimizeChecked, hd, hh]
+
+theorem optimizeChecked_depth_err (depthOk heightOk : OPlan P → Bool) (p : OPlan P)
+    (hd : depthOk p = false) : optimizeChecked run depthOk heightOk p = none := by
+  simp [optimizeChecked, hd]
+
+theorem optimizeChecked_height_err (depthOk heightOk : OPlan P → Bool) (p : OPlan P)
+    (hh : heightOk (optimize run p) = false) : optimizeChecked run depthOk heightOk p = none := by
+  unfold optimizeChecked; split <;> simp [hh]
+
+/-- Whatever `optimize` returns is `optimize_tree`'s plan. -/
+theorem optimizeChecked_some (depthOk heightOk : OPlan P → Bool) (p q : OPlan P)
+    (h : optimizeChecked run depthOk heightOk p = some q) : q = optimize run p := by
+  unfold optimizeChecked at h; split at h
+  · split at h
+    · simp at h; exact h.symm
+    · simp at h
+  · simp at h
 
 /-! ## `rebuild_with_hash_joins` -/
 
