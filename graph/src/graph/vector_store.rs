@@ -777,7 +777,7 @@ impl Root {
 ///
 /// The first three stages load into the first level.
 #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
-fn prefetch_under(
+fn prefetch_in_stages(
     root: &Root,
     ids: &[u64],
 ) {
@@ -954,7 +954,7 @@ impl VectorStore {
         &self,
         ids: &[u64],
     ) {
-        prefetch_under(&self.root, ids);
+        prefetch_in_stages(&self.root, ids);
     }
 
     /// Replaces `out`'s contents with each id's vector at this version, in
