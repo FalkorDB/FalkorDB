@@ -137,25 +137,11 @@ impl SharedVector {
     /// A new allocation holding a copy of `values`.
     #[must_use]
     pub fn new(values: &[f32]) -> Self {
-        let layout = Self::layout(values.len());
-        // SAFETY: the layout's size is at least the header's, so not zero.
-        let Some(block) = NonNull::new(unsafe { alloc(layout) }) else {
-            handle_alloc_error(layout)
-        };
-        let header = block.cast::<VectorHeader>();
-        // SAFETY: `block` starts a fresh allocation of `layout`, aligned at
-        // least as malloc's minimum, which the header's fields need: the
-        // header, then `values.len()` floats from `VECTOR_HEADER_BYTES` in,
-        // which do not overlap `values`.
-        unsafe {
-            header.write(VectorHeader {
-                holders: AtomicUsize::new(1),
-                len: values.len(),
-            });
-            let floats = block.add(VECTOR_HEADER_BYTES).cast::<f32>();
-            copy_nonoverlapping(values.as_ptr(), floats.as_ptr(), values.len());
-        }
-        Self { header }
+        let (vector, floats) = Self::allocate(values.len());
+        // SAFETY: `allocate` left room for `values.len()` floats at `floats`,
+        // in a fresh allocation that does not overlap `values`.
+        unsafe { copy_nonoverlapping(values.as_ptr(), floats.as_ptr(), values.len()) };
+        vector
     }
 
     /// A new allocation of `len` floats, float `i` being `next(i)`, each
@@ -168,32 +154,39 @@ impl SharedVector {
         len: usize,
         mut next: impl FnMut(usize) -> Result<f32, E>,
     ) -> Result<Self, E> {
+        let (vector, floats) = Self::allocate(len);
+        for i in 0..len {
+            // On an error `vector` drops and frees the allocation.
+            let value = next(i)?;
+            // SAFETY: `allocate` left room for `len` floats at `floats`.
+            unsafe { floats.add(i).write(value) };
+        }
+        Ok(vector)
+    }
+
+    /// A new allocation for `len` floats: the header written, holding one
+    /// count, and the address of the first float, which is not written.
+    ///
+    /// The caller writes all `len` floats before anything reads them. Until
+    /// then the vector may only be dropped: its drop reads the header alone.
+    fn allocate(len: usize) -> (Self, NonNull<f32>) {
         let layout = Self::layout(len);
         // SAFETY: the layout's size is at least the header's, so not zero.
         let Some(block) = NonNull::new(unsafe { alloc(layout) }) else {
             handle_alloc_error(layout)
         };
         let header = block.cast::<VectorHeader>();
-        // SAFETY: as in `new`: `block` starts a fresh allocation of `layout`,
-        // aligned for the header.
-        unsafe {
+        // SAFETY: `block` starts a fresh allocation of `layout`, aligned at
+        // least as malloc's minimum, which the header's fields need: the
+        // header, then `len` floats from `VECTOR_HEADER_BYTES` in.
+        let floats = unsafe {
             header.write(VectorHeader {
                 holders: AtomicUsize::new(1),
                 len,
             });
-        }
-        // On an error this drops and frees the allocation; its drop reads the
-        // header only, never a float not yet written.
-        let vector = Self { header };
-        // SAFETY: the floats start `VECTOR_HEADER_BYTES` into the allocation.
-        let floats = unsafe { block.add(VECTOR_HEADER_BYTES).cast::<f32>() };
-        for i in 0..len {
-            let value = next(i)?;
-            // SAFETY: float `i` of `len` lies inside the allocation, aligned
-            // for `f32`, and nothing reads it before this returns.
-            unsafe { floats.add(i).write(value) };
-        }
-        Ok(vector)
+            block.add(VECTOR_HEADER_BYTES).cast::<f32>()
+        };
+        (Self { header }, floats)
     }
 
     /// The layout of a vector of `len` floats: the header, then the floats,
