@@ -2,6 +2,7 @@ use crate::{
     commands::EMPTY_KEY_ERR,
     config::CONFIGURATION_CACHE_SIZE,
     graph_core::{ThreadedGraph, register_graph, up_to_nul},
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
     serializers,
 };
@@ -163,7 +164,7 @@ pub fn graph_copy(
     // Registered under the key it was written to: the registry is the module's index of
     // the *keyspace*, and `graph_rdb_save`, the virtual-key builder and the telemetry
     // flusher all address Redis by the name they find here.
-    register_graph(dest_name.to_string(), boxed);
+    register_graph(ctx, KeyName::new(dest_name.as_bytes()), boxed);
 
     // Replicate via GRAPH.RESTORE so replicas receive the serialized graph data. The
     // full key bytes, not `graph_name`: C sends the truncated C string here and leaves

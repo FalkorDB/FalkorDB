@@ -70,3 +70,5 @@ See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for t
 -- RUST src/serializers/buffered_io.rs `<BufferedReader as Reader>::remaining` [NOT COVERED] (#3643): the slice reader's bytes left (None for an RDB stream), used only by check_count_fits and (#4120) capacity_to_reserve/vec_for_entries to refuse a count early (value_math Rem.bytes, countFits, arrGuard_sound, vecForEntries_none_iff: never one the input holds); the model's readers have no length query and such a payload fails its element reads anyway
 -- RUST src/query_session.rs `WriterGate::wait_until_open` [AXIOMATISED] parking_lot Condvar wait loop; QuerySession.Ev.gateWait
 -- RUST src/banner/mod.rs `print` [AXIOMATISED] stdout isatty, std::env::var and terminal I/O; composes style, render and write_bounded (proven)
+-- RUST src/graph_core.rs `selected_db` [AXIOMATISED] single FFI call RedisModule_GetSelectedDb (the db argument of GraphCore.register)
+-- RUST src/graph_core.rs `select_db` [AXIOMATISED] single FFI call RedisModule_SelectDb == OK, selection unchanged on refusal (selOk of Commands.announceTarget, ok of Telemetry.inDb; GraphPersist RedisType.selectDb)
