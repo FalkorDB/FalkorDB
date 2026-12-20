@@ -431,15 +431,18 @@ impl Value {
     /// [`Self::heap_size`] charges every holder for the whole allocation, which
     /// badly over-reports shared storage: 250k nodes created with the same
     /// string literal hold 250k `Arc` clones of *one* buffer, and charging each
-    /// of them the full buffer reported 17 MB for 12 MB of real memory. Every
-    /// out-of-line `Value` payload is shared by count, behind an `Arc` or, for
-    /// a vector, a [`SharedVector`], so dividing by the count gives each holder
-    /// its share - which is what the `amortized_*` fields of
-    /// `GRAPH.MEMORY USAGE` are meant to report.
+    /// of them the full buffer reported 17 MB for 12 MB of real memory. So an
+    /// `Arc`'s allocation is divided by its count, giving each holder its
+    /// share - which is what the `amortized_*` fields of `GRAPH.MEMORY USAGE`
+    /// are meant to report.
+    ///
+    /// A vector is not divided: it counts its whole allocation, header
+    /// included, whoever else holds it. A stored vector has one owner once
+    /// the vector store keeps it (#4309), and a query reading it then holds a
+    /// count too, which must not shrink the report.
     ///
     /// Counts the `Arc` control block and the *capacity* of the owned buffers,
-    /// both of which `heap_size` ignores; a vector counts its whole allocation,
-    /// header included.
+    /// both of which `heap_size` ignores.
     #[must_use]
     pub fn amortized_heap_size(&self) -> usize {
         // An `Arc` allocation carries strong + weak refcounts ahead of its value.
@@ -478,7 +481,7 @@ impl Value {
                         .sum::<usize>();
                 owned / Arc::strong_count(m)
             }
-            Self::VecF32(v) => v.amortized_bytes(),
+            Self::VecF32(v) => v.allocation_bytes(),
         }
     }
 
@@ -3253,20 +3256,22 @@ mod shared_vector_tests {
     }
 
     /// `heap_size` counts the floats, as before; `amortized_heap_size` counts
-    /// the allocation the vector is, header included, split among its holders.
+    /// the whole allocation, header included, however many hold it.
     #[test]
-    fn a_vector_counts_its_allocation_split_among_its_holders() {
+    fn a_vector_counts_its_whole_allocation_whoever_else_holds_it() {
         let count = counting_allocator::start();
         let value = Value::VecF32(SharedVector::new(&floats(768)));
         let allocated = usize::try_from(count.live_bytes()).unwrap();
         drop(count);
         assert_eq!(value.heap_size(), 768 * size_of::<f32>());
         assert_eq!(value.amortized_heap_size(), allocated);
-        let other = value.clone();
-        assert_eq!(value.amortized_heap_size(), allocated / 2);
-        assert_eq!(other.amortized_heap_size(), allocated / 2);
-        drop(other);
-        assert_eq!(value.amortized_heap_size(), allocated);
+        let reader = value.clone();
+        assert_eq!(
+            value.amortized_heap_size(),
+            allocated,
+            "a reader moves nothing"
+        );
+        assert_eq!(reader.amortized_heap_size(), allocated);
     }
 
     /// A vector prints as its floats, as main's `Arc<ThinVec<f32>>` did.
