@@ -1223,7 +1223,7 @@ impl AttributeStore {
     }
 
     /// Whether this version holds any vector.
-    fn holds_vectors(&self) -> bool {
+    const fn holds_vectors(&self) -> bool {
         !self.vectors.is_empty()
     }
 
@@ -1252,13 +1252,7 @@ impl AttributeStore {
         key: u64,
         attr: u16,
     ) {
-        if self
-            .vectors
-            .attribute(attr)
-            .is_some_and(|store| store.get(key).is_some())
-        {
-            self.vectors.attribute_mut(attr).remove(key);
-        }
+        self.vectors.remove(attr, key);
     }
 
     /// Brings the stores in line with `updates`, which `key`'s span is about
@@ -2772,6 +2766,9 @@ mod tests {
         assert_eq!(held, markers, "a vector without a marker");
         assert_eq!(store.vectors.vector_bytes(), bytes, "vector bytes");
         assert_eq!(store.vectors.is_empty(), markers == 0);
+        if markers == 0 {
+            assert_eq!(store.vectors.memory_usage(), 0, "no vector, no table");
+        }
     }
 
     fn set(

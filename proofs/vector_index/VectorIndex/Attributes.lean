@@ -11,7 +11,7 @@ under the entity's id. This models one version of the store:
 The claim: every write keeps the markers and the vectors in step (`InStep`), and a read
 returns what the last write of that attribute wrote.
 
-`holds_vectors` answers from the stores' vector counts, which are outside the model. The write theorems
+`holds_vectors` answers from whether the stores keep a table, which is outside the model. The write theorems
 take its contract as a hypothesis (`GuardSound`): it says "no vector" only when none is
 held.
 -/
@@ -65,7 +65,7 @@ theorem inStep_empty : InStep (empty : Attrs V B) := by
   intro k a
   simp [empty]
 
--- RUST graph/src/graph/attribute_store.rs `EntityVectors::get` [PROVEN] marker_has_vector, read_setAttr_self
+-- RUST graph/src/graph/attribute_store.rs `EntityVectors::get` [CONDITIONAL] marker_has_vector, read_setAttr_self. Rests on InStep, which the writes keep under GuardSound: holds_vectors is false only when no vector is held, tested by writes_keep_each_marker_and_its_vector_together
 -- RUST graph/src/graph/attribute_store.rs `AttributeStore::vectors_of` [PROVEN] read (the entity's id, paired with its version's stores), read_setAttr_self
 -- RUST graph/src/graph/attribute_store.rs `AttributeStore::vector_stores` [PROVEN] Attrs.store (`None` is the empty store), read_setAttr_self
 /-- A read of `k`'s attribute `a` (`Block::unpack`): a marker reads its vector through
@@ -92,6 +92,12 @@ theorem marker_has_vector (s : Attrs V B) (h : InStep s) (k a : Nat)
 def GuardSound (guard : (Nat → Nat → Option V) → Bool) : Prop :=
   ∀ st, guard st = false → ∀ a k, st a k = none
 
+/-- A guard that always says "held" is sound: `remove_vector` on its own removes
+    unconditionally, which is a write at this guard. -/
+theorem guardSound_true : GuardSound (V := V) (fun _ => true) := by
+  intro st h
+  simp at h
+
 /-- One pair's effect on the span (`merge_span`): a vector leaves a marker, another value
     is stored, and null removes the entry. -/
 def spanStep (span : Nat → Nat → Option (Entry B)) (k a : Nat) :
@@ -104,8 +110,9 @@ def spanStep (span : Nat → Nat → Option (Entry B)) (k a : Nat) :
 -- RUST graph/src/graph/vector_store.rs `SharedVector::holders` [NOT COVERED] the holder count, and so which allocation set_vector stores (the write's own or a copy), is outside the model, where a stored value is the value written either way; tested by a_vector_nothing_else_holds_is_stored_not_copied and a_vector_set_from_another_entitys_is_its_own_allocation
 -- RUST graph/src/graph/vector_store.rs `VectorStore::vector_bytes` [NOT COVERED] bytes are outside the model; checked against a walk of the tree by every test that calls walked, and against the markers by assert_in_step
 -- RUST graph/src/graph/vector_store.rs `VectorStores::vector_bytes` [NOT COVERED] bytes are outside the model; checked against the markers by assert_in_step, and by a_vector_set_from_another_entitys_is_its_own_allocation, whose structural report subtracts it
--- RUST graph/src/graph/vector_store.rs `VectorStores::is_empty` [NOT COVERED] the vector counts are outside the model; it is holds_vectors' answer, checked against the markers by assert_in_step
--- RUST graph/src/graph/attribute_store.rs `AttributeStore::remove_vector` [PROVEN] storeStep (its `other` and `null` arms) and clear, inStep_setAttr, inStep_clear
+-- RUST graph/src/graph/vector_store.rs `VectorStores::is_empty` [NOT COVERED] whether the table exists, outside the model; it is holds_vectors' answer, checked against the markers by assert_in_step and by vector_stores_find_each_attribute_and_copy_on_write
+-- RUST graph/src/graph/vector_store.rs `VectorStores::remove` [NOT COVERED] the attribute table's search and the drop of an emptied store or table are outside the model, where a removal is storeStep's null arm at the always-true guard; tested by vector_stores_find_each_attribute_and_copy_on_write and by assert_in_step, which checks a store with no vector keeps no table
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::remove_vector` [PROVEN] storeStep (its `other` and `null` arms) and clear at the always-true guard, since remove_vector itself checks nothing; inStep_setAttr and inStep_clear at that guard, whose GuardSound is guardSound_true
 /-- One pair's effect on the stores (`update_vectors`): a vector goes in its attribute's
     store, and any other value, or null, takes the attribute's vector out, unless the guard
     says none is held. -/
@@ -326,6 +333,6 @@ theorem read_replace_absent (guard : (Nat → Nat → Option V) → Bool) (s : A
 
 /-! ## Rust functions covered without a declaration of their own -/
 
--- RUST graph/src/graph/attribute_store.rs `AttributeStore::holds_vectors` [NOT COVERED] the stores' vector counts, outside the model; its contract is GuardSound, the hypothesis of the CONDITIONAL rows; tested by writes_keep_each_marker_and_its_vector_together, whose assert_in_step checks it against the markers
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::holds_vectors` [NOT COVERED] whether the stores keep a table, outside the model; its contract is GuardSound, the hypothesis of the CONDITIONAL rows; tested by writes_keep_each_marker_and_its_vector_together, whose assert_in_step checks it against the markers
 
 end AttributeVectors

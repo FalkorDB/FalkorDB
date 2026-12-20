@@ -1043,8 +1043,9 @@ impl VectorStore {
 /// attribute id. A clone is a new version, sharing every store.
 #[derive(Clone, Default)]
 pub struct VectorStores {
-    /// By ascending attribute id. `None` until the first store: a kind with
-    /// no vector attribute allocates nothing.
+    /// By ascending attribute id, each store holding at least one vector.
+    /// `None` while no vector is held: a kind with no vector allocates
+    /// nothing.
     stores: Option<Arc<Vec<(u16, VectorStore)>>>,
 }
 
@@ -1081,10 +1082,32 @@ impl VectorStores {
 
     /// Whether this version holds no vector, in any attribute.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.stores
-            .as_deref()
-            .is_none_or(|stores| stores.iter().all(|(_, store)| store.is_empty()))
+    pub const fn is_empty(&self) -> bool {
+        self.stores.is_none()
+    }
+
+    /// Removes `id`'s vector from `attribute`'s store, and the store once it
+    /// holds none, and the table with its last store. Returns the vector, if
+    /// there was one; when there was none, nothing is copied.
+    pub fn remove(
+        &mut self,
+        attribute: u16,
+        id: u64,
+    ) -> Option<SharedVector> {
+        let stores = self.stores.as_mut()?;
+        let index = stores
+            .binary_search_by_key(&attribute, |(id, _)| *id)
+            .ok()?;
+        stores[index].1.get(id)?;
+        let stores = Arc::make_mut(stores);
+        let removed = stores[index].1.remove(id);
+        if stores[index].1.is_empty() {
+            stores.remove(index);
+            if stores.is_empty() {
+                self.stores = None;
+            }
+        }
+        removed
     }
 
     /// The part of [`Self::memory_usage`] that is this version's vectors'
@@ -2059,6 +2082,20 @@ mod tests {
             (2, 1)
         );
         assert!(newer.attribute(3).is_none());
+
+        // A removal drops a store once it is empty, and the table with its
+        // last store; the older version keeps its own.
+        assert!(newer.remove(2, 3).is_none(), "no vector at that id");
+        assert!(newer.remove(2, 2).is_some());
+        assert!(newer.attribute(2).is_none(), "an emptied store is dropped");
+        for (attribute, id) in [(1, 1), (5, 5), (5, 6), (9, 9)] {
+            assert!(!newer.is_empty());
+            assert!(newer.remove(attribute, id).is_some());
+        }
+        assert!(newer.is_empty());
+        assert_eq!(newer.memory_usage(), 0, "no vector, no table");
+        assert_eq!(older.attribute(5).unwrap().len(), 1);
+        assert!(!older.is_empty());
     }
 
     /// jemalloc's size class of an `n`-byte request: 8, then multiples of 16 to
