@@ -1727,6 +1727,30 @@ mod tests {
         drop(newer);
         assert_eq!(count.live_bytes(), 0, "everything returned");
 
+        // One vector: the root array, an upper node, a directory and a leaf,
+        // all counted, as the allocator holds them.
+        let mut one = VectorStore::new();
+        let alone = vector(7, 16);
+        let alone_bytes = alone.allocation_bytes();
+        one.set(7, alone);
+        assert_eq!(
+            count.live_bytes(),
+            one.memory_usage() as isize,
+            "one vector"
+        );
+        assert_eq!(
+            one.memory_usage() - alone_bytes,
+            root_bytes(1) + Upper::CHAIN_BYTES,
+            "a one-vector store's nodes"
+        );
+        assert_eq!(
+            one.memory_usage() - alone_bytes,
+            4_472,
+            "on a 64-bit target"
+        );
+        drop(one);
+        assert_eq!(count.live_bytes(), 0);
+
         // One allocation under two ids counts once per id.
         let mut twice = VectorStore::new();
         let shared = vector(1, 16);
