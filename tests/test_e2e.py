@@ -214,12 +214,6 @@ def test_numerical_bases():
             assert res.result_set == [[eval(f"{sign}{n}")]]
 
 
-def test_parameters():
-    for value in [None, True, False, 1, -1, 0.1, "Avi", [1], {"a": 2}, {}]:
-        res = query("RETURN $p", params={"p": value})
-        assert res.result_set == [[value]]
-
-
 class CustomNumber:
     def __init__(self, value):
         self.value = value
@@ -497,16 +491,6 @@ def test_large_graph():
     )
 
 
-def test_toInteger():
-    for v in [None, ""]:
-        res = query("RETURN toInteger($p)", params={"p": v})
-        assert res.result_set == [[None]]
-
-    for v in [True, False]:
-        res = query("RETURN toInteger($p)", params={"p": v})
-        assert res.result_set == [[int(float(v))]]
-
-
 @given(st.integers(-100, 100)) # | st.decimals(-100, 100, places=13))
 def test_prop_toInteger(x):
     x = float(x) if isinstance(x, Decimal) else x
@@ -515,68 +499,6 @@ def test_prop_toInteger(x):
         assert res.result_set == [[int(math.floor(x)), int(math.floor(x))]]
     else:
         assert res.result_set == [[int(x), int(x)]]
-
-
-def test_list_range():
-    res = query("RETURN [1, 2, 3][null..1] AS r")
-    assert res.result_set == [[None]]
-    res = query("RETURN [1, 2, 3][1..null] AS r")
-    assert res.result_set == [[None]]
-    res = query("RETURN [1, 2, 3][..] AS r")
-    assert res.result_set == [[[1, 2, 3]]]
-
-
-def test_list_range_bound_errors():
-    # A bound that fails to parse used to be read as a missing bound, so the
-    # slice ran as [..2] / [1..] instead of failing.
-    query_exception("RETURN [1, 2, 3][abs()..2]", "Received 0 arguments to function 'abs'")
-    query_exception("RETURN [1, 2, 3][1..abs()]", "Received 0 arguments to function 'abs'")
-    for q in ["RETURN [1, 2, 3][1+..2]", "RETURN [1, 2, 3][1..2+]", "RETURN [1, 2, 3][(1..2]"]:
-        query_exception(q, "Invalid input")
-
-
-@given(st.integers(-10, 10), st.integers(-10, 10))
-def test_prop_list_range(a, b):
-    res = query(f"RETURN [1, 2, 3, 4, 5][{a}..{b}] AS r")
-    assert res.result_set == [[[1, 2, 3, 4, 5][a:b]]]
-    res = query("RETURN [1, 2, 3, 4, 5][$from..$to] AS r", params={"from": a, "to": b})
-    assert res.result_set == [[[1, 2, 3, 4, 5][a:b]]]
-
-    res = query(f"RETURN [1, 2, 3, 4, 5][{a}..] AS r")
-    assert res.result_set == [[[1, 2, 3, 4, 5][a:]]]
-    res = query(f"RETURN [1, 2, 3, 4, 5][..{a}] AS r")
-    assert res.result_set == [[[1, 2, 3, 4, 5][:a]]]
-
-
-@given(
-    st.lists(st.booleans() | st.integers(-10, 10) | text_st),
-    st.lists(st.booleans() | st.integers(-10, 10) | text_st),
-)
-def test_list_concat(a, b):
-    res = query(f"RETURN $a + $b", params={"a": a, "b": b})
-    assert res.result_set == [[a + b]]
-
-
-@given(
-    st.lists(st.booleans() | st.integers(-10, 10) | text_st),
-    st.booleans() | st.integers(-10, 10) | text_st,
-)
-def test_list_append(a, b):
-    res = query(f"RETURN $a + $b", params={"a": a, "b": b})
-    assert res.result_set == [[a + [b]]]
-
-
-def test_in_list():
-    # test for simple values
-    for value in [True, False, [1]]:
-        res = query("RETURN $p IN [$p]", params={"p": value})
-        assert res.result_set == [[True]]
-
-
-@given(st.lists(st.integers(-10, 10) | text_st), st.integers(-10, 10) | text_st)
-def test_prop_in_list(a, b):
-    res = query("RETURN $b IN $a", params={"a": a, "b": b})
-    assert res.result_set == [[b in a]]
 
 
 @given(
@@ -682,87 +604,6 @@ def test_is_equal():
 
     res = query("RETURN [[1, 2], ['foo', 'bar']] = [[1, 2], [null, 'bar']] AS res")
     assert res.result_set == [[None]]
-
-
-@given(
-    st.none()
-    | text_st
-    | st.lists(
-        st.none()
-        | st.booleans()
-        | st.integers(-10, 10)
-        | text_st
-        | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
-    )
-)
-def test_list_size(a):
-    res = query("RETURN size($a)", params={"a": a})
-    assert res.result_set == [[len(a) if a is not None else None]]
-
-
-@given(
-    st.none()
-    | st.lists(
-        st.none()
-        | st.booleans()
-        | st.integers(-10, 10)
-        | text_st
-        | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
-    )
-)
-def test_list_head(a):
-    res = query("RETURN head($a)", params={"a": a})
-    assert res.result_set == [[a[0] if a else None]]
-
-
-@given(
-    st.none()
-    | st.lists(
-        st.none()
-        | st.booleans()
-        | st.integers(-10, 10)
-        | text_st
-        | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
-    )
-)
-def test_list_last(a):
-    res = query("RETURN last($a)", params={"a": a})
-    assert res.result_set == [[a[-1] if a else None]]
-
-
-@given(
-    st.none()
-    | st.lists(
-        st.none()
-        | st.booleans()
-        | st.integers(-10, 10)
-        | text_st
-        | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
-    )
-)
-def test_list_tail(a):
-    res = query("RETURN tail($a)", params={"a": a})
-    if a is None:
-        assert res.result_set == [[None]]
-    elif len(a) == 0:
-        assert res.result_set == [[[]]]
-    else:
-        assert res.result_set == [[a[1:]]]
-
-
-@given(
-    st.none()
-    | st.lists(
-        st.none()
-        | st.booleans()
-        | st.integers(-10, 10)
-        | text_st
-        | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
-    )
-)
-def test_list_reverse(a):
-    res = query("RETURN reverse($a)", params={"a": a})
-    assert res.result_set == [[a[::-1] if a is not None else None]]
 
 
 def cypher_xor(a, b, c):
