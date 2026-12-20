@@ -33,6 +33,7 @@ from falkorbench.fuzz import verdict as fuzz_verdict
 from falkorbench.ldbc import check as ldbc
 from falkorbench.nightly import dashboard
 from falkorbench.nightly import failures as nightly_failures
+from falkorbench.nightly import report
 from falkorbench.nightly import store as nightly_store
 from falkorbench.nightly import unlisted as nightly_unlisted
 from falkorbench.pokec import check as pokec
@@ -225,6 +226,82 @@ def test_the_index_shows_every_soak_check_in_one_column(tmp_path):
     ]
     run = pages(out)["run/2026-11-27-202.html"]
     assert all(f"<h2>{name} " in run for name in ("soak-s01", "soak-s02", "soak-s12"))
+
+
+def shared_break(check: str, baseline_too: bool) -> dict:
+    """A regression result whose only regression is a pass/fail check broken on both sides
+    (`baseline_too`) or on the candidate alone."""
+    doc = micro_hw(True)
+    doc.update(
+        check=check,
+        verdict="regression",
+        confirmed=True,
+        summary="1 pass/fail check broken on the candidate",
+        findings=[
+            {
+                "name": f"{check} invariant",
+                "metric": "invariant",
+                "candidate": 0,
+                "baseline": 0 if baseline_too else 1,
+                "ratio": None,
+                "threshold": None,
+                "direction": "lower_is_worse",
+                "status": "regression",
+            }
+        ],
+        broken=[
+            {
+                "name": f"{check} invariant",
+                "baseline_too": baseline_too,
+                "issue": 3886,
+                "introduced": not baseline_too,
+            }
+        ],
+    )
+    return doc
+
+
+def test_a_shared_break_has_its_own_colour_and_ranks_below_a_regression():
+    word = report.SHARED_BREAK_VERDICT
+    assert dashboard.state(word) == "shared"
+    assert ".shared{color:var(--shared)}" in dashboard.STYLE
+    assert dashboard.VERDICT_RANK[word] < dashboard.VERDICT_RANK["regression"]
+    # One cell holding several checks takes the worst: a real regression still wins.
+    assert dashboard.index_cell("soak", [("soak-s01", word), ("soak-s02", "regression")]) == (
+        "<td class=regression title='soak-s01 broken (baseline too), soak-s02 regression'>"
+        "regression</td>"
+    )
+    # With only shared breaks, the cell words it softly and uses its own colour.
+    assert dashboard.index_cell("soak", [("soak", word)]) == (
+        f"<td class=shared>{dashboard.esc(word)}</td>"
+    )
+
+
+def test_a_check_broken_on_both_sides_is_shown_as_broken_baseline_too(tmp_path):
+    """#4364: the run list and each check's heading say 'broken (baseline too)' for a check
+    whose only regressions are breaks the baseline shares, in its own colour; a break only
+    the candidate made stays a red regression. The night is still red."""
+    data = tmp_path / "site" / "data"
+    checks = [shared_break("soak-s01", True), shared_break("soak-s02", False)]
+    store(
+        data,
+        "2026-11-25-301",
+        examples.nightly("red", checks),
+        {"trigger": "nightly", "scope": "main"},
+    )
+    out = tmp_path / "site"
+    built = CliRunner().invoke(
+        cli, ["nightly", "dashboard", "--data", str(data), "--out", str(out)]
+    )
+    assert built.exit_code == 0, built.output
+    index = pages(out)["index.html"]
+    row = re.findall(r"<tr data-scope=s\d>.*?</tr>", index)[0]
+    assert cells(row)[-1] == "regression"  # the worst of the soak column
+    assert "<td class=shared" not in index  # a real regression outranks the shared break
+    run = pages(out)["run/2026-11-25-301.html"]
+    assert "<h2>soak-s01 <span class=shared>broken (baseline too)</span> · confirmed</h2>" in run
+    assert "<h2>soak-s02 <span class=regression>regression</span> · confirmed</h2>" in run
+    assert "RED" in run
 
 
 def test_scopes_filter_the_same_pages_without_javascript(site):

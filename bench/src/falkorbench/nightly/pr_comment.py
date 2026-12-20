@@ -630,7 +630,7 @@ def answer(
     if checks:
         lines += ["| check | verdict | summary |", "| --- | --- | --- |"]
         for check in checks:
-            verdict = report.one_line(check.get("verdict"), "?", 20)
+            verdict = report.verdict_of(check)
             if verdict == "regression" and check.get("confirmed"):
                 verdict += " (confirmed)"
             said = check.get("error") if check.get("verdict") == "error" else check.get("summary")

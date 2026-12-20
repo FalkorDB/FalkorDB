@@ -24,6 +24,10 @@ from falkorbench import contract
 
 DEFAULT_REPOSITORY = "FalkorDB/FalkorDB"
 DEFAULT_SERVER_URL = "https://github.com"
+# The verdict word a check is shown with when its only regressions are pass/fail checks the
+# baseline broke too (#4364). Display only: result.json keeps `regression`, and the night is
+# still red (#4065).
+SHARED_BREAK_VERDICT = "broken (baseline too)"
 DEFAULT_API_URL = "https://api.github.com"
 USER_AGENT = "falkordb-perf-report"
 # Comma-separated, as GitHub's issues/new `labels` parameter takes them.
@@ -240,6 +244,35 @@ def broken_of(check: dict) -> list[dict]:
 def issue_of(entry: dict) -> int | None:
     issue = entry.get("issue")
     return issue if isinstance(issue, int) and not isinstance(issue, bool) and issue > 0 else None
+
+
+def shared_break_only(check: dict) -> bool:
+    """A regression check whose every regression finding is a pass/fail check the baseline
+    broke too: nothing got worse than the baseline, so it is shown as 'broken (baseline too)'
+    rather than 'regression' (#4364). A latency/resource regression, or a pass/fail check only
+    the candidate breaks, still reads as a regression. The contract pairs each pass/fail
+    regression finding with one `broken` entry in order; a check that does not pair up (an old
+    result, or one the contract rejects) is judged a regression, never softened."""
+    if check.get("verdict") != "regression":
+        return False
+    findings = check.get("findings")
+    findings = findings if isinstance(findings, list) else []
+    regressions = [f for f in findings if isinstance(f, dict) and f.get("status") == "regression"]
+    broken = broken_of(check)
+    if not regressions or len(broken) != len(regressions):
+        return False
+    return all(
+        f.get("metric") in contract.PASS_FAIL_METRICS
+        and b.get("name") == f.get("name")
+        and b.get("baseline_too") is True
+        for f, b in zip(regressions, broken, strict=True)
+    )
+
+
+def verdict_of(check: dict) -> str:
+    """The verdict word for a check: 'broken (baseline too)' when its only regressions are
+    breaks the baseline shares, else the verdict as written in result.json."""
+    return SHARED_BREAK_VERDICT if shared_break_only(check) else one_line(check.get("verdict"), "?")
 
 
 def broken_label(entry: dict) -> str:
@@ -506,7 +539,7 @@ def summary_markdown(night: dict, status: str, reason: str, environ: Mapping[str
             if isinstance(check.get("incomplete"), str) and check["incomplete"].strip():
                 cell += f" (incomplete: {markdown_plain(one_line(check['incomplete'], ''))})"
             lines.append(
-                f"| {markdown_plain(name_of(check))} | {markdown_plain(one_line(check.get('verdict'), '?'))} "
+                f"| {markdown_plain(name_of(check))} | {markdown_plain(verdict_of(check))} "
                 f"| {cell} |"
             )
         lines.append("")

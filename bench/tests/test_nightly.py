@@ -511,6 +511,32 @@ class GuardsThatNeedNoValidator(Workspace):
 
 
 class RunPage(Workspace):
+    def test_a_shared_break_only_check_is_shown_in_its_own_word(self):
+        """#4364: 'broken (baseline too)' only when every regression finding is a pass/fail
+        check the baseline broke too; any other regression keeps the word 'regression'."""
+        shared, mine = broken_result("soak-a", SOAK_A), broken_result("soak-b", SOAK_B)
+        self.assertTrue(report.shared_break_only(shared))
+        self.assertFalse(report.shared_break_only(mine))
+        self.assertEqual(report.verdict_of(shared), report.SHARED_BREAK_VERDICT)
+        self.assertEqual(report.verdict_of(mine), "regression")
+        # A latency regression, or an old result without `broken`, is never softened.
+        self.assertEqual(
+            report.verdict_of(result("micro-hw", "regression", [UNWIND])), "regression"
+        )
+        self.assertEqual(report.verdict_of(result("micro-hw", "pass")), "pass")
+
+    def test_a_break_the_baseline_shares_reads_broken_baseline_too_not_regression(self):
+        """The verdict column uses the softer word for a check whose only breaks the baseline
+        shares too; a break only the candidate made stays a regression (#4364). The night is
+        still red and the table of every broken check is unchanged."""
+        _, chat, page = self.summary(BROKEN)
+        self.assertIn("| soak-a | broken (baseline too) |", page)
+        self.assertIn("| soak-b | regression |", page)
+        self.assertIn(": RED", chat)
+        self.assertIn("**Pass/fail checks broken on the candidate**", page)
+        self.assertIn("| check | broken check | baseline too | issue |", page)
+        self.assertIn("| soak-a | s03 in-load: updated\\_ann\\_miss\\_top10 == 0 | yes", page)
+
     def test_every_check_has_a_row_with_its_verdict_and_its_summary_or_error(self):
         _, _, summary = self.summary(ERROR)
         self.assertIn("## Perf nightly 2026-11-24: ERROR", summary)

@@ -574,6 +574,15 @@ def test_the_answer_has_every_verdict_both_images_and_commits_and_both_links(tmp
     assert "resolved by the run" not in text
 
 
+def test_a_break_the_baseline_shares_is_shown_in_its_own_word(tmp_path):
+    """#4364: a check whose only regression is a pass/fail check the baseline broke too is
+    shown as 'broken (baseline too)' in the /perf reply, not as a regression."""
+    night = examples.example("nightly-red-both-broken.json")
+    text = pc.answer(write(tmp_path, night), "/perf all baseline 6.2.0", run=RUN)
+    assert "| soak-b | broken (baseline too) |" in text
+    assert "### Perf: RED" in text
+
+
 def test_a_main_baseline_says_the_run_resolved_it(tmp_path):
     text = pc.answer(
         write(tmp_path, examples.example("nightly-green.json")),
