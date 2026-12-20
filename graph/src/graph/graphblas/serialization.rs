@@ -163,14 +163,21 @@ pub struct PayloadEntry {
 /// either, and C refuses it too. Bytes that are not UTF-8 are replaced, not
 /// refused.
 pub fn read_cstring(r: &mut dyn Reader) -> Result<String, String> {
-    let buf = r.read_buffer()?;
-    let Some((0, bytes)) = buf.split_last() else {
+    Ok(String::from_utf8_lossy(&read_cstring_bytes(r)?).into_owned())
+}
+
+/// Read a string written as [`read_cstring`] reads it, and return its exact
+/// bytes without the NUL: for a key name, which need not be UTF-8.
+pub fn read_cstring_bytes(r: &mut dyn Reader) -> Result<Vec<u8>, String> {
+    let mut buf = r.read_buffer()?;
+    if buf.last() != Some(&0) {
         return Err(format!(
             "string of {} bytes is not NUL-terminated",
             buf.len()
         ));
-    };
-    Ok(String::from_utf8_lossy(bytes).into_owned())
+    }
+    buf.pop();
+    Ok(buf)
 }
 
 /// Reject `count` elements of at least `min_bytes` each when the reader knows

@@ -1603,6 +1603,14 @@ impl Value {
             (Self::Int(i), Self::Float(f)) => sort_cmp_int_float(*i, *f),
             (Self::Float(f), Self::Int(i)) => sort_cmp_int_float(*i, *f).reverse(),
             (Self::String(a), Self::String(b)) => a.cmp(b),
+            // The same allocation equals itself. Walking it could take for ever:
+            // a list can hold one list twice, at every level.
+            (Self::List(a), Self::List(b)) | (Self::Path(a), Self::Path(b))
+                if Arc::ptr_eq(a, b) =>
+            {
+                Ordering::Equal
+            }
+            (Self::Map(a), Self::Map(b)) if Arc::ptr_eq(a, b) => Ordering::Equal,
             (Self::List(a), Self::List(b)) | (Self::Path(a), Self::Path(b)) => a
                 .iter()
                 .zip(b.iter())

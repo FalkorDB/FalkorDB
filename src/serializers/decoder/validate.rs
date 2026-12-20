@@ -198,6 +198,7 @@ pub fn check_assembled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph_registry::KeyName;
     use crate::serializers::buffered_io::{BufferedReader, VecWriter};
     use graph::graph::attribute_store::AttributeStore;
     use graph::graph::constraint::Constraint;
@@ -211,7 +212,7 @@ mod tests {
         edge_count: u64,
     ) -> Header {
         Header {
-            graph_name: "g".to_string(),
+            graph_name: KeyName::new(b"g"),
             node_count,
             edge_count,
             deleted_node_count: 0,
