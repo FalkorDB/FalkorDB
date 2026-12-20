@@ -77,7 +77,7 @@ use crate::{
     runtime::value::Value,
 };
 
-use super::IR;
+use super::{IR, Planner, with_optimizer_stack};
 
 impl Optimizer {
     /// Collects all variable IDs referenced in an expression tree, walking
@@ -189,15 +189,35 @@ pub(crate) fn collect_subtree_variables(node: &orx_tree::DynNode<IR>) -> HashSet
 /// Applies all optimization passes to the plan and returns the optimized version.
 /// The original plan is not modified.
 ///
+/// The passes recurse once per plan level and can make a plan far taller than
+/// it came in, so this first rejects a plan that can outgrow [`MAX_PLAN_DEPTH`]
+/// ([`Planner::check_depth`]), runs the passes on a stack sized for what they
+/// can build ([`with_optimizer_stack`]), and rejects a result that did outgrow
+/// it ([`Planner::check_height`]). A plan from the plan cache goes through the
+/// same checks as a fresh one.
+///
 /// # Arguments
 /// * `plan` - The unoptimized execution plan
 /// * `graph` - The graph (needed to check for index availability)
 ///
 /// # Returns
-/// An optimized copy of the plan
-#[must_use]
+/// An optimized copy of the plan, or the error for a plan nested too deep
+///
+/// [`MAX_PLAN_DEPTH`]: super::MAX_PLAN_DEPTH
 #[allow(clippy::implicit_hasher)]
 pub fn optimize(
+    plan: &DynTree<IR>,
+    graph: &Graph,
+    params: &HashMap<String, Value>,
+) -> Result<DynTree<IR>, String> {
+    Planner::check_depth(plan)?;
+    let optimized = with_optimizer_stack(plan, || optimize_tree(plan, graph, params));
+    Planner::check_height(&optimized)?;
+    Ok(optimized)
+}
+
+/// The passes of [`optimize`], without its depth checks.
+fn optimize_tree(
     plan: &DynTree<IR>,
     graph: &Graph,
     params: &HashMap<String, Value>,
@@ -206,7 +226,7 @@ pub fn optimize(
     if matches!(plan.root().data(), IR::NestedPlans) {
         let mut root = DynTree::new(IR::NestedPlans);
         for child in plan.root().children() {
-            let optimized = optimize(&child.clone_as_tree(), graph, params);
+            let optimized = optimize_tree(&child.clone_as_tree(), graph, params);
             root.root_mut().push_child_tree(optimized);
         }
         return root;

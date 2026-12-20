@@ -4257,7 +4257,7 @@ mod stack_tests {
         let mut planner = Planner::new(scope_vars);
         let plan = planner.plan(ir);
         let plan = planner.finish(plan);
-        let optimized = optimize(&plan, &graph, &HashMap::new());
+        let optimized = optimize(&plan, &graph, &HashMap::new()).expect("optimize");
         (optimizer_depth_bound(&plan), optimized.root().height())
     }
 
