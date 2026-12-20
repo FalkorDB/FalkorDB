@@ -2724,7 +2724,7 @@ impl Graph {
     /// [`Self::node_has_label_id`] already answers a label test with, over
     /// the same column range. Past [`LABEL_PROBE_MAX`] the probe's O(labels)
     /// cost overtakes the iterator's fixed setup, so the iterator stays — the
-    /// 500-label schema `node_labels_index` exists for must not pay for the
+    /// 500-label schema that `node_labels_index` serves must not pay for the
     /// narrow-schema win.
     pub fn get_node_label_ids(
         &self,
@@ -2735,7 +2735,7 @@ impl Graph {
             // `resize` reconciles `node_labels_matrix` to nodes x labels when a
             // label is registered, so every column below `label_count` is in
             // bounds — the same guarantee `node_has_label_id` relies on.
-            let mut found: SmallVec<[u64; 4]> = SmallVec::new();
+            let mut found: SmallVec<[u64; LABEL_PROBE_MAX]> = SmallVec::new();
             self.node_labels_matrix
                 .probe_row_into(id.0, label_count as u64, &mut found);
             Either::Left(found.into_iter().map(|l| LabelId(l as usize)))

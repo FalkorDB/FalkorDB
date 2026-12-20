@@ -72,7 +72,7 @@
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use smallvec::SmallVec;
+use smallvec::{Array, SmallVec};
 
 use super::{
     GxB_Print_Level,
@@ -869,11 +869,11 @@ impl VersionedMatrix<bool> {
     /// so the probe reads `m` alone and skips the `dp`/`dm` lookups
     /// [`Self::get`] would otherwise repeat on every column. That is the same
     /// raw base read `get` ends in, under the same `wait`.
-    pub fn probe_row_into(
+    pub fn probe_row_into<A: Array<Item = u64>>(
         &self,
         row: u64,
         cols: u64,
-        out: &mut SmallVec<[u64; 4]>,
+        out: &mut SmallVec<A>,
     ) {
         self.wait();
         if self.dp.nvals() == 0 && self.dm.nvals() == 0 {
@@ -1665,6 +1665,29 @@ mod tests {
     /// and `Iter`'s three-way merge correct, so both are asserted too: a
     /// violation that the raw layer checks somehow miss still surfaces as a
     /// wrong count or a wrong effective state.
+    /// `probe_row_into` on `row` against the model: the point-read twin of
+    /// `iter`, which `Graph::get_node_label_ids` picks purely on schema width.
+    /// An empty row is a valid answer, so callers may pass rows the model
+    /// does not hold.
+    fn assert_probe_matches(
+        v: &VersionedMatrix<bool>,
+        model: &BTreeSet<(u64, u64)>,
+        row: u64,
+    ) {
+        let mut probed: SmallVec<[u64; 4]> = SmallVec::new();
+        v.probe_row_into(row, DIM, &mut probed);
+        let expected: Vec<u64> = model
+            .iter()
+            .filter(|&&(i, _)| i == row)
+            .map(|&(_, j)| j)
+            .collect();
+        assert_eq!(
+            probed.as_slice(),
+            expected.as_slice(),
+            "probe_row_into disagrees with the model on row {row}"
+        );
+    }
+
     fn assert_invariants(
         v: &VersionedMatrix<bool>,
         model: &BTreeSet<(u64, u64)>,
@@ -1711,18 +1734,7 @@ mod tests {
         // `dm`-masked pairs that only the three-way merge normally resolves.
         let rows: BTreeSet<u64> = model.iter().map(|&(i, _)| i).collect();
         for &row in &rows {
-            let mut probed: SmallVec<[u64; 4]> = SmallVec::new();
-            v.probe_row_into(row, DIM, &mut probed);
-            let expected: Vec<u64> = model
-                .iter()
-                .filter(|&&(i, _)| i == row)
-                .map(|&(_, j)| j)
-                .collect();
-            assert_eq!(
-                probed.as_slice(),
-                expected.as_slice(),
-                "probe_row_into disagrees with the model on row {row}"
-            );
+            assert_probe_matches(v, model, row);
         }
     }
 
@@ -1806,6 +1818,11 @@ mod tests {
                     model.insert(k);
                 }
             }
+            // Probe on every step, ahead of the full check: `assert_invariants`
+            // calls `wait_all` first, so only here does `probe_row_into` meet
+            // pending mutations and have to drain them itself. The row cycles
+            // through the matrix, so it is empty as often as it is populated.
+            assert_probe_matches(&v, &model, (step as u64 * 7919) % DIM);
             // The full check materializes the layers, so run it on a stride
             // rather than every step; the boundary steps are covered by the
             // final check below.
