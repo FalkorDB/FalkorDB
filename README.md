@@ -424,8 +424,6 @@ pip install -r tests/requirements.txt
 
 - run unit tests with `cargo test -p graph`
 
-- run function tests with `pytest tests/test_functions.py -vv`
-
 - run MVCC and concurrency tests with `pytest tests/test_mvcc.py tests/test_concurrency.py -vv`
 
 - run flow tests with `./flow.sh`

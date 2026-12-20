@@ -49,13 +49,6 @@ CXX=clang++ cargo clippy --all-targets
 cargo test -p graph
 ```
 
-**Function tests (Python):**
-```bash
-# Activate virtualenv first
-source venv/bin/activate
-RELEASE=1 pytest tests/test_functions.py -vv
-```
-
 **TCK (Technology Compatibility Kit) tests:**
 ```bash
 # Run all TCK tests

@@ -352,7 +352,7 @@ jobs:
         id: pytest
         run: |
           . /data/venv/bin/activate
-          pytest tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
+          pytest tests/test_mvcc.py tests/test_concurrency.py -vv
       - name: Run TCK tests against the RC image
         id: tck
         run: |

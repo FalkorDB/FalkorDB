@@ -135,11 +135,6 @@ fn workload() -> Vec<Step> {
             ],
         ),
         (
-            "pytest functions",
-            "pytest",
-            vec!["tests/test_functions.py", "-vv"],
-        ),
-        (
             "pytest mvcc + concurrency",
             "pytest",
             vec!["tests/test_mvcc.py", "tests/test_concurrency.py", "-vv"],

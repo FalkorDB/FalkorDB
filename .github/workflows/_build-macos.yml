@@ -308,7 +308,7 @@ jobs:
         if: ${{ !inputs.deps_only }}
         run: cargo test --release -p graph
 
-      - name: Function tests
+      - name: Function arity tests (flow)
         if: ${{ !inputs.deps_only }}
         env:
           RELEASE: "1"
@@ -321,7 +321,10 @@ jobs:
           pip install -q -r tests/requirements.txt
           for SERVER in valkey redis; do
             echo "=== $SERVER"
-            FALKORDB_SERVER="$SERVER" pytest tests/test_functions.py -q -p no:cacheprovider
+            FALKORDB_SERVER="$SERVER" pytest -q -p no:cacheprovider \
+              tests/flow/test_function_calls.py::testFunctionArity \
+              tests/flow/test_temporal.py::testTemporalConstructorArity \
+              "tests/flow/test_list.py::testListOperations::test_list_argument_type_check_is_not_per_row_linear"
           done
 
       - name: Upload falkordb-${{ env.SUFFIX }}.so

@@ -1,6 +1,6 @@
 ---
 name: test
-description: Run FalkorDB's test suites - Rust unit tests, Python function/MVCC/concurrency tests, openCypher TCK compliance tests, and flow tests. Use when asked to run, narrow down, or debug a failing test, or to decide which suite covers a change.
+description: Run FalkorDB's test suites - Rust unit tests, Python MVCC/concurrency tests, openCypher TCK compliance tests, and flow tests. Use when asked to run, narrow down, or debug a failing test, or to decide which suite covers a change.
 allowed-tools: Bash
 ---
 
@@ -19,11 +19,10 @@ built first (`cargo build`, see the `build` skill) for anything that loads
 cargo test -p graph
 ```
 
-## Python function / MVCC / concurrency tests
+## Python MVCC / concurrency tests
 
 ```bash
 source venv/bin/activate 2>/dev/null || source /data/venv/bin/activate
-pytest tests/test_functions.py -vv                         # function tests
 pytest tests/test_mvcc.py tests/test_concurrency.py -vv     # MVCC + concurrency tests
 ```
 Run a single file/suite by narrowing the `pytest` args, e.g.
