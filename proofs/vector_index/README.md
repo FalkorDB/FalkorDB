@@ -13,16 +13,17 @@ Build it with `lake build` here, or `bash proofs/lean_ci.sh vector_index` from t
 A version of the store maps an entity id to its vector. The Rust keeps it as a radix tree:
 
 - leaves of 32 vectors;
-- inner nodes of 256 children above them;
-- a root whose height grows to fit the largest id set, and keeps that height until the store is empty, when the root is freed.
+- directories of 256 leaves;
+- upper nodes of 256 directories;
+- a root array with one upper node per 2^21 ids, grown to fit the largest id set, and freed when the store is empty.
 
-A write copies only its own path, so other versions keep theirs.
+A write copies only the root array and its own path, so other versions keep theirs.
 
 The model keeps that shape:
 
-- `Tree V h` is the node `h` levels above the leaves;
-- each Rust array is a function `Nat → Option _`;
-- `Store V` is no root, or a tree with its height.
+- `Tree V h` is the node `h` levels above the leaves: a leaf, a directory or an upper node;
+- each Rust array is a function `Nat → Option _`, the root array included;
+- `Store V` is the root array: slot `rootSlot id` holds `id`'s upper node.
 
 A vector is abstract (`V`).
 
@@ -49,32 +50,22 @@ Pointwise:
 - no slot past the array is used;
 - no child is kept that holds nothing.
 
-`StoreWF` adds that a root holds something, so a version with no vector has no root.
+`StoreWF` adds that every upper node in the root array is well-formed and holds something: one left holding nothing leaves its slot.
 
-These keep `WF`:
-
-- `wf_set`, `wf_remove`: the tree's writes;
-- `wf_above`: a new root on top;
-- `wf_grow`: growing the root.
+`wf_set` and `wf_remove` show the tree's writes keep `WF`; `storeWF_set` and `storeWF_remove` show the store's keep `StoreWF`.
 
 `holdsOnly_spec` proves `holds_only` means what `remove` needs: `id`'s vector is there, and nothing else is. That is why `remove` can drop a node whole without copying it. `remove_live_pos` proves a node that held more than `id`'s vector still holds something afterwards.
 
-**3. Does growing the root change anything?**
+**3. Do ids that share an upper node stay apart?**
 
-No:
+Yes. `low_ne_of_rootSlot_eq`: two different ids with the same root slot differ in the 21 bits their upper node resolves, so `get_set_other` and `get_remove_other` apply inside the node.
 
-- `getAt_above` and `getAt_grow`: every id reads the same under the new root.
-- `spans_heightFor`: `height_for(id)` gives a height whose root spans `id`.
-- `heightFor_le_eight`: every `u64` fits under height 8, so the root's height never passes 8 and `index` never shifts by 64 bits or more.
-
-**4. Does the prefetch's directory walk find the read's directory?**
-
-`get_directory_span` proves the directory a walk finds for `id` serves its whole span of 8,192 ids: through it, then one slot down, each id reads what a read does. A tree keeps no empty node, so a present directory holds some vector, and a walk that missed it would break the theorem for that vector's id. `get_directory` is the case of `id` itself.
+The array's length is not modelled: a slot past its end reads as none, as `Vec::get` does, and the Rust frees the array only when every slot is already none.
 
 ### What the model does not cover
 
 - **The allocation of a vector and its holder count.** That `fetch` borrows a version's own allocation and never copies it (Constraint 1) is raw memory. The Rust unit tests check it; they also ran clean under Miri, run by hand and not in CI.
-- **Bytes and counts.** `memory_usage` is tested against a counting allocator and a walk of the tree; `len` against the walk.
+- **Bytes and counts.** `memory_usage` is tested against a counting allocator and a walk of the root array and tree; `len` against the walk.
 - **Copy-on-write.** Versions are values here, so an older version is unchanged by construction. In the Rust, `Arc::make_mut` provides it. A test checks it, with a control that writes into a shared leaf and must fail.
 - **`VectorStores`.** Its binary search over the attribute table is not modelled.
 - **The prefetch.** Its hints change nothing a program observes but timing. A test checks that every version fetches the same allocations and bits after it, with the same counts, length, bytes and root, and that it keeps no memory; its control, a prefetch that takes a count, must fail. Another test records the lines it asks for: those a fetch reads, stage by stage, at the cache level each stage names.
