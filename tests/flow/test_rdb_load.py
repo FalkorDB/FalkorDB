@@ -1301,6 +1301,24 @@ class testRdbMalformed():
         if reason is not None:
             assert reason in lines[0], lines[0]
 
+    @pytest.mark.parametrize("key, shown", [
+        (b"bad\0key", "bad\\0key"),
+        (b"bad%s%s%s%s%n", "bad%s%s%s%s%n"),
+        (b"bad\nkey", "bad\\nkey"),
+    ], ids=["nul", "printf", "line_break"])
+    def test_a_refused_key_name_is_logged_as_text(self, key, shown):
+        # RedisModule_Log takes the message as its printf format, and as a C
+        # string. The key's name is the client's, so it is escaped there: it
+        # can neither abort the server (a NUL), run a directive (%n) nor start
+        # a log record of its own (a line break).
+        gv = self.value()
+        duplicate_label(gv)
+        lines = _restore_refused(self.env, self.conn, key, reframe(gv.buf, self.version))
+        if lines is None:
+            pytest.skip("no server log to read the reason from")
+        assert len(lines) == 1, lines
+        assert f"{FAILED} '{shown}': " in lines[0], lines[0]
+
     def test_a_null_attribute_is_dropped_not_refused(self):
         # C refuses an attribute stored as NULL ("invalid property value
         # type"). This engine loads the entity without it: a C replica writes

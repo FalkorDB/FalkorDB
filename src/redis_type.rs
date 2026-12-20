@@ -231,8 +231,29 @@ fn log_rejected_key(
     reason: &str,
 ) {
     if !raw::is_io_error(rdb) {
-        log_warning(format!("Failed loading graph key '{key_name}': {reason}"));
+        log_warning(format!(
+            "Failed loading graph key '{}': {}",
+            log_text(key_name.text()),
+            log_text(reason)
+        ));
     }
+}
+
+/// `text` as it may go into a module log line. `RedisModule_Log` takes the
+/// whole message as its printf format, and as a C string: a `%` in a key or
+/// label name would run as a directive (a crash, or a write through `%n`), and a
+/// NUL panics the logger, so `%` is doubled and control characters are written
+/// as escapes (which also keeps a line break from starting a record of its own).
+fn log_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '%' => out.push_str("%%"),
+            c if c.is_control() => out.extend(c.escape_debug()),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[unsafe(no_mangle)]
@@ -864,8 +885,10 @@ pub fn finalize_pending_graphs() {
         match serializers::decoder::finalize_pending_graph(pg) {
             Ok(graph) => install_graph(graph_name.1.text(), graph, placeholder),
             Err(e) => log_warning(format!(
-                "FalkorDB: failed to finalize graph '{}' in database {}: {e}",
-                graph_name.1, graph_name.0
+                "FalkorDB: failed to finalize graph '{}' in database {}: {}",
+                log_text(graph_name.1.text()),
+                graph_name.0,
+                log_text(&e)
             )),
         }
     }
@@ -897,7 +920,8 @@ fn install_graph(
         placeholder_tg.graph = mvcc;
     } else {
         log_warning(format!(
-            "FalkorDB: WARNING - no placeholder pointer for graph '{graph_name}', graph data will be lost"
+            "FalkorDB: WARNING - no placeholder pointer for graph '{}', graph data will be lost",
+            log_text(graph_name)
         ));
     }
 }
@@ -1157,3 +1181,16 @@ pub static GRAPHMETA_TYPE: ValkeyType = ValkeyType::new(
         unlink2: None,
     },
 );
+
+#[cfg(test)]
+mod tests {
+    use super::log_text;
+
+    #[test]
+    fn log_text_escapes_what_the_logger_would_read_as_format_or_c_string() {
+        assert_eq!(log_text("g"), "g");
+        assert_eq!(log_text("g%s%n"), "g%%s%%n");
+        assert_eq!(log_text("g\0x\ny"), "g\\0x\\ny");
+        assert_eq!(log_text("label 'é'"), "label 'é'");
+    }
+}
