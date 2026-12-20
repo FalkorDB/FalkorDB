@@ -300,42 +300,25 @@ jobs:
     # build-toolchain.yml only uses the auto-injected GITHUB_TOKEN; no
     # custom secrets to forward, so we don't need `secrets: inherit`.
 
-  # Flow-test file split, shared by the image-free tier below and by the
-  # RC pipeline. One definition; both callers read the same buckets.
-  flow-test-matrix:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      services_files: ${{ steps.set-matrix.outputs.services_files }}
-      spawn_files: ${{ steps.set-matrix.outputs.spawn_files }}
-      test_files: ${{ steps.set-matrix.outputs.test_files }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Generate test matrix
-        id: set-matrix
-        run: |
-          python3 tests/flow/test_matrix_split.py >> $GITHUB_OUTPUT
-
   # The CI suites. One definition; the vehicle is what changes between events.
   ci-pipeline:
-    needs: [check-files, docker, flow-test-matrix]
+    needs: [check-files, docker]
     if: >-
       ${{ !cancelled()
-          && (needs.docker.result == 'success' || needs.docker.result == 'skipped')
-          && needs.flow-test-matrix.result == 'success' }}
+          && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     uses: ./.github/workflows/_ci-pipeline.yml
     permissions:
       contents: read
       packages: write
+      # select-tests (FalkorDB/auryn-test-impact) deletes the graph's older cache entries
+      actions: write
     with:
       ci_key: ${{ needs.check-files.outputs.ci_key }}
       commit_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       build_image: ${{ needs.check-files.outputs.toolchain_tag }}
-      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
-      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
-      test_files: ${{ needs.flow-test-matrix.outputs.test_files }}
+      # Only a pull request runs a selection of the flow files; the merge
+      # queue runs them all (ci-gate checks it).
+      select_tests: ${{ github.event_name == 'pull_request' }}
       # The image vehicle only in the queue, and only from a branch that can
       # push. A fork pull request runs the artifact vehicle and nothing else.
       use_image: ${{ github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -692,7 +675,6 @@ jobs:
     needs:
       - check-files
       - docker
-      - flow-test-matrix
       - ci-pipeline
       - lint
       - coverage
@@ -718,8 +700,12 @@ jobs:
           # `perf` and `perf-cov` (the release gate) must succeed in the merge
           # queue of a version branch for a pull request from this repository,
           # and are skipped everywhere else (a fork's queued pull request too).
+          # The flow matrix may be a selection only on a pull request
+          # (ci-pipeline's select-tests); in the merge queue it must hold every
+          # file, so a selection that leaked past the pull request fails here.
           echo "$RESULTS" | jq -e --arg event "$EVENT" --arg perf "$PERF_REQUIRED" '
-            (.docker.result | . == "success" or . == "skipped")
+            (.["ci-pipeline"].outputs.flow_scope == "all" or $event == "pull_request")
+            and (.docker.result | . == "success" or . == "skipped")
             and (.macos.result | . == "success" or (. == "skipped" and $event != "merge_group"))
             and ([.perf.result, .["perf-cov"].result]
                  | all(. == "success" or (. == "skipped" and $perf != "true")))
