@@ -22,38 +22,34 @@
 //! ## The tree
 //!
 //! The entity id is the address. Its low 5 bits pick a slot in a leaf of 32,
-//! and each 8 bits above pick a child in an inner node of 256. The bottom inner
-//! level is the directory: it points at leaves.
+//! the next 8 a leaf in a directory of 256, the 8 above those a directory in
+//! an upper node of 256, and the bits from 21 up a slot in the root, an array
+//! of upper nodes.
 //!
 //! ```text
-//!  id  … │ 20 … 13 │ 12 … 5 │ 4 … 0
-//!        │  upper  │  dir   │ leaf slot
+//!  id  │ 63 … 21 │ 20 … 13 │ 12 … 5 │ 4 … 0
+//!      │  root   │  upper  │  dir   │ leaf slot
 //!
-//!  root ─► inner node (256 children) ─► … ─► directory ─► leaf
-//!                                                         └ vectors: [Option<SharedVector>; 32]
+//!  root: [Option<upper>] ─► upper (256) ─► directory (256) ─► leaf
+//!                                                             └ vectors: [Option<SharedVector>; 32]
 //! ```
 //!
-//! The height grows with the largest id set, and does not shrink when that id
-//! is removed (an empty store frees its root): a store whose ids are all below
-//! 32 is one leaf, below 8,192 a directory over leaves, below 2^21 one inner
-//! node over directories, and so on up to 8 inner levels, which cover every
-//! `u64`. The root is always one node, so it never grows past 256 pointers,
-//! and a read goes through one node per level of the height (#4030,
-//! Signatures §13.4: the spike's root was a vector that grew 8 bytes per 2^21
-//! ids, under a fixed upper level and directory).
-//!
-//! The height is a number the root keeps beside it, not a type: a walk counts
-//! it down one level per node, and an inner node's children are leaves at the
-//! directory and inner nodes above it. So one inner-node type serves every
-//! height.
+//! Every id has the same three nodes below the root, and each level's type
+//! says what its children are, so a read does the same work whatever the
+//! store's size. The root grows one slot, 8 bytes, per 2^21 ids, up to the
+//! largest id set, and does not shrink when that id is removed; an empty store
+//! frees it. Like the attribute store's root, it is sized by the largest id:
+//! graph ids stay below the most entities the graph has held at once, so ids
+//! up to 100M take 48 slots (#4030, Signatures §5).
 //!
 //! ## Copy-on-write
 //!
-//! A version is a clone of the store: one count on the root. A write walks the
-//! id's path with [`Arc::make_mut`], which copies each node that another
-//! version still holds and takes the rest in place. So a write copies at most
-//! one node per level, and no other version ever sees it. Copying a leaf takes
-//! one more count on each of its vectors; it copies no floats.
+//! A version is a clone of the store: one count on the root array. A write
+//! copies the array if another version still holds it, then walks the id's
+//! path with [`Arc::make_mut`], which copies each node that another version
+//! still holds and takes the rest in place. So a write copies at most the
+//! array and one node per level, and no other version ever sees it. Copying a
+//! leaf takes one more count on each of its vectors; it copies no floats.
 //!
 //! A delete clears the slot in this version's copy of the path. A node it
 //! leaves empty is dropped from this version rather than copied first. A
@@ -63,9 +59,10 @@
 //! ## Memory
 //!
 //! Every allocation goes through the global allocator, which in the module is
-//! Redis's (Constraint 20). Each version keeps the bytes it reaches: its nodes,
-//! with their `Arc` counts, and its vectors' allocations, all as requested from
-//! the allocator. [`VectorStore::memory_usage`] returns that count, so it costs
+//! Redis's (Constraint 20). Each version keeps the bytes it reaches: its root
+//! array, its nodes, with their `Arc` counts, and its vectors' allocations, all
+//! as requested from the allocator. The store keeps the count below the array
+//! beside it, and [`VectorStore::memory_usage`] adds the array's, so it costs
 //! nothing to ask. A vector counts once per id that holds it: a vector shared
 //! between versions counts in each, and one allocation set under two ids of a
 //! version counts twice. The count is exact when each id has its own vector.
@@ -78,7 +75,7 @@ use std::arch::asm;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 use std::arch::x86_64::{_MM_HINT_T0, _MM_HINT_T1, _mm_prefetch};
 use std::array::from_fn;
-use std::mem::{size_of, take};
+use std::mem::size_of;
 use std::ops::Deref;
 use std::process::abort;
 use std::ptr::{NonNull, copy_nonoverlapping};
@@ -365,16 +362,6 @@ struct Leaf {
 }
 
 impl Leaf {
-    /// Bytes a leaf requests from the allocator, its `Arc` counts included.
-    const BYTES: usize = ARC_COUNTS_BYTES + size_of::<Self>();
-
-    fn empty() -> Self {
-        Self {
-            vectors: from_fn(|_| None),
-            live: 0,
-        }
-    }
-
     /// Puts `vector` in `slot`; returns the vector it replaces.
     const fn put(
         &mut self,
@@ -387,17 +374,112 @@ impl Leaf {
         }
         replaced
     }
+}
 
-    /// Whether this leaf holds exactly one vector, `id`'s.
-    const fn holds_only(
+/// 256 children, each spanning the same number of consecutive ids.
+#[derive(Clone)]
+struct Inner<Child> {
+    children: [Option<Arc<Child>>; INNER_SLOTS],
+    /// How many children are present; a node with none is dropped.
+    live: u16,
+}
+
+/// The inner level above the leaves.
+type Directory = Inner<Leaf>;
+
+/// The inner level above the directories: one per root slot.
+type Upper = Inner<Directory>;
+
+/// One level of the tree: a leaf, a directory or an upper node. Each level's
+/// type says what its children are, so a walk never asks.
+trait Node: Clone {
+    /// Id bits this node resolves, counting from bit 0: it spans
+    /// `2^SPAN_BITS` consecutive ids.
+    const SPAN_BITS: u32;
+
+    /// Bytes this node requests from the allocator, its `Arc` counts included.
+    const BYTES: usize = ARC_COUNTS_BYTES + size_of::<Self>();
+
+    /// Bytes of a chain of this node and one node per level below it.
+    const CHAIN_BYTES: usize;
+
+    fn empty() -> Self;
+
+    /// The leaf of `id` under this node, if there is one.
+    fn leaf(
+        &self,
+        id: u64,
+    ) -> Option<&Leaf>;
+
+    /// The leaf of `id`, writable in this version: each missing node below
+    /// this one is created and its bytes added to `bytes`, and each node
+    /// another version holds is copied.
+    fn leaf_mut(
+        &mut self,
+        id: u64,
+        bytes: &mut usize,
+    ) -> &mut Leaf;
+
+    /// Whether this node holds exactly one vector, `id`'s.
+    fn holds_only(
+        &self,
+        id: u64,
+    ) -> bool;
+
+    /// Removes `id`'s vector, which this node holds along with others. A
+    /// child left holding nothing is dropped from this version, not copied,
+    /// and the bytes no longer reached are taken from `bytes`.
+    fn remove(
+        &mut self,
+        id: u64,
+        bytes: &mut usize,
+    ) -> Option<SharedVector>;
+
+    /// Calls `visit` with each node's bytes and each held vector, from
+    /// `first_id` on, checking that no node is empty and that each live count
+    /// is right.
+    #[cfg(test)]
+    fn walk(
+        &self,
+        first_id: u64,
+        visit: &mut dyn FnMut(usize, Option<(u64, &SharedVector)>),
+    );
+}
+
+impl Node for Leaf {
+    const SPAN_BITS: u32 = LEAF_BITS;
+    const CHAIN_BYTES: usize = Self::BYTES;
+
+    fn empty() -> Self {
+        Self {
+            vectors: from_fn(|_| None),
+            live: 0,
+        }
+    }
+
+    #[inline]
+    fn leaf(
+        &self,
+        _id: u64,
+    ) -> Option<&Leaf> {
+        Some(self)
+    }
+
+    fn leaf_mut(
+        &mut self,
+        _id: u64,
+        _bytes: &mut usize,
+    ) -> &mut Leaf {
+        self
+    }
+
+    fn holds_only(
         &self,
         id: u64,
     ) -> bool {
         self.live == 1 && self.vectors[leaf_slot(id)].is_some()
     }
 
-    /// Removes `id`'s vector, which this leaf holds along with others, and
-    /// takes its bytes from `bytes`.
     fn remove(
         &mut self,
         id: u64,
@@ -409,9 +491,6 @@ impl Leaf {
         Some(removed)
     }
 
-    /// Calls `visit` with this leaf's bytes and each vector it holds, from
-    /// `first_id` on, checking that it is not empty and that its live count
-    /// is right.
     #[cfg(test)]
     fn walk(
         &self,
@@ -430,346 +509,108 @@ impl Leaf {
     }
 }
 
-/// A directory's slots: one leaf of 32 ids each.
-type Leaves = [Option<Arc<Leaf>>; INNER_SLOTS];
-
-/// 256 children, each spanning the same number of consecutive ids.
-///
-/// An inner node's level counts the inner levels from the leaves up: the
-/// directory is level 1 and its children are leaves; a node at level `n` above
-/// it has children at level `n - 1`. The level is not stored: a walk counts it
-/// down from the root's height.
-#[derive(Clone)]
-struct Inner {
-    children: Children,
-    /// How many children are present; a node with none is dropped.
-    live: u16,
-}
-
-/// An inner node's children: leaves for the directory, inner nodes above it.
-#[derive(Clone)]
-enum Children {
-    Leaves(Leaves),
-    Inners([Option<Arc<Inner>>; INNER_SLOTS]),
-}
-
-/// Id bits a node `height` levels above the leaves resolves: it spans
-/// `2^span_bits(height)` consecutive ids.
-const fn span_bits(height: u32) -> u32 {
-    LEAF_BITS + INNER_BITS * height
-}
-
-/// The child slot of `id` in an inner node at `level`, 1 for the directory.
-#[inline]
-const fn index(
-    id: u64,
-    level: u32,
-) -> usize {
-    ((id >> span_bits(level - 1)) & (INNER_SLOTS as u64 - 1)) as usize
-}
-
-/// Whether a root `height` levels above the leaves spans `id`.
-#[inline]
-fn spans(
-    height: u32,
-    id: u64,
-) -> bool {
-    id.checked_shr(span_bits(height))
-        .is_none_or(|high| high == 0)
-}
-
-/// Bytes of a chain of one node per level, from `height` down to one leaf.
-const fn chain_bytes(height: u32) -> usize {
-    height as usize * Inner::BYTES + Leaf::BYTES
-}
-
-/// The child in `slot`, writable in this version: a new one made by `empty`,
-/// its bytes added to `bytes`, if the slot is empty; a copy, if another
-/// version holds it.
-fn child_mut<'node, Child: Clone>(
-    slot: &'node mut Option<Arc<Child>>,
-    live: &mut u16,
-    bytes: &mut usize,
-    child_bytes: usize,
-    empty: impl FnOnce() -> Child,
-) -> &'node mut Child {
-    let child = slot.get_or_insert_with(|| {
-        *live += 1;
-        *bytes += child_bytes;
-        Arc::new(empty())
-    });
-    // Copies the child if another version holds it; takes it in place if
-    // this version alone does.
-    Arc::make_mut(child)
-}
-
-impl Inner {
-    /// Bytes an inner node requests from the allocator, its `Arc` counts
-    /// included.
-    const BYTES: usize = ARC_COUNTS_BYTES + size_of::<Self>();
-
-    /// An empty node at `level`.
-    fn empty(level: u32) -> Self {
-        let children = if level == 1 {
-            Children::Leaves(from_fn(|_| None))
-        } else {
-            Children::Inners(from_fn(|_| None))
-        };
-        Self { children, live: 0 }
-    }
-
-    /// The slots of `id`'s directory under this node at `level`, if there is
-    /// one.
+impl<Child: Node> Inner<Child> {
+    /// The child slot of `id`: the 8 id bits above those its children
+    /// resolve.
     #[inline]
-    fn directory(
-        &self,
-        id: u64,
-        level: u32,
-    ) -> Option<&Leaves> {
-        let (mut node, mut level) = (self, level);
-        loop {
-            match &node.children {
-                Children::Leaves(leaves) => return Some(leaves),
-                Children::Inners(children) => {
-                    node = children[index(id, level)].as_deref()?;
-                    level -= 1;
-                }
-            }
+    const fn index(id: u64) -> usize {
+        ((id >> Child::SPAN_BITS) & (INNER_SLOTS as u64 - 1)) as usize
+    }
+}
+
+impl<Child: Node> Node for Inner<Child> {
+    const SPAN_BITS: u32 = Child::SPAN_BITS + INNER_BITS;
+    const CHAIN_BYTES: usize = Self::BYTES + Child::CHAIN_BYTES;
+
+    fn empty() -> Self {
+        Self {
+            children: from_fn(|_| None),
+            live: 0,
         }
     }
 
-    /// The leaf of `id` under this node at `level`, if there is one.
     #[inline]
     fn leaf(
         &self,
         id: u64,
-        level: u32,
     ) -> Option<&Leaf> {
-        self.directory(id, level)?[index(id, 1)].as_deref()
+        self.children[Self::index(id)].as_deref()?.leaf(id)
     }
 
-    /// The leaf of `id` under this node at `level`, writable in this version:
-    /// each missing node below this one is created and its bytes added to
-    /// `bytes`, and each node another version holds is copied.
     fn leaf_mut(
         &mut self,
         id: u64,
-        level: u32,
         bytes: &mut usize,
     ) -> &mut Leaf {
-        let slot = index(id, level);
-        match &mut self.children {
-            Children::Leaves(leaves) => child_mut(
-                &mut leaves[slot],
-                &mut self.live,
-                bytes,
-                Leaf::BYTES,
-                Leaf::empty,
-            ),
-            Children::Inners(children) => child_mut(
-                &mut children[slot],
-                &mut self.live,
-                bytes,
-                Self::BYTES,
-                || Self::empty(level - 1),
-            )
-            .leaf_mut(id, level - 1, bytes),
-        }
+        let child = self.children[Self::index(id)].get_or_insert_with(|| {
+            self.live += 1;
+            *bytes += Child::BYTES;
+            Arc::new(Child::empty())
+        });
+        // Copies the child if another version holds it; takes it in place if
+        // this version alone does.
+        Arc::make_mut(child).leaf_mut(id, bytes)
     }
 
-    /// Whether this node at `level` holds exactly one vector, `id`'s.
     fn holds_only(
         &self,
         id: u64,
-        level: u32,
     ) -> bool {
-        let slot = index(id, level);
         self.live == 1
-            && match &self.children {
-                Children::Leaves(leaves) => leaves[slot]
-                    .as_deref()
-                    .is_some_and(|leaf| leaf.holds_only(id)),
-                Children::Inners(children) => children[slot]
-                    .as_deref()
-                    .is_some_and(|child| child.holds_only(id, level - 1)),
-            }
+            && self.children[Self::index(id)]
+                .as_deref()
+                .is_some_and(|child| child.holds_only(id))
     }
 
-    /// Removes `id`'s vector, which this node at `level` holds along with
-    /// others. A child left holding nothing is dropped from this version, not
-    /// copied, and the bytes no longer reached are taken from `bytes`.
     fn remove(
         &mut self,
         id: u64,
-        level: u32,
         bytes: &mut usize,
     ) -> Option<SharedVector> {
-        let slot = index(id, level);
-        match &mut self.children {
-            Children::Leaves(leaves) => {
-                if leaves[slot].as_deref()?.holds_only(id) {
-                    // Dropped from this version without a copy: another
-                    // version may still hold it, and then keeps it whole.
-                    let leaf = leaves[slot].take()?;
-                    self.live -= 1;
-                    let removed = leaf.vectors[leaf_slot(id)].clone()?;
-                    *bytes -= Leaf::BYTES + removed.allocation_bytes();
-                    return Some(removed);
-                }
-                Arc::make_mut(leaves[slot].as_mut()?).remove(id, bytes)
-            }
-            Children::Inners(children) => {
-                if children[slot].as_deref()?.holds_only(id, level - 1) {
-                    let child = children[slot].take()?;
-                    self.live -= 1;
-                    let removed = child.leaf(id, level - 1)?.vectors[leaf_slot(id)].clone()?;
-                    *bytes -= chain_bytes(level - 1) + removed.allocation_bytes();
-                    return Some(removed);
-                }
-                Arc::make_mut(children[slot].as_mut()?).remove(id, level - 1, bytes)
-            }
+        let slot = &mut self.children[Self::index(id)];
+        if slot.as_deref()?.holds_only(id) {
+            // Dropped from this version without a copy: another version may
+            // still hold it, and then keeps it whole.
+            let child = slot.take()?;
+            self.live -= 1;
+            let removed = child.leaf(id)?.vectors[leaf_slot(id)].clone()?;
+            *bytes -= Child::CHAIN_BYTES + removed.allocation_bytes();
+            return Some(removed);
         }
+        Arc::make_mut(slot.as_mut()?).remove(id, bytes)
     }
 
-    /// Calls `visit` with each node's bytes and each held vector under this
-    /// node at `level`, from `first_id` on, checking that no node is empty,
-    /// that each live count is right, and that leaves sit at level 1 only.
     #[cfg(test)]
     fn walk(
         &self,
-        level: u32,
         first_id: u64,
         visit: &mut dyn FnMut(usize, Option<(u64, &SharedVector)>),
     ) {
-        let child_first_id = |slot: usize| first_id + ((slot as u64) << span_bits(level - 1));
-        visit(Self::BYTES, None);
-        let held = match &self.children {
-            Children::Leaves(leaves) => {
-                assert_eq!(level, 1, "leaves under a node above the directory");
-                for (slot, leaf) in leaves.iter().enumerate() {
-                    if let Some(leaf) = leaf {
-                        leaf.walk(child_first_id(slot), visit);
-                    }
-                }
-                leaves.iter().flatten().count()
-            }
-            Children::Inners(children) => {
-                assert!(level > 1, "inner nodes under the directory");
-                for (slot, child) in children.iter().enumerate() {
-                    if let Some(child) = child {
-                        child.walk(level - 1, child_first_id(slot), visit);
-                    }
-                }
-                children.iter().flatten().count()
-            }
-        };
+        let held = self.children.iter().flatten().count();
         assert!(held > 0, "an empty inner node was kept");
         assert_eq!(self.live as usize, held, "an inner node's live count");
-    }
-}
-
-/// The tree's root. Its height is the number of inner levels above the
-/// leaves; height 8 resolves 69 bits, so every `u64`.
-#[derive(Clone, Default)]
-enum Root {
-    #[default]
-    Empty,
-    /// Height 0: one leaf, while every id held is below 32.
-    Leaf(Arc<Leaf>),
-    /// An inner node `height` levels above the leaves, 1 to 8.
-    Inner { node: Arc<Inner>, height: u32 },
-}
-
-/// The height whose root spans `id`.
-const fn height_for(id: u64) -> u32 {
-    // The id's significant bits: 0 for 0.
-    let bits = match id.checked_ilog2() {
-        Some(log) => log + 1,
-        None => 0,
-    };
-    if bits <= LEAF_BITS {
-        0
-    } else {
-        (bits - LEAF_BITS).div_ceil(INNER_BITS)
-    }
-}
-
-impl Root {
-    /// The number of inner levels above the leaves; `None` when empty.
-    const fn height(&self) -> Option<u32> {
-        match self {
-            Self::Empty => None,
-            Self::Leaf(_) => Some(0),
-            Self::Inner { height, .. } => Some(*height),
-        }
-    }
-
-    /// A root of `height` holding nothing, and its bytes.
-    fn empty_of_height(height: u32) -> (Self, usize) {
-        if height == 0 {
-            (Self::Leaf(Arc::new(Leaf::empty())), Leaf::BYTES)
-        } else {
-            let node = Arc::new(Inner::empty(height));
-            (Self::Inner { node, height }, Inner::BYTES)
-        }
-    }
-
-    /// This root as the first child of a new root one level up, and the new
-    /// root's bytes.
-    fn above(self) -> (Self, usize) {
-        let (children, height) = match self {
-            Self::Leaf(leaf) => {
-                let mut leaves: Leaves = from_fn(|_| None);
-                leaves[0] = Some(leaf);
-                (Children::Leaves(leaves), 1)
-            }
-            Self::Inner { node, height } => {
-                let mut children: [Option<Arc<Inner>>; INNER_SLOTS] = from_fn(|_| None);
-                children[0] = Some(node);
-                (Children::Inners(children), height + 1)
-            }
-            Self::Empty => unreachable!("nothing above an empty root"),
-        };
-        let node = Arc::new(Inner { children, live: 1 });
-        (Self::Inner { node, height }, Inner::BYTES)
-    }
-
-    /// The leaf of `id`, if this root spans `id` and holds the leaf.
-    #[inline]
-    fn leaf(
-        &self,
-        id: u64,
-    ) -> Option<&Leaf> {
-        match self {
-            Self::Empty => None,
-            Self::Leaf(leaf) => spans(0, id).then_some(&**leaf),
-            Self::Inner { node, height } => {
-                if spans(*height, id) {
-                    node.leaf(id, *height)
-                } else {
-                    None
-                }
+        visit(Self::BYTES, None);
+        for (slot, child) in self.children.iter().enumerate() {
+            if let Some(child) = child {
+                child.walk(first_id + ((slot as u64) << Child::SPAN_BITS), visit);
             }
         }
     }
-
-    /// Whether this root holds exactly one vector, `id`'s.
-    fn holds_only(
-        &self,
-        id: u64,
-    ) -> bool {
-        match self {
-            Self::Empty => false,
-            Self::Leaf(leaf) => leaf.holds_only(id),
-            Self::Inner { node, height } => node.holds_only(id, *height),
-        }
-    }
 }
 
-/// [`VectorStore::prefetch`] under `root`, in batches, in four stages per
-/// batch so that each stage's loads overlap across the batch:
-/// 1. walk to each id's directory, through nodes expected in cache, and
-///    prefetch the slot that points at its leaf;
+/// The root: one upper node per `2^21` ids, up to the largest id set.
+type Root = Vec<Option<Arc<Upper>>>;
+
+/// The root slot of `id`: its bits from 21 up.
+#[inline]
+const fn root_slot(id: u64) -> usize {
+    (id >> Upper::SPAN_BITS) as usize
+}
+
+/// [`VectorStore::prefetch`] of `store`, in batches, in four stages per batch
+/// so that each stage's loads overlap across the batch:
+/// 1. walk to each id's directory, through the root array and the upper node,
+///    expected in cache, and prefetch the slot that points at its leaf;
 /// 2. read the leaf pointer, and prefetch the leaf's slot;
 /// 3. read the vector pointer, and prefetch the vector's header line;
 /// 4. read the length from the header, and prefetch every line of the floats
@@ -778,37 +619,26 @@ impl Root {
 /// The first three stages load into the first level.
 #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
 fn prefetch_in_stages(
-    root: &Root,
+    store: &VectorStore,
     ids: &[u64],
 ) {
     for batch in ids.chunks(PREFETCH_BATCH) {
-        let mut leaves: [Option<&Leaf>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
-        match root {
-            Root::Empty => return,
-            // One leaf: no directory to walk.
-            Root::Leaf(_) => {
-                for (leaf, &id) in leaves.iter_mut().zip(batch) {
-                    *leaf = root.leaf(id);
-                }
-            }
-            Root::Inner { node, height } => {
-                let mut directories: [Option<&Leaves>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
-                for (directory, &id) in directories.iter_mut().zip(batch) {
-                    *directory = if spans(*height, id) {
-                        node.directory(id, *height)
-                    } else {
-                        None
-                    };
-                    if let Some(directory) = directory {
-                        prefetch_line((&raw const directory[index(id, 1)]).cast(), CacheLevel::L1);
-                    }
-                }
-                for ((leaf, directory), &id) in leaves.iter_mut().zip(directories).zip(batch) {
-                    *leaf = directory.and_then(|directory| directory[index(id, 1)].as_deref());
-                }
+        let mut directories: [Option<&Directory>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
+        for (directory, &id) in directories.iter_mut().zip(batch) {
+            *directory = store
+                .upper(id)
+                .and_then(|upper| upper.children[Upper::index(id)].as_deref());
+            if let Some(directory) = directory {
+                prefetch_line(
+                    (&raw const directory.children[Directory::index(id)]).cast(),
+                    CacheLevel::L1,
+                );
             }
         }
-        for (leaf, &id) in leaves.iter().zip(batch) {
+        let mut leaves: [Option<&Leaf>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
+        for ((leaf, directory), &id) in leaves.iter_mut().zip(directories).zip(batch) {
+            *leaf =
+                directory.and_then(|directory| directory.children[Directory::index(id)].as_deref());
             if let Some(leaf) = leaf {
                 prefetch_line(
                     (&raw const leaf.vectors[leaf_slot(id)]).cast(),
@@ -833,19 +663,22 @@ fn prefetch_in_stages(
     }
 }
 
-/// One vector attribute of one entity kind, keyed by entity id: a radix tree
-/// of leaves of 32 vectors under inner nodes of 256, copied on write per path
-/// (see the module docs).
+/// One vector attribute of one entity kind, keyed by entity id: a root array
+/// over upper nodes, directories and leaves of 32 vectors, copied on write
+/// per path (see the module docs).
 ///
-/// A clone is a new version: it shares every node, and a write to either
-/// copies only the nodes on its path that the other still holds.
+/// A clone is a new version: it shares the root array and every node, and a
+/// write to either copies only the array and the nodes on its path that the
+/// other still holds.
 #[derive(Clone, Default)]
 pub struct VectorStore {
-    root: Root,
+    /// `None` while the store holds nothing.
+    root: Option<Arc<Root>>,
     /// Vectors this version holds.
     len: u64,
-    /// Bytes this version reaches: its nodes, `Arc` counts included, and its
-    /// vectors' allocations, as requested from the allocator.
+    /// Bytes this version reaches below the root array: its nodes, `Arc`
+    /// counts included, and its vectors' allocations, as requested from the
+    /// allocator.
     bytes: usize,
 }
 
@@ -865,32 +698,22 @@ impl VectorStore {
         self.len == 0
     }
 
+    /// The upper node of `id`, if this version has one.
+    #[inline]
+    fn upper(
+        &self,
+        id: u64,
+    ) -> Option<&Upper> {
+        self.root.as_deref()?.get(root_slot(id))?.as_deref()
+    }
+
     /// `id`'s vector at this version.
     #[must_use]
     pub fn get(
         &self,
         id: u64,
     ) -> Option<&SharedVector> {
-        self.root.leaf(id)?.vectors[leaf_slot(id)].as_ref()
-    }
-
-    /// Grows the root until it spans ids of `height`.
-    fn grow_to(
-        &mut self,
-        height: u32,
-    ) {
-        let Some(mut current) = self.root.height() else {
-            let (root, bytes) = Root::empty_of_height(height);
-            self.root = root;
-            self.bytes += bytes;
-            return;
-        };
-        while current < height {
-            let (root, bytes) = take(&mut self.root).above();
-            self.root = root;
-            self.bytes += bytes;
-            current += 1;
-        }
+        self.upper(id)?.leaf(id)?.vectors[leaf_slot(id)].as_ref()
     }
 
     /// Sets `id`'s vector in this version, taking the holder `vector`.
@@ -900,14 +723,20 @@ impl VectorStore {
         id: u64,
         vector: SharedVector,
     ) -> Option<SharedVector> {
-        self.grow_to(height_for(id));
         let added = vector.allocation_bytes();
+        let slot = root_slot(id);
         let bytes = &mut self.bytes;
-        let leaf = match &mut self.root {
-            Root::Empty => unreachable!("grown above"),
-            Root::Leaf(leaf) => Arc::make_mut(leaf),
-            Root::Inner { node, height } => Arc::make_mut(node).leaf_mut(id, *height, bytes),
-        };
+        // Copies the root array if another version holds it.
+        let root = Arc::make_mut(self.root.get_or_insert_with(Arc::default));
+        if root.len() <= slot {
+            root.reserve_exact(slot + 1 - root.len());
+            root.resize(slot + 1, None);
+        }
+        let upper = root[slot].get_or_insert_with(|| {
+            *bytes += Upper::BYTES;
+            Arc::new(Upper::empty())
+        });
+        let leaf = Arc::make_mut(upper).leaf_mut(id, bytes);
         let replaced = leaf.put(leaf_slot(id), vector);
         self.bytes += added;
         match &replaced {
@@ -923,26 +752,27 @@ impl VectorStore {
         &mut self,
         id: u64,
     ) -> Option<SharedVector> {
-        // Nothing to remove: copy no path.
+        // Nothing to remove: copy neither the array nor a path.
         self.get(id)?;
-        let removed = if self.root.holds_only(id) {
-            let removed = self.get(id).cloned()?;
-            let chain = chain_bytes(self.root.height()?);
-            self.root = Root::Empty;
-            self.bytes -= chain + removed.allocation_bytes();
-            Some(removed)
+        let bytes = &mut self.bytes;
+        let root = Arc::make_mut(self.root.as_mut()?);
+        let slot = &mut root[root_slot(id)];
+        let removed = if slot.as_deref()?.holds_only(id) {
+            // Dropped from this version without a copy, as `Node::remove`
+            // drops an emptied child.
+            let upper = slot.take()?;
+            let removed = upper.leaf(id)?.vectors[leaf_slot(id)].clone()?;
+            *bytes -= Upper::CHAIN_BYTES + removed.allocation_bytes();
+            removed
         } else {
-            let bytes = &mut self.bytes;
-            match &mut self.root {
-                Root::Empty => None,
-                Root::Leaf(leaf) => Arc::make_mut(leaf).remove(id, bytes),
-                Root::Inner { node, height } => Arc::make_mut(node).remove(id, *height, bytes),
-            }
+            Arc::make_mut(slot.as_mut()?).remove(id, bytes)?
         };
-        if removed.is_some() {
-            self.len -= 1;
+        self.len -= 1;
+        if self.len == 0 {
+            // Every slot is empty: the array goes too.
+            self.root = None;
         }
-        removed
+        Some(removed)
     }
 
     /// Starts loading each id's path and then its vector, so that a
@@ -954,7 +784,7 @@ impl VectorStore {
         &self,
         ids: &[u64],
     ) {
-        prefetch_in_stages(&self.root, ids);
+        prefetch_in_stages(self, ids);
     }
 
     /// Replaces `out`'s contents with each id's vector at this version, in
@@ -966,21 +796,23 @@ impl VectorStore {
         out: &mut Vec<Option<&'version [f32]>>,
     ) {
         out.clear();
-        out.extend(ids.iter().map(|&id| {
-            self.root
-                .leaf(id)
-                .and_then(|leaf| leaf.vectors[leaf_slot(id)].as_deref())
-        }));
+        out.extend(
+            ids.iter()
+                .map(|&id| self.get(id).map(SharedVector::as_slice)),
+        );
     }
 
-    /// Bytes this version reaches, as requested from the allocator: its nodes
-    /// and its vectors' allocations (Constraint 20). A node or vector another
-    /// version shares counts in each, and a vector counts once per id that
-    /// holds it. The store's own struct is not included: it lives inside its
-    /// owner.
+    /// Bytes this version reaches, as requested from the allocator: its root
+    /// array, its nodes and its vectors' allocations (Constraint 20). A node
+    /// or vector another version shares counts in each, and a vector counts
+    /// once per id that holds it. The store's own struct is not included: it
+    /// lives inside its owner.
     #[must_use]
-    pub const fn memory_usage(&self) -> usize {
-        self.bytes
+    pub fn memory_usage(&self) -> usize {
+        let root = self.root.as_deref().map_or(0, |root| {
+            ARC_COUNTS_BYTES + size_of::<Root>() + root.capacity() * size_of::<Option<Arc<Upper>>>()
+        });
+        root + self.bytes
     }
 }
 
@@ -1157,19 +989,24 @@ mod tests {
         }
     }
 
-    /// Ids at each height's edges, up to `u64::MAX`.
+    /// Ids at the edges of each level's span and of root slots, up to 2^32.
     fn edge_ids() -> Vec<u64> {
-        let mut ids = vec![0, 31, 32, 8_191, 8_192, (1 << 21) - 1, 1 << 21];
-        for bits in [29, 37, 45, 53, 61] {
+        let mut ids = vec![0, 31, 32, 8_191, 8_192];
+        for bits in [21, 22, 29, 32] {
             ids.extend([(1u64 << bits) - 1, 1 << bits]);
         }
-        ids.extend([u64::MAX - 1, u64::MAX]);
         ids
     }
 
+    /// Bytes of a root array of `slots` slots, its `Arc` counts included.
+    const fn root_bytes(slots: usize) -> usize {
+        ARC_COUNTS_BYTES + size_of::<Root>() + slots * size_of::<Option<Arc<Upper>>>()
+    }
+
     impl VectorStore {
-        /// Walks the tree, checking each node's live count, that no node is
-        /// empty, and the store's length and bytes; returns the vectors by id.
+        /// Walks the root array and the tree under each slot, checking each
+        /// node's live count, that no node is empty, and the store's length and
+        /// bytes, the array's included; returns the vectors by id.
         fn walked(&self) -> BTreeMap<u64, SharedVector> {
             let mut bytes = 0;
             let mut vectors = BTreeMap::new();
@@ -1180,28 +1017,29 @@ mod tests {
                     vectors.insert(id, vector.clone());
                 }
             };
-            match &self.root {
-                Root::Empty => {}
-                Root::Leaf(leaf) => leaf.walk(0, &mut visit),
-                Root::Inner { node, height } => node.walk(*height, 0, &mut visit),
+            for (slot, upper) in self.root.iter().flat_map(|root| root.iter().enumerate()) {
+                if let Some(upper) = upper {
+                    upper.walk((slot as u64) << Upper::SPAN_BITS, &mut visit);
+                }
+            }
+            if let Some(root) = &self.root {
+                bytes += root_bytes(root.capacity());
             }
             assert_eq!(self.len, vectors.len() as u64, "len against the walk");
-            assert_eq!(self.bytes, bytes, "bytes against the walk");
+            assert_eq!(self.memory_usage(), bytes, "bytes against the walk");
             assert_eq!(
                 self.len == 0,
-                matches!(self.root, Root::Empty),
+                self.root.is_none(),
                 "an empty store has no root"
             );
             vectors
         }
 
-        /// The root node's address, to tell a shared root from a copied one.
+        /// The root array's address, to tell a shared root from a copied one.
         fn root_address(&self) -> *const () {
-            match &self.root {
-                Root::Empty => null(),
-                Root::Leaf(leaf) => Arc::as_ptr(leaf).cast(),
-                Root::Inner { node, .. } => Arc::as_ptr(node).cast(),
-            }
+            self.root
+                .as_ref()
+                .map_or(null(), |root| Arc::as_ptr(root).cast())
         }
     }
 
@@ -1230,28 +1068,27 @@ mod tests {
         }
     }
 
-    /// Each height spans exactly its ids: an id past the root's span reads as
-    /// absent, not as another id's slot, and removing every id returns every
-    /// node.
+    /// Each root slot and node spans exactly its ids: an id past the root
+    /// array reads as absent, not as another id's slot, and removing every id
+    /// returns every node and the array.
     #[test]
-    fn every_height_reads_its_own_ids_and_no_others() {
+    fn every_id_reads_its_own_vector_and_no_other() {
         let empty = VectorStore::new();
         let mut out = vec![Some(&[1.0f32][..])];
         empty.fetch(&[0, u64::MAX], &mut out);
         assert_eq!(out, [None, None], "an empty store holds nothing");
-        for &top in &edge_ids() {
+        for &top in edge_ids().iter().chain(&[1 << 40]) {
             let mut store = VectorStore::new();
             let ids = [0, top / 3, top / 2, top];
             for &id in &ids {
                 store.set(id, vector(id, 4));
             }
             assert_eq!(
-                store.root.height(),
-                Some(height_for(top)),
-                "height for {top}"
+                store.root.as_ref().map(|root| root.len()),
+                Some(root_slot(top) + 1),
+                "root slots for {top}"
             );
-            let above = top.checked_mul(2).map_or(top, |doubled| doubled + 1);
-            let asked = [top, above, 0, top / 2, top];
+            let asked = [top, top * 2 + 1, 0, top / 2, u64::MAX, top];
             let mut out = vec![None; 9];
             store.prefetch(&asked);
             store.fetch(&asked, &mut out);
@@ -1365,8 +1202,9 @@ mod tests {
         write: fn(&mut VectorStore, u64, SharedVector)
     ) -> Result<(), String> {
         // A new leaf under a shared directory and a new directory under a
-        // shared inner node, first, while their parents are still shared; then
-        // replaces in shared leaves, a new id in a shared leaf, and a taller root.
+        // shared upper node, first, while their parents are still shared; then
+        // replaces in shared leaves, a new id in a shared leaf, a new upper node
+        // in the shared root array, and a longer root array.
         const WRITES: [u64; 13] = [
             8_200,
             (2 << 22) + (5 << 13),
@@ -1378,9 +1216,9 @@ mod tests {
             1 << 22,
             2_000,
             2_001,
+            3 << 21,
             1 << 30,
-            1 << 40,
-            u64::MAX,
+            1 << 32,
         ];
         let base: Vec<u64> = (0..2_000)
             .chain((1..100).map(|k| k * 997))
@@ -1430,14 +1268,10 @@ mod tests {
         id: u64,
         vector: SharedVector,
     ) {
-        let leaf: Option<&Arc<Leaf>> = match &store.root {
-            Root::Empty => None,
-            Root::Leaf(leaf) => Some(leaf),
-            Root::Inner { node, height } => spans(*height, id)
-                .then(|| node.directory(id, *height))
-                .flatten()
-                .and_then(|leaves| leaves[index(id, 1)].as_ref()),
-        };
+        let leaf: Option<&Arc<Leaf>> = store
+            .upper(id)
+            .and_then(|upper| upper.children[Upper::index(id)].as_deref())
+            .and_then(|directory| directory.children[Directory::index(id)].as_ref());
         let Some(leaf) = leaf else {
             store.set(id, vector);
             return;
@@ -1466,8 +1300,8 @@ mod tests {
     }
 
     /// Everything a version shows at `ids`: each vector's address, bits and
-    /// holder count, then the version's length, bytes, root, and the root's
-    /// holder count.
+    /// holder count, then the version's length, bytes, root array, and the
+    /// array's holder count.
     type Shown = (
         Vec<Option<(usize, Vec<u32>, usize)>>,
         u64,
@@ -1492,18 +1326,15 @@ mod tests {
             store.len(),
             store.memory_usage(),
             store.root_address(),
-            match &store.root {
-                Root::Empty => 0,
-                Root::Leaf(leaf) => Arc::strong_count(leaf),
-                Root::Inner { node, .. } => Arc::strong_count(node),
-            },
+            store.root.as_ref().map_or(0, Arc::strong_count),
         )
     }
 
-    /// Builds versions of every root height, some sharing paths and parted by
-    /// writes and deletes, and records what each shows. Then runs `prefetch` on every
-    /// version, over every id at once and over batches of each size around
-    /// [`PREFETCH_BATCH`], and compares. The first difference is the error.
+    /// Builds versions with root arrays of many lengths, some sharing paths and
+    /// parted by writes and deletes, and records what each shows. Then runs
+    /// `prefetch` on every version, over every id at once and over batches of
+    /// each size around [`PREFETCH_BATCH`], and compares. The first difference
+    /// is the error.
     fn prefetch_changes_nothing(
         mut prefetch: impl FnMut(&VectorStore, &[u64])
     ) -> Result<(), String> {
@@ -1523,23 +1354,42 @@ mod tests {
                 .chain((1..20).map(|k| k << 22)),
         );
         let mut newer = base.clone();
-        for id in [5, 500, 2_100, 997 * 3, 1 << 40, u64::MAX] {
+        for id in [5, 500, 2_100, 997 * 3, 40 << 21, 1 << 33] {
             newer.set(id, vector(id ^ 1, 128));
         }
         let mut newest = newer.clone();
-        for id in (32..64).chain([0, 997 * 4, 2 << 22, 1 << 40]) {
+        // Removing 1 << 33 empties the array's last slot; the array keeps it.
+        for id in (32..64).chain([0, 997 * 4, 2 << 22, 1 << 33]) {
             newest.remove(id);
         }
         // Versions sharing paths, parted by writes and deletes, then one store
-        // of each root height.
+        // up to each edge id.
         let mut versions = vec![VectorStore::new(), base, newer, newest];
         for &top in &edge_ids() {
             versions.push(build(&mut [top / 3, top / 2, top].into_iter()));
         }
-        let heights: BTreeSet<Option<u32>> = versions.iter().map(|v| v.root.height()).collect();
-        assert_eq!(heights.len(), 10, "empty and every height: {heights:?}");
-        // Every id any version holds, ids absent from present leaves, ids past
-        // a short root's span, and repeats.
+        let lengths: BTreeSet<Option<usize>> = versions
+            .iter()
+            .map(|v| v.root.as_ref().map(|root| root.len()))
+            .collect();
+        assert_eq!(
+            lengths,
+            BTreeSet::from([
+                None,
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(39),
+                Some(256),
+                Some(257),
+                Some(2_048),
+                Some(2_049),
+                Some(4_097),
+            ]),
+            "no array, and arrays of many lengths"
+        );
+        // Every id any version holds, ids absent from present leaves, ids in
+        // an empty root slot or past the array, and repeats.
         let held: BTreeSet<u64> = versions
             .iter()
             .flat_map(|v| v.walked().into_keys())
@@ -1685,31 +1535,32 @@ mod tests {
     /// across the batch: each id's directory slot, then each leaf slot, then
     /// each vector's header, into the first level; then every line of each
     /// vector's floats into the second. An absent id stops where its path
-    /// does (a fetch still reads an empty slot of a present leaf), and an id
-    /// past the root's span asks for nothing.
+    /// does (a fetch still reads an empty slot of a present leaf), and an id in
+    /// an empty root slot or past the root array asks for nothing.
     #[test]
     fn a_prefetch_loads_the_lines_a_fetch_reads() {
         use CacheLevel::{L1, L2};
 
+        /// The lines a fetch of `ids` reads from `store`, stage by stage.
         fn lines(
             store: &VectorStore,
             ids: &[u64],
-            directory_slot: impl Fn(u64) -> Option<usize>,
         ) -> Vec<(usize, CacheLevel)> {
             let held = || ids.iter().filter_map(|&id| store.get(id).map(|v| (id, v)));
-            let slots = ids.iter().filter_map(|&id| directory_slot(id));
+            let directory_slots = ids.iter().filter_map(|&id| {
+                let directory = store.upper(id)?.children[Upper::index(id)].as_deref()?;
+                Some((&raw const directory.children[Directory::index(id)]).addr())
+            });
             let leaf_slots = ids.iter().filter_map(|&id| {
-                store
-                    .root
-                    .leaf(id)
-                    .map(|leaf| (&raw const leaf.vectors[leaf_slot(id)]).addr())
+                let leaf = store.upper(id)?.leaf(id)?;
+                Some((&raw const leaf.vectors[leaf_slot(id)]).addr())
             });
             let headers = held().map(|(_, v)| v.header.as_ptr().addr());
             let floats = held().flat_map(|(_, v)| {
                 let start = v.as_ptr().addr();
                 (start - start % CACHE_LINE..start + v.len() * size_of::<f32>()).step_by(CACHE_LINE)
             });
-            slots
+            directory_slots
                 .chain(leaf_slots)
                 .chain(headers)
                 .map(|line| (line, L1))
@@ -1717,40 +1568,33 @@ mod tests {
                 .collect()
         }
 
-        // One leaf: no directory stage; 5 is in the leaf but holds nothing,
-        // and 40 is past its span.
-        let mut leaf = VectorStore::new();
+        // One upper node: 5 is in a present leaf but holds nothing, and 40 is
+        // under the directory but in no leaf.
+        let mut small = VectorStore::new();
         for id in [1, 2] {
-            leaf.set(id, vector(id, 100));
+            small.set(id, vector(id, 100));
         }
         let asked = [2, 40, 1, 5];
-        let expected = lines(&leaf, &asked, |_| None);
-        assert_eq!(prefetched(|| leaf.prefetch(&asked)), expected);
-        // 100 floats from a line's start are 7 lines.
-        assert_eq!(
-            expected.iter().filter(|(_, level)| *level == L2).count(),
-            14
-        );
+        let expected = lines(&small, &asked);
+        // 4 directory slots, 3 leaf slots, 2 headers, and 7 lines each for 100
+        // floats from a line's start.
+        assert_eq!(expected.len(), 4 + 3 + 2 + 14);
+        assert_eq!(prefetched(|| small.prefetch(&asked)), expected);
 
-        // A directory over leaves: 77 is under it but in no leaf, and 1 << 40
-        // is past its span.
+        // Root slots 0, 1 and 3: 77 is under a directory but in no leaf, 9_000
+        // under an upper node but in no directory, 2 << 21 in the empty root
+        // slot and 1 << 40 past the array.
         let mut store = VectorStore::new();
-        for id in [3, 40, 5_000] {
+        for id in [3, 40, 5_000, (1 << 21) + 7, (3 << 21) + 1] {
             store.set(id, vector(id, 100));
         }
-        let Root::Inner { node, height: 1 } = &store.root else {
-            panic!("a directory root")
-        };
-        let asked = [5_000, 77, 3, 1 << 40];
-        let expected = lines(&store, &asked, |id| {
-            let directory = node.directory(id, 1).filter(|_| spans(1, id))?;
-            Some((&raw const directory[index(id, 1)]).addr())
-        });
-        assert_eq!(expected.len(), 3 + 2 + 2 + 14);
+        let asked = [5_000, 77, (1 << 21) + 7, 9_000, 3, 2 << 21, 1 << 40];
+        let expected = lines(&store, &asked);
+        assert_eq!(expected.len(), 4 + 3 + 3 + 21);
         assert_eq!(prefetched(|| store.prefetch(&asked)), expected);
     }
 
-    /// A delete of an absent id copies no path.
+    /// A delete of an absent id copies neither the root array nor a path.
     #[test]
     fn a_remove_of_an_absent_id_copies_nothing() {
         let mut older = VectorStore::new();
@@ -1764,13 +1608,14 @@ mod tests {
         assert_ne!(
             newer.root_address(),
             older.root_address(),
-            "a real remove copies the path"
+            "a real remove copies the array and the path"
         );
     }
 
     /// Versions against a model: random sets, replaces, deletes, new versions
     /// and released ones. Each version must hold exactly its model's vectors,
-    /// the same allocations, with its bytes those of its own tree.
+    /// the same allocations, with its bytes those of its own root array and
+    /// tree.
     #[test]
     fn versions_match_a_model_under_random_writes() {
         let mut rng = Rng(0x4030_0001);
@@ -1788,7 +1633,7 @@ mod tests {
                         0..=5 => rng.below(3_000),
                         6..=7 => rng.below(200) * 997,
                         8 => edges[rng.below(edges.len() as u64) as usize],
-                        _ => rng.next(),
+                        _ => rng.below(1 << 32),
                     };
                     let v = vector(step, 1 + rng.below(9) as usize);
                     let (store, model) = &mut versions[which];
@@ -1821,7 +1666,11 @@ mod tests {
                         .eq(model.iter().map(|(id, vector)| (*id, vector.as_ptr()))),
                     "step {step}"
                 );
-                let ids: Vec<u64> = model.keys().copied().chain([3_001, 1 << 33]).collect();
+                let ids: Vec<u64> = model
+                    .keys()
+                    .copied()
+                    .chain([3_001, 1 << 33, u64::MAX])
+                    .collect();
                 let mut out = Vec::new();
                 store.prefetch(&ids);
                 store.fetch(&ids, &mut out);
@@ -1856,7 +1705,8 @@ mod tests {
         assert!(live > 1_000_000, "the allocator counted: {live}");
         assert_eq!(live, store.memory_usage() as isize, "one version");
 
-        // A newer version: its writes copy paths, which the older one keeps.
+        // A newer version: its writes copy the root array and paths, which the
+        // older one keeps.
         let mut newer = store.clone();
         for &id in dense.iter().step_by(7) {
             newer.set(id, vector(id + 2, 64));
@@ -1883,7 +1733,11 @@ mod tests {
         let bytes = shared.allocation_bytes();
         twice.set(0, shared.clone());
         twice.set(1, shared);
-        assert_eq!(twice.memory_usage(), Leaf::BYTES + 2 * bytes, "per id");
+        assert_eq!(
+            twice.memory_usage(),
+            root_bytes(1) + Upper::CHAIN_BYTES + 2 * bytes,
+            "per id"
+        );
         drop(twice);
 
         let mut stores = VectorStores::default();
@@ -1957,19 +1811,25 @@ mod tests {
         n.div_ceil(spacing) * spacing
     }
 
-    /// Target 4, reported: the store's own bytes per vector, its nodes only,
-    /// at dense ids and at one vector per 100 ids, requested and in jemalloc's
-    /// classes. The vectors' own allocations are what they are without the
-    /// store: 64 bytes of header plus the floats.
+    /// Target 4, reported: the store's own bytes per vector, its root array
+    /// and nodes only, at dense ids and at one vector per 100 ids, requested
+    /// and in jemalloc's classes. The vectors' own allocations are what they
+    /// are without the store: 64 bytes of header plus the floats.
     #[test]
     fn the_stores_own_cost_per_vector() {
         fn structure(ids: impl Iterator<Item = u64>) -> (u64, f64, f64) {
             let shared = vector(0, 1);
-            let mut store = VectorStore::default();
+            let mut store = VectorStore::new();
             for id in ids {
                 store.set(id, shared.clone());
             }
-            let (mut leaves, mut inner, mut class) = (0, 0, 0);
+            let root = store.root.as_deref().expect("a root array");
+            // The array is two allocations: the `Arc` holding the `Vec`, and
+            // the `Vec`'s slots.
+            let slot_bytes = root.capacity() * size_of::<Option<Arc<Upper>>>();
+            let (mut leaves, mut inner) = (0, 0);
+            let mut class =
+                jemalloc_class(ARC_COUNTS_BYTES + size_of::<Root>()) + jemalloc_class(slot_bytes);
             let mut visit = |bytes, vector: Option<(u64, &SharedVector)>| {
                 if vector.is_none() {
                     if bytes == Leaf::BYTES {
@@ -1980,16 +1840,20 @@ mod tests {
                     class += jemalloc_class(bytes);
                 }
             };
-            match &store.root {
-                Root::Empty => {}
-                Root::Leaf(leaf) => leaf.walk(0, &mut visit),
-                Root::Inner { node, height } => node.walk(*height, 0, &mut visit),
+            for (slot, upper) in root.iter().enumerate() {
+                if let Some(upper) = upper {
+                    upper.walk((slot as u64) << Upper::SPAN_BITS, &mut visit);
+                }
             }
-            let nodes = store.memory_usage() - store.len() as usize * shared.allocation_bytes();
-            assert_eq!(nodes, leaves * Leaf::BYTES + inner * Inner::BYTES);
+            let own = store.memory_usage() - store.len() as usize * shared.allocation_bytes();
+            assert_eq!(
+                own,
+                root_bytes(root.capacity()) + leaves * Leaf::BYTES + inner * Directory::BYTES
+            );
             let per_vector = |bytes: usize| bytes as f64 / store.len() as f64;
-            (store.len(), per_vector(nodes), per_vector(class))
+            (store.len(), per_vector(own), per_vector(class))
         }
+        assert_eq!(Upper::BYTES, Directory::BYTES, "one inner node size");
         let (dense, dense_requested, dense_class) = structure(0..1_000_000);
         let (sparse, sparse_requested, sparse_class) = structure((0..100_000).map(|k| k * 100));
         println!(
@@ -1998,7 +1862,7 @@ mod tests {
              1 per 100 ids, {sparse} vectors {sparse_requested:.1} / {sparse_class:.1}; \
              leaf {} B, inner node {} B",
             Leaf::BYTES,
-            Inner::BYTES,
+            Directory::BYTES,
         );
         assert!(dense_requested < 10.0, "dense: {dense_requested}");
         assert!(sparse_requested < 320.0, "1 per 100: {sparse_requested}");
