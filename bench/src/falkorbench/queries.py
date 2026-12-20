@@ -195,6 +195,13 @@ SETUP_COMMANDS = [
     ["GRAPH.EXPLAIN", "{graph}", "MATCH (p:Person) WHERE p.id % 2 = 0 XOR any(x IN [1, 2] WHERE x = p.id) RETURN p.id ^ 2, -p.id, p.id <= 3, p.id >= 1"],
     ["GRAPH.EXPLAIN", "{graph}", "MATCH ()-[r:KNOWS|SIMILAR]->() RETURN r"],
     ["GRAPH.EXPLAIN", "{graph}", "MERGE (x:Tmp3 {k: 1}) ON CREATE SET x.c = 1 ON MATCH SET x += {m: 2} RETURN x"],
+    # A second graph with ONE label. A node's labels are read by a different
+    # route on a narrow schema (a point probe, up to `LABEL_PROBE_MAX` labels)
+    # than on a wide one (a row iterator), and the schema width is a property of
+    # the whole graph: this graph carries well over six labels, so every row on
+    # it takes the wide route and the narrow one is unreachable from here. The
+    # "narrow schema" rows below run against this graph instead.
+    ["GRAPH.QUERY", "{graph}_narrow", "UNWIND range(0, 9999) AS i CREATE (:Person {id: i, name: 'p' + toString(i)})"],
 ]
 
 # CSV files the harness writes into IMPORT_DIR before starting the server
@@ -230,6 +237,14 @@ QUERIES = [
     Q("CASE",                False, "MATCH (p:Person) RETURN sum(CASE WHEN p.id % 3 = 0 THEN 1 WHEN p.id % 3 = 1 THEN 2 ELSE 3 END)", cg=True),
     Q("coalesce",            False, "MATCH (p:Person) RETURN count(coalesce(p.missing, p.id))", cg=True),
     Q("entity funcs",        False, "MATCH (p:Person {id: 7}) RETURN id(p), labels(p), keys(p), properties(p)"),
+    # Per-row label reads over 10k nodes, on the one-label graph built by
+    # SETUP_COMMANDS and, as the wide-schema counterpart, on the main graph.
+    # `n.id` reads no labels: it is the control that shows what the two label
+    # rows' difference is not.
+    Q("narrow schema: labels(n)",   False, "MATCH (n:Person) RETURN labels(n)", raw=("GRAPH.RO_QUERY", "{graph}_narrow", "MATCH (n:Person) RETURN labels(n)")),
+    Q("narrow schema: RETURN n",    False, "MATCH (n:Person) RETURN n", raw=("GRAPH.RO_QUERY", "{graph}_narrow", "MATCH (n:Person) RETURN n")),
+    Q("narrow schema: n.id",        False, "MATCH (n:Person) RETURN n.id", raw=("GRAPH.RO_QUERY", "{graph}_narrow", "MATCH (n:Person) RETURN n.id")),
+    Q("wide schema: labels(n)",     False, "MATCH (n:Person) RETURN labels(n)"),
     Q("RETURN DISTINCT",     False, "MATCH (p:Person) RETURN DISTINCT p.age", cg=True),
     Q("ORDER BY + LIMIT",    False, "MATCH (p:Person) RETURN p.name ORDER BY p.score DESC LIMIT 10", cg=True),
     Q("SKIP + LIMIT",        False, "MATCH (p:Person) RETURN p.id ORDER BY p.id SKIP 5000 LIMIT 100", cg=True),
