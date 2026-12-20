@@ -8,7 +8,13 @@
 //! longer than they are or than the bytes that remain — and the header itself
 //! is held to limits no real graph reaches.
 
+use std::collections::HashSet;
+
+use arcstr::ArcStr;
+use graph::entity_type::EntityType;
+use graph::graph::constraint::ConstraintType;
 use graph::graph::graphblas::serialization::{DecodeLimits, EncodeState, Reader, check_count_fits};
+use graph::index::IndexType;
 use roaring::RoaringTreemap;
 
 use crate::serializers::{Header, Schema};
@@ -111,6 +117,49 @@ fn check_deleted(
     Ok(())
 }
 
+/// The schema's constraints are ones creating them would allow: each listed
+/// once, and a UNIQUE one backed by a range index on every attribute it
+/// covers, the index that enforces it. C's `_RdbLoadConstraint` refuses the
+/// same two.
+fn check_constraints(schema: &Schema) -> Result<(), String> {
+    let mut seen: HashSet<(ConstraintType, EntityType, &ArcStr, &[ArcStr])> = HashSet::new();
+    for c in &schema.constraints {
+        let what = || {
+            format!(
+                "{:?} constraint on {}({})",
+                c.ct,
+                c.label,
+                c.properties.join(", ")
+            )
+        };
+        if !seen.insert((c.ct, c.entity_type, &c.label, &c.properties)) {
+            return Err(format!("invalid constraint: duplicate {}", what()));
+        }
+        if c.ct == ConstraintType::Unique {
+            let entity_type = match c.entity_type {
+                EntityType::Node => "NODE",
+                EntityType::Relationship => "RELATIONSHIP",
+            };
+            let index = schema
+                .indexes
+                .iter()
+                .find(|info| info.label == c.label && info.entity_type == entity_type);
+            let supported = c.properties.iter().all(|attr| {
+                index
+                    .and_then(|info| info.fields.get(attr))
+                    .is_some_and(|fields| fields.iter().any(|f| f.ty == IndexType::Range))
+            });
+            if !supported {
+                return Err(format!(
+                    "invalid constraint: missing supporting exact-match index for {}",
+                    what()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What a finished decode has to satisfy before it becomes a graph.
 pub fn check_assembled(
     hdr: &Header,
@@ -122,6 +171,14 @@ pub fn check_assembled(
 ) -> Result<(), String> {
     check_deleted("node", deleted_nodes, hdr.deleted_node_count)?;
     check_deleted("edge", deleted_rels, hdr.deleted_edge_count)?;
+    if hdr.label_count != schema.node_labels.len() as u64 {
+        return Err(format!(
+            "the header declares {} labels but the schema has {}",
+            hdr.label_count,
+            schema.node_labels.len()
+        ));
+    }
+    check_constraints(schema)?;
     // Indexed by label id and relationship id throughout the engine.
     if label_matrices != schema.node_labels.len() {
         return Err(format!(
@@ -144,7 +201,11 @@ mod tests {
     use crate::graph_registry::KeyName;
     use crate::serializers::buffered_io::{BufferedReader, VecWriter};
     use graph::graph::attribute_store::AttributeStore;
+    use graph::graph::constraint::Constraint;
     use graph::graph::graphblas::serialization::{Decode, Writer};
+    use graph::index::{Field, IndexInfo};
+    use std::collections::HashMap;
+    use std::sync::Arc;
 
     fn header(
         node_count: u64,
@@ -160,6 +221,97 @@ mod tests {
             relationship_count: 1,
             multi_edge: vec![false],
             key_count: 1,
+        }
+    }
+
+    fn schema(constraints: Vec<Constraint>) -> Schema {
+        let mut fields = HashMap::new();
+        fields.insert(
+            ArcStr::from("v"),
+            vec![Arc::new(Field::new(c"v".into(), IndexType::Range, None))],
+        );
+        fields.insert(
+            ArcStr::from("s"),
+            vec![Arc::new(Field::new(c"s".into(), IndexType::Fulltext, None))],
+        );
+        Schema {
+            attribute_names: vec![ArcStr::from("v"), ArcStr::from("s")],
+            node_labels: vec![ArcStr::from("N")],
+            relationship_types: vec![ArcStr::from("R")],
+            indexes: vec![IndexInfo {
+                label: ArcStr::from("N"),
+                pending: 0,
+                progress: 0,
+                total: 0,
+                fields,
+                field_order: vec![ArcStr::from("v"), ArcStr::from("s")],
+                language: None,
+                stopwords: None,
+                entity_type: String::from("NODE"),
+            }],
+            constraints,
+        }
+    }
+
+    fn constraint(
+        ct: ConstraintType,
+        entity_type: EntityType,
+        attr: &str,
+    ) -> Constraint {
+        let label = match entity_type {
+            EntityType::Node => "N",
+            EntityType::Relationship => "R",
+        };
+        Constraint::new(
+            ct,
+            entity_type,
+            ArcStr::from(label),
+            vec![ArcStr::from(attr)],
+        )
+    }
+
+    /// A constraint the payload lists twice is refused; the same attribute
+    /// under another constraint type is a different constraint.
+    #[test]
+    fn a_constraint_listed_twice_is_refused() {
+        let unique = constraint(ConstraintType::Unique, EntityType::Node, "v");
+        let mandatory = constraint(ConstraintType::Mandatory, EntityType::Node, "v");
+        assert!(check_constraints(&schema(vec![unique.clone(), mandatory.clone()])).is_ok());
+        let err =
+            check_constraints(&schema(vec![unique, mandatory.clone(), mandatory])).unwrap_err();
+        assert!(err.starts_with("invalid constraint: duplicate"), "{err}");
+    }
+
+    /// A UNIQUE constraint is enforced through a range index on each of its
+    /// attributes: a payload that has none for one of them is refused, as
+    /// creating that constraint is. MANDATORY needs no index.
+    #[test]
+    fn a_unique_constraint_needs_a_range_index() {
+        for (ct, entity_type, attr, ok) in [
+            (ConstraintType::Unique, EntityType::Node, "v", true),
+            // Indexed, but only full-text.
+            (ConstraintType::Unique, EntityType::Node, "s", false),
+            // The node label's index does not cover a relationship type.
+            (ConstraintType::Unique, EntityType::Relationship, "v", false),
+            (
+                ConstraintType::Mandatory,
+                EntityType::Relationship,
+                "v",
+                true,
+            ),
+        ] {
+            let result = check_constraints(&schema(vec![constraint(ct, entity_type, attr)]));
+            assert_eq!(
+                result.is_ok(),
+                ok,
+                "{ct:?} {entity_type:?} {attr}: {result:?}"
+            );
+            if let Err(err) = result {
+                assert!(
+                    err.contains("missing supporting exact-match index"),
+                    "{err}"
+                );
+            }
         }
     }
 
