@@ -405,4 +405,6 @@ class TestSetup:
 
     def test_raw_rows_name_the_graph(self):
         for q in (q for q in qs.QUERIES if q.raw):
-            assert "{graph}" in q.raw, q.name
+            # A substring, not an element: a row may name a graph derived from
+            # the benchmark's own (`{graph}_narrow`).
+            assert any("{graph}" in arg for arg in q.raw), q.name
