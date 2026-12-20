@@ -112,8 +112,8 @@ jobs:
       # Changes coverage cannot see run every file: the toolchain and images
       # (build/, deps/, native-deps/), the workflows the flow tests run in,
       # the flow harness and its list, and Cargo manifests. So does any file
-      # under tests/flow/ that flow_tests_done.txt doesn't list (a helper,
-      # fixture, data file, or test_matrix_split.py), and a shared helper at the
+      # under tests/flow/ that is not a flow test file (a helper, fixture,
+      # data file, or test_matrix_split.py), and a shared helper at the
       # top of tests/ (conftest.py, record.py...). A changed listed test file is
       # selected by the action itself.
       - name: Changes that need every flow test
@@ -121,8 +121,8 @@ jobs:
         run: |
           set -euo pipefail
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
-          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|flow_tests_done\.txt$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
-          sed -e '/^[[:space:]]*$/d' -e 's/\.py$//' -e 's/$/.py/' flow_tests_done.txt > "$RUNNER_TEMP/flow-files.txt"
+          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
+          python3 tests/flow/test_matrix_split.py --list > "$RUNNER_TEMP/flow-files.txt"
           hit=$( { grep -E "$FORCE" "$RUNNER_TEMP/changed.txt" || true
                    grep -E '^tests/flow/' "$RUNNER_TEMP/changed.txt" | grep -vxFf "$RUNNER_TEMP/flow-files.txt" || true
                    grep -E '^tests/[^/]+\.py$' "$RUNNER_TEMP/changed.txt" | grep -vE '^tests/test_[^/]*\.py$' || true; } | head -5)
@@ -165,7 +165,7 @@ jobs:
             echo "Every flow test file runs." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Only flow files: the matrix split matches them against flow_tests_done.txt.
+          # Only flow files: the matrix split matches them against its own list.
           tests=$(grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" | jq -Rnc '[inputs]' || true)
           echo "scope=selected" >> "$GITHUB_OUTPUT"
           echo "tests=${tests:-[]}" >> "$GITHUB_OUTPUT"

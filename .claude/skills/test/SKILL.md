@@ -46,7 +46,9 @@ TCK_INCLUDE=<path> pytest tests/tck/test_tck.py -s                 # only scenar
 cargo build        # debug build required first (flow.sh defaults to target/debug)
 ./flow.sh
 ```
-`flow.sh` is a thin pytest wrapper. It supports env vars for narrowing/debugging a run:
+`flow.sh` is a thin pytest wrapper. With no `TEST` it runs every flow test file,
+`tests/flow/test_*.py`, as `python3 tests/flow/test_matrix_split.py --list` prints
+them; CI's matrix uses the same list. It supports env vars for narrowing/debugging a run:
 - `TEST="tests/flow/test_function_calls" ./flow.sh` — one file
 - `TEST="tests/flow/test_function_calls:testFunctionCallsFlow.test89_JOIN" ./flow.sh` — one test
 - `FAIL_FAST=1` — stop on first failure (`pytest -x`), run serially

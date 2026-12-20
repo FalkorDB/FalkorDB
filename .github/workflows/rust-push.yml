@@ -187,7 +187,7 @@ jobs:
       - name: Generate test matrix
         id: set-matrix
         run: |
-          echo "test_files=$(jq -Rc '[., inputs] | map(select(length > 0))' flow_tests_done.txt)" >> $GITHUB_OUTPUT
+          python3 tests/flow/test_matrix_split.py >> "$GITHUB_OUTPUT"
   coverage:
     runs-on: ubuntu-latest
     container: ghcr.io/falkordb/falkordb-build:latest
