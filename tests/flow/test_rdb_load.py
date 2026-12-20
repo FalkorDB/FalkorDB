@@ -247,6 +247,53 @@ class testRdbLoad():
         # Verify save works after load
         self.conn.save()
 
+    def test_a_refused_key_leaves_no_graph_half_built(self):
+        # A graph saved across keys is put together as its keys are restored.
+        # When one of them is refused part-way, the graph is not finished
+        # without the rest of that key: not by AUX END when it was the last
+        # key, nor by the keys restored after it, a retry of it included.
+        # Restoring every key again from AUX START builds it.
+        graph = self.db.select_graph("x")
+        graph.query("UNWIND range(1, 30) AS v CREATE (:N {v: v})")
+        assert self.conn.execute_command("GRAPH.DEBUG", "AUX", "START") == 1
+        dumps = {}
+        self.conn.config_set("rdbcompression", "no")
+        try:
+            for key in self.conn.keys("*"):
+                if self.conn.type(key) in ("graphdata", "graphmeta"):
+                    dumps[key] = self.conn.dump(key)
+        finally:
+            self.conn.config_set("rdbcompression", "yes")
+        assert self.conn.execute_command("GRAPH.DEBUG", "AUX", "END") == 0
+        meta = sorted(k for k in dumps if k != "x")
+        assert len(meta) == 2
+
+        # The first node of a virtual key declares more attributes than
+        # allowed: the key is refused after the node's id is read.
+        intact = dumps[meta[0]]
+        gv = GraphValue(intact[:-10], 1)
+        gv.set_uint("node[0].property_count", 70000)
+        refused = reframe(gv.buf, intact[-10:-8])
+
+        def assemble(*steps):
+            self.conn.flushall()
+            assert self.conn.execute_command("GRAPH.DEBUG", "AUX", "START") == 1
+            for key, payload in steps:
+                if payload is refused:
+                    with pytest.raises(ResponseError):
+                        self.conn.restore(key, 0, payload)
+                else:
+                    self.conn.restore(key, 0, payload)
+            assert self.conn.execute_command("GRAPH.DEBUG", "AUX", "END") == 0
+            return graph.ro_query("MATCH (n:N) RETURN count(n), sum(n.v)").result_set
+
+        x = ("x", dumps["x"])
+        m0, m1 = (meta[0], intact), (meta[1], dumps[meta[1]])
+        bad = (meta[0], refused)
+        assert assemble(x, m1, bad) == [[0, 0]]
+        assert assemble(x, bad, m0, m1) == [[0, 0]]
+        assert assemble(x, m0, m1) == [[30, 465]]
+
     def test_restore_under_a_different_key(self):
         # Restoring a graph DUMP under a key name other than the one it was
         # dumped from used to alias the two keys: only the original showed up

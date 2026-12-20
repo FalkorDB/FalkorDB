@@ -243,7 +243,7 @@ pub fn rdb_load_graph(
             }
 
             let pg = PendingGraph {
-                keys_remaining: hdr.key_count - 1, // this key + remaining
+                keys_remaining: hdr.key_count,
                 cache_size,
                 header: Header {
                     graph_name: hdr.graph_name.clone(),
@@ -274,34 +274,31 @@ pub fn rdb_load_graph(
                 lbls_matrix: VersionedMatrix::<bool>::new(0, 0),
             };
             decode_state.pending.insert(graph_key.clone(), pg);
-        } else {
-            // Subsequent key: just decrement keys_remaining.
-            if let Some(pg) = decode_state.pending.get_mut(&graph_key) {
+        }
+
+        // Decode this key's payloads into the pending graph. The key counts
+        // once all of it decoded, as in C. A key refused part-way leaves the
+        // graph without the rest of its data for good, so the graph is
+        // dropped: neither the end of the load nor the keys restored after it,
+        // a retry of the same key included, finish it without that data.
+        let decoded = match decode_state.pending.get_mut(&graph_key) {
+            Some(pg) => decode_payloads_into_pending(&mut r, &payloads, pg, &hdr).map(|()| {
                 pg.keys_remaining -= 1;
-            }
-        }
-
-        // Decode this key's payloads into the pending graph.
-        {
-            let pg = decode_state.pending.get_mut(&graph_key).ok_or_else(|| {
-                format!(
-                    "pending graph {} (db {}) not found while loading multi-key RDB payload",
-                    hdr.graph_name, graph_key.0
-                )
-            })?;
-            decode_payloads_into_pending(&mut r, &payloads, pg, &hdr)?;
-        }
-
+                pg.keys_remaining == 0
+            }),
+            None => Err(format!(
+                "pending graph {} (db {}) not found while loading multi-key RDB payload",
+                hdr.graph_name, graph_key.0
+            )),
+        };
         // If all keys have been loaded, finalize immediately.
         // This avoids depending on aux_load ordering between module types.
-        let should_finalize = {
-            let pg = decode_state.pending.get(&graph_key).ok_or_else(|| {
-                format!(
-                    "pending graph {} (db {}) disappeared during multi-key RDB load",
-                    hdr.graph_name, graph_key.0
-                )
-            })?;
-            pg.keys_remaining == 0
+        let should_finalize = match decoded {
+            Ok(last_key) => last_key,
+            Err(e) => {
+                decode_state.pending.remove(&graph_key);
+                return Err(e);
+            }
         };
         if should_finalize {
             let pg = decode_state.pending.remove(&graph_key).ok_or_else(|| {

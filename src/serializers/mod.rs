@@ -111,6 +111,7 @@ pub struct DecodeState {
 }
 
 pub struct PendingGraph {
+    /// The graph's keys not yet decoded in full.
     pub keys_remaining: u64,
     pub cache_size: usize,
     pub header: Header,
