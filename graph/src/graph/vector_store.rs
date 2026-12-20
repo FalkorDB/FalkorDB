@@ -73,6 +73,10 @@
 #![cfg_attr(not(test), expect(dead_code, reason = "no caller until #4309"))]
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+use std::arch::asm;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+use std::arch::x86_64::{_MM_HINT_T0, _MM_HINT_T1, _mm_prefetch};
 use std::array::from_fn;
 use std::mem::{size_of, take};
 use std::ops::Deref;
@@ -299,7 +303,6 @@ pub fn prefetch_line(
     // SAFETY: a prefetch never faults, whatever the address; SSE is part of
     // the x86_64 baseline.
     unsafe {
-        use std::arch::x86_64::{_MM_HINT_T0, _MM_HINT_T1, _mm_prefetch};
         match level {
             CacheLevel::L1 => _mm_prefetch::<_MM_HINT_T0>(address.cast()),
             CacheLevel::L2 => _mm_prefetch::<_MM_HINT_T1>(address.cast()),
@@ -309,7 +312,6 @@ pub fn prefetch_line(
     // SAFETY: `prfm` never faults, whatever the address, and writes no
     // register or memory.
     unsafe {
-        use std::arch::asm;
         match level {
             CacheLevel::L1 => asm!(
                 "prfm pldl1keep, [{address}]",
