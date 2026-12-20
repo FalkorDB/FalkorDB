@@ -75,7 +75,7 @@ structure AuxOut (Lib : Type) where
   finalized : Bool
   rest : List It
 
--- RUST src/redis_type.rs `graph_aux_load` [PROVEN] RedisType.auxLoad: aux_roundtrip, aux_after, aux_truncated, strip_keeps_inner_nul (UdfRepo::deserialize/register_udf are inputs)
+-- RUST src/redis_type.rs `graph_aux_load` [PROVEN] RedisType.auxLoad: aux_roundtrip, aux_after, aux_truncated, strip_keeps_inner_nul (UdfRepo::deserialize/register_udf are inputs); #4341 a missing AFTER_RDB placeholder returns 1 without finalizing: aux_after_truncated (the libs Vec's capacity is not modelled)
 /-- `graph_aux_load`. -/
 def auxLoad {Lib : Type} (deser : List (List UInt8 × List UInt8) → Option (List Lib)) (w : When) (s : List It) :
     AuxOut Lib :=
@@ -90,7 +90,11 @@ def auxLoad {Lib : Type} (deser : List (List UInt8 × List UInt8) → Option (Li
         match deser libs with
         | none => ⟨1, none, false, r⟩
         | some loaded => ⟨0, some loaded, false, r⟩
-  | .after => ⟨0, none, true, ((loadU s).map Prod.snd).getD s⟩
+  | .after =>
+    -- #4341: a file that ends at the placeholder fails the load, as in C.
+    match loadU s with
+    | none => ⟨1, none, false, s⟩
+    | some (_, r) => ⟨0, none, true, r⟩
 
 theorem readLibs_save (libs : List (List UInt8 × List UInt8)) (r : List It) :
     readLibs libs.length ((libs.flatMap fun (n, c) => [It.buf (nulTerm n), It.buf (nulTerm c)]) ++ r) = some (libs, r) := by
@@ -120,20 +124,31 @@ theorem strip_keeps_inner_nul (b : List UInt8) : strip (nulTerm (b ++ [0])) = b 
 theorem aux_after {Lib : Type} (deser : List (List UInt8 × List UInt8) → Option (List Lib)) (r : List It) :
     auxLoad deser .after (auxSave .after [] ++ r) = ⟨0, none, true, r⟩ := rfl
 
+/-- #4341: after the keys, a stream that ends before the placeholder fails the load (return 1)
+and finalizes nothing. -/
+theorem aux_after_truncated {Lib : Type} (deser : List (List UInt8 × List UInt8) → Option (List Lib)) :
+    auxLoad deser .after [] = ⟨1, none, false, []⟩ := rfl
+
 /-- A truncated library list fails the load (return 1) and registers nothing. -/
 theorem aux_truncated {Lib : Type} (deser : List (List UInt8 × List UInt8) → Option (List Lib)) (n : List UInt8) :
     (auxLoad deser .before [.u 1, .buf (nulTerm n)]).ret = 1 ∧
     (auxLoad deser .before [.u 1, .buf (nulTerm n)]).registered = none := by
   simp [auxLoad, loadU, readLibs, loadBuf]
 
--- RUST src/redis_type.rs `graphmeta_aux_load` [PROVEN] RedisType.metaAuxLoad: metaAuxLoad_spec
-/-- `graphmeta_aux_load`: one placeholder read, finalize after the keys, always 0. -/
+-- RUST src/redis_type.rs `graphmeta_aux_load` [PROVEN] RedisType.metaAuxLoad: metaAuxLoad_spec, metaAuxLoad_truncated (#4341)
+/-- `graphmeta_aux_load`: one placeholder read, finalize after the keys, 0; since #4341 a
+missing placeholder returns 1 and finalizes nothing. -/
 def metaAuxLoad (w : When) (s : List It) : Nat × Bool × List It :=
-  (0, w == .after, ((loadU s).map Prod.snd).getD s)
+  match loadU s with
+  | none => (1, false, s)
+  | some (_, r) => (0, w == .after, r)
 
 theorem metaAuxLoad_spec (w : When) (n : Nat) (r : List It) :
     metaAuxLoad w (.u n :: r) = (0, decide (w = .after), r) := by
   cases w <;> simp [metaAuxLoad, loadU]
+
+/-- #4341: a stream that ends before the placeholder fails the load (return 1). -/
+theorem metaAuxLoad_truncated (w : When) : metaAuxLoad w [] = (1, false, []) := rfl
 
 /-! ## Persistence events -/
 
