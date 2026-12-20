@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "check": "soak-s05",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); 1 pass/fail check(s) broken on the candidate: s05 used_memory returns to baseline after deleting all (residual <50MB) (baseline too: yes, #4050)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:23a037c52c7402794aee36066962cb9bc432d0715e331db7d810d6d1f4172a07",
+    "commit": "a3d265a57d04dc10c5397c0c16c32da119aa0ae4",
+    "label": "main@a3d265a"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:c8284fd40c7168bd248df89ff18ab405630a91ca0db60fe56882cbd18e88a73d",
+    "commit": "a038a1ea2ec4dc80509b9a857807f488ba9dec26",
+    "label": "6.4.0"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-20T00:44:00Z",
+  "finished": "2026-12-20T01:08:37Z",
+  "findings": [
+    {
+      "name": "s05 used_memory returns to baseline after deleting all (residual <50MB)",
+      "metric": "invariant",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [
+    {
+      "name": "s05 used_memory returns to baseline after deleting all (residual <50MB)",
+      "baseline_too": true,
+      "issue": 4050,
+      "introduced": false
+    }
+  ],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s05_multitenant_churn",
+    "raw/servers.json"
+  ]
+}
