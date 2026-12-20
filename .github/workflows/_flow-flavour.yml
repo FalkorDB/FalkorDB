@@ -3,7 +3,7 @@
 # Why reusable: GHA caps a single workflow run's matrix at 256 cells, and
 # silently drops whatever is over budget rather than failing. The file list
 # times the flavours times the architectures goes past that. By calling this
-# workflow once per flavour from rust-pr.yml, each call gets its own 256-cell
+# workflow once per flavour and architecture, each call gets its own 256-cell
 # budget — so adding a new flavour (tsan/ubsan/msan) is one more `uses:`
 # block in the caller, no matrix-budget juggling needed.
 #

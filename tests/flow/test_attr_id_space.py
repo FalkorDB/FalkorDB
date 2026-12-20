@@ -16,12 +16,8 @@ class testAttributeIdSpace(FlowTestsBase):
         # This test repoints the replica with REPLICAOF and forces EFFECTS_THRESHOLD to 0,
         # both of which are process-wide. On CI's shared services container that would
         # reconfigure replication and effect routing for every other class in the cell, so
-        # skip there rather than corrupt them.
-        #
-        # The classifier cannot route this for us on `main`: `useSlaves` is explicitly not
-        # spawn-forcing, and the behavioural opt-out (`SPAWN_ONLY_FILES` in
-        # tests/flow/test_matrix_split.py) arrives with #2450. Once that lands, add this
-        # file there and drop the skip.
+        # skip there rather than corrupt them. This check is also what makes
+        # tests/flow/test_matrix_split.py run the file on a server of its own.
         if os.getenv("FALKORDB_USE_SERVICE"):
             pytest.skip("needs a server of its own, not the shared service")
 
