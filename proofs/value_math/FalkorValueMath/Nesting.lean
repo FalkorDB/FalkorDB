@@ -50,7 +50,7 @@ inductive DErr | nesting | other
 
 variable (co : CodecOps F)
 
--- RUST graph/src/runtime/value.rs `decode_value` [PROVEN] Nesting.decodeValue: decodeValue_refuses_past_cap, decodeValue_reach (≤ MAX+1 frames, any input), decodeValue_agrees (= pre-#3339 decoder ∩ within cap), decodeValue_encode/_encode_deep, within_of_depth/not_within_of_depth, readVec_vecBytes (#3339 b080a44c1); #3643: readVec_exact (a vector buffer must be exactly 4 + 4*dim bytes); #4120 list arm guard (check_count_fits(r, "array", len, 8), then ThinVec::with_capacity(decode_capacity(len)), at most 1024 slots on every reader): NestingGuard.decodeValueG (arrGuard = countFits at 8 bytes an element): decodeValueG_refuses_past_cap, decodeValueG_reach, decodeValueG_agrees, decodeValueG_encode/_encode_deep, decode_value_guarded, decode_value_guarded_agrees (any input), arrGuard_sound, arrGuard_refuses, arrGuard_refuses_3_of_16, decodeCapacity_le; the vector arm's dim check is readVec's length check (message only)
+-- RUST graph/src/runtime/value.rs `decode_value` [PROVEN] Nesting.decodeValue: decodeValue_refuses_past_cap, decodeValue_reach (≤ MAX+1 frames, any input), decodeValue_agrees (= pre-#3339 decoder ∩ within cap), decodeValue_encode/_encode_deep, within_of_depth/not_within_of_depth, readVec_vecBytes (#3339 b080a44c1); #3643: readVec_exact (a vector buffer must be exactly 4 + 4*dim bytes); #4120 list arm guard (check_count_fits(r, "array", len, 8), then ThinVec::with_capacity(decode_capacity(len)), at most 1024 slots on every reader): NestingGuard.decodeValueG (arrGuard = countFits at 8 bytes an element): decodeValueG_refuses_past_cap, decodeValueG_reach, decodeValueG_agrees, decodeValueG_encode/_encode_deep, decode_value_guarded, decode_value_guarded_agrees (any input), arrGuard_sound, arrGuard_refuses, arrGuard_refuses_3_of_16, decodeCapacity_le; the vector arm's dim check is readVec's length check (message only); #4341 string arm = read_cstring (a buffer without its trailing NUL is refused): decodeValue_string_nul, decodeValue_string_unterminated_refused
 /-- `decode_value(r, depth)` (value.rs): the depth check first, then the old
 decoder with `depth + 1` for array elements. -/
 def decodeValue : Nat → Nat → List (Tok F) → Except DErr (V F × List (Tok F))
@@ -68,7 +68,7 @@ def decodeValue : Nat → Nat → List (Tok F) → Except DErr (V F × List (Tok
         | .d f :: r => .ok (.float f, r) | _ => .error .other
       else if tag = T_STRING ∨ tag = T_INTERN + T_STRING then match rest with
         | .buf b :: r =>
-          .ok (.str (co.fromUtf8Lossy (if b.getLast? = some 0 then b.dropLast else b)), r)
+          if b.getLast? = some 0 then .ok (.str (co.fromUtf8Lossy b.dropLast), r) else .error .other
         | _ => .error .other
       else if tag = T_ARRAY then match rest with
         | .u len :: r => (decodeN fuel (depth + 1) len r).map (fun (l, r') => (.list l, r'))
@@ -102,6 +102,24 @@ where
 /-- `Decode<19>::decode` (value.rs). -/
 def decode (fuel : Nat) (toks : List (Tok F)) : Except DErr (V F × List (Tok F)) :=
   decodeValue co fuel 0 toks
+
+/-! ## Strings (`read_cstring`, #4341) -/
+
+/-- A string is its bytes and a NUL: the NUL is dropped and the rest read as UTF-8. -/
+theorem decodeValue_string_nul (fuel d : Nat) (b : List Nat) (r : List (Tok F))
+    (hd : d ≤ MAX_VALUE_NESTING) :
+    decodeValue co (fuel + 1) d (.u T_STRING :: .buf (b ++ [0]) :: r)
+      = .ok (.str (co.fromUtf8Lossy b), r) := by
+  have : ¬ d > MAX_VALUE_NESTING := by omega
+  simp [decodeValue, this, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING]
+
+/-- **#4341**: a string buffer without its trailing NUL (an empty one included) is refused,
+no longer read as the bytes that are there. -/
+theorem decodeValue_string_unterminated_refused (fuel d : Nat) (b : List Nat) (r : List (Tok F))
+    (hd : d ≤ MAX_VALUE_NESTING) (hb : b.getLast? ≠ some 0) :
+    decodeValue co (fuel + 1) d (.u T_STRING :: .buf b :: r) = .error .other := by
+  have : ¬ d > MAX_VALUE_NESTING := by omega
+  simp [decodeValue, this, hb, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING]
 
 /-! ## The cap -/
 
@@ -275,7 +293,7 @@ theorem decodeValue_agrees : ∀ (fuel d : Nat) (toks : List (Tok F)),
         · simp only [t4, ite_true]; split <;> simp [Except.toOption, capped, within, hd']
         simp only [t4, ite_false]
         by_cases t5 : tag = T_STRING ∨ tag = T_INTERN + T_STRING
-        · simp only [t5, ite_true]; split <;> simp [Except.toOption, capped, within, hd']
+        · simp only [t5, ite_true]; split <;> (try (split <;> rename_i hb <;> simp only [hb, ite_true, ite_false])) <;> simp [Except.toOption, capped, within, hd']
         simp only [t5, ite_false]
         by_cases t6 : tag = T_ARRAY
         · simp only [t6, ite_true]
