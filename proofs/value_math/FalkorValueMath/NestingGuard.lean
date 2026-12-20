@@ -65,7 +65,7 @@ def decodeValueG (g : Nat → List (Tok F) → Bool) : Nat → Nat → List (Tok
         | .d f :: r => .ok (.float f, r) | _ => .error .other
       else if tag = T_STRING ∨ tag = T_INTERN + T_STRING then match rest with
         | .buf b :: r =>
-          .ok (.str (co.fromUtf8Lossy (if b.getLast? = some 0 then b.dropLast else b)), r)
+          if b.getLast? = some 0 then .ok (.str (co.fromUtf8Lossy b.dropLast), r) else .error .other
         | _ => .error .other
       else if tag = T_ARRAY then match rest with
         | .u len :: r =>

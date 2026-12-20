@@ -1,4 +1,5 @@
 import RedisLayer.TelemetryFreed
+import RedisLayer.Serial
 /-!
 # Module load: configuration table and event handlers (`src/module_init.rs`, `src/lib.rs`)
 
@@ -89,11 +90,27 @@ def onReplicaChange (_subevent : Nat) : Bool := true
 
 theorem onReplicaChange_latches (s : Nat) : onReplicaChange s = true := rfl
 
--- RUST src/module_init.rs `on_loading` [PROVEN] ModuleInit.onLoading: onLoading_only_end
-/-- `on_loading`: virtual-key cleanup after `ENDED` (3) or `FAILED` (4). -/
+-- RUST src/module_init.rs `on_loading` [PROVEN] ModuleInit.onLoading/onLoadingClearsDecode: onLoading_only_end; #4341 FAILED (4) also clears DECODE_STATE (a half-decoded graph is not picked up by the next load): onLoadingClearsDecode_only_failed, onLoading_clears_decode_state
+/-- `on_loading`: finalize pending graphs and virtual-key cleanup after `ENDED` (3) or `FAILED` (4). -/
 def onLoading (subevent : Nat) : Bool := subevent == 3 || subevent == 4
 theorem onLoading_only_end (s : Nat) : onLoading s = true ↔ s = 3 ∨ s = 4 := by
   simp [onLoading]
+
+/-- `on_loading` (#4341): `DECODE_STATE.lock().clear()` on `FAILED` (4) only. -/
+def onLoadingClearsDecode (subevent : Nat) : Bool := subevent == 4
+
+/-- The decode state `on_loading` leaves behind. -/
+def onLoadingDecode {P H F} (subevent : Nat) (ds : Serial.DS P H F) : Serial.DS P H F :=
+  if onLoadingClearsDecode subevent then ds.clear else ds
+
+theorem onLoadingClearsDecode_only_failed (s : Nat) : onLoadingClearsDecode s = true ↔ s = 4 := by
+  simp [onLoadingClearsDecode]
+
+/-- After a failed load the decode state is empty again, as at start-up; any other subevent
+(`ENDED` included) leaves it as it was. -/
+theorem onLoading_clears_decode_state {P H F} (s : Nat) (ds : Serial.DS P H F) :
+    onLoadingDecode s ds = (if s = 4 then Serial.DS.new else ds) := by
+  by_cases h : s = 4 <;> simp [onLoadingDecode, onLoadingClearsDecode, h, Serial.DS.clear_eq_new]
 
 -- RUST src/module_init.rs `on_flush` [PROVEN] ModuleInit.onFlush (#3424: FLUSHDB_START unregisters the flushed db's graphs, GraphCore.flush; FLUSH_IN_PROGRESS gone): onFlush_start, onFlush_end, onFlush_db, onFlush_null
 /-- `on_flush`: on `REDISMODULE_SUBEVENT_FLUSHDB_START` (0) with flush info, the graphs of the
