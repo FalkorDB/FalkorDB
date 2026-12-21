@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "check": "soak-s03",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); 1 pass/fail check(s) broken on the candidate: s03 in-load: updated_ann_miss_top10 == 0 (baseline too: yes, #3886)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:4cdd7a6ce2c5f1e2b5d2b09fc787f17733c93208e18909ab845142a266689b15",
+    "commit": "e5a0f8370007d79f2d5d477395c9112b2eca25a9",
+    "label": "main@e5a0f83"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:c8284fd40c7168bd248df89ff18ab405630a91ca0db60fe56882cbd18e88a73d",
+    "commit": "a038a1ea2ec4dc80509b9a857807f488ba9dec26",
+    "label": "6.4.0"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-21T00:36:01Z",
+  "finished": "2026-12-21T00:48:09Z",
+  "findings": [
+    {
+      "name": "s03 in-load: updated_ann_miss_top10 == 0",
+      "metric": "invariant",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [
+    {
+      "name": "s03 in-load: updated_ann_miss_top10 == 0",
+      "baseline_too": true,
+      "issue": 3886,
+      "introduced": false
+    }
+  ],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s03_graphrag_vector",
+    "raw/servers.json"
+  ]
+}
