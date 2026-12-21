@@ -6,7 +6,7 @@ import FalkorReplication.Faithful
 
 Models `GRAPH.EFFECT` replication (`effects/v3/{emit,apply,format}.rs`, `divergence_guard.rs`) and proves `emit_apply`:
 the payload `build` produces replays on the replica to exactly the state `commit` produced.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 
 namespace Falkor
@@ -41,6 +41,7 @@ def idxOf : List Name → Name → Nat → Option Nat
   | [],      _, _ => none
   | m :: ms, n, i => if m = n then some i else idxOf ms n (i + 1)
 
+-- RUST graph/src/graph/graph.rs `Graph::get_label_id_mut` [PROVEN] intern = faithful get-or-create: intern_refines, intern_fresh, intern_id_lt
 def intern (d : List Name) (n : Name) : Nat × List Name :=
   match idxOf d n 0 with
   | some i => (i, d)
@@ -175,6 +176,7 @@ structure NodeSpec where
   attrs  : List (Nat × Val)
 deriving Repr, DecidableEq
 
+-- RUST graph/src/graph/graph.rs `Graph::create_nodes` [PROVEN] createOne (id-space half) = IdSpace::create on one id: createOne_refines (Faithful.Ids.create1); refusals = okCreate; matrix sizing (grow_for_nodes) outside the abstract state
 /-- `Graph::create_nodes`, for one node. -/
 def createOne (σ : GState) (id : Nat) (lbls : List Nat) (row : List (Nat × Val)) : GState :=
   { σ with
@@ -183,6 +185,7 @@ def createOne (σ : GState) (id : Nat) (lbls : List Nat) (row : List (Nat × Val
       nodeLabels := fun i => if i = id then lbls else σ.nodeLabels i
       props      := fun i a => if i = id then lookupAttr row a else σ.props i a }
 
+-- RUST graph/src/graph/graph.rs `Graph::delete_nodes` [PROVEN] deleteOne (id-space half) = IdSpace::release({id},{id}): deleteOne_refines (Faithful.Ids.release1); refusals = okDelete; label/attr/index removal = deleteOne fields (graph_writes::nodes_deleted stages the native index's removals from the collected (node, label) pairs, proofs/native_index; it changes no id-space or store state) || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
 /-- `Graph::delete_nodes`, for one node: the id goes back to the bin and the
     boundary does not move (`live` down one, the bin up one: `IdSpace::release`). -/
 def deleteOne (σ : GState) (id : Nat) : GState :=
@@ -538,6 +541,7 @@ inductive Record where
   | deleteNode   (ids : List Nat) (labels : List Nat)
 deriving Repr, DecidableEq
 
+-- RUST graph/src/effects/v3/emit.rs `gather_rows` [PROVEN] gatherRows: specsOf_group, chunk_flatMap, lookup_row; faithful merge: proofs/effects_emit_apply mergeRow_eq_lookup, gatherRows_length
 /-- `gather_rows`: row-major, one row per id, in the order the `IdList` has them. -/
 def gatherRows (attrIds : List Nat) (g : List NodeSpec) : List Val :=
   g.flatMap (fun s => attrIds.map (lookupAttr s.attrs))
@@ -548,6 +552,8 @@ def createRec (q : Shape × List NodeSpec) : Record :=
 def deleteRec (q : List Nat × List (Nat × List Nat)) : Record :=
   Record.deleteNode (q.2.map Prod.fst) q.1
 
+-- RUST graph/src/effects/v3/emit.rs `schema_id` [PROVEN] schemaRecs ids = offsets (applyRec_addLabel_refines); faithful: proofs/effects_emit_apply schemaId_spec
+-- RUST graph/src/effects/v3/emit.rs `emit_schema_additions` [PROVEN] schemaRecs: emit_apply, applyRec_addLabel_refines, applyRec_addAttribute_refines; faithful: proofs/effects_emit_apply suffixRecs_ids, replayNames_suffix
 def schemaRecs (mk : Nat → Name → Record) : Nat → List Name → List Record
   | _, []      => []
   | b, n :: ns => mk b n :: schemaRecs mk (b + 1) ns
@@ -577,6 +583,12 @@ def specsOf (ids labels attrIds : List Nat) (rows : List Val) : List NodeSpec :=
     any id at or above it (`id_space.rs`). -/
 def idLimit : Nat := 2 ^ 60 - 1
 
+-- RUST graph/src/effects/v3/apply.rs `<ApplyError as From<NodeOpError>>::from` [PROVEN] From<NodeOpError> (replaces node_op, #2846): okCreate/okDelete refusals surface as ApplyError; faithful: proofs/effects_emit_apply fromNodeOp_spec, idSpaceErrorMap_internal; #3967 TooManyRelationshipTypes -> ApplyError::Graph: fromNodeOp_tooMany
+-- RUST graph/src/effects/v3/apply.rs `verify_schema` [PROVEN] okCreate label bound; faithful: proofs/effects_emit_apply verifySchema_ok
+-- RUST graph/src/effects/v3/apply.rs `verify_attribute` [PROVEN] okCreate attr bound; faithful: proofs/effects_emit_apply verifyAttribute_ok
+-- RUST graph/src/effects/v3/apply.rs `checked_label_ids` [PROVEN] okCreate labels.all (< len); faithful: proofs/effects_emit_apply checkedLabelIds_ok
+-- RUST graph/src/effects/v3/apply.rs `check_attr_shape` [PROVEN] okCreate rows = ids*attrs; faithful: proofs/effects_emit_apply checkAttrShape_ok
+-- RUST graph/src/graph/id_space.rs `IdSpace::create` [PROVEN] okCreate (free or (>= entry and not taken); every id < ID_LIMIT, #2911) + createOne_refines, emit_apply (PendingWF.inLimit); faithful: proofs/id_space create_spec, create_out_of_range, create_succeeds
 /-- `verify_schema` + `verify_attribute` + `IdSpace::create`'s refusals.
     Note the two id checks are guarded by the recycle bin: an id that is free
     right now is neither live nor a double claim, which is what tells a genuine
@@ -594,6 +606,9 @@ def okCreate (σ : GState) (b : Batch) (ids labels attrIds : List Nat) (rows : L
   && ids.all (fun i => σ.free i || !b.created.contains i)
   && ids.all (fun i => decide (i < idLimit))
 
+-- RUST graph/src/graph/id_space.rs `IdSpace::refuse_recycled` [PROVEN] okDelete (!free); faithful: proofs/id_space refuseRecycled_ok, release_spec
+-- RUST graph/src/graph/id_space.rs `IdSpace::release` [PROVEN] okDelete + deleteOne_refines; the Nat-vs-u64 `live - 1` premise is discharged from proofs/id_space (Lake path dependency): IdLink.live_pos_of_release (via id_space release_no_underflow; its freed ⊆ requested premise holds at all three call sites, release_call_sites/hsub_resolved) and IdLink.deleteOne_refines_idspace (any live id: below the entry boundary or taken by the batch); also Ids.live_pos, deleteOne_refines_live; faithful: proofs/id_space release_spec, release_succeeds, release_no_underflow
+-- RUST graph/src/graph/id_space.rs `IdSpace::refuse_undeletable` [PROVEN] okDelete (< entry or taken); faithful: proofs/id_space refuseUndeletable_ok
 /-- `IdSpace::release`'s refusals: `refuse_not_live` (= `refuse_recycled` +
 `refuse_undeletable`). -/
 def okDelete (σ : GState) (b : Batch) (ids : List Nat) : Bool :=
@@ -642,6 +657,7 @@ def Batch.verify (b : Batch) (σ : GState) : Bool :=
   && decide (b.created.length = σ.bound - b.entry)
   && nodupB b.created
 
+-- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::apply` [PROVEN] applyPayload; faithful: proofs/effects_codec fmtApply_eq, proofs/effects_emit_apply applyEffects_ok
 def applyPayload (recs : List Record) (σ : GState) : Option GState :=
   match applyRecs recs (σ, { entry := σ.bound, created := [] }) with
   | some (σ', b) => if b.verify σ' then some σ' else none
@@ -1453,6 +1469,8 @@ theorem intern_refines (d : List Name) (n : Name) : intern d n = FalkorFaithful.
   rw [idxOf_findIdx]
   cases d.findIdx? (· == n) <;> simp
 
+-- RUST graph/src/effects/v3/apply.rs `apply_add_schema` [PROVEN] applyRec_addLabel_refines (labels and types; FalkorFaithful.applyAddSchemaF, verifyIdF; no capacity). The attribute path is inline in apply_record (apply.rs:171), not here: its cap and refusal are modelled (internCap, applyRec_addAttribute_refines/_full_refused/_room, internCap_refines)
+-- RUST graph/src/effects/v3/apply.rs `verify_id` [PROVEN] applyRec_addLabel_refines (FalkorFaithful.verifyIdF)
 /-- **`applyRec`'s `ADD_SCHEMA`/`ADD_ATTRIBUTE` arms are `apply_add_schema`.** -/
 theorem applyRec_addLabel_refines (id : Nat) (nm : Name) (σ : GState) (b : Batch) :
     applyRec (.addLabel id nm) (σ, b) =
@@ -1619,3 +1637,23 @@ end Falkor
 #print axioms Falkor.stream_simulation
 #print axioms Falkor.no_divergence
 #print axioms Falkor.replica_never_serves_a_different_graph
+
+/-! ## Rust functions covered without a declaration of their own -/
+
+-- RUST graph/src/effects/v3/emit.rs `index_field_flags` [PROVEN] faithful: proofs/effects_emit_apply indexFieldFlags_spec
+-- RUST graph/src/effects/v3/emit.rs `digest_deleted_edges` [PROVEN] faithful: proofs/effects_emit_apply digestDeletedEdges_perm
+-- RUST graph/src/effects/v3/emit.rs `digest_updates` [PROVEN] faithful: proofs/effects_emit_apply digestUpdates_perm, digestUpdates_shape
+-- RUST graph/src/effects/v3/emit.rs `wire_index_options` [PROVEN] faithful: proofs/effects_emit_apply wireIndexOptions_spec
+-- RUST graph/src/effects/v3/apply.rs `<ApplyError as From<String>>::from` [PROVEN] faithful: proofs/effects_emit_apply ofString_spec
+-- RUST graph/src/effects/v3/apply.rs `resolved` [PROVEN] faithful: proofs/effects_emit_apply resolved_ok
+-- RUST graph/src/effects/v3/apply.rs `resolve_type` [PROVEN] faithful: proofs/effects_emit_apply checkedTypeId_ok
+-- RUST graph/src/effects/v3/apply.rs `checked_type_id` [PROVEN] faithful: proofs/effects_emit_apply checkedTypeId_ok
+-- RUST graph/src/effects/v3/apply.rs `attr_map` [PROVEN] faithful: proofs/effects_emit_apply attrMap_row
+-- RUST graph/src/effects/v3/apply.rs `index_options` [PROVEN] faithful: proofs/effects_emit_apply indexOptions_spec
+-- RUST graph/src/effects/v3/apply.rs `single_index_label` [PROVEN] faithful: proofs/effects_emit_apply singleIndexLabel_ok
+-- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::is_empty` [PROVEN] faithful: proofs/effects_codec fmtIsEmpty_iff
+-- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::replicate` [PROVEN] faithful: proofs/effects_codec fmtReplicate_transparent (sealed payload opens to the records)
+-- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::build_index` [PROVEN] faithful: proofs/effects_codec fmtBuildIndex_eq, proofs/effects_emit_apply buildIndexRec_verifies
+-- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::build_constraint` [PROVEN] faithful: proofs/effects_codec fmtBuildConstraint_eq, proofs/effects_emit_apply buildConstraintRec_verifies
+-- RUST graph/src/effects/v3/emit.rs `build_constraint_buffer` [PROVEN] faithful: proofs/effects_emit_apply buildConstraintRec_verifies, encodeAll_ok; bytes: proofs/effects_codec readRecord_encRecord
+-- RUST graph/src/effects/v3/emit.rs `encode_all` [PROVEN] faithful: proofs/effects_emit_apply encodeAll_ok/encodeAll_failed; bytes: proofs/effects_codec readRecord_encRecord

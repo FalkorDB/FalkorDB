@@ -3,7 +3,7 @@ pub mod buffered_io;
 pub mod decoder;
 pub mod encoder;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::sync::{Arc, LazyLock};
 
@@ -11,15 +11,21 @@ use graph::entity_type::EntityType;
 use graph::graph::attribute_store::{AttrNameMap, AttributeStore};
 use graph::graph::constraint::{Constraint, ConstraintStatus, ConstraintType};
 use graph::graph::graph::Graph;
-use graph::graph::graphblas::serialization::{Decode, Encode, Reader, Writer, index_field_type};
+use graph::graph::graphblas::serialization::{
+    Decode, Encode, Reader, Writer, index_field_type, read_cstring, read_cstring_bytes,
+    vec_for_entries,
+};
 use graph::graph::graphblas::tensor::Tensor;
 use graph::graph::graphblas::versioned_matrix::VersionedMatrix;
 use graph::index::text_index_options::PHONETIC_OFF;
-use graph::index::{Field, IndexInfo, IndexType, TextIndexOptions, VectorIndexOptions};
+use graph::index::{
+    Field, IndexInfo, IndexType, TextIndexOptions, VectorIndexOptions, is_supported_language,
+};
 use parking_lot::{Mutex, RwLock};
 use roaring::RoaringTreemap;
 
 use crate::graph_core::ThreadedGraph;
+use crate::graph_registry::{DbKey, KeyName};
 
 /// RDB encoding version written, and the newest one the decoder loads: C FalkorDB's v20.
 ///
@@ -37,11 +43,23 @@ pub const DECODE_MIN_VERSION: i32 = 19;
 pub static VKEY_STATE: std::sync::LazyLock<Mutex<VirtualKeyState>> =
     std::sync::LazyLock::new(|| Mutex::new(VirtualKeyState::new()));
 
+/// One key's slice of a multi-key graph being saved.
+pub struct KeySlice {
+    /// The graph's own key, in the database the slice's key is in. Written into every
+    /// key's header.
+    pub graph_name: KeyName,
+    pub payloads: Vec<PayloadEntry>,
+}
+
+/// Graphs are only unique per database, so the RDB bookkeeping that tracks a graph by
+/// name across several callbacks qualifies the name with the database, here and in
+/// [`DecodeState`] (#2782): a save or load can hold two graphs of the same name at once.
 pub struct VirtualKeyState {
-    /// vkey_name → (graph_name, key_index, payloads for that key)
-    pub vkey_map: HashMap<String, (String, usize, Vec<PayloadEntry>)>,
-    /// graph_name → list of virtual key names
-    pub graph_vkeys: HashMap<String, Vec<String>>,
+    /// (db, key name) → the slice this save assigned that key: the graph's own
+    /// key carries slice 0, each virtual key one of the rest.
+    pub vkey_map: HashMap<DbKey, KeySlice>,
+    /// (db, graph name) → the graph's virtual key names, all in that db.
+    pub graph_vkeys: HashMap<DbKey, Vec<KeyName>>,
 }
 
 impl VirtualKeyState {
@@ -63,15 +81,19 @@ pub static DECODE_STATE: LazyLock<Mutex<DecodeState>> =
     LazyLock::new(|| Mutex::new(DecodeState::new()));
 
 /// Tracks pending multi-key graph loads.
+/// Every map is keyed by a database and a name, so that an RDB holding the same
+/// name in two databases does not fold their slices into one graph: the graph's
+/// name for `pending` and `finalized`, the Redis key's for `placeholders` and
+/// `meta_keys`.
 pub struct DecodeState {
-    pub pending: HashMap<String, PendingGraph>,
+    pub pending: HashMap<DbKey, PendingGraph>,
     /// Placeholder `Arc<RwLock<ThreadedGraph>>` values returned by `graph_rdb_load`
     /// for multi-key graphs. Used to replace the placeholder's inner graph
     /// with the finalized graph once all keys are loaded.
-    pub placeholders: HashMap<String, Arc<RwLock<ThreadedGraph>>>,
+    pub placeholders: HashMap<DbKey, Arc<RwLock<ThreadedGraph>>>,
     /// Finalized graphs ready to be picked up by graph_rdb_load or
     /// the finalize_pending_graphs callback.
-    pub finalized: HashMap<String, Graph>,
+    pub finalized: HashMap<DbKey, Graph>,
     /// Redis keys this load has identified as virtual keys: every key of a
     /// multi-key graph other than the one the graph itself is stored under.
     /// They carry a slice of the graph rather than a graph of their own, so
@@ -85,10 +107,11 @@ pub struct DecodeState {
     /// of guessing which keys in the keyspace look like its own — the guess
     /// (a `__placeholder` name prefix) deleted user graphs that chose such a
     /// name, since the name is the client's to pick (#2773).
-    pub meta_keys: Vec<String>,
+    pub meta_keys: Vec<DbKey>,
 }
 
 pub struct PendingGraph {
+    /// The graph's keys not yet decoded in full.
     pub keys_remaining: u64,
     pub cache_size: usize,
     pub header: Header,
@@ -116,7 +139,6 @@ impl DecodeState {
         }
     }
 
-    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.pending.clear();
         self.placeholders.clear();
@@ -128,9 +150,8 @@ impl DecodeState {
 pub use graph::graph::graphblas::serialization::{EncodeState, PayloadEntry};
 
 /// Graph header — shared between RDB encode and decode.
-#[allow(dead_code)]
 pub struct Header {
-    pub graph_name: String,
+    pub graph_name: KeyName,
     pub node_count: u64,
     pub edge_count: u64,
     pub deleted_node_count: u64,
@@ -146,15 +167,11 @@ impl Encode<19> for Header {
         &self,
         w: &mut dyn Writer,
     ) {
-        fn null_terminated(s: &str) -> Vec<u8> {
-            s.as_bytes()
-                .iter()
-                .copied()
-                .chain(std::iter::once(0))
-                .collect()
+        fn null_terminated(s: &[u8]) -> Vec<u8> {
+            s.iter().copied().chain(std::iter::once(0)).collect()
         }
 
-        w.write_buffer(&null_terminated(&self.graph_name));
+        w.write_buffer(&null_terminated(self.graph_name.as_bytes()));
         w.write_unsigned(self.node_count);
         w.write_unsigned(self.edge_count);
         w.write_unsigned(self.deleted_node_count);
@@ -172,12 +189,7 @@ impl Encode<19> for Header {
 
 impl Decode<19> for Header {
     fn decode(r: &mut dyn Reader) -> Result<Self, String> {
-        let name_bytes = r.read_buffer()?;
-        let graph_name = if name_bytes.last() == Some(&0) {
-            String::from_utf8_lossy(&name_bytes[..name_bytes.len() - 1]).to_string()
-        } else {
-            String::from_utf8_lossy(&name_bytes).to_string()
-        };
+        let graph_name = KeyName::new(&read_cstring_bytes(r)?);
 
         let node_count = r.read_unsigned()?;
         let edge_count = r.read_unsigned()?;
@@ -185,8 +197,10 @@ impl Decode<19> for Header {
         let deleted_edge_count = r.read_unsigned()?;
         let label_count = r.read_unsigned()?;
         let relationship_count = r.read_unsigned()?;
-
-        let mut multi_edge = Vec::with_capacity(relationship_count as usize);
+        // One flag per relationship type, 8 bytes each in C's layout. The count is not capped:
+        // a graph may have any number of types, and its own encoding must decode. A count the
+        // payload cannot hold is refused; `vec_for_entries` says how much is reserved.
+        let mut multi_edge = vec_for_entries(r, "relationship type", relationship_count, 8)?;
         for _ in 0..relationship_count {
             let flag = r.read_unsigned()?;
             multi_edge.push(flag != 0);
@@ -221,11 +235,11 @@ impl Header {
     /// nobody looked up — it came back empty and its key was gone.
     pub fn from_graph(
         graph: &Graph,
-        graph_name: &str,
+        graph_name: &KeyName,
         key_count: u64,
     ) -> Self {
         Self {
-            graph_name: graph_name.to_string(),
+            graph_name: graph_name.clone(),
             node_count: graph.node_count(),
             edge_count: graph.relationship_count(),
             deleted_node_count: graph.deleted_nodes().len(),
@@ -257,14 +271,6 @@ fn null_terminated(s: &str) -> Vec<u8> {
         .copied()
         .chain(std::iter::once(0))
         .collect()
-}
-
-fn strip_null_terminator(buf: &[u8]) -> String {
-    if buf.last() == Some(&0) {
-        String::from_utf8_lossy(&buf[..buf.len() - 1]).to_string()
-    } else {
-        String::from_utf8_lossy(buf).to_string()
-    }
 }
 
 impl Encode<19> for Schema {
@@ -480,21 +486,31 @@ fn encode_constraint_block(
 impl Decode<19> for Schema {
     fn decode(r: &mut dyn Reader) -> Result<Self, String> {
         // --- Attribute keys ---
+        // Each count comes off the wire before anything checks it: `vec_for_entries` refuses one
+        // the payload cannot hold before it reserves room for it.
         let attr_count = r.read_unsigned()?;
-        let mut attribute_names = Vec::with_capacity(attr_count as usize);
+        let mut attribute_names = vec_for_entries(r, "attribute name", attr_count, 8)?;
+        let mut seen = HashSet::new();
         for _ in 0..attr_count {
-            let buf = r.read_buffer()?;
-            attribute_names.push(ArcStr::from(strip_null_terminator(&buf)));
+            let name = ArcStr::from(read_cstring(r)?);
+            // An attribute's id is its place in this list. A name listed twice
+            // would give one attribute two ids, and every later attribute the
+            // id of the one before it.
+            if !seen.insert(name.clone()) {
+                return Err(format!("duplicate or out of order attribute name '{name}'"));
+            }
+            attribute_names.push(name);
         }
 
         // --- Node schemas ---
         let node_schema_count = r.read_unsigned()?;
-        let mut node_labels = Vec::with_capacity(node_schema_count as usize);
+        let mut node_labels = vec_for_entries(r, "node schema", node_schema_count, 8)?;
         let mut indexes = Vec::new();
         let mut constraints = Vec::new();
-        for _ in 0..node_schema_count {
-            let (label, info, mut schema_constraints) = decode_schema_entry(r, &attribute_names)?;
-            let label = ArcStr::from(label);
+        let mut seen = HashSet::new();
+        for id in 0..node_schema_count {
+            let (label, info, mut schema_constraints) =
+                decode_schema_entry(r, &attribute_names, id, &mut seen)?;
             if let Some(mut info) = info {
                 info.label = label.clone();
                 info.entity_type = String::from("NODE");
@@ -513,11 +529,12 @@ impl Decode<19> for Schema {
         // `rebuild_indexes` calls `create_index_sync` with the right
         // entity type.
         let rel_schema_count = r.read_unsigned()?;
-        let mut relationship_types = Vec::with_capacity(rel_schema_count as usize);
-        for _ in 0..rel_schema_count {
+        let mut relationship_types =
+            vec_for_entries(r, "relationship schema", rel_schema_count, 8)?;
+        let mut seen = HashSet::new();
+        for id in 0..rel_schema_count {
             let (type_name, info, mut schema_constraints) =
-                decode_schema_entry(r, &attribute_names)?;
-            let type_name = ArcStr::from(type_name);
+                decode_schema_entry(r, &attribute_names, id, &mut seen)?;
             if let Some(mut info) = info {
                 info.label = type_name.clone();
                 info.entity_type = String::from("RELATIONSHIP");
@@ -540,25 +557,41 @@ impl Decode<19> for Schema {
     }
 }
 
+/// Decode the label or relationship type with id `expected_id`, its index and
+/// its constraints. `seen` holds the names of its kind decoded before it.
+///
+/// Labels and types are written once each, in id order, and everything else
+/// in the payload names them by id: a schema out of place, or a name given
+/// twice, is refused.
 fn decode_schema_entry(
     r: &mut dyn Reader,
     attribute_names: &[ArcStr],
-) -> Result<(String, Option<IndexInfo>, Vec<Constraint>), String> {
-    let _schema_id = r.read_unsigned()?;
-    let name_buf = r.read_buffer()?;
-    let schema_name = strip_null_terminator(&name_buf);
+    expected_id: u64,
+    seen: &mut HashSet<ArcStr>,
+) -> Result<(ArcStr, Option<IndexInfo>, Vec<Constraint>), String> {
+    let schema_id = r.read_unsigned()?;
+    let schema_name = ArcStr::from(read_cstring(r)?);
+    if schema_id != expected_id || !seen.insert(schema_name.clone()) {
+        return Err(format!(
+            "duplicate or out of order schema '{schema_name}' (id {schema_id}, expected {expected_id})"
+        ));
+    }
 
     let has_index = r.read_unsigned()?;
 
     let index = if has_index != 0 {
-        let lang_buf = r.read_buffer()?;
-        let language = strip_null_terminator(&lang_buf);
+        let language = read_cstring(r)?;
 
         let sw_count = r.read_unsigned()?;
-        let mut stopwords = Vec::with_capacity(sw_count as usize);
+        let mut stopwords = vec_for_entries(r, "stopword", sw_count, 8)?;
         for _ in 0..sw_count {
-            let sw_buf = r.read_buffer()?;
-            stopwords.push(ArcStr::from(strip_null_terminator(&sw_buf)));
+            stopwords.push(ArcStr::from(read_cstring(r)?));
+        }
+
+        // The language selects RediSearch's stemmer. Index creation refuses one
+        // it has none for; so does C here.
+        if !is_supported_language(&language) {
+            return Err(format!("unsupported index language '{language}'"));
         }
 
         let field_count = r.read_unsigned()?;
@@ -599,30 +632,47 @@ fn decode_schema_entry(
     };
 
     let constraint_count = r.read_unsigned()?;
-    let mut constraints = Vec::with_capacity(constraint_count as usize);
+    let mut constraints = vec_for_entries(r, "constraint", constraint_count, 16)?;
     for _ in 0..constraint_count {
-        let constraint_type_id = r.read_unsigned()?;
-        let ct = match constraint_type_id {
+        // `encode_constraint_block` writes 0 and 1 only, as C does.
+        let ct = match r.read_unsigned()? {
             0 => ConstraintType::Unique,
-            _ => ConstraintType::Mandatory,
+            1 => ConstraintType::Mandatory,
+            other => return Err(format!("invalid constraint: unknown type {other}")),
         };
         // No status field: see `encode_constraint_block`. Both engines write only active
         // constraints, so anything present here is operational by construction.
+        // `GRAPH.CONSTRAINT CREATE` and `DROP` take 1 to 255 properties, none
+        // twice (C keeps the count in a byte): a constraint outside that could
+        // never be dropped.
         let fields_count = r.read_unsigned()?;
-        let mut properties = Vec::with_capacity(fields_count as usize);
+        if !(1..=255).contains(&fields_count) {
+            return Err(format!(
+                "invalid constraint: bad attribute count {fields_count}"
+            ));
+        }
+        let mut properties = vec_for_entries(r, "constraint field", fields_count, 8)?;
+        let mut attr_ids = Vec::with_capacity(properties.capacity());
         for _ in 0..fields_count {
-            let attr_id = r.read_unsigned()? as usize;
-            let prop_name = if attr_id < attribute_names.len() {
-                attribute_names[attr_id].clone()
-            } else {
-                ArcStr::from(format!("attr_{attr_id}"))
-            };
-            properties.push(prop_name);
+            // Compared as read, before any narrowing: an id the dictionary does
+            // not have names no attribute.
+            let attr_id = r.read_unsigned()?;
+            let name = usize::try_from(attr_id)
+                .ok()
+                .and_then(|i| attribute_names.get(i))
+                .ok_or_else(|| format!("invalid constraint: unknown attribute {attr_id}"))?;
+            if attr_ids.contains(&attr_id) {
+                return Err(format!(
+                    "invalid constraint: attribute {attr_id} listed twice"
+                ));
+            }
+            attr_ids.push(attr_id);
+            properties.push(name.clone());
         }
         let mut c = Constraint::new(
             ct,
             EntityType::Node, // placeholder, caller stamps entity type
-            ArcStr::from(schema_name.clone()),
+            schema_name.clone(),
             properties,
         );
         // `Constraint::new` starts at `UnderConstruction`, which is right for a constraint
@@ -648,13 +698,11 @@ fn decode_index_field(r: &mut dyn Reader) -> Result<(ArcStr, Vec<Field>), String
     };
     const RANGE: u64 = INDEX_FLD_NUMERIC | INDEX_FLD_GEO | INDEX_FLD_STR;
 
-    let name_buf = r.read_buffer()?;
-    let name = strip_null_terminator(&name_buf);
+    let name = read_cstring(r)?;
     let field_type = r.read_unsigned()?;
     let weight = r.read_double()?;
     let nostem = r.read_unsigned()? != 0;
-    let phonetic_buf = r.read_buffer()?;
-    let mut phonetic = strip_null_terminator(&phonetic_buf);
+    let mut phonetic = read_cstring(r)?;
     // C's "off" (and ours, see the encoder) comes back as our explicit off.
     if phonetic == PHONETIC_OFF {
         phonetic.clear();
@@ -681,12 +729,22 @@ fn decode_index_field(r: &mut dyn Reader) -> Result<(ArcStr, Vec<Field>), String
         let ef_construction = r.read_unsigned()? as usize;
         let ef_runtime = r.read_unsigned()? as usize;
         let sim_func = r.read_unsigned()?;
+        // None of these is limited here, as in C and as at creation: the vector
+        // library refuses an M it cannot hold when the index is rebuilt, which
+        // drops that index but keeps the graph, and EF only bounds a search.
+        // Zero is kept: `OPTIONS {dimension:0}` is accepted at creation and the
+        // index retains it, so it has to round-trip.
         // Inverse of the VecSimMetric encoding above; spellings match what
         // `map_to_index_options` accepts so a rebuilt index round-trips.
         let similarity_function = match sim_func {
+            0 => Some("euclidean".to_string()), // VecSimMetric_L2
             1 => Some("ip".to_string()),
             2 => Some("cosine".to_string()),
-            _ => Some("euclidean".to_string()), // VecSimMetric_L2 = 0
+            other => {
+                return Err(format!(
+                    "invalid vector index options for attribute {name}: unknown similarity function {other}"
+                ));
+            }
         };
         Some(VectorIndexOptions {
             dimension,
@@ -760,6 +818,111 @@ mod tests {
     };
 
     const RANGE: u64 = INDEX_FLD_NUMERIC | INDEX_FLD_GEO | INDEX_FLD_STR;
+
+    /// A reader over a byte slice has no Redis handle, so a payload that ends between two values
+    /// has to be an error at the next read. It used to ask Redis for another chunk through a
+    /// null pointer, which killed the server: any `GRAPH.RESTORE` payload cut on a value
+    /// boundary did it.
+    #[test]
+    fn a_slice_that_ends_between_two_values_is_an_error_not_a_crash() {
+        let mut w = VecWriter::new();
+        w.write_unsigned(7);
+        let bytes = w.into_vec();
+
+        let mut r = BufferedReader::from_slice(&bytes);
+        assert_eq!(r.read_unsigned().unwrap(), 7);
+        let err = r.read_unsigned().unwrap_err();
+        assert!(
+            err.contains("unexpected end of data"),
+            "unexpected error: {err}"
+        );
+        assert!(BufferedReader::from_slice(&[]).read_buffer().is_err());
+    }
+
+    /// The counts in a schema come off the wire before anything checks them, and a client can
+    /// send any `GRAPH.RESTORE` payload: a count of `u64::MAX` has to end in an error when the
+    /// entries are missing, not in a reservation for that many.
+    #[test]
+    fn schema_counts_that_the_payload_cannot_back_are_refused() {
+        // Each case is the start of a schema ending in a count of `u64::MAX` and nothing after it.
+        let counts_then_nothing = |words: &[u64]| {
+            let mut w = VecWriter::new();
+            for &word in words {
+                w.write_unsigned(word);
+            }
+            w.into_vec()
+        };
+        // a node schema entry with an index, up to the point its stopword count is read
+        let with_index_entry = |tail: &dyn Fn(&mut VecWriter)| {
+            let mut w = VecWriter::new();
+            w.write_unsigned(0); // attribute count
+            w.write_unsigned(1); // node schema count
+            w.write_unsigned(0); // schema id
+            w.write_buffer(b"L\0");
+            w.write_unsigned(1); // has an index
+            w.write_buffer(b"english\0");
+            tail(&mut w);
+            w.into_vec()
+        };
+        // a node schema entry without one, up to the constraint count
+        let with_constraint_entry = |tail: &dyn Fn(&mut VecWriter)| {
+            let mut w = VecWriter::new();
+            w.write_unsigned(0); // attribute count
+            w.write_unsigned(1); // node schema count
+            w.write_unsigned(0); // schema id
+            w.write_buffer(b"L\0");
+            w.write_unsigned(0); // no index
+            tail(&mut w);
+            w.into_vec()
+        };
+
+        // Refused at the count, before anything is reserved: the slice knows
+        // what is left. A constraint's field count is first held to the 1 to 255
+        // properties a constraint can have.
+        let past_payload = "count 18446744073709551615 exceeds the";
+        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+            (
+                "attribute count",
+                counts_then_nothing(&[u64::MAX]),
+                past_payload,
+            ),
+            (
+                "node schema count",
+                counts_then_nothing(&[0, u64::MAX]),
+                past_payload,
+            ),
+            (
+                "relationship schema count",
+                counts_then_nothing(&[0, 0, u64::MAX]),
+                past_payload,
+            ),
+            (
+                "stopword count",
+                with_index_entry(&|w| w.write_unsigned(u64::MAX)),
+                past_payload,
+            ),
+            (
+                "constraint count",
+                with_constraint_entry(&|w| w.write_unsigned(u64::MAX)),
+                past_payload,
+            ),
+            (
+                "constraint field count",
+                with_constraint_entry(&|w| {
+                    w.write_unsigned(1); // one constraint
+                    w.write_unsigned(0); // of type unique
+                    w.write_unsigned(u64::MAX); // fields
+                }),
+                "bad attribute count 18446744073709551615",
+            ),
+        ];
+        for (what, bytes, expected) in cases {
+            let err = Schema::decode(&mut BufferedReader::from_slice(&bytes))
+                .err()
+                .unwrap_or_else(|| panic!("a {what} the payload cannot back was accepted"));
+            assert!(err.contains(expected), "{what}: unexpected error: {err}");
+        }
+    }
 
     /// One field entry as C's `_RdbSaveIndexField` writes it.
     fn write_c_field(
@@ -839,6 +1002,122 @@ mod tests {
         let text = fields[0].options().expect("fulltext options");
         assert!(!text.phonetic_enabled());
         assert_eq!(text.phonetic.as_deref(), Some(""));
+    }
+
+    /// An unknown `sim_func` used to fall through to euclidean, so a corrupted
+    /// word silently changed the index's metric.
+    #[test]
+    fn unknown_vector_similarity_function_is_refused() {
+        for (sim, expected) in [(0, "euclidean"), (1, "ip"), (2, "cosine")] {
+            let mut w = VecWriter::new();
+            w.write_buffer(&null_terminated("v"));
+            w.write_unsigned(INDEX_FLD_VECTOR);
+            w.write_double(2.0);
+            w.write_unsigned(1);
+            w.write_buffer(&null_terminated("dm:en"));
+            for v in [4, 16, 200, 10, sim] {
+                w.write_unsigned(v);
+            }
+            let bytes = w.into_vec();
+            let (_, fields) = decode_index_field(&mut BufferedReader::from_slice(&bytes)).unwrap();
+            let options = fields[0].vector_options().expect("vector options");
+            assert_eq!(options.similarity_function.as_deref(), Some(expected));
+        }
+        for sim in [3, 255, u64::MAX] {
+            let mut w = VecWriter::new();
+            write_c_field(&mut w, "v", INDEX_FLD_VECTOR);
+            let mut bytes = w.into_vec();
+            // the last unsigned on the wire is the similarity function
+            let n = bytes.len();
+            bytes[n - 8..].copy_from_slice(&sim.to_le_bytes());
+            let err = decode_index_field(&mut BufferedReader::from_slice(&bytes))
+                .map(|_| ())
+                .expect_err("an unknown similarity function was accepted");
+            assert!(err.contains("similarity function"), "{err}");
+        }
+    }
+
+    /// The header's relationship count sizes the flag list: refuse one beyond
+    /// the bytes that are left before reading any flag.
+    #[test]
+    fn header_refuses_a_relationship_count_the_payload_cannot_hold() {
+        for count in [(1 << 20) + 1, u64::MAX, 1000] {
+            let mut w = VecWriter::new();
+            w.write_buffer(&null_terminated("g"));
+            for v in [1, 1, 0, 0, 0, count] {
+                w.write_unsigned(v);
+            }
+            w.write_unsigned(0); // a single flag, far fewer than `count`
+            let bytes = w.into_vec();
+            let err = Header::decode(&mut BufferedReader::from_slice(&bytes))
+                .map(|_| ())
+                .expect_err("an impossible relationship count was accepted");
+            assert!(err.contains("relationship type"), "{err}");
+        }
+    }
+
+    fn vecf32_payload(
+        dim: u32,
+        floats: usize,
+    ) -> Vec<u8> {
+        let mut w = VecWriter::new();
+        w.write_unsigned(graph::graph::graphblas::serialization::si_type::T_VECTOR_F32);
+        let mut buf = dim.to_le_bytes().to_vec();
+        for i in 0..floats {
+            buf.extend_from_slice(&(i as f32).to_le_bytes());
+        }
+        w.write_buffer(&buf);
+        w.into_vec()
+    }
+
+    /// The buffer is `4 + 4 * dim` bytes exactly: more floats than `dim` says
+    /// used to restore silently as a truncated vector.
+    #[test]
+    fn vector_value_buffer_must_match_its_dimension() {
+        use graph::runtime::value::Value;
+        let decode = |bytes: &[u8]| Value::decode(&mut BufferedReader::from_slice(bytes));
+        assert!(matches!(decode(&vecf32_payload(3, 3)), Ok(Value::VecF32(v)) if v.len() == 3));
+        assert!(decode(&vecf32_payload(0, 0)).is_ok());
+        for (dim, floats) in [(2, 3), (3, 2), (0, 1), (u32::MAX, 3)] {
+            assert!(
+                decode(&vecf32_payload(dim, floats)).is_err(),
+                "dim {dim} with {floats} floats was accepted"
+            );
+        }
+    }
+
+    /// A vector index's dimension and graph parameters are not limited on load,
+    /// as in C and as at creation, so a graph that C or an earlier build saved
+    /// with any of them reloads.
+    #[test]
+    fn vector_index_parameters_of_any_size_load() {
+        let encode = |dimension: u64, m: u64, ef_construction: u64, ef_runtime: u64| {
+            let mut w = VecWriter::new();
+            w.write_buffer(&null_terminated("v"));
+            w.write_unsigned(INDEX_FLD_VECTOR);
+            w.write_double(2.0);
+            w.write_unsigned(1);
+            w.write_buffer(&null_terminated("dm:en"));
+            for v in [dimension, m, ef_construction, ef_runtime, 1] {
+                w.write_unsigned(v);
+            }
+            w.into_vec()
+        };
+        let load = |bytes: &[u8]| decode_index_field(&mut BufferedReader::from_slice(bytes));
+        for (dimension, m, ef_c, ef_r) in [
+            (4, 16, 200, 10),
+            (4, 2_000_000, 200, 10),
+            (4, 16, 1 << 40, 10),
+            (4, 16, 200, u64::MAX),
+            (0, u64::MAX, u64::MAX, u64::MAX),
+            ((1 << 24) + 1, 16, 200, 10),
+            (u64::MAX, 16, 200, 10),
+        ] {
+            assert!(
+                load(&encode(dimension, m, ef_c, ef_r)).is_ok(),
+                "dimension {dimension} M {m} efC {ef_c} efR {ef_r} was refused"
+            );
+        }
     }
 
     #[test]

@@ -19,8 +19,8 @@ proofs/expr_semantics' `E` — the `ExprIR` model whose per-row evaluator is `ev
 | `case` | `eval_case` (:246) |
 | `map`, `list` | guard `len > 0 && is_row_independent(node)` (`rowIndep`): `eval_node` on row `rows[0]`, one `Scalar` (`rowOnce`, :249-254, #2527); else `eval_per_row` |
 | `eq`, `neq`, `cmp` | `compare_columns` (:247-252; `CmpOp::from_expr_ir` is `kindOp`) |
-| `func f cs` | guard `!Aggregation && struct_fn.is_none() && !write && !any(Distinct)`, then `eval_has_labels` for `hasLabels`, else `eval_function` (:253-266) |
-| everything else | `eval_per_row` (:267) |
+| `func f cs` | guard `!Aggregation && !counts_comprehension && struct_fn.is_none() && !write && !any(Distinct)`, then `eval_has_labels` for `hasLabels`, else `eval_function` (:250-266; `size(<ListComprehension>)` is never an `E.func`, see `E`, and `Dispatch.size_comprehension_per_row`) |
+| everything else | `eval_per_row` (:270) |
 
 `E`'s binary constructors are exactly the `num_children() == 2` shapes and `prop`/`not` the
 one-child shapes; an `Add`…`Eq` node with another arity is `E.compound` and so per row, as in
@@ -75,6 +75,7 @@ structure Arms (Val C : Type) where
   evalFunction : (E Val → List Nat → Except String C) → Fn Val → List (E Val) → List Nat → Except String C
 
 mutual
+-- RUST graph/src/runtime/vector_expr.rs `is_row_independent` [PROVEN] VecEval.rowIndep/rowIndepL/rowIndepKeys (arms in source order; a map key node only under Map): rowIndep_vars (no variable read), so evalNode_frame makes eval_node equal on every row: CoreBridge.lawful rowOnce field, vec_sound
 /-- `is_row_independent` (vector_expr.rs): built only from constants, parameters, map and list
 literals, operators whose value is a function of their operands, and calls `eval_function`
 folds (no struct form, not a write, `is_deterministic`, at least one argument). A map-literal
@@ -156,6 +157,7 @@ end
 
 variable (A : Arms Val C)
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval` [CONDITIONAL] VecEval.eval (over expr_semantics E, arms and guards in source order): eval_sound; CoreBridge.lawful (Lawful instance from the lane theorems), vec_sound (= ExprEval::eval_node per row; PropReads discharged by RuntimeReads.propReads); Dispatch eval: eval_sound, eval_cmp, eval_param_missing (Kind/Node model); Map | List arm (#2527, len > 0 && is_row_independent: eval_node on rows[0], one Scalar): VecEval.rowIndep, CoreBridge.rowOnce (lawful rowOnce field via rowIndep_vars + expr_semantics evalNode_frame), Dispatch rowOnce; #3437 FuncInvocation guard !counts_comprehension (Dispatch.countsComp): size_comprehension_per_row, in E size(<ListComprehension>) is a compound shape so VecEval's func arm never sees it; CONDITIONAL on hlook (through the lawful prop field = eval_property, whose node-column read is IntLane.matNodeExact_eq): the committed value lookup byIdxN equals unpacking the packed lookup (look id i).map Packed.unpack
 /-- `VectorEval::eval` (vector_expr.rs). -/
 noncomputable def eval (e : E Val) (rows : List Nat) : Except String C :=
   let len := rows.length
@@ -432,6 +434,7 @@ decreasing_by all_goals simp_wf; omega
 
 variable (A)
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_values` [PROVEN] VecEval.evalValues: evalValues_sound; Dispatch evalValues: evalValues_sound
 /-- `eval_values`: the bulk property values, the variable passthrough
 (`batch.value_at(var.id, row).unwrap_or(Null)`), else `eval(..).into_values(len)`. -/
 noncomputable def evalValues (intoValues : C → Nat → List Val)

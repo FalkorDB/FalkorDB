@@ -74,6 +74,7 @@ theorem ofLe_lt : ∀ (bs : List Nat), (∀ b ∈ bs, b < 256) → ofLe bs < 256
 def widthFor (v : Nat) : Nat :=
   if v ≤ 0xFF then 1 else if v ≤ 0xFFFF then 2 else if v ≤ 0xFFFFFFFF then 4 else 8
 
+-- RUST graph/src/effects/v3/id_list.rs `width_code` [PROVEN] IdListWire.widthCode: widthOfCode_widthCode, widthCode_lt
 /-- `width_code` (:78). -/
 def widthCode (w : Nat) : Nat :=
   match w with
@@ -82,6 +83,7 @@ def widthCode (w : Nat) : Nat :=
   | 4 => 2
   | _ => 3
 
+-- RUST graph/src/effects/v3/id_list.rs `width_of_code` [PROVEN] IdListWire.widthOfCode: widthOfCode_widthCode, widthOfCode_le
 /-- `width_of_code` (:89) — `code & 0b11`. -/
 def widthOfCode (c : Nat) : Nat :=
   match c &&& 3 with
@@ -155,12 +157,15 @@ structure RoaringOK (R : Roaring) : Prop where
   /-- Anything that deserializes is a set of `u64`s. -/
   deser_set : ∀ blob s, R.deser blob = some s → s.Pairwise (· < ·) ∧ ∀ x ∈ s, x < W
 
+-- RUST graph/src/effects/v3/id_list.rs `Segment::write_pair` [PROVEN] writePair: decode_writePair, pairHeader_fields
+-- RUST graph/src/effects/v3/id_list.rs `write_narrow` [PROVEN] le n v inside writePair: ofLe_le, decode_writePair
 /-- `Segment::write_pair` (:652). -/
 def writePair (kind value count : Nat) : List Nat :=
   let vw := widthFor value
   let cw := widthFor count
   pairHeader kind (widthCode vw) (widthCode cw) :: (le vw value ++ le cw count)
 
+-- RUST graph/src/effects/v3/id_list.rs `Segment::encode` [PROVEN] encodeSeg: decode_encodeSeg, encodeSeg_len
 /-- `Segment::encode` (:601). -/
 def encodeSeg (R : Roaring) : Seg → Except Err (List Nat)
   | .range b l => .ok (writePair SEG_KIND_RANGE b l)
@@ -183,6 +188,7 @@ def encodeSegs (R : Roaring) : List Seg → Except Err (List Nat)
     let b ← encodeSegs R t
     pure (a ++ b)
 
+-- RUST graph/src/effects/v3/id_list.rs `<IdList as EffectEncode<3>>::encode` [PROVEN] encodeIds: readIds_encodeIds, push_encode_decode
 /-- `EffectEncode<3> for IdList` (:1200): `u32 n_segments` (`as u32`), then each. -/
 def encodeIds (R : Roaring) (segs : List Seg) : Except Err (List Nat) := do
   let body ← encodeSegs R segs
@@ -194,12 +200,15 @@ def encodeIds (R : Roaring) (segs : List Seg) : Except Err (List Nat) := do
 def take (n : Nat) (bs : List Nat) : Except Err (List Nat × List Nat) :=
   if bs.length < n then .error .eof else .ok (bs.take n, bs.drop n)
 
+-- RUST graph/src/effects/v3/id_list.rs `read_narrow` [PROVEN] readU: readU_ok, readU_le, readU_lt
+-- RUST graph/src/effects/reader.rs `Reader::u8` [PROVEN] readU 1: readU_ok, readU_le
 /-- `Reader::u8/u16/u32/u64` and `read_narrow` (:1296). -/
 def readU (n : Nat) (bs : List Nat) : Except Err (Nat × List Nat) :=
   match take n bs with
   | .error e => .error e
   | .ok (b, r) => .ok (ofLe b, r)
 
+-- RUST graph/src/effects/v3/id_list.rs `Segment::decode` [PROVEN] decodeSeg: decode_encodeSeg, decodeSeg_ok, decodeSeg_never_panics
 /-- `Segment::decode` (:673). `remaining` is how many ids the record still owes. -/
 def decodeSeg (R : Roaring) (bs : List Nat) (remaining : Nat) : Except Err (Seg × List Nat) :=
   match bs with
@@ -248,6 +257,7 @@ def loop (R : Roaring) (count : Nat) : Nat → Nat → List Seg → List Nat →
     | .error e => .error e
     | .ok (seg, bs) => loop R count k (len + seg.len) (acc ++ [seg]) bs
 
+-- RUST graph/src/effects/v3/id_list.rs `read_ids` [PROVEN] readIds/loop: readIds_encodeIds, readIds_safe, readIds_never_panics, refuses_*
 /-- `read_ids` (:1337). -/
 def readIds (R : Roaring) (bs : List Nat) (count : Nat) : Except Err (List Seg × List Nat) :=
   match readU 4 bs with
@@ -624,6 +634,7 @@ theorem readIds_never_panics (R : Roaring) (bs : List Nat) (count : Nat) :
         · rename_i e he; intro h; cases h; exact loop_never_panics R count _ 0 [] _ (Nat.zero_le _) he
         · split <;> (intro h; cases h)
 
+-- RUST graph/src/effects/v3/id_list.rs `<IdList as EffectDecodeSized<3>>::decode_sized` [PROVEN] = read_ids: readIds_safe, readIds_encodeIds
 /-- **Decoder totality and soundness.** On any bytes, `read_ids` either
 refuses, or returns segments that (a) are each well-formed — so iterating them
 cannot panic or wrap, (b) total exactly `count` ids, (c) number at most `count`,

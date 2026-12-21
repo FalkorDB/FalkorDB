@@ -81,6 +81,7 @@ def tuplA (c : IndexColumn) (v : Ver) (id : Nat) : List Nat :=
 def tupl (c : IndexColumn) (v : Ver) (id : Nat) : List Nat :=
   if v.has id then tupleOf c v.attr id else []
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `entity_tuples` [PROVEN] Rebase.entityTuples: entityTuples_spec (the tuple of each id whose label or type holds, none otherwise)
 /-- `entity_tuples` (`graph_writes.rs`): for each id, its tuple if the label or type holds. -/
 def entityTuples (c : IndexColumn) (v : Ver) (ids : List Nat) : List Nat := ids.flatMap (tupl c v)
 
@@ -148,6 +149,7 @@ theorem placedBelow_mem (to : Ver) (ws : List Nat) (next : BuildCursor)
 
 /-! ## `refresh` -/
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `IndexColumn::refresh` [PROVEN] Rebase.IndexColumn.refresh: refresh_mem (the tuples of the written ids as `from` has them come out, those `to` has go in, below the cursor while Building), refresh_inv (a column holding exactly the tuples of the entities `from` puts in it holds those of `to`; given Frame: `from` and `to` agree outside the written set; Frame is the hypothesis about what writers record)
 /-- `IndexColumn::refresh` (`falkordb_index.rs`): the tuples of `ws` as `frm` has them come out, and as
     `to` has them go in, while `st` is `Building` only for an entity `to` places below the cursor. -/
 def IndexColumn.refresh (c : IndexColumn) (st : BuildState) (ws : List Nat) (frm to : Ver) : IndexColumn :=
@@ -325,6 +327,7 @@ inductive BS where
   | building (next : BuildCursor) (w : Written)
   | ready
 
+-- RUST graph/src/index/falkordb/versioned.rs `BuildState::building` [PROVEN] Rebase.BS.mk: BS.mk_spec (Building at the cursor, nothing written yet); `read: 0` initially: EN.read
 /-- `BuildState::building`: no entity written yet. -/
 def BS.mk (next : BuildCursor) : BS := .building next ⟨[], []⟩
 
@@ -333,6 +336,7 @@ def BS.proj : BS → BuildState
   | .building n _ => .building n
   | .ready => .ready
 
+-- RUST graph/src/index/falkordb/versioned.rs `BuildState::next` [PROVEN] Rebase.BS.next: BS.next_proj (the cursor while Building, None once Ready)
 /-- `BuildState::next`. -/
 def BS.next : BS → Option BuildCursor
   | .building n _ => some n
@@ -409,11 +413,13 @@ def EN.indexerApply (e : EN) (work : EncodedTuples) (next : Option BuildCursor) 
       e.generation, e.commits + 1,
       (match next with | none => e.read | some _ => min (e.read + read) (W - 1))⟩, r.2, true)
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::building_read` [PROVEN] Rebase.lean EN.buildingRead (Building {read} -> some read, Ready -> none; the entry lookup is indexBuildRead): indexBuildRead_spec, indexerApply_read, indexerApply_idle_read
 /-- `BuildState::Building { read }` as `FalkorDbIndex::building_read` reports it (`falkordb_index.rs`):
     `Some(read)` while `Building`, `None` once `Ready`. -/
 def EN.buildingRead (e : EN) : Option Nat :=
   match e.state with | .building _ _ => some e.read | .ready => none
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::index_build_read` [PROVEN] Rebase.lean indexBuildRead: indexBuildRead_spec
 /-- `Graph::index_build_read` (`versioned.rs`): the entry's count, `None` if absent or `Ready`. -/
 def indexBuildRead (en : Option EN) : Option Nat := en.bind EN.buildingRead
 
@@ -460,6 +466,7 @@ theorem indexerApply_clears_since (e : EN) (work : EncodedTuples) (read : Nat) (
     simp only at h; subst h
     exact ⟨⟨[], w.byThis⟩, by simp [EN.indexerApply], rfl, rfl⟩
 
+-- RUST graph/src/index/falkordb/versioned.rs `IndexEntry::publish` [PROVEN] Rebase.EN.publish: publish_proj (nothing the old model sees changes), publish_since (while Building, what the version changed joins `since_last_indexer_step` and `by_this_version` empties)
 /-- `IndexEntry::publish`: while `Building`, what this version changed joins `since`. -/
 def EN.publish (e : EN) : EN :=
   match e.state with
@@ -488,11 +495,13 @@ theorem publish_since (e : EN) (n : BuildCursor) (w : Written) (h : e.state = .b
 
 /-! ## The writer's rebase and the batch's catch-up -/
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::writer_rebase` [PROVEN] Rebase.IndexColumn.writerRebase = refresh from the published version to the fork: writerRebase_spec; Rebase.rebase_index_spec, rebase_inv
 /-- `VersionedIndex::writer_rebase` for `IndexColumn` (`falkordb_index.rs`): `refresh` from the published
     version to the fork. The trait declaration is `versioned.rs`. -/
 def IndexColumn.writerRebase (c : IndexColumn) (st : BuildState) (ws : List Nat) (published fork : Ver) : IndexColumn :=
   c.refresh st ws published fork
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::indexer_catch_up` [PROVEN] Rebase.IndexColumn.indexerCatchUp = refresh from the batch version to the published one: indexerCatchUp_spec; Rebase.catchUp_spec, catchUp_inv
 /-- `VersionedIndex::indexer_catch_up` for `IndexColumn` (`falkordb_index.rs`): `refresh` from the
     batch's version to the published one. The trait declaration is `versioned.rs`. -/
 def IndexColumn.indexerCatchUp (c : IndexColumn) (st : BuildState) (ws : List Nat) (batchVer published : Ver) :
@@ -505,11 +514,13 @@ theorem writerRebase_spec (c : IndexColumn) (st : BuildState) (ws : List Nat) (p
 theorem indexerCatchUp_spec (c : IndexColumn) (st : BuildState) (ws : List Nat) (batchVer published : Ver) :
     c.indexerCatchUp st ws batchVer published = c.refresh st ws batchVer published := rfl
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::overtaken` [PROVEN] Rebase.overtaken: overtaken_proj (same index, still Building, more batches), rebase_not_overtaken
 /-- `Graph::overtaken` (`versioned.rs`): an index still `Building` here that a batch moved on in the
     published copy: the same index (generation), more batches committed on it. -/
 def overtaken (ours theirs : EN) : Bool :=
   ours.isBuilding && theirs.generation == ours.generation && theirs.commits != ours.commits
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::rebase_index` [PROVEN] Rebase.EN.rebase: rebase_not_overtaken, rebase_progress (the batches' generation, commit count and cursor are kept), rebase_keeps_writes, rebase_index_spec, rebase_inv (given Frame); the #3567 fix: rebased_commit_keeps_chain, rebased_batch_fits
 /-- `Graph::rebase_index` (`versioned.rs`), the slot after it, with `published` and `fork` the two
     versions: the published copy, with the fork's recorded writes re-applied (`refresh`) and still recorded. -/
 def EN.rebase (ours theirs : EN) (published fork : Ver) : EN :=
@@ -567,6 +578,7 @@ theorem rebase_inv (ours theirs : EN) (published fork : Ver) (n : BuildCursor) (
   rw [rebase_index_spec ours theirs published fork n w hs h]
   exact refresh_inv _ _ _ _ _ hk hinv hf hws hb
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::catch_up_index` [PROVEN] Rebase.EN.catchUp: catchUp_spec, catchUp_inv (given Frame)
 /-- `Graph::catch_up_index` (`versioned.rs`): the batch's copy, its index refreshed over the entities
     writers changed (`since` of the published copy, none if it is `Ready`) from the batch's version to the
     published one. -/
@@ -599,6 +611,7 @@ more, inserts itself into the *published* copy of the index (`CatchUp::Insert`, 
 `Graph::insert_index`, `VersionedIndex::indexer_insert`, `falkordb_index.rs`). `placed_below` became
 `placed_in`, with an optional lower end. -/
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `placed_in` [PROVEN] Rebase.placedIn: placedIn_mem (a node column cuts the set by id at both ends, any `to`), placedIn_rel_mem (a relationship column keeps the edges whose build_place is in [from, next), any ends), placedIn_edge_spec/placedIn_node_spec, placedIn_none_eq_placedBelow_node/_edge (refresh's call with from = None is the old placed_below) (#3568)
 /-- `placed_in` (`falkordb_index.rs`): the ids of `ws` whose place in `to` is at or after `frm` and
     before `next` (a `None` end leaves that side open). A node column cuts the set by id at the ends
     (`remove_range`, whatever `to` says of the place); a relationship column keeps the edges `to` still has
@@ -655,6 +668,7 @@ theorem placedIn_none_eq_placedBelow_edge (to : Ver) (ws : List Nat) (s d : Nat)
     placedIn .relationship to ws none (some (.edge s d)) = placedBelow to ws (.edge s d) := by
   simp [placedIn, placedBelow]
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::indexer_insert` [PROVEN] Rebase.IndexColumn.indexerInsert: indexerInsert_mem, insert_inv (Inv preserved for the state the batch leaves, given Frame and the batch's content), placedIn_edge_spec/placedIn_node_spec (the published column keeps its tuples; the batch adds those of entities no writer changed; written entities placed in [from, next) add their tuple as published has it) (#3568)
 /-- `VersionedIndex::indexer_insert` for `IndexColumn` (`falkordb_index.rs`): the batch's tuples of the
     entities writers did not change, plus the written entities placed in `[frm, next)` with their values in
     `published`, added to `c` (the published copy's column, whose cursor is at `frm`). -/
@@ -883,6 +897,8 @@ theorem rebased_batch_fits {R : Type} (work : EncodedTuples) (fork pub prepared 
 
 /-! ## The smaller functions around them -/
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `BuildCursor::from_id` [PROVEN] Rebase.BuildCursor.fromId: fromId_spec (= G.place: a node by id, an edge by its endpoints, None for an edge the version lacks), fromId_kind
+-- RUST graph/src/graph/graph.rs `Graph::build_place` [PROVEN] Rebase.BuildCursor.fromId (with the version's edge endpoints): fromId_spec
 /-- `BuildCursor::from_id` (`falkordb_index.rs`) and `Graph::build_place` (`graph.rs`, which passes
     its `edge_endpoints`): a node by its id, an edge by its endpoints, `None` for an edge the version does not
     have. -/
@@ -906,6 +922,7 @@ theorem fromId_kind (e : EntityType) (id : Nat) (endpoints : Nat → Option (Nat
 /-- `BuildState::building` (`versioned.rs`): no entity written yet. -/
 theorem BS.mk_spec (next : BuildCursor) : (BS.mk next).next = some next ∧ (BS.mk next).proj = .building next := ⟨rfl, rfl⟩
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::publish` [PROVEN] Rebase.publishAll (IndexEntry::publish on every column entry): publishAll_proj (no column, state, generation or count changes)
 /-- `FalkorDbIndex::publish` (`falkordb_index.rs`): `IndexEntry::publish` on every column entry. -/
 def publishAll (l : List (IndexKey × EN)) : List (IndexKey × EN) := l.map (fun p => (p.1, p.2.publish))
 
@@ -920,6 +937,7 @@ theorem publishAll_proj (l : List (IndexKey × EN)) :
     obtain ⟨h1, h2, h3⟩ := publish_proj p.2
     rw [ih, h1, h2, h3]
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::column_names` [PROVEN] Rebase.FalkorDbIndex.columnNames: columnNames_mem (every column of both kinds, by kind and key)
 /-- `FalkorDbIndex::column_names` (`falkordb_index.rs`): every column, by kind and key. -/
 def FalkorDbIndex.columnNames (x : FalkorDbIndex) : List (EntityType × IndexKey) :=
   [EntityType.node, EntityType.relationship].flatMap (fun e => (x.columns e).map (fun p => (e, p.1)))
@@ -928,6 +946,7 @@ theorem columnNames_mem (x : FalkorDbIndex) (e : EntityType) (k : IndexKey) :
     (e, k) ∈ x.columnNames ↔ k ∈ (x.columns e).map (·.1) := by
   cases e <;> simp [FalkorDbIndex.columnNames, List.mem_flatMap, List.mem_map]
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::rebase_onto_indexer_batches` [PROVEN] Rebase.rebaseAll: rebaseAll_keys, rebaseAll_entry (each column slot is its own, or rebase_index's with the published copy)
 /-- `Graph::rebase_onto_indexer_batches` (`versioned.rs`): `rebase_index` on every column of the fork;
     `pub k` is the published version's entry under `k`. A column with no published counterpart, or one no batch
     moved on, keeps the fork's entry. -/
@@ -948,6 +967,7 @@ theorem rebaseAll_entry (fork : List (IndexKey × EN)) (pub : IndexKey → Optio
   unfold rebaseAll
   exact List.mem_map.2 ⟨(k, e), h, rfl⟩
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::overtaken_by_indexer_batches` [PROVEN] Rebase.overtakenAny: overtakenAny_iff (a batch published since and a column overtaken), overtakenAny_no_batch
 /-- `Graph::overtaken_by_indexer_batches` (`versioned.rs`): a batch was published since this version
     was made (`batch_published_since`) and one of its columns was overtaken. The batch count gate is the cheap
     test every escalating write pays. -/
@@ -967,6 +987,7 @@ inductive RebaseOutcome where
   | untouched | rebased | stale | panic
 deriving DecidableEq, Repr
 
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::rebase_onto_indexer_batches` [PROVEN] Rebase.mvccRebase: mvccRebase_noop (nothing overtaken: Ok, fork untouched), mvccRebase_unborrowed (an escalating writer's fork always succeeds), mvccRebase_borrowed_release/_debug (Err(Stale) / panic); V.rebased_keeps_data, V.rebased_not_stale (no data version change); the fork is now a plain Graph taken by &mut, so the borrowed arms (mvccRebase_borrowed_*) describe code that is gone and mvccRebase_noop/_unborrowed are the whole function
 def mvccRebase (anyOvertaken borrowed debug : Bool) : RebaseOutcome :=
   if !anyOvertaken then .untouched
   else if borrowed then (if debug then .panic else .stale)

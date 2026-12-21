@@ -19,14 +19,14 @@ is_extra = False
 
 def setup_module(module):
     global is_extra
-    from conftest import pytest_config
-
-    is_extra = "extra" in pytest_config.getoption("-m")
-    common.start_redis(moduleEnvs=["IMPORT_FOLDER", "data/"])
+    is_extra = "extra" in common.pytest_config.getoption("-m")
+    # The Docker backend mounts the import folder only if it already exists.
+    os.makedirs("data", exist_ok=True)
+    common.start_server(moduleEnvs=["IMPORT_FOLDER", "data/"])
 
 
 def teardown_module(module):
-    common.shutdown_redis()
+    common.shutdown_server()
 
 
 def setup_function(function):
@@ -2136,6 +2136,30 @@ def test_deep_expression_nesting_is_rejected():
     # and the server has to survive it.
     n = 1000
     query_exception(f"RETURN {'(' * n}1{'+1)' * n}", "Query nesting exceeds")
+    assert query("RETURN 1").result_set == [[1]]
+
+
+def test_long_clause_chains_run():
+    # Every clause stacks an operator on the previous clause's, and the
+    # optimizer and runtime recurse once per operator: 2000 chained UNWINDs,
+    # or about 300 OPTIONAL MATCH ... WHERE / CALL {} clauses, overflowed a
+    # worker's stack and took the server down. C runs these; so must we.
+    query("CREATE (:N {v: 1})-[:R]->(:N {v: 2})", write=True)
+    unwinds = lambda n: " ".join(f"UNWIND [1] AS x{i}" for i in range(n))
+    assert query(f"{unwinds(2000)} RETURN count(*)").result_set == [[1]]
+    q = "MATCH (a) " + " ".join(
+        f"OPTIONAL MATCH (a)-->(b{i}) WHERE b{i}.v > 0" for i in range(400)
+    )
+    assert query(f"{q} RETURN count(*)").result_set == [[2]]
+    q = "UNWIND [1] AS x0 " + " ".join(
+        f"CALL {{ WITH x{i} RETURN x{i} + 1 AS x{i + 1} }}" for i in range(400)
+    )
+    assert query(f"{q} RETURN x400").result_set == [[401]]
+    # far past anything C runs, it is a clean error and the server stays up
+    query_exception(
+        f"{unwinds(10001)} RETURN count(*)",
+        "Query nesting exceeds the maximum depth of 10000",
+    )
     assert query("RETURN 1").result_set == [[1]]
 
 

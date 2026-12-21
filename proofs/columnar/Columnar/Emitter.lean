@@ -36,6 +36,7 @@ def withBinding (recordCap : Option Nat) : Nat :=
 /-- The doubling after each `emit_lazy`. -/
 def grow (c : Nat) : Nat := min (c * 2) BATCH_SIZE
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::with_binding` [PROVEN] Emitter withBinding_le_batch (#2973: clamp form replaces the guarded arm); miscompiled_differs (#2922)
 /-- **The ceiling is always in `[1, BATCH_SIZE]`** (in the source; the
 miscompiled form below yields `cap` itself for `cap ≥ BATCH_SIZE`). -/
 theorem withBinding_le_batch (rc : Option Nat) : 1 ≤ withBinding rc ∧ withBinding rc ≤ BATCH_SIZE := by
@@ -119,6 +120,7 @@ theorem drain_conserve (row n : Nat) (l : List I) :
   rw [h1]; conv => rhs; rw [← List.take_append_drop (drain row n l).1.length (l.map (row, ·))]
   rw [← h2]
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::refill_from_cursor` [PROVEN] Emitter packRows_spec, stream_rows_active
 theorem packRows_spec :
     ∀ (n : Nat) (t : List (Nat × List I)),
       (packRows n t).1 ++ stream (packRows n t).2.1 (packRows n t).2.2 = t.flatMap rowItems ∧

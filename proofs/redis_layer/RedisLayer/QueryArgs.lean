@@ -31,6 +31,7 @@ abbrev Bytes := List Nat
 
 /-! ## Rust (`src/commands/query_args.rs`) -/
 
+-- RUST src/commands/query_args.rs `up_to_nul` [PROVEN] QueryArgs.upToNul: nul_truncated_flag, rust_c_agree_except_schema (C strcasecmp sees the same prefix)
 /-- `up_to_nul`: `s.iter().position(|&b| b == 0).map_or(s, |end| &s[..end])`. -/
 def upToNul (s : Bytes) : Bytes :=
   match s.findIdx? (· == 0) with
@@ -67,6 +68,7 @@ structure QFlags where
 /-- `i64::cast_unsigned`: the same 64 bits as a `u64`. -/
 def castUnsigned (s : Int) : Nat := (s % (2 ^ 64 : Int)).toNat
 
+-- RUST src/commands/query_args.rs `parse_schema_hash` [PROVEN] QueryArgs.parseSchemaHash (string2ll cast_unsigned, else canonical u64): parseSchemaHash_dec, schema_hash_parsed, parse_documented (SCHEMA_HASH)
 /-- `parse_schema_hash` (#3757): `string2ll` (`parse_integer`) cast to `u64`;
 else a canonical unsigned decimal (`[1-9][0-9]*`, `str::parse::<u64>`, so ≤ `u64::MAX`). -/
 def parseSchemaHash (v : Bytes) : Option Nat :=
@@ -119,6 +121,7 @@ def scanFlags (tmax : Int) : List Bytes → QFlags → Except QErr QFlags
 def checkFormat (r : QFlags) : Except QErr QFlags :=
   if r.compact = false ∧ r.schema.isSome = true then .error .schemaVerbose else .ok r
 
+-- RUST src/commands/query_args.rs `parse_query_flags` [PROVEN] QueryArgs.parseQueryFlags/scanFlags/checkFormat: parse_total, parse_arity, parse_ok_scan, parse_ok_format (accepted flags are a ReplyFormat: SCHEMA_HASH only with --compact), parse_ok_iff (accepts exactly 3..8 args + Grammar + SCHEMA_HASH only with --compact, flagSeen/scan_seen), parse_documented, parse_timeout_nonneg, schema_hash_parsed, schema_hash_requires_compact (#3757 a908d8a23), rust_c_agree_except_schema (= C _read_flags on every vector unless Rust refuses a SCHEMA_HASH value or SCHEMA_HASH without --compact), rust_ok_c_ok, COUNTEREXAMPLES rust_c_agree_refuted / rust_c_same_accept_refuted / rust_c_agree_except_schemaParse_refuted (#3757), four_commands_share, #3009 regressions (nonutf8_keeps_compact, timeout_noncanonical_rejected, garbage_timeout_rejected, version_above_uint_rejected, arity_capped)
 /-- `parse_query_flags`; `args` includes the command name. -/
 def parseQueryFlags (tmax : Int) (args : List Bytes) : Except QErr QFlags :=
   if args.length < 3 ∨ args.length > maxArgs then .error .wrongArity
@@ -157,8 +160,11 @@ theorem parse_ok_format (tmax : Int) (args : List Bytes) (r : QFlags)
 
 /-! ## The four commands' front ends -/
 
+-- RUST src/commands/query.rs `graph_query` [PROVEN] QueryArgs.queryFront (parse_query_flags, query.rs:46-51, ReplyFormat): four_commands_share, rust_c_agree_except_schema, rust_ok_c_ok, COUNTEREXAMPLES rust_c_agree_refuted (#3757: SCHEMA_HASH abc refused, C skips it) and rust_c_agree_except_schemaParse_refuted (SCHEMA_HASH without --compact refused, C skips it), parse_ok_iff, parse_documented; key/graph-creation part MODELLED in MultiDb.query (#2782 fixed: writes_succeed, repro_ok) and KeyName.rustReplicatedKey (#2653 fixed by #3424: replicated_key_is_stored)
 def queryFront (tmax : Int) (args : List Bytes) : Except QErr QFlags := parseQueryFlags tmax args
+-- RUST src/commands/ro_query.rs `graph_ro_query` [PROVEN] QueryArgs.roQueryFront (parse_query_flags, ro_query.rs:34-39, ReplyFormat): four_commands_share (SCHEMA_HASH included, #3757), garbage_timeout_rejected (#3009 fixed 557f18868); RoQuery.ro_never_writes
 def roQueryFront (tmax : Int) (args : List Bytes) : Except QErr QFlags := parseQueryFlags tmax args
+-- RUST src/commands/profile.rs `graph_profile` [PROVEN] QueryArgs.profileFront (parse_query_flags, profile.rs:22): four_commands_share, profile_timeout_parsed, profile_timeout_garbage_rejected (#3009 fixed 557f18868), profile_other_args_ignored
 def profileFront (tmax : Int) (args : List Bytes) : Except QErr (Option Int) :=
   (parseQueryFlags tmax args).map (·.timeout)
 def explainFront (tmax : Int) (args : List Bytes) : Except QErr Unit :=

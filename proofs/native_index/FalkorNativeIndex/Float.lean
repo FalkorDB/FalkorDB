@@ -46,6 +46,7 @@ def isZero (x : Nat) : Bool := fpcmp x 0 == some .eq
 /-- `u64` `!x`, via `BitVec`. -/
 def u64not (x : Nat) : Nat := (~~~(BitVec.ofNat 64 x)).toNat
 
+-- RUST graph/src/index/falkordb/encode.rs `encode_f64` [PROVEN] encodeF64 (bit-level f64): encodeF64_cmp, encodeF64_inj, encodeF64_negZero, encodeF64_bounds, encodeF64_inf_extremes
 /-- `encode_f64` (`encode.rs`), line by line:
     `let x = if x == 0.0 { 0.0 } else { x }; let bits = x.to_bits();
      if bits & SIGN == 0 { bits | SIGN } else { !bits }`. -/

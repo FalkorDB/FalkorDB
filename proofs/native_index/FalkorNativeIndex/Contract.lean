@@ -1,6 +1,7 @@
 import FalkorNativeIndex.Tree
 import FalkorCowBTree.InsertBatchWF
 import FalkorCowBTree.Extract
+import FalkorCowBTree.ApiAssert
 
 /-!
 # The `CowBTree` contract of `Tree.lean`, discharged
@@ -67,5 +68,53 @@ theorem contract_range (c : Cfg) (D : Nat) (ha : constAssert c.L c.B D = true) {
     (hr : Reachable c h t) (lo hi n : Nat) (hn : (toList h t).length ≤ n) :
     CowBTree.rangeWith CowBTree.DocExtract h t lo hi n = tRange (toList h t) lo hi :=
   CowBTree.rangeDocs_spec c h t lo hi n (CowBTree.Reachable_wf_asserted c D ha hr) hn
+
+/-! ## The write API's `assert!`s, discharged
+
+`from_sorted` panics on input that is not strictly sorted and `insert_batch` on an unsorted batch
+(`CowBTree.fromSortedTree`, `CowBTree.insertBatchTree`: `none` is the panic). The numeric index's only
+callers are `add_sorted` (`numeric.rs`: an empty tree is bulk-built with `from_sorted`, else `insert_batch`),
+and its input is always `sortDedup _` (`sortDedup_spec`: strictly sorted). The numeric tree's doc width is
+`DOC_BYTES = 8` (`numeric.rs`), where the `doc_le_bytes` assert never fires (`CowBTree.docFits_eight`). -/
+
+/-- `CowBTree::from_sorted` on strictly sorted input does not panic and is `tFromSorted`. -/
+theorem contract_fromSorted_checked (c : Cfg) (pairs : List Nat) (hs : Sorted pairs) (hlt : ∀ e ∈ pairs, e < HI) :
+    ∃ r, CowBTree.fromSortedTree c pairs = some r ∧ Reachable c r.2 r.1 ∧ toList r.2 r.1 = tFromSorted pairs :=
+  ⟨_, CowBTree.fromSortedTree_sorted c pairs hs, (contract_fromSorted c pairs hs hlt).1,
+    (contract_fromSorted c pairs hs hlt).2⟩
+
+/-- `CowBTree::insert_batch` on a sorted batch does not panic and is `tInsertBatch`. -/
+theorem contract_insertBatch_checked (c : Cfg) (D : Nat) (ha : constAssert c.L c.B D = true) {h : Nat} {t : Node}
+    (hr : Reachable c h t) (batch : List Nat) (hb : SortedLe batch) (hlt : ∀ e ∈ batch, e < HI) :
+    ∃ r, CowBTree.insertBatchTree c h t batch = some r ∧ Reachable c r.2 r.1 ∧
+      toList r.2 r.1 = tInsertBatch (toList h t) batch :=
+  ⟨_, CowBTree.insertBatchTree_sorted c h t batch hb, (contract_insertBatch c D ha hr batch hb hlt).1,
+    (contract_insertBatch c D ha hr batch hb hlt).2⟩
+
+/-- **`add_sorted` (`numeric.rs`) never trips an assert of the tree.** On strictly sorted, unique `new`
+    (every caller passes `sortDedup _`, `sortDedup_spec`): into an empty tree it is `from_sorted`, into a
+    non-empty one `insert_batch`, and neither panics. -/
+theorem addSorted_no_panic (c : Cfg) (D : Nat) (ha : constAssert c.L c.B D = true) {h : Nat} {t : Node}
+    (hr : Reachable c h t) (new : List Nat) (hn : Sorted new) (hlt : ∀ e ∈ new, e < HI) :
+    (toList h t = [] →
+      ∃ r, CowBTree.fromSortedTree c new = some r ∧ Reachable c r.2 r.1 ∧ toList r.2 r.1 = tFromSorted new) ∧
+    (toList h t ≠ [] →
+      ∃ r, CowBTree.insertBatchTree c h t new = some r ∧ Reachable c r.2 r.1 ∧
+        toList r.2 r.1 = tInsertBatch (toList h t) new) :=
+  ⟨fun _ => contract_fromSorted_checked c new hn hlt,
+   fun _ => contract_insertBatch_checked c D ha hr new (List.Pairwise.imp (fun hab => Nat.le_of_lt hab) hn) hlt⟩
+
+/-- The same for what the writers actually pass: `sortDedup new`. -/
+theorem addSorted_sortDedup_no_panic (c : Cfg) (D : Nat) (ha : constAssert c.L c.B D = true) {h : Nat} {t : Node}
+    (hr : Reachable c h t) (new : List Nat) (hlt : ∀ e ∈ new, e < HI) :
+    (toList h t = [] →
+      ∃ r, CowBTree.fromSortedTree c (sortDedup new) = some r ∧ Reachable c r.2 r.1) ∧
+    (toList h t ≠ [] →
+      ∃ r, CowBTree.insertBatchTree c h t (sortDedup new) = some r ∧ Reachable c r.2 r.1) := by
+  have hs := (sortDedup_spec new).1
+  have hl : ∀ e ∈ sortDedup new, e < HI := fun e he => hlt e ((sortDedup_spec new).2 e |>.1 he)
+  obtain ⟨a, b⟩ := addSorted_no_panic c D ha hr (sortDedup new) hs hl
+  exact ⟨fun h0 => let ⟨r, h1, h2, _⟩ := a h0; ⟨r, h1, h2⟩,
+         fun h0 => let ⟨r, h1, h2, _⟩ := b h0; ⟨r, h1, h2⟩⟩
 
 end NI

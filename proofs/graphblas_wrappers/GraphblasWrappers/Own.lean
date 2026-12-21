@@ -58,6 +58,7 @@ inductive AEv where
   | release
 deriving DecidableEq, Repr
 
+-- RUST graph/src/graph/graphblas/matrix.rs `<Matrix<T> as Clone>::clone` [PROVEN] Own.arcStep .clone (Arc<Handle> fetch_add): arc_frees_once (any n, any interleaving of clones and drops)
 /-- Main's step: the free decision is made by the same atomic step that
 decrements, from the count it observed. -/
 def arcStep (s : St) : AEv → St
@@ -91,6 +92,7 @@ theorem liveRun_inv : ∀ (t : List AEv) (s s' : St),
       · cases hr
       · exact liveRun_inv t _ s' (arcStep_inv s e h ‹_›) hr
 
+-- RUST graph/src/graph/graphblas/matrix.rs `<Handle as Drop>::drop` [PROVEN] Handle::drop (#3090): Own.arc_frees_once (freed at most once, iff count reaches 0), arc_all_drop_frees_once, arc_every_interleaving_frees_once; fixed the Matrix::drop Arc::get_mut leak (counterexample removed in bbee75955; the last revision that has them is 17ccc5412)
 /-- **Main: freed exactly once, never leaked, for any `n` and any schedule.**
 Start from `n+1` owners (count `n+1`, nothing freed). After any trace of clones
 and drops by live owners — any interleaving of any number of threads — the
@@ -146,6 +148,7 @@ def iterDrop (attached : Bool) (s : St) : St × List Res :=
   let body := if attached then [Res.iterator] else []
   (arcStep s .release, body ++ (if s.count = 1 then [Res.matrix] else []))
 
+-- RUST graph/src/graph/graphblas/matrix.rs `<Iter<E> as Drop>::drop` [PROVEN] Iter::drop (#3090): Own.iter_frees_iterator_before_matrix, detached_iter_frees_only_matrix, iterDrop_state (then Arc<Handle> release, arc_frees_once)
 /-- **The iterator is freed before the matrix.** An attached `Iter` frees its
 `GxB_Iterator` first, and the matrix only after (and only if it was the last
 owner), so the iterator never outlives the matrix it is attached to. -/
@@ -207,6 +210,8 @@ theorem dupRun_inv : ∀ (t : List DEv) (p p' : DupSt),
       · rename_i hne
         exact dupRun_inv t (dupStep p (true, e)) p' h1 (arcStep_inv p.2 e h2 hne) hr
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Dup::dup` [PROVEN] Own.dup_independent_ownership (fresh Arc<Handle>/Mutex/flag)
+-- RUST graph/src/graph/graphblas/matrix.rs `<Matrix<T> as Dup<Self>>::dup` [PROVEN] Own.dup_independent_ownership (fresh Arc<Handle>/Mutex/flag)
 /-- **`dup` gives independent ownership.** From a source with `n+1` owners, after
 a `dup` and *any* schedule of clones and drops on either cell, each of the two
 matrices has been freed at most once, and freed exactly when its own owners are

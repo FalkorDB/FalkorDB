@@ -14,14 +14,17 @@ namespace CowBTree
 
 /-! ## `Extract` -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/cursor.rs `Extract::make` [PROVEN] Extract (trait as a structure): Extract.Lawful, nextWith_eq
 /-- The `Extract` trait (`cursor.rs`): `NEEDS_KEY` and `make`. -/
 structure Extract (α : Type) where
   needsKey : Bool
   make : Nat → Nat → α
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/cursor.rs `<DocExtract as Extract>::make` [PROVEN] DocExtract: DocExtract_make, DocExtract_lawful, rangeDocs_spec
 /-- `DocExtract` (`cursor.rs`): `NEEDS_KEY = false`, `make(_key, doc) = doc`. -/
 def DocExtract : Extract Nat := ⟨false, fun _ d => d⟩
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/cursor.rs `<TupleExtract as Extract>::make` [PROVEN] TupleExtract: TupleExtract_make, TupleExtract_lawful, rangeTuples_spec
 /-- `TupleExtract` (`cursor.rs`): `NEEDS_KEY = true`, `make(key, doc) = (key, doc)`. -/
 def TupleExtract : Extract (Nat × Nat) := ⟨true, fun k d => (k, d)⟩
 
@@ -33,6 +36,7 @@ theorem TupleExtract_make (k d : Nat) : TupleExtract.make k d = (k, d) := rfl
 theorem DocExtract_lawful : DocExtract.Lawful := fun _ _ _ _ => rfl
 theorem TupleExtract_lawful : TupleExtract.Lawful := fun h => by simp [TupleExtract] at h
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/cursor.rs `<RangeIter<LEAF_MAX, BRANCH_MAX, DOC_BYTES, E> as Iterator>::next` [PROVEN] Cursor.nextWith (lazy key read): nextWith_eq; Cursor.next: next_spec, next_none, next_in, take_spec
 /-- `Iterator::next` for `RangeIter<.., E>` (`cursor.rs`). -/
 def Cursor.nextWith {α} (ex : Extract α) (cur : Cursor) : Option (α × Cursor) :=
   match hl : cur.leaf with
@@ -112,6 +116,7 @@ theorem takeWith_eq {α} (ex : Extract α) (hex : ex.Lawful) : ∀ (n : Nat) (cu
     | none => rfl
     | some p => simp only [Option.map_some]; rw [takeWith_eq ex hex n p.2]; rfl
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `CowBTree::range_tuples` [PROVEN] rangeWith TupleExtract: rangeTuples_spec, rangeTuples_enc
 /-- `RangeIter::new(root, (lo, 0), hi)` collected through extract `ex` (at most `n` results). -/
 def rangeWith {α} (ex : Extract α) (h : Nat) (root : Node) (lo hi n : Nat) : List α :=
   (Cursor.new h root lo hi).takeWith ex n
@@ -168,6 +173,7 @@ structure Mem where
 def Mem.branch (m : Mem) (seps : List E) (cs : List Node) : Nat :=
   m.sepCap seps cs * m.sepSize + m.childCap seps cs * m.nodeSize
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `PageTree::heap_bytes::walk` [PROVEN] heapWalk (the leaf arm is Page::heap_bytes, u64: raw().len()): heapWalk_eq, foldl_heapWalk, heapBytes_eq
 /-- The nested `walk` of `heap_bytes` (`mod.rs`), accumulator-passing as in the Rust. -/
 def heapWalk (m : Mem) : Nat → Node → Nat → Nat
   | _, .leaf es, acc => acc + m.raw es                                          -- `mod.rs`
@@ -175,6 +181,8 @@ def heapWalk (m : Mem) : Nat → Node → Nat → Nat
   | h + 1, .branch seps cs, acc =>
     cs.foldl (fun a ch => heapWalk m h ch a) (acc + m.branch seps cs)          -- `mod.rs`
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `PageTree::heap_bytes` [PROVEN] heapBytes: heapBytes_eq, heapSum_split, heapBytes_aos
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::heap_bytes` [PROVEN] heapBytes: heapBytes_eq (StrLeafPage)
 /-- `CowBTree::heap_bytes` (`mod.rs`). -/
 def heapBytes (m : Mem) (h : Nat) (root : Node) : Nat := heapWalk m h root 0
 
@@ -216,6 +224,7 @@ theorem wfb_no_branch_at_zero (c : Cfg) (r : Bool) (seps : List E) (cs : List No
     ¬ WFb c r 0 (.branch seps cs) lo hi := by
   simp [WFb]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::heap_bytes` [PROVEN] Page::heap_bytes (trait): StrLeaf instance heapBytes_eq (StrLeafPage)
 /-- **`heap_bytes` counts every page of the tree exactly once** (for a well-formed tree: `heapWalk` has no
     height in the Rust, see `wfb_no_branch_at_zero`). -/
 theorem heapBytes_eq (c : Cfg) (m : Mem) (h : Nat) (root : Node) (_hwf : TreeWF c h root) :

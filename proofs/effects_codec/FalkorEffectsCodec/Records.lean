@@ -32,21 +32,27 @@ structure IdCodec where
 
 variable (C : IdCodec) (utf8 I : Bytes → Bool)
 
+-- RUST graph/src/effects/v3/blocks.rs `<LabelSet<S> as EffectEncode<3>>::encode` [PROVEN] wLabelSet: encRec_createNode, readRec_createNode
 def wLabelSet (ls : List Nat) : Except EErr Bytes :=
   if ls.length < 2 ^ 16 then .ok (w16 ls.length ++ ls.flatMap w32) else .error .blockCountTooLarge
 
+-- RUST graph/src/effects/v3/blocks.rs `<AttrIds<S> as EffectEncode<3>>::encode` [PROVEN] wAttrIds: encRec_createNode, readRec_createNode
 def wAttrIds (as : List Nat) : Except EErr Bytes :=
   if as.length < 2 ^ 16 then .ok (w16 as.length ++ as.flatMap w16) else .error .blockCountTooLarge
 
+-- RUST graph/src/effects/v3/blocks.rs `<LabelSet as EffectDecode<3>>::decode` [PROVEN] rLabelSet: readN_u32, readRec_createNode
 def rLabelSet : R (List Nat) := do
   let n ← u16; let n ← guardCount n 4; readN n u32
+-- RUST graph/src/effects/v3/blocks.rs `<AttrIds as EffectDecode<3>>::decode` [PROVEN] rAttrIds: readN_u16, readRec_createNode
 def rAttrIds : R (List Nat) := do
   let n ← u16; let n ← guardCount n 2; readN n u16
 
+-- RUST graph/src/effects/v3/blocks.rs `<AttrValues<S> as EffectEncode<3>>::encode` [PROVEN] wRows = encL: readN_decodeV (no count*attrs check on write, noted)
 /-- `AttrValues` writes every row it holds; **it does not check** that there
 are `count × attrs` of them (`blocks.rs`). -/
 def wRows : List Val → Except EErr Bytes := encL I
 
+-- RUST graph/src/effects/v3/blocks.rs `<AttrValues as EffectDecodeSized<3>>::decode_sized` [PROVEN] rRows: readN_decodeV, readRec_createNode
 /-- `AttrValues::decode_sized` (`blocks.rs`). -/
 def rRows (count attrs : Nat) : R (List Val) := do
   let total ← guardCount (count * attrs) MIN_VALUE_BYTES

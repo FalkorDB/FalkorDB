@@ -19,10 +19,12 @@ def TOO_LONG : List Char := "exceeds maximum length of 512 characters".toList
 
 def byteLen (s : List Char) : Nat := (s.map Char.utf8Size).sum
 
+-- RUST graph/src/identifier_limits.rs `validate_identifier_len` [PROVEN] validate: validate_ok_iff
 /-- identifier_limits.rs — `format!("{entity} {TOO_LONG}")` on rejection. -/
 def validate (name entity : List Char) : Except (List Char) Unit :=
   if byteLen name > MAX_IDENTIFIER_LEN then .error (entity ++ ' ' :: TOO_LONG) else .ok ()
 
+-- RUST graph/src/identifier_limits.rs `is_identifier_too_long` [PROVEN] isTooLong: isTooLong_of_validate
 /-- identifier_limits.rs -/
 def isTooLong (err : List Char) : Bool := TOO_LONG.isSuffixOf err
 

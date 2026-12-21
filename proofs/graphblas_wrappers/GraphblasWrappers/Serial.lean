@@ -15,7 +15,7 @@ proved in their own projects (e.g. `VMOps.decode_encode` for
 
 `Codec.roundtrip` is a *field*, so `Codec.roundtrip2` follows from the
 assumption and proves nothing about any Rust `Encode`/`Decode` impl; it only
-records what an impl must satisfy. The two trait-method rows in `COVERAGE.tsv`
+records what an impl must satisfy. The two trait-method rows in the coverage rows
 are therefore AXIOMATISED (an obligation), not PROVEN.
 -/
 namespace GBWSerial

@@ -18,11 +18,12 @@ CRLF = "a\r\nb"
 class testNulBytesInQueries(FlowTestsBase):
     """A query ends at its first NUL, exactly as libcypher-parser sees it in C."""
 
-    def __init__(self):
-        self.env, self.db = Env()
-        self.conn = self.env.getConnection()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.conn = cls.env.getConnection()
 
-    def tearDown(self):
+    def teardown_method(self):
         for key in self.conn.execute_command("GRAPH.LIST"):
             self.conn.delete(key)
 
@@ -30,42 +31,42 @@ class testNulBytesInQueries(FlowTestsBase):
         # C: succeeds, returning 1 — the bytes after the NUL are not part of the query.
         # This is a truncation, not a rejection, so anything that parses still runs.
         res = self.conn.execute_command("GRAPH.QUERY", "g", "RETURN 1\x00 GARBAGE")
-        self.env.assertEqual(res[1], [[1]])
+        assert res[1] == [[1]]
         res = self.conn.execute_command("GRAPH.QUERY", "g", "RETURN 1\x00")
-        self.env.assertEqual(res[1], [[1]])
+        assert res[1] == [[1]]
 
     def test_nul_inside_a_literal_fails_to_parse(self):
         # C: `Invalid input at end of input: expected "` — it parsed `RETURN "a`.
         # The wording is our parser's, the outcome is C's: the string is unterminated.
         try:
             self.conn.execute_command("GRAPH.QUERY", "g", f'RETURN "{NUL}"')
-            self.env.assertTrue(False)  # unreachable: the query must not parse
+            assert False  # unreachable: the query must not parse
         except ResponseError as e:
-            self.env.assertContains("Unterminated string", str(e))
+            assert "Unterminated string" in str(e)
 
     def test_nul_in_a_parameter_fails_to_parse(self):
         # The originally reported repro. C: `Failed to parse query parameter 'p' value`.
         try:
             self.conn.execute_command("GRAPH.QUERY", "g", f'CYPHER `p`="{NUL}" RETURN $p')
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("parameter 'p'", str(e))
+            assert "parameter 'p'" in str(e)
 
     def test_nul_in_a_label_fails_to_parse(self):
         # Keeps a NUL out of a schema name, which is what GRAPH.MEMORY replies.
         try:
             self.conn.execute_command("GRAPH.QUERY", "g", f'CREATE (:`{NUL}`)')
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("expected an identifier", str(e))
+            assert "expected an identifier" in str(e)
 
     def test_leading_nul_is_the_empty_query(self):
         # C: `Error: empty query.` — nothing precedes the NUL.
         try:
             self.conn.execute_command("GRAPH.QUERY", "g", "\x00RETURN 1")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("empty query", str(e))
+            assert "empty query" in str(e)
 
     def test_memory_frames_a_label_holding_cr_lf(self):
         # C replies each schema name with `RM_ReplyWithCString`, which is a *bulk*
@@ -79,13 +80,13 @@ class testNulBytesInQueries(FlowTestsBase):
             for x in v:
                 walk(x) if isinstance(x, list) else flat.append(x)
         walk(self.conn.execute_command("GRAPH.MEMORY", "USAGE", "g"))
-        self.env.assertContains(injected, flat)
-        self.env.assertTrue(self.conn.ping())
+        assert injected in flat
+        assert self.conn.ping()
 
     def test_the_server_survives_all_of_it(self):
         # The crash was delayed and off-thread (the telemetry flusher), so liveness is
         # asserted after the queries above have been flushed, not just after they reply.
-        self.env.assertTrue(self.conn.ping())
+        assert self.conn.ping()
 
 
 class testNulBytesInGraphKeys(FlowTestsBase):
@@ -93,11 +94,12 @@ class testNulBytesInGraphKeys(FlowTestsBase):
        graph under that *name* while looking one up by the full key it was given. That
        asymmetry is C's, reproduced here so both engines answer alike."""
 
-    def __init__(self):
-        self.env, self.db = Env()
-        self.conn = self.env.getConnection()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.conn = cls.env.getConnection()
 
-    def tearDown(self):
+    def teardown_method(self):
         self.conn.flushall()
 
     def graph_keys(self):
@@ -109,11 +111,11 @@ class testNulBytesInGraphKeys(FlowTestsBase):
     def test_created_under_the_truncated_key(self):
         # C: the node lands in graph `a`; the addressed key does not exist at all.
         self.conn.execute_command("GRAPH.QUERY", NUL, "CREATE (:L)")
-        self.env.assertEqual(self.graph_keys(), ["a"])
-        self.env.assertEqual(self.conn.type(NUL), "none")
+        assert self.graph_keys() == ["a"]
+        assert self.conn.type(NUL) == "none"
 
         res = self.conn.execute_command("GRAPH.QUERY", "a", "MATCH (n) RETURN count(n)")
-        self.env.assertEqual(res[1], [[1]])
+        assert res[1] == [[1]]
 
     def test_effect_creates_under_the_truncated_key(self):
         # GRAPH.EFFECT creates a graph when the key is absent, and so does C:
@@ -133,8 +135,8 @@ class testNulBytesInGraphKeys(FlowTestsBase):
             self.conn.execute_command("GRAPH.EFFECT", NUL, b"\x03garbage")
         except ResponseError:
             pass  # the payload is refused; the graph is created before that
-        self.env.assertEqual(self.graph_keys(), ["a"])
-        self.env.assertEqual(self.conn.execute_command("GRAPH.LIST"), ["a"])
+        assert self.graph_keys() == ["a"]
+        assert self.conn.execute_command("GRAPH.LIST") == ["a"]
 
     def test_a_second_write_replaces_the_first(self):
         # C: each write on the NUL key finds the addressed key empty, creates a fresh
@@ -143,8 +145,8 @@ class testNulBytesInGraphKeys(FlowTestsBase):
         for _ in range(2):
             self.conn.execute_command("GRAPH.QUERY", NUL, "CREATE (:L)")
         res = self.conn.execute_command("GRAPH.QUERY", "a", "MATCH (n) RETURN count(n)")
-        self.env.assertEqual(res[1], [[1]])
-        self.env.assertEqual(self.graph_keys(), ["a"])
+        assert res[1] == [[1]]
+        assert self.graph_keys() == ["a"]
 
     def test_read_only_commands_see_an_empty_key(self):
         # C: the lookup uses the full key bytes, which hold nothing, so every command
@@ -157,19 +159,19 @@ class testNulBytesInGraphKeys(FlowTestsBase):
                     ("GRAPH.DELETE", NUL)]:
             try:
                 self.conn.execute_command(*cmd)
-                self.env.assertTrue(False)  # unreachable
+                assert False  # unreachable
             except ResponseError as e:
-                self.env.assertContains("empty key", str(e))
-        self.env.assertTrue(self.conn.ping())
+                assert "empty key" in str(e)
+        assert self.conn.ping()
 
     def test_bulk_insert_creates_under_the_truncated_key(self):
         self.conn.execute_command("GRAPH.BULK", NUL, "BEGIN", 0, 0, 0, 0)
-        self.env.assertEqual(self.graph_keys(), ["a"])
+        assert self.graph_keys() == ["a"]
 
     def test_empty_name_when_the_key_starts_with_nul(self):
         # C: a key of `\0abc` names the graph "", and that is the key it is stored at.
         self.conn.execute_command("GRAPH.QUERY", "\x00abc", "CREATE (:L)")
-        self.env.assertEqual(self.graph_keys(), [""])
+        assert self.graph_keys() == [""]
 
     def test_list_reports_names_never_raw_key_bytes(self):
         # C replies `gc->graph_name` per graph, so a NUL never reaches the reply. A
@@ -177,22 +179,22 @@ class testNulBytesInGraphKeys(FlowTestsBase):
         # renames the key by its full bytes while the graph keeps a truncated name.
         self.conn.execute_command("GRAPH.QUERY", "src", "CREATE (:L)")
         self.conn.rename("src", "c\x00d")
-        self.env.assertEqual(self.conn.execute_command("GRAPH.LIST"), ["c"])
-        self.env.assertTrue(self.conn.ping())
+        assert self.conn.execute_command("GRAPH.LIST") == ["c"]
+        assert self.conn.ping()
 
         # The graph is still reachable under the key Redis actually holds, and deleting
         # it — which builds the telemetry stream name from the graph's name — is the
         # path that used to abort the process.
         res = self.conn.execute_command("GRAPH.QUERY", "c\x00d", "MATCH (n) RETURN count(n)")
-        self.env.assertEqual(res[1], [[1]])
+        assert res[1] == [[1]]
         self.conn.execute_command("GRAPH.DELETE", "c\x00d")
-        self.env.assertTrue(self.conn.ping())
+        assert self.conn.ping()
 
     def test_cr_lf_in_a_key_is_left_alone(self):
         # Not a NUL: CR and LF end nothing, so the name keeps them, as C's does.
         self.conn.execute_command("GRAPH.QUERY", CRLF, "RETURN 1")
-        self.env.assertEqual(self.graph_keys(), [CRLF])
-        self.env.assertTrue(self.conn.ping())
+        assert self.graph_keys() == [CRLF]
+        assert self.conn.ping()
 
     def test_list_frames_a_name_holding_cr_lf(self):
         # C replies each name with `RM_ReplyWithStringBuffer`, which is length-framed.
@@ -202,10 +204,10 @@ class testNulBytesInGraphKeys(FlowTestsBase):
         # back mangled on a Redis that sanitises a status instead.
         injected = "g\r\n+PWNED"
         self.conn.execute_command("GRAPH.QUERY", injected, "RETURN 1")
-        self.env.assertEqual(self.conn.execute_command("GRAPH.LIST"), [injected])
+        assert self.conn.execute_command("GRAPH.LIST") == [injected]
         # A desync shows up here: `ping()` compares the reply against PONG, so it is
         # False if this connection read the tail of the previous reply instead.
-        self.env.assertTrue(self.conn.ping())
+        assert self.conn.ping()
 
     def test_bulk_insert_failure_on_a_nul_key(self):
         # The `BEGIN` cleanup path re-opens the key the batch created, and built that
@@ -214,12 +216,12 @@ class testNulBytesInGraphKeys(FlowTestsBase):
         try:
             self.conn.execute_command("GRAPH.BULK", NUL, "BEGIN", 0, 0, 1, 0,
                                       b"L\x00\x00\x00\x00\x00X")
-            self.env.assertTrue(False)  # unreachable: the batch must be rejected
+            assert False  # unreachable: the batch must be rejected
         except ResponseError as e:
-            self.env.assertContains("bulk insert failed", str(e))
-        self.env.assertTrue(self.conn.ping())
+            assert "bulk insert failed" in str(e)
+        assert self.conn.ping()
         # and a failed first batch leaves no key behind
-        self.env.assertEqual(self.graph_keys(), [])
+        assert self.graph_keys() == []
 
 
 class testNulBytesInGraphCopy(FlowTestsBase):
@@ -230,11 +232,12 @@ class testNulBytesInGraphCopy(FlowTestsBase):
        writing another is how `GRAPH.COPY src "victim\0bypass"` came to pass a check on
        an empty key and then overwrite the live `victim`."""
 
-    def __init__(self):
-        self.env, self.db = Env(enableDebugCommand=True)
-        self.conn = self.env.getConnection()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(enableDebugCommand=True)
+        cls.conn = cls.env.getConnection()
 
-    def tearDown(self):
+    def teardown_method(self):
         self.conn.flushall()
 
     def node_count(self, key):
@@ -263,9 +266,9 @@ class testNulBytesInGraphCopy(FlowTestsBase):
         self.graph_copy("csrc", "victim\x00bypass")
 
         # The copy landed at the key that was named, and `victim` is untouched.
-        self.env.assertEqual(self.node_count("victim\x00bypass"), 2)
-        self.env.assertEqual(self.node_count("victim"), 5)
-        self.env.assertTrue(self.conn.ping())
+        assert self.node_count("victim\x00bypass") == 2
+        assert self.node_count("victim") == 5
+        assert self.conn.ping()
 
     def test_copy_refuses_a_destination_holding_a_nul(self):
         # The guard is on the same full key bytes, so an occupied destination is still
@@ -275,10 +278,10 @@ class testNulBytesInGraphCopy(FlowTestsBase):
         self.conn.execute_command("GRAPH.QUERY", "csrc", "CREATE (:S)")
         try:
             self.graph_copy("csrc", "dst\x00x")
-            self.env.assertTrue(False)  # unreachable: the destination is occupied
+            assert False  # unreachable: the destination is occupied
         except ResponseError as e:
-            self.env.assertContains("already exists", str(e))
-        self.env.assertEqual(self.node_count("dst\x00x"), 1)
+            assert "already exists" in str(e)
+        assert self.node_count("dst\x00x") == 1
 
     def test_a_copied_graph_is_named_after_its_key_up_to_the_nul(self):
         # The graph's own name is truncated even though its key is not: C renames the
@@ -287,17 +290,16 @@ class testNulBytesInGraphCopy(FlowTestsBase):
         # which replies names, reports.
         self.conn.execute_command("GRAPH.QUERY", "csrc", "CREATE (:S)")
         self.graph_copy("csrc", "named\x00tail")
-        self.env.assertEqual(sorted(self.conn.execute_command("GRAPH.LIST")),
-                             ["csrc", "named"])
+        assert sorted(self.conn.execute_command("GRAPH.LIST")) == ["csrc", "named"]
 
     def test_a_nul_key_survives_debug_reload(self):
         self.conn.execute_command("GRAPH.QUERY", "src",
                                   "UNWIND range(1, 3) AS x CREATE (:L)")
         self.conn.rename("src", "c\x00d")
         self.conn.execute_command("DEBUG", "RELOAD")
-        self.env.assertEqual(self.node_count("c\x00d"), 3)
-        self.env.assertEqual(self.conn.execute_command("GRAPH.LIST"), ["c"])
-        self.env.assertTrue(self.conn.ping())
+        assert self.node_count("c\x00d") == 3
+        assert self.conn.execute_command("GRAPH.LIST") == ["c"]
+        assert self.conn.ping()
 
 
 class testNulBytesReplication(FlowTestsBase):
@@ -306,13 +308,14 @@ class testNulBytesReplication(FlowTestsBase):
        key is missing — so replicating against the name grew a phantom graph on the
        replica beside the one the master has, and neither side ever reconverged."""
 
-    def __init__(self):
-        self.env, self.db = Env(env='oss', useSlaves=True)
-        self.master = self.env.getConnection()
-        self.replica = self.env.getSlaveConnection()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
+        cls.master = cls.env.getConnection()
+        cls.replica = cls.env.getSlaveConnection()
         # Block until the replica has attached, or the WAIT in the test below has
         # nothing to wait for and reports a sync that never happened.
-        self.master.wait(1, 0)
+        cls.master.wait(1, 0)
 
     def __del__(self):
         self.replica.shutdown()
@@ -326,11 +329,10 @@ class testNulBytesReplication(FlowTestsBase):
         self.master.execute_command("GRAPH.QUERY", "src", "CREATE (:L)")
         self.master.rename("src", "c\x00d")
         self.master.execute_command("GRAPH.QUERY", "c\x00d", "CREATE (:L)")
-        self.env.assertEqual(self.master.wait(1, 5000), 1)
+        assert self.master.wait(1, 5000) == 1
 
         # Same key, same graph, and no second graph invented alongside it.
-        self.env.assertEqual(self.node_count(self.replica, "c\x00d"), 2)
-        self.env.assertEqual(self.node_count(self.master, "c\x00d"), 2)
-        self.env.assertEqual(sorted(k for k in self.replica.execute_command("KEYS", "*")
-                                    if not k.startswith("telemetry{")),
-                             ["c\x00d"])
+        assert self.node_count(self.replica, "c\x00d") == 2
+        assert self.node_count(self.master, "c\x00d") == 2
+        assert sorted(k for k in self.replica.execute_command("KEYS", "*")
+                                    if not k.startswith("telemetry{")) == ["c\x00d"]

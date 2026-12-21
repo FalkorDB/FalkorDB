@@ -25,7 +25,9 @@
 //!
 //! The key design goal is predictable write ordering with high read throughput.
 //! Reads are lock-light and concurrent; writes are serialized through an explicit
-//! queue guarded by `write_loop`. Every query runs under a
+//! queue guarded by `write_loop`. On a graph with no Fulltext or Vector index a queued
+//! write also runs beside the reads, and takes the GIL only to publish its version
+//! (see `crate::query_session`). Every query runs under a
 //! [`crate::query_session::QuerySession`], which owns its locks and documents the
 //! reader→writer protocol.
 
@@ -43,10 +45,14 @@ use crossfire::{
     mpsc::{List, unbounded_blocking},
 };
 use graph::index::falkordb::online_build::BuildHost;
+use graph::mvcc_stats::{self, Event};
 use graph::{
     effects::payload::take_effects_buffer,
     effects::{EffectsBuffer, ReplicationSink},
-    graph::{graph::Plan, mvcc_graph::MvccGraph},
+    graph::{
+        graph::Plan,
+        mvcc_graph::{CommitError, MvccGraph},
+    },
     planner::IR,
     runtime::runtime::{QueryStatistics, Runtime},
     thread_id::is_main_thread,
@@ -55,7 +61,6 @@ use graph::{
 use orx_tree::{Collection, Dfs, DynTree, NodeRef};
 use parking_lot::RwLock;
 use std::{
-    collections::HashMap,
     os::raw::{c_char, c_void},
     sync::{
         Arc,
@@ -73,8 +78,9 @@ use crate::allocator::{
 };
 use crate::dispatch::{logs_telemetry, must_run_inline};
 use crate::divergence_guard;
-use crate::query_session::hold_gil;
+use crate::graph_registry::{DbKey, GraphRegistry, KeyName};
 use crate::query_session::{QuerySession, WriteAbort, WriterGate};
+use crate::query_session::{hold_gil, holds_gil};
 use crate::redis_type::key_holds_graph;
 
 /// The prefix of `s` before its first NUL byte, or all of `s` if it holds none.
@@ -89,6 +95,13 @@ use crate::redis_type::key_holds_graph;
 #[must_use]
 pub fn up_to_nul(s: &str) -> &str {
     s.find('\0').map_or(s, |end| &s[..end])
+}
+
+/// [`up_to_nul`] of a key's bytes, which need not be text.
+#[must_use]
+pub fn bytes_up_to_nul(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    &bytes[..end]
 }
 
 /// The graph name the C engine would see for `key`: [`up_to_nul`] of its bytes.
@@ -125,41 +138,138 @@ pub fn c_graph_key(
     // `\xc3\x28...`), so rebuilding it through a lossy `String` would replace those
     // bytes and store the graph under a key nobody can address. Truncation is the only
     // difference this is allowed to make.
-    let bytes = key.as_slice();
-    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-    ValkeyString::create_from_slice(ctx.get_raw(), &bytes[..end])
+    ValkeyString::create_from_slice(ctx.get_raw(), bytes_up_to_nul(key.as_slice()))
 }
 
-/// Global registry of all live graph instances.
-/// Used by the pthread_atfork prepare handler to sync all GraphBLAS matrices
-/// before fork, preventing deadlocks in the BGSAVE child process.
-pub static GRAPH_REGISTRY: std::sync::LazyLock<
-    parking_lot::Mutex<HashMap<String, Arc<RwLock<ThreadedGraph>>>>,
-> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+/// The identity of a graph: the address of its shared state, which no other live
+/// graph can have.
+#[must_use]
+pub fn graph_id(arc: &Arc<RwLock<ThreadedGraph>>) -> usize {
+    arc.data_ptr() as usize
+}
 
+/// Global registry of every graph in the keyspace, by the key it is at.
+///
+/// Used by the pthread_atfork prepare handler to sync all GraphBLAS matrices
+/// before fork, preventing deadlocks in the BGSAVE child process, as the writer
+/// guard ([`graph_is_registered`]), and as the module's index of where each graph
+/// lives (the RDB virtual-key builder, telemetry, constraint promotion).
+///
+/// Keyed by database and exact key bytes, as the keyspace is: a name alone only
+/// identifies a key within one database, so two graphs at the same name in different
+/// databases displaced each other when the name was the key (#2782). Kept current by
+/// the `RENAME`, `MOVE` and `SWAPDB` notifications, by `graph_free`, and by the
+/// `FlushDB` event ([`unregister_flushed_graphs`]).
+///
+/// It can still list a graph whose key is gone in one case: Redis deletes the keys of
+/// a hash slot that migrated away in the background, and frees their values when that
+/// gets to them, with no event before. So whatever must not act on such a graph asks
+/// the keyspace too, with [`key_holds_graph`].
+pub static GRAPH_REGISTRY: std::sync::LazyLock<
+    parking_lot::Mutex<GraphRegistry<Arc<RwLock<ThreadedGraph>>>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(GraphRegistry::default()));
+
+/// The logical database `ctx` has selected.
+#[must_use]
+pub fn selected_db(ctx: &Context) -> i32 {
+    unsafe { raw::RedisModule_GetSelectedDb.unwrap()(ctx.ctx) }
+}
+
+/// Select database `db` on `ctx`; whether the server accepted it. On a refusal `ctx`
+/// stays on the database it was on.
+///
+/// The selection outlives the call, which matters only on the context of a command:
+/// its client is the user's, and [`RestoreDb`] puts that back. Every other context has
+/// a client of its own that the server resets or frees with it, or, for a keyspace
+/// callback on Valkey, puts back itself (valkey-io/valkey#4024).
+///
+/// # Safety
+/// `ctx` must be a live module context, and the GIL must be held.
+#[must_use]
+pub unsafe fn select_db(
+    ctx: *mut raw::RedisModuleCtx,
+    db: i32,
+) -> bool {
+    unsafe { raw::RedisModule_SelectDb.unwrap()(ctx, db) == raw::REDISMODULE_OK as i32 }
+}
+
+/// Switches a context back to the database it had selected when this was made, when
+/// dropped: on every return path of the scope that holds it. (Not on a panic: the
+/// module's panic hook exits the process, so no unwinding reaches the guard.)
+///
+/// For code a command can reach, see [`select_db`].
+pub struct RestoreDb {
+    ctx: *mut raw::RedisModuleCtx,
+    db: i32,
+}
+
+impl RestoreDb {
+    /// # Safety
+    /// `ctx` must be a live module context for as long as the guard is.
+    pub unsafe fn of(ctx: *mut raw::RedisModuleCtx) -> Self {
+        Self {
+            ctx,
+            db: unsafe { raw::RedisModule_GetSelectedDb.unwrap()(ctx) },
+        }
+    }
+}
+
+impl Drop for RestoreDb {
+    fn drop(&mut self) {
+        // The database was selected before, so it exists.
+        let _ = unsafe { select_db(self.ctx, self.db) };
+    }
+}
+
+/// Record that `arc` now lives at key `name` of the database `ctx` has selected.
 pub fn register_graph(
-    name: String,
+    ctx: &Context,
+    name: KeyName,
     arc: Arc<RwLock<ThreadedGraph>>,
 ) {
-    // A name can already be registered here, and that is not a leak. `graph_free`
-    // removes entries on Redis key delete/overwrite/expire, but the server may
-    // run it later than the key left the keyspace: Valkey flushes asynchronously
-    // by default (`lazyfree-lazy-user-flush`), so `DEBUG RELOAD`, `DEBUG LOADAOF`
-    // and a replica's full sync empty the old keyspace on a background thread
-    // and then load the new one, which registers the same name before the old
-    // value's `graph_free` has run. Redis flushes synchronously, which is why
-    // this only showed up on Valkey. The displaced entry is the old graph's
-    // registry clone; `graph_free` removes entries by pointer identity, so the
-    // old value's late `graph_free` cannot take out the new registration.
-    let displaced = GRAPH_REGISTRY.lock().insert(name, arc);
-    // Drop any displaced graph off the main Redis thread, so freeing a large
-    // graph does not stall it. The drop thread holds no GIL: `SpecHandle::drop`
-    // calls `RediSearch_DropIndex` without it (#726), so that call must not touch
-    // the GIL's state. RediSearch hands the GC timer stop to the main thread and
-    // leaves the shared "N/A" error key's refcount alone (#3483).
-    if let Some(displaced) = displaced {
-        std::thread::spawn(move || drop(displaced));
+    register_graph_at(selected_db(ctx), name, arc);
+}
+
+/// Record that `arc` now lives at key `name` of database `db`.
+///
+/// A graph already registered is moved. One registered at that key before is no longer
+/// in the keyspace: the server has replaced it there, or is about to.
+pub fn register_graph_at(
+    db: i32,
+    name: KeyName,
+    arc: Arc<RwLock<ThreadedGraph>>,
+) {
+    let id = graph_id(&arc);
+    let displaced = GRAPH_REGISTRY.lock().insert((db, name), id, arc);
+    drop_elsewhere(displaced);
+}
+
+/// Drop graph handles on a thread of their own. Any of them can be the last one on its
+/// graph, and freeing a large graph and its indexes is slow.
+fn drop_elsewhere(graphs: impl IntoIterator<Item = Arc<RwLock<ThreadedGraph>>>) {
+    let last: Vec<_> = graphs
+        .into_iter()
+        .filter(|graph| Arc::strong_count(graph) == 1)
+        .collect();
+    if !last.is_empty() {
+        std::thread::spawn(move || drop(last));
     }
+}
+
+/// A flush of database `db` (every one, for `None`) has started: its graphs have left
+/// the keyspace.
+///
+/// Not left to `graph_free`, which an asynchronous flush (`FLUSHALL ASYNC`, and a plain
+/// `FLUSHALL` on Valkey and Redis 8) calls on the lazy-free thread, when that gets to
+/// it. Until then the registry listed graphs no key held, beside the ones created at
+/// the same keys since.
+///
+/// Their telemetry streams are not queued for deletion: each is flushed with its graph,
+/// and a flush is how `DEBUG RELOAD` and a replica's full sync make room for the
+/// dataset they load next, whose keys have the same names.
+pub fn unregister_flushed_graphs(db: Option<i32>) {
+    let flushed = GRAPH_REGISTRY.lock().flush(db);
+    drop_elsewhere(flushed);
 }
 
 /// True if `arc` is still the graph registered under some Redis key.
@@ -168,7 +278,7 @@ pub fn register_graph(
 /// **aborts** if it fails — mirroring C's `QueryCtx_AcquireWriteLock`, which re-opens
 /// the key under WRITE and raises a runtime exception when the key is empty, is not a
 /// graph, or holds a *different* value than the one the query started on (our
-/// `data_ptr` comparison is that third check).
+/// identity lookup is that third check).
 ///
 /// Aborting rather than committing-and-discarding is required, not just tidy: the
 /// write would still be replicated, and a replica's `GRAPH.EFFECT` handler *creates* a
@@ -179,27 +289,18 @@ pub fn register_graph(
 /// because every path that removes a key (`GRAPH.DELETE`, `FLUSHALL`, overwrite,
 /// expiry) runs inline on the main thread, which cannot execute a command callback
 /// while this query holds the GIL.
-///
-/// The scan compares `data_ptr` rather than looking the name up: `rename_graph`
-/// re-keys the registry without updating `Graph::name()`, so an O(1) by-name lookup
-/// would wrongly abort after a `RENAME`.
 pub fn graph_is_registered(arc: &Arc<RwLock<ThreadedGraph>>) -> bool {
-    let target = arc.data_ptr() as usize;
-    GRAPH_REGISTRY
-        .lock()
-        .values()
-        .any(|registered| registered.data_ptr() as usize == target)
+    GRAPH_REGISTRY.lock().key_of(graph_id(arc)).is_some()
 }
 
-/// The key a write on `graph` is published under, or why it must not be published.
+/// The key a write on `graph` is published under, or why it must not be
+/// published.
 ///
 /// A queued write is admitted on the main thread under the key the client named,
 /// and commits later, from a worker. By then that key may no longer hold the graph,
-/// and [`graph_is_registered`] cannot tell: it asks the module's registry, which a
-/// `RENAME` re-keys but keeps, and which a background flush (`FLUSHALL ASYNC`, and a
-/// plain `FLUSHALL` on Valkey and Redis 8) empties only when the lazy-free thread
-/// gets to `graph_free`. So this asks the keyspace, under the GIL the write holds
-/// until it has committed and replicated:
+/// and [`graph_is_registered`] cannot tell where it went, nor that the server deleted
+/// it in the background (see [`GRAPH_REGISTRY`]). So this asks the keyspace, under the
+/// GIL the write holds until it has committed and replicated:
 ///
 /// * the admitted key still holds the graph: that key;
 /// * the graph was renamed: the key it lives at now. Replicated under the admitted
@@ -210,58 +311,72 @@ pub fn graph_is_registered(arc: &Arc<RwLock<ThreadedGraph>>) -> bool {
 ///   was answered OK into a graph no key held, and its payload resurrected the key
 ///   on the replica. C refuses it ("Encountered an empty key").
 ///
-/// A key that is not valid UTF-8 is the exception. `admitted` is the lossy rendering
-/// of its bytes, so nothing here can open it, and it is taken as it was before this
-/// check existed, on the registry's word.
-///
 /// `GRAPH.BULK` asks the same question of a batch it built on a worker, and of a
 /// failed `BEGIN` batch before taking its graph back out of the keyspace.
 pub fn key_of_write(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
-    admitted: &Arc<str>,
-) -> Result<Arc<str>, WriteAbort> {
+    admitted: &KeyName,
+) -> Result<KeyName, WriteAbort> {
     // An inline command runs in one main-thread turn, so nothing can have moved its
     // key — and a graph it is creating is stored at its key only after it returns.
     if is_main_thread() || key_holds_graph(ctx, admitted.as_bytes(), graph) {
-        return Ok(Arc::clone(admitted));
+        return Ok(admitted.clone());
     }
-    let target = graph.data_ptr() as usize;
-    let registered = GRAPH_REGISTRY
-        .lock()
-        .iter()
-        .find(|(_, held)| held.data_ptr() as usize == target)
-        .map(|(name, _)| name.clone());
-    match registered {
-        Some(name) if key_holds_graph(ctx, name.as_bytes(), graph) => Ok(Arc::from(name)),
-        Some(_) if admitted.contains(char::REPLACEMENT_CHARACTER) => Ok(Arc::clone(admitted)),
+    // Only a key of the database `ctx` is in counts: the write is replicated into it,
+    // so a graph that a `MOVE` or `SWAPDB` took to another database is not where this
+    // write can be published, whatever its key there is called.
+    match registered_location(graph) {
+        Some((db, name))
+            if db == selected_db(ctx) && key_holds_graph(ctx, name.as_bytes(), graph) =>
+        {
+            Ok(name)
+        }
         _ => Err(WriteAbort::GraphUnregistered),
     }
 }
 
-/// Re-key a registry entry when a Redis RENAME moves a graph to a new key.
+/// The database and key `arc` is registered at, if it is registered.
+pub fn registered_location(arc: &Arc<RwLock<ThreadedGraph>>) -> Option<DbKey> {
+    GRAPH_REGISTRY.lock().key_of(graph_id(arc)).cloned()
+}
+
+/// Whether a registered graph of database `db` has the telemetry stream a graph at key
+/// `name` has.
 ///
-/// `graph_free` only runs for the *overwritten destination* value, so without
-/// this the old name keeps a stale entry, so the registry would list a graph
-/// no key holds until the next `register_graph` under that name (e.g. a
-/// concurrent write query re-creating the key) displaces it (see
-/// `register_graph`).
-pub fn rename_graph(
-    old_name: &str,
-    new_name: &str,
+/// A stream is named after the graph's key up to its first NUL, so `g` and `g\0tail`
+/// (which a `RENAME` can make) share `telemetry{g}`. A stream cannot be told to belong
+/// to the graph that moved rather than to the one that stayed, so cleanup leaves it.
+pub fn name_is_shared(
+    db: i32,
+    name: &KeyName,
+) -> bool {
+    let stem = bytes_up_to_nul(name.as_bytes());
+    GRAPH_REGISTRY
+        .lock()
+        .iter()
+        .any(|((d, n), _)| *d == db && bytes_up_to_nul(n.as_bytes()) == stem)
+}
+
+/// Move the registry entry of the graph identified by `id` to key `name` of `db`,
+/// returning where it was. `None` for a graph that is not registered.
+pub fn relocate_graph(
+    id: usize,
+    db: i32,
+    name: KeyName,
+) -> Option<DbKey> {
+    let moved = GRAPH_REGISTRY.lock().relocate(id, (db, name));
+    let (old, displaced) = moved?;
+    drop_elsewhere(displaced);
+    Some(old)
+}
+
+/// `SWAPDB a b`: every graph in `a` is now in `b`, and the other way round.
+pub fn swap_graph_dbs(
+    a: i32,
+    b: i32,
 ) {
-    let displaced = {
-        let mut reg = GRAPH_REGISTRY.lock();
-        reg.remove(old_name)
-            .and_then(|arc| reg.insert(new_name.to_string(), arc))
-    };
-    // The destination entry is normally already removed (overwriting the key
-    // ran `graph_free` synchronously), but under lazy free that removal is
-    // deferred, so we may displace it here. Drop off the main Redis thread
-    // (see `register_graph` for the rationale).
-    if let Some(displaced) = displaced {
-        std::thread::spawn(move || drop(displaced));
-    }
+    GRAPH_REGISTRY.lock().swap_dbs(a, b);
 }
 
 pub struct WriteMessage {
@@ -269,7 +384,7 @@ pub struct WriteMessage {
     pub query: Arc<str>,
     pub format: ReplyFormat,
     pub cached: bool,
-    pub key_name: Arc<str>,
+    pub key_name: KeyName,
     pub timeout: Option<i64>,
     pub received_at: i64,
     pub enqueue_instant: Instant,
@@ -789,7 +904,7 @@ pub fn execute_profile(
 pub fn execute_query_write(
     session: QuerySession,
     ctx: &Context,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     query: &str,
     format: ReplyFormat,
     first_cached: bool,
@@ -819,8 +934,7 @@ pub fn execute_query_write(
         let wasted = attempt_start.elapsed();
         match r {
             Err(WriteAttempt::Stale) => {
-                stale_runs += 1;
-                session = if stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN {
+                session = if rerun_as_writer(&mut stale_runs, wasted) {
                     QuerySession::begin_writer_checked(&graph, facts).map_err(|e| e.to_string())?
                 } else {
                     QuerySession::begin_with(&graph, facts)
@@ -836,6 +950,24 @@ pub fn execute_query_write(
             }
         }
     }
+}
+
+/// Count a stale run of a write that runs again: one that began as a reader, or as a
+/// concurrent writer, and found another writer had published first. `true` when the
+/// next run should be a writer from the start, holding the write lock for the whole
+/// write: after [`MAX_STALE_RETRIES`] stale runs, or one that took [`SLOW_STALE_RUN`],
+/// so a steady stream of other writers cannot starve it.
+pub fn rerun_as_writer(
+    stale_runs: &mut u32,
+    wasted: Duration,
+) -> bool {
+    *stale_runs += 1;
+    mvcc_stats::record(Event::StaleRerun);
+    let as_writer = *stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN;
+    if as_writer {
+        mvcc_stats::record(Event::StaleRerunAsWriter);
+    }
+    as_writer
 }
 
 /// Stale runs a write that began as a reader may lose before it runs as a writer
@@ -882,7 +1014,7 @@ enum WriteTimeout {
 fn try_query_write(
     session: QuerySession,
     ctx: &Context,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     query: &str,
     format: ReplyFormat,
     first_cached: bool,
@@ -902,6 +1034,20 @@ fn try_query_write(
         n,
         IR::Commit | IR::CreateIndex { .. } | IR::DropIndex { .. }
     )));
+    // A write that creates or drops no index changes nothing but its own version until it
+    // publishes, unless the graph has a Fulltext or Vector index, which the session checks
+    // when the write escalates. On the main thread too (MULTI, Lua, AOF replay): it holds the
+    // GIL for the whole command, so nothing else publishes before it does and its version is
+    // never stale, and its publish takes no lock it could wait on, so the event loop no longer
+    // waits for the reads running on the graph. Not on another thread that holds the GIL:
+    // one that does could not let it go to run beside the readers.
+    if (is_main_thread() || !holds_gil())
+        && !plan
+            .iter()
+            .any(|n| matches!(n, IR::CreateIndex { .. } | IR::DropIndex { .. }))
+    {
+        session.allow_concurrent_write();
+    }
 
     // The budget is for the whole write, so a retry gets what the earlier runs left.
     if matches!(timeout, WriteTimeout::Unresolved) {
@@ -961,6 +1107,12 @@ fn try_query_write(
     let graph = session.graph_arc();
     if let Err(abort) = finish_write(&session, ctx, key_name, &runtime, &result.stats) {
         abandon_write(&session, &runtime);
+        // A concurrent writer's version is checked only as it is published: another
+        // writer published first, so it runs again, as a stale fork does; or a Fulltext
+        // or Vector index appeared, so it runs again, taking the write lock this time.
+        if matches!(abort, WriteAbort::Stale | WriteAbort::NeedsWriteLock) {
+            return Err(WriteAttempt::Stale);
+        }
         return Err(WriteAttempt::Failed(abort.to_string()));
     }
     session.release_locks();
@@ -1128,7 +1280,7 @@ pub fn query_mut(
     format: ReplyFormat,
     write: bool,
     track_mem: bool,
-    key_name: Arc<str>,
+    key_name: KeyName,
     per_query_timeout: Option<i64>,
     version_check: Option<u64>,
 ) -> ValkeyResult {
@@ -1179,7 +1331,7 @@ pub fn query_mut(
     // down, and a worker can panic before promoting. Either would leave the
     // query in `GRAPH.INFO WaitingQueries` forever, so the entry's lifetime is
     // tied to the closure that owns it.
-    let mut pool_waiting = telemetry::WaitingEntry::register(received_at, &key_name, &query);
+    let mut pool_waiting = telemetry::WaitingEntry::register(received_at, key_name.text(), &query);
     spawn(
         move || {
             let mut slot = Some(slot);
@@ -1212,7 +1364,7 @@ pub fn query_mut(
             // fallback cannot normally happen (only this worker consumes the id);
             // it keeps the running report correct rather than silently empty.
             let running_id = pool_waiting.promote().unwrap_or_else(|| {
-                telemetry::register_running(received_at, &key_name, &query, false)
+                telemetry::register_running(received_at, key_name.text(), &query, false)
             });
             let wall_start = Instant::now();
             // Time spent waiting in the thread pool before this worker started.
@@ -1252,7 +1404,7 @@ pub fn query_mut(
                 Ok(read_result) => {
                     if read_result.is_write {
                         let waiting_id =
-                            telemetry::register_waiting(received_at, &key_name, &query);
+                            telemetry::register_waiting(received_at, key_name.text(), &query);
                         let msg = Box::new(WriteMessage {
                             bc,
                             query,
@@ -1331,7 +1483,7 @@ fn query_sync(
     query: &str,
     format: ReplyFormat,
     write: bool,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     per_query_timeout: Option<i64>,
 ) -> ValkeyResult {
     // First pass: parse + detect if write, execute reads inline.
@@ -1358,7 +1510,7 @@ fn query_sync(
     // Telemetry stores the query as an `Arc<str>`; build it once and share it
     // across the running-registry registrations on this (rare) sync path.
     let query_arc: Arc<str> = Arc::from(query);
-    let running_id = telemetry::register_running(received_at, key_name, &query_arc, false);
+    let running_id = telemetry::register_running(received_at, key_name.text(), &query_arc, false);
     let res = {
         let session = QuerySession::begin(graph);
         execute_query(
@@ -1377,14 +1529,15 @@ fn query_sync(
     match res {
         Ok(read_result) => {
             if read_result.is_write {
-                // Write path: acquire exclusive lock and execute.
+                // Write path. Begun as a reader, as a queued write is: on a graph with
+                // no Fulltext or Vector index it runs beside the readers and publishes
+                // without the write lock, so the main thread — and with it the whole
+                // server — does not wait for the reads running on the graph.
                 let write_start = Instant::now();
                 let running_id2 =
-                    telemetry::register_running(received_at, key_name, &query_arc, false);
-                // On the main thread the GIL is already held, so start as a writer:
-                // the order is satisfied and there is nothing to escalate.
+                    telemetry::register_running(received_at, key_name.text(), &query_arc, false);
                 let res = execute_query_write(
-                    QuerySession::begin_writer(graph),
+                    QuerySession::begin(graph),
                     ctx,
                     key_name,
                     query,
@@ -1426,7 +1579,13 @@ fn query_sync(
                         // Unless it was the master's write: the master only
                         // replicates a query that already succeeded there, so
                         // this failing means the two have diverged.
-                        divergence_guard::on_failure(ctx, key_name, "GRAPH.QUERY", &err, None);
+                        divergence_guard::on_failure(
+                            ctx,
+                            key_name.text(),
+                            "GRAPH.QUERY",
+                            &err,
+                            None,
+                        );
                         return Err(ValkeyError::String(err));
                     }
                 }
@@ -1465,7 +1624,7 @@ pub fn profile_mut(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
     query: &str,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     per_query_timeout: Option<i64>,
 ) -> ValkeyResult {
     // Contexts that cannot block run inline (see `query_mut` for the rationale, and
@@ -1517,7 +1676,8 @@ pub fn profile_mut(
                 // the write loop; `execute_query_write` in profile mode replies with
                 // the profile tree instead of the result set.
                 Ok(ProfileDetect::Write) => {
-                    let waiting_id = telemetry::register_waiting(received_at, &key_name, &query);
+                    let waiting_id =
+                        telemetry::register_waiting(received_at, key_name.text(), &query);
                     let msg = Box::new(WriteMessage {
                         bc,
                         query,
@@ -1566,7 +1726,7 @@ fn profile_sync(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
     query: &str,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     per_query_timeout: Option<i64>,
 ) -> ValkeyResult {
     let mem_capacity = QUERY_MEM_CAPACITY.load(Ordering::Relaxed);
@@ -1581,12 +1741,11 @@ fn profile_sync(
     match res {
         // Read query — already profiled and replied.
         Ok(ProfileDetect::ReadReplied) => {}
-        // Write query. On the main thread, which already holds the GIL implicitly,
-        // so start as a writer and every global-lock acquire below is a no-op.
-        // Mirrors query_sync's write branch, so a profiled write reaches replicas.
+        // Write query, on the main thread. Begun as a reader, as query_sync's write
+        // branch is, which this mirrors, so a profiled write reaches replicas.
         Ok(ProfileDetect::Write) => {
             let res = execute_query_write(
-                QuerySession::begin_writer(graph),
+                QuerySession::begin(graph),
                 ctx,
                 key_name,
                 query,
@@ -1612,7 +1771,7 @@ fn profile_sync(
                 disable_tracking();
             }
             // See `query_sync`: a replayed command failing is divergence.
-            divergence_guard::on_failure(ctx, key_name, "GRAPH.PROFILE", &err, None);
+            divergence_guard::on_failure(ctx, key_name.text(), "GRAPH.PROFILE", &err, None);
             return Err(ValkeyError::String(err));
         }
     }
@@ -1636,12 +1795,20 @@ fn profile_sync(
 pub fn finish_write(
     session: &QuerySession,
     ctx: &Context,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     runtime: &Runtime<'_>,
     stats: &QueryStatistics,
 ) -> Result<(), WriteAbort> {
     let wq = WriteQueryOk::new(runtime, stats);
     let graph = session.graph_arc();
+    // A concurrent writer holds no GIL and no write lock: it takes the GIL here, for the
+    // publish alone, and its version is checked under it.
+    if session.is_concurrent_writer() {
+        return session.publish_concurrent(|tg| {
+            let key_name = key_of_write(ctx, &graph, key_name)?;
+            commit_and_replicate(tg, ctx, &key_name, runtime, wq, true)
+        });
+    }
     // `with_graph_mut` skips the closure for a session still in reader mode:
     // it never escalated, so the plan's `Commit` never ran and nothing was
     // mutated — `LIMIT 0` short-circuits above `Commit`, for instance. There is
@@ -1653,8 +1820,7 @@ pub fn finish_write(
             // so what the keyspace says now is what it said then, and stays so
             // until the commit and its payload are out.
             let key_name = key_of_write(ctx, &graph, key_name)?;
-            commit_and_replicate(tg, ctx, &key_name, runtime, wq);
-            Ok(())
+            commit_and_replicate(tg, ctx, &key_name, runtime, wq, false)
         })
         .unwrap_or(Ok(()))
 }
@@ -1680,37 +1846,60 @@ pub fn abandon_write(
 
 /// Commit a successfully-executed write and replicate it.
 ///
-/// Runs in writer mode — GIL *and* per-graph write lock — so the `commit` Arc-swap
-/// is fork-safe (#452) and commit+replicate are atomic against inline main-thread
-/// writers. The last work a write does under the GIL; its caller releases the locks
-/// immediately afterwards and only then serializes the reply.
+/// Runs under the GIL — with the per-graph write lock too, unless `concurrent` — so
+/// the `commit` Arc-swap is fork-safe (#452) and commit+replicate are atomic against
+/// inline main-thread writers. The last work a write does under the GIL; its caller
+/// releases the locks immediately afterwards and only then serializes the reply.
+///
+/// A `concurrent` write built its version beside the readers and every other
+/// publisher, so it is checked here: refused as [`WriteAbort::Stale`] when another
+/// writer published since it forked, or when a Fulltext or Vector index appeared
+/// (whose documents it did not write), and otherwise brought onto the index builder's
+/// batches published meanwhile.
 fn commit_and_replicate(
     g: &ThreadedGraph,
     ctx: &Context,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     runtime: &Runtime,
     wq: WriteQueryOk,
-) {
+    concurrent: bool,
+) -> Result<(), WriteAbort> {
     // Index document changes were already applied by each `CommitOp` while this
     // query held the write lock (so a later operator in the same query could see
-    // them); nothing left to publish but the matrix version.
-    // `commit` checks the version before publishing it, and cannot refuse one
-    // from here. Not stale: the session forked under the write lock, or found
-    // its fork current on escalation, and has held the lock since. Not
-    // invalid: every write query ends its last segment through
-    // `Pending::end_segment`, which verifies the batch and rolls it over, so the
-    // batch reaching this point is empty and passes trivially. A query with no
-    // `Commit` operator at all — index DDL — creates no ids and passes for the
-    // same reason. There is also nothing this could do about a refusal: the
-    // query has already succeeded and its reply is about to be serialized.
-    if let Err(e) = runtime.publish(|fork| g.graph.commit(fork)) {
-        unreachable!("a write query's version is current and verified by now: {e}");
+    // them); nothing left to publish but the matrix version. A concurrent writer
+    // has none: it became one only because it had no document to publish.
+    //
+    // `commit` checks the version before publishing it.
+    // - A locked writer's cannot be refused here. Not stale: the session forked
+    //   under the write lock, or found its fork current on escalation, and has
+    //   held the lock since. Not invalid: every write query ends its last segment
+    //   through `Pending::end_segment`, which verifies the batch and rolls it over,
+    //   so the batch reaching this point is empty and passes trivially. A query
+    //   with no `Commit` operator at all — index DDL — creates no ids and passes
+    //   for the same reason. There is also nothing this could do about a refusal:
+    //   the query has already succeeded and its reply is about to be serialized.
+    // - A concurrent writer (`concurrent`) holds no write lock, so another writer
+    //   may have published since it forked: `commit_concurrent` refuses the version
+    //   (`WriteAbort::Stale`), and the query runs again, its reply not sent yet. A
+    //   Fulltext or Vector index that appeared meanwhile was refused before this, by
+    //   `publish_concurrent` (`WriteAbort::NeedsWriteLock`), and runs it again too.
+    let published = runtime.publish(|fork| {
+        if concurrent {
+            g.graph.commit_concurrent(fork)
+        } else {
+            g.graph.commit(fork)
+        }
+    });
+    match published {
+        Ok(()) => {}
+        Err(CommitError::Stale) if concurrent => return Err(WriteAbort::Stale),
+        Err(e) => unreachable!("a write query's version is current and verified by now: {e}"),
     }
     // Signal the key as modified so WATCH gets triggered.
     unsafe { ffi::signal_modified_key(ctx.ctx, key_name.as_bytes()) };
 
     if !wq.modified {
-        return;
+        return Ok(());
     }
     // A write that changed something and produced no payload is data the
     // replica will never see, and since query replay was removed there is
@@ -1721,7 +1910,7 @@ fn commit_and_replicate(
             "graph '{key_name}' was modified but produced no effects payload; \
              the change will not reach replicas or the AOF"
         ));
-        return;
+        return Ok(());
     };
     // Sent while the GIL is held. Handed over whole, unread and untouched: this
     // is the last moment a payload can go out — every commit has run and the
@@ -1729,6 +1918,7 @@ fn commit_and_replicate(
     // about it. What the bytes are, and what still has to happen to them, is
     // the format's.
     buf.replicate(&CtxSink(ctx), key_name.as_bytes());
+    Ok(())
 }
 
 // ---- The native index builder's host ----
@@ -1928,24 +2118,24 @@ pub unsafe extern "C" fn graph_free(value: *mut c_void) {
         // ArcInner. Compare against the boxed Arc's `data_ptr()` so the
         // registry entry whose clone shares this inner allocation is removed.
         let boxed = Box::from_raw(value.cast::<Arc<RwLock<ThreadedGraph>>>());
-        let data_ptr = boxed.data_ptr() as usize;
-        let (names, removed): (Vec<String>, Vec<Arc<RwLock<ThreadedGraph>>>) = {
-            let mut reg = GRAPH_REGISTRY.lock();
-            let keys: Vec<String> = reg
-                .iter()
-                .filter(|(_, arc)| arc.data_ptr() as usize == data_ptr)
-                .map(|(k, _)| k.clone())
-                .collect();
-            let removed = keys.iter().filter_map(|k| reg.remove(k)).collect();
-            (keys, removed)
-        };
+        let removed = GRAPH_REGISTRY.lock().remove(graph_id(&boxed));
         // The graph has just left the registry, and the registry is what the
         // persistence strip walks: its telemetry stream is queued for deletion
         // now, in the same callback, or a save could persist a stream nothing
         // will strip again. Queued, not deleted: the server is part-way through
         // removing this graph's key.
-        telemetry::queue_streams_of_freed_graph(names);
-        // Drop off the main Redis thread, without the GIL (see register_graph).
+        // Unless another graph of its database still has that stream: the stream is
+        // then the survivor's. A graph already unregistered, by a flush or by the one
+        // that replaced it at its key, leaves no stream of its own.
+        if let Some(((db, name), _)) = &removed
+            && !name_is_shared(*db, name)
+        {
+            telemetry::queue_streams_of_freed_graph(vec![(*db, name.clone())]);
+        }
+        // Drop off the main Redis thread, without the GIL: `SpecHandle::drop`
+        // calls `RediSearch_DropIndex` without it (#726), so that call must not
+        // touch the GIL's state. RediSearch hands the GC timer stop to the main
+        // thread and leaves the shared "N/A" error key's refcount alone (#3483).
         std::thread::spawn(move || {
             drop(boxed);
             drop(removed);

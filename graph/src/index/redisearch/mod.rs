@@ -37,7 +37,6 @@
 #![allow(non_snake_case)]
 #![allow(non_upper_case_globals)]
 #![allow(non_camel_case_types)]
-#![allow(clippy::doc_markdown)]
 #![allow(clippy::unreadable_literal)]
 
 use std::os::raw::c_char;
@@ -51,7 +50,8 @@ pub mod redis;
 
 pub const RSIZE_MAX: i32 = -1;
 pub const REDISEARCH_CAPI_VERSION: u32 = 1;
-pub const RSFIELD_INVALID: i32 = -1;
+/// `SIZE_MAX`: what `RediSearch_CreateField` returns for a field it refuses.
+pub const RSFIELD_INVALID: RSFieldID = usize::MAX;
 pub const RSVALTYPE_NOTFOUND: u32 = 0;
 pub const RSVALTYPE_STRING: u32 = 1;
 pub const RSVALTYPE_DOUBLE: u32 = 2;
@@ -81,6 +81,14 @@ pub const RSFLDOPT_TXTNOSTEM: u32 = 4;
 pub const RSFLDOPT_TXTPHONETIC: u32 = 8;
 pub const RSFLDOPT_WITHSUFFIXTRIE: u32 = 16;
 pub const RSIDXOPT_DOCTBLSIZE_UNLIMITED: u32 = 1;
+/// Create the spec with the wide schema encoding, which a spec with more than
+/// [`SPEC_WIDEFIELD_THRESHOLD`] fulltext fields needs from its creation.
+pub const RSIDXOPT_WIDE_SCHEMA: u32 = 2;
+/// Fulltext fields a spec created without [`RSIDXOPT_WIDE_SCHEMA`] can hold.
+pub const SPEC_WIDEFIELD_THRESHOLD: usize = 32;
+/// Fulltext fields any spec can hold: the bits of its 128-bit field mask
+/// (`SPEC_MAX_FIELD_ID`).
+pub const SPEC_MAX_FIELD_ID: usize = 128;
 pub const GC_POLICY_NONE: i32 = -1;
 pub const GC_POLICY_FORK: u32 = 0;
 pub const RS_INFO_CURRENT_VERSION: u32 = 1;
@@ -341,6 +349,10 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn RediSearch_IndexGetLanguage(arg1: *mut RSIndex) -> *const ::std::os::raw::c_char;
+}
+unsafe extern "C" {
+    /// Nonzero if the spec was created with [`RSIDXOPT_WIDE_SCHEMA`].
+    pub fn RediSearch_IndexHasWideSchema(idx: *mut RSIndex) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
     #[doc = " Create a new field in the index"]

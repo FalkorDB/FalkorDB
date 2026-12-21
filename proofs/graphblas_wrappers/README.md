@@ -48,8 +48,8 @@ Yes. `drain_seek_eq_spec` proves `Iter::seek` followed by `next` until the end y
 **5. Are the index and dimension casts safe?**
 
 - `me_dim_is_max` and `me_dim_constructs` prove the `me` block dimension is exactly the largest GraphBLAS accepts.
-- `create_safe_iff` proves a node id resizes safely iff it is `≤ GrB_INDEX_MAX`.
-- `create_2pow61_crashes` is the 2⁶¹ node-id input that resizes unsafely; `IdSpace::create` refuses it (see `proofs/id_space`).
+- `create_safe_iff` proves a `GrB_Matrix_new` sized for a node id (`id + 1` rows) succeeds iff the id is `≤ GrB_INDEX_MAX`. `Matrix::resize` has no such bound (`GB_resize` never compares a dimension with `GB_NMAX`; it accepts any `u64`).
+- `create_2pow61_crashes` is the 2⁶¹ node-id input that `GrB_Matrix_new` refuses; `IdSpace::create` refuses it (see `proofs/id_space`).
 - `len_cast_lossless` and `blob_copy_in_bounds` cover the `usize`↔`u64` casts and the decode length check.
 
 **6. Does `count_in_rows` count what it says?**
@@ -95,12 +95,11 @@ The repro tests for these bugs are not part of this PR (the file `graph/tests/le
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
-| 3 | — (no repro in tree) | `Matrix::decode` leaks 5 heap blocks per matrix, and 8 on an error path: `copy_nonoverlapping` overwrites vectors `GxB_Container_new` allocated. This happens on every RDB load, RESTORE and full sync | **Open** |
+| 3 | `decode_ok_leaks_initial_components` (`Codes.lean`) | `Matrix::decode` leaks 5 heap blocks per matrix: it stores the loaded vectors over the 5 empty ones `GxB_Container_new` allocated without freeing them. This happens on every RDB load, RESTORE and full sync. Since #3643 `ContainerGuard` frees the container on a read or header error (`decode_readFail_no_leak`); a failed load still leaks the initial vectors it already replaced (`decode_loadFail_leaks`) | **Open** |
 | 5 | — (no repro in tree) | `vector::Iter` has no lifetime, so safe code can drop the vector and keep iterating freed memory | **Open, latent:** the only in-scope use is `Tensor::decode`; same class as #2898 |
 
 Also noted, not confirmed:
 
-- `Matrix::decode` copies the payload's `*_future` pointer arrays into the live container unchecked; it relies on GraphBLAS never reading them (`PtrBlind`).
 - Every mutating call is only `debug_assert`ed, so a GraphBLAS failure there is silently ignored in release.
 
 There are no CONDITIONAL rows.
@@ -119,13 +118,13 @@ There are no CONDITIONAL rows.
 | `Glue.lean` | Operator/type selection, the descriptor table, accessors, encode round trip, the header scrub |
 | `Serial.lean` | `EncodeState::from_u64` and the `Encode`/`Decode` trait contract (a stated obligation, not a proof about any impl) |
 | `Bulk.lean` | `from_sorted_indices`, `Vector::<u64>::sum`/`ptr`, `count_in_rows` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile depends on `../versioned_matrix` (path dependency), because `DeltaLmxm.lean` states `Matrix::delta_lmxm` against the versioned-matrix layer invariant.
 
 ## Coverage
 
-`COVERAGE.tsv` has 1212 rows (the 4 rows of the `#[cfg(test)] impl Matrix<f64>` test kit, #3320, were removed: test code is not in the engine). Most are bindgen `extern` declarations in `mod.rs` and the LAGraph bindings.
+Most functions here are bindgen `extern` declarations in `mod.rs` and the LAGraph bindings. They are the GraphBLAS / LAGraph C API: `coverage.sh` counts them as AXIOMATISED without a row.
 
 | Bucket | Rows |
 |---|---|
@@ -147,7 +146,7 @@ None of these has Rust logic left to prove.
 - GraphBLAS semantics (eWise, mxm, resize, the serialized byte format) are taken from the C documentation, not modelled or checked.
 - The row-iterator model treats "skip empty rows that return `GrB_NO_VALUE`" as "advance to the next stored entry", which the GraphBLAS header documents.
 - The `Own` model of main covers any number of owners; it takes `Arc`'s contract (one atomic decrement, the drop runs on the thread that took the count to zero) from std rather than proving it. The older `Arc::get_mut` protocol is modelled for two owners, exhaustively. `has_pending` and lock concurrency beyond `drop` are not modelled.
-- Bugs 3 and 5 have no Lean theorem (and no repro test in this tree); the leak and the dangling iterator are outside what the model expresses.
+- Bug 3 has a model-level theorem (`decode_ok_leaks_initial_components`) but no repro test in this tree; bug 5, the dangling iterator, is outside what the model expresses.
 
 ## Build and check
 
@@ -159,7 +158,7 @@ bash proofs/coverage.sh                       # repo-wide coverage report
 
 **When you change `matrix.rs`, `vector.rs`, `serialization.rs`, or `tensor.rs`'s decode and iterator code:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match. For a new GraphBLAS call, record its disposition (assert, debug-assert or propagate) in `Codes.lean` or `GrbInfo.lean`.
 3. Re-run the build.
 

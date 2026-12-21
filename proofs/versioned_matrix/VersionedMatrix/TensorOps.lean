@@ -28,12 +28,15 @@ open VMTensor VMPolicy
 
 def inRow (lo hi : Nat) (r : Nat) : Bool := decide (lo ≤ r) && decide (r ≤ hi)
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::fwd_iter` [PROVEN] VMTensorOps.fwdIter: mem_fwdIter (+ VMIter.shadow_dp_wins)
 /-- `fwd_iter` (:1066): effective forward pairs in range, with their inline value. -/
 def fwdIter (t : TT) (lo hi : Nat) : List (Pair × Val) :=
   (t.ps.filter (fun p => inRow lo hi p.1)).filterMap (fun p => (effV (t.st p)).map (fun v => (p, v)))
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::structural_iter` [PROVEN] VMTensorOps.structuralIter: mem_structuralIter
 def structuralIter (t : TT) (lo hi : Nat) : List Pair := (fwdIter t lo hi).map (·.1)
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::iter_edges` [PROVEN] GBW.iterExpand (graphblas_wrappers Misc): iterExpand_eq_flatMap; VMTensorOps.mem_fwdIter
 theorem mem_fwdIter (t : TT) (lo hi : Nat) (p : Pair) (v : Val) :
     (p, v) ∈ fwdIter t lo hi ↔ p ∈ t.ps ∧ inRow lo hi p.1 = true ∧ effV (t.st p) = some v := by
   simp only [fwdIter, List.mem_filterMap, List.mem_filter, Option.map_eq_some_iff]
@@ -52,6 +55,7 @@ theorem mem_structuralIter (t : TT) (lo hi : Nat) (p : Pair) :
 
 /-! ## Degrees -/
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::me_degree` [PROVEN] VMTensorOps.meDegree: meDegree_cursor_irrelevant, contrib_edges
 /-- `me_degree` (:1115): the pair's `me` row length through the shared cursor
 (re-seeked when on the same block — `VMIterSeek.seek_abs` makes the reseeked
 cursor yield what a fresh one would). Returns the count and the cursor's block. -/
@@ -79,6 +83,7 @@ theorem degLoop_eq (t : TT) : ∀ (xs : List (Pair × Val)) (cur : Option Blk) (
     · rw [degLoop_eq t xs]; omega
     · rw [degLoop_eq t xs, meDegree_cursor_irrelevant t cur none p]; omega
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::row_degree` [PROVEN] VMTensorOps.rowDegree: rowDegree_eq, degLoop_eq
 def rowDegree (t : TT) (r : Nat) : Nat := degLoop t (fwdIter t r r) none 0
 
 def AllInv (t : TT) : Prop := ∀ p, Inv (t.st p)
@@ -110,6 +115,7 @@ theorem rowDegree_eq {t : TT} (hb : BlkInv t) (hi : AllInv t) (r : Nat) :
     rowDegree t r = ((t.ps.filter (fun p => inRow r r p.1)).map (fun p => (edges (t.st p)).length)).sum := by
   unfold rowDegree fwdIter; rw [degLoop_eq, sum_filterMap_edges hb hi]; simp
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::col_degree` [PROVEN] VMTensorOps.colDegree: colDegree_eq (unreachable! never hit)
 /-- `col_degree` (:1143); `none` is the `unreachable!` (mt hit without a forward value). -/
 def colDegree (t : TT) (c : Nat) : Option Nat :=
   ((t.ps.filter (fun p => p.2 == c && (t.st p).mt)).foldl
@@ -142,10 +148,12 @@ theorem colDegree_eq {t : TT} (hb : BlkInv t) (hi : AllInv t) (c : Nat) :
 
 /-! ## extract / rebuild_backward -/
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::extract` [PROVEN] VMTensorOps.extract: mem_extract
 def extract (t : TT) : List Pair := t.ps.filter (fun p => (effV (t.st p)).isSome)
 theorem mem_extract (t : TT) (p : Pair) :
     p ∈ extract t ↔ p ∈ t.ps ∧ (effV (t.st p)).isSome = true := by simp [extract]
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::rebuild_backward` [PROVEN] VMTensorOps.rebuildBackward: rebuildBackward_mt, rebuildBackward_edges, rebuildBackward_inv
 /-- `rebuild_backward` (:1007): `mt := from_matrix(extract().transpose())`. -/
 def rebuildBackward (t : TT) : TT :=
   { t with st := fun p => { t.st p with mt := (effV (t.st p)).isSome }, mtSynced := true }
@@ -167,6 +175,7 @@ def latchB (b : Bk) (d : Bool) : Bk := if d then { b with fold := true } else b
 def decideB (b : Bk) (policy : Nat → Nat → Nat → Bool) (base : Nat) : Bool :=
   b.fold || policy b.count (b.count - b.tx) base
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::wait_fwd` [PROVEN] VMTensorOps.waitFwd: waitFwd_st, waitFwd_latch_mono, waitFwd_exact
 /-- `wait_fwd` (:420). -/
 def waitFwd (t : TT) : TT :=
   if t.dpB.synced && t.dmB.synced then t else
@@ -188,14 +197,18 @@ theorem waitFwd_exact (t : TT) (h : (t.dpB.synced && t.dmB.synced) = false) :
 
 def syncAll (me : List MeB) : List MeB := me.map (fun e => { e with synced := true })
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::wait` [PROVEN] VMTensorOps.waitT: waitT_st, waitT_me_synced
 /-- `Tensor::wait` (:1412). -/
 def waitT (t : TT) : TT := { waitFwd t with mtSynced := true, me := syncAll t.me }
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::wait_base` [PROVEN] VMTensorOps.waitBase: waitBase_st
 /-- `wait_base` (:1423): bases only (`m`; `mt.m`, `me.m` are inside the VMs). -/
 def waitBase (t : TT) : TT := { t with mSynced := true }
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::wait_all` [PROVEN] VMTensorOps.waitAll: waitAll_synced, waitAll_st
 /-- `wait_all` (:1432). -/
 def waitAll (t : TT) : TT :=
   { t with mSynced := true, dpB := { t.dpB with synced := true }, dmB := { t.dmB with synced := true },
            mtSynced := true, me := syncAll t.me }
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::is_synced` [PROVEN] VMTensorOps.isSyncedT: waitAll_synced
 def isSyncedT (t : TT) : Bool :=
   t.mSynced && t.dpB.synced && t.dmB.synced && t.mtSynced && t.me.all (·.synced)
 
@@ -208,6 +221,7 @@ theorem waitT_st (t : TT) : (waitT t).st = t.st ∧ (waitT t).nf = t.nf := by
 theorem waitT_me_synced (t : TT) : ∀ e ∈ (waitT t).me, e.synced = true := by
   intro e he; simp [waitT, syncAll] at he; obtain ⟨a, _, rfl⟩ := he; rfl
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::memory_usage` [PROVEN] VMTensorOps.memoryUsage: memoryUsage_eq
 def memoryUsage (fwd mt : Nat) (meMem : MeB → Nat) (t : TT) : Nat := fwd + mt + (t.me.map meMem).sum
 theorem memoryUsage_eq (fwd mt : Nat) (meMem : MeB → Nat) (t : TT) :
     memoryUsage fwd mt meMem t = fwd + mt + (t.me.map meMem).sum := rfl
@@ -237,11 +251,13 @@ theorem flushT_me (t : TT) : (flushT t).me = t.me ∧ ∀ p, ((flushT t).st p).m
       cases t.dmB.fold && decide (0 < dmCount t) <;> rfl
   · exact ⟨rfl, fun _ => rfl⟩
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::fold_latched` [PROVEN] VMTensorOps.foldLatched: foldLatched_correct
 /-- `fold_latched` (:946). -/
 def foldLatched (t : TT) : TT :=
   let t := waitFwd t
   if t.dpB.fold || t.dmB.fold then flushT { t with nf := true } else t
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::fold_oversized` [PROVEN] VMTensorOps.foldOversized: foldOversized_correct, foldOversized_lazy
 /-- `fold_oversized` (:964). -/
 def foldOversized (t : TT) : TT :=
   let base := mCount t
@@ -269,6 +285,7 @@ theorem foldOversized_lazy (t : TT) (h1 : deltaDominatesBase t.dpB.count (mCount
     (h2 : deltaDominatesBase t.dmB.count (mCount t) = false) : foldOversized t = t := by
   simp [foldOversized, h1, h2]
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::dup` [PROVEN] VMTensorOps.dupT: dupT_spec, dupT_fresh
 /-- `dup` (:1018). -/
 def dupT (t : TT) : TT :=
   let a := decideB t.dpB shouldFold (mCount t)

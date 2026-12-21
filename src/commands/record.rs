@@ -26,6 +26,7 @@ use crate::{
     graph_core::{
         BlockedClient, ThreadedGraph, c_graph_key, c_graph_name, ffi, register_graph, up_to_nul,
     },
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
     reply::reply_verbose_value,
 };
@@ -33,6 +34,7 @@ use graph::{
     graph::graph::Plan,
     planner::IR,
     runtime::runtime::{GetVariables, QueryGraph, Runtime},
+    thread_id::is_main_thread,
     threadpool::spawn,
 };
 use orx_tree::{Bfs, Collection, NodeRef};
@@ -44,7 +46,7 @@ use valkey_module::{Context, NextArg, ValkeyError, ValkeyResult, ValkeyString, V
 fn record_mut(
     ctx: &Context,
     graph: &Arc<RwLock<ThreadedGraph>>,
-    key_name: &Arc<str>,
+    key_name: &KeyName,
     query: &str,
 ) -> ValkeyResult {
     // A recorded query may be a write, and it is a *real* write: run it under a real
@@ -58,6 +60,13 @@ fn record_mut(
     // caller (MULTI / replication stream, on the main thread) reaches the same check but
     // returns early from it, because the main thread holds the GIL implicitly and there
     // is no window to re-check.
+    //
+    // A concurrent writer (`QuerySession::allow_concurrent_write`) only on the main thread.
+    // One is refused at its publish when another writer published first, and must then run
+    // again, as `execute_query_write` does; RECORD runs once, with its trace. On the main
+    // thread nothing else can publish before it does, so it is never refused, and it need not
+    // wait for the reads running on the graph. In the background it keeps the write lock from
+    // its first `Commit` and finds a stale version there instead.
     let session = QuerySession::begin(graph);
     let Plan {
         plan, parameters, ..
@@ -70,6 +79,15 @@ fn record_mut(
             IR::Commit | IR::CreateIndex { .. } | IR::DropIndex { .. }
         )
     });
+    // Index DDL changes the indexes every version shares, so it always takes the lock.
+    if is_write
+        && is_main_thread()
+        && !plan
+            .iter()
+            .any(|n| matches!(n, IR::CreateIndex { .. } | IR::DropIndex { .. }))
+    {
+        session.allow_concurrent_write();
+    }
     // Writes build a private version instead of mutating the published one in
     // place (checked against the published graph when the query escalates);
     // reads run on the committed snapshot.
@@ -200,11 +218,11 @@ pub fn graph_record(
     // `key_name` is the key the graph lives at, not C's name for it — see `graph_query`.
     // An existing graph is at the key the command named; one created here lands at the
     // key C rebuilds from the name.
-    let (graph, key_name): (Arc<RwLock<ThreadedGraph>>, Arc<str>) = if let Some(graph) = key
+    let (graph, key_name): (Arc<RwLock<ThreadedGraph>>, KeyName) = if let Some(graph) = key
         .get_value::<Arc<RwLock<ThreadedGraph>>>(&GRAPH_TYPE)
         .map_err(wrong_type_compat)?
     {
-        (graph.clone(), Arc::from(key_str.to_string()))
+        (graph.clone(), KeyName::new(key_str.as_slice()))
     } else {
         let name = c_graph_name(&key_str);
         let graph = Arc::new(RwLock::new(ThreadedGraph::new(
@@ -212,12 +230,13 @@ pub fn graph_record(
             &name,
         )));
         // Stored under C's key, as GRAPH.QUERY does — see `c_graph_key`.
-        let create_key = ctx.open_key_writable(&c_graph_key(ctx, &key_str))?;
+        let created_at = c_graph_key(ctx, &key_str);
+        let create_key = ctx.open_key_writable(&created_at)?;
         create_key
             .set_value(&GRAPH_TYPE, graph.clone())
             .map_err(wrong_type_compat)?;
-        let key_name: Arc<str> = Arc::from(name.as_str());
-        register_graph(name, graph.clone());
+        let key_name = KeyName::new(created_at.as_slice());
+        register_graph(ctx, key_name.clone(), graph.clone());
         (graph, key_name)
     };
 

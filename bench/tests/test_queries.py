@@ -6,6 +6,10 @@ dimension for every query measured afterwards (algo.pageRank went 150x when
 those queries ran first).
 """
 
+from pathlib import Path
+
+import pytest
+
 from falkorbench import callgrind
 from falkorbench import queries as qs
 
@@ -252,6 +256,125 @@ class TestCallgrindSubset:
         # "UNWIND range(0, 4999) AS i CREATE (:Tmp {x: i})"
         upper = int(pool_stmt.split("range(0, ")[1].split(")")[0])
         assert upper + 1 > callgrind.MAX_SPAN
+
+
+def _db_indexes_reply(status: str) -> str:
+    """What `redis-cli --no-raw` prints for INDEX_STATUS_QUERY with one index."""
+    return (
+        '1) 1) "status"\n'
+        f'2) 1) 1) "{status}"\n'
+        '3) 1) "Cached execution: 0"\n'
+        '   2) "Query internal execution time: 0.120 milliseconds"\n'
+        '   3) "Graph version: 3"\n'
+    )
+
+
+BUILDING = _db_indexes_reply("[Indexing] 0/1000: UNDER CONSTRUCTION")
+READY = _db_indexes_reply("OPERATIONAL")
+NO_INDEX = (
+    '1) 1) "status"\n'
+    "2) (empty array)\n"
+    '3) 1) "Cached execution: 0"\n'
+    '   2) "Query internal execution time: 0.120 milliseconds"\n'
+    '   3) "Graph version: 1"\n'
+)
+
+
+class TestCallgrindSetupWaitsForIndexes:
+    """CREATE INDEX returns while the index still builds on a background thread,
+    and a query planned before it finishes does not use it: CG_SETUP's ring build
+    then scans 1000x1000, in whichever run of a differenced pair the race went
+    that way. Run 49351352167 lost seven rows to it."""
+
+    @staticmethod
+    def runner_sending(tmp_path: Path, replies: list[str]) -> tuple[callgrind.Runner, list[str]]:
+        runner = callgrind.Runner(module=Path("module.so"), port=0, outdir=tmp_path)
+        sent: list[str] = []
+        status = iter(replies)
+
+        def cli(*args: str, check: bool = True, timeout: int = 1800) -> str:
+            sent.append(args[-1])
+            return next(status) if args[-1] == callgrind.INDEX_STATUS_QUERY else ""
+
+        runner._cli = cli
+        return runner, sent
+
+    def test_the_next_statement_waits_until_the_index_is_operational(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(callgrind.time, "sleep", lambda _seconds: None)
+        runner, sent = self.runner_sending(tmp_path, [BUILDING, BUILDING, READY])
+
+        runner._build_graph()
+
+        create_index = next(i for i, s in enumerate(callgrind.CG_SETUP) if "CREATE INDEX" in s)
+        poll = callgrind.INDEX_STATUS_QUERY
+        expected = [
+            *callgrind.CG_SETUP[: create_index + 1],
+            poll,
+            poll,
+            poll,
+            *callgrind.CG_SETUP[create_index + 1 :],
+        ]
+        assert sent == expected
+
+    def test_a_reply_with_no_index_is_skipped_not_waited_on(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(callgrind.time, "sleep", lambda _seconds: None)
+        runner, sent = self.runner_sending(tmp_path, [NO_INDEX])
+
+        with pytest.raises(callgrind.Skipped, match="no index"):
+            runner._build_graph()
+        assert sent.count(callgrind.INDEX_STATUS_QUERY) == 1
+
+    def test_a_build_that_never_finishes_is_skipped_at_the_deadline(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(callgrind.time, "sleep", lambda _seconds: None)
+        monkeypatch.setattr(callgrind, "INDEX_READY_TIMEOUT_SECONDS", 0)
+        runner, sent = self.runner_sending(tmp_path, [BUILDING])
+
+        with pytest.raises(callgrind.Skipped, match="still building"):
+            runner._build_graph()
+        assert sent.count(callgrind.INDEX_STATUS_QUERY) == 1
+        assert not any("KNOWS" in s for s in sent)
+
+    def test_a_measured_lifecycle_builds_the_graph_through_the_wait(self, tmp_path, monkeypatch):
+        """`total` is what measures: its setup must be the one that waits."""
+        monkeypatch.setattr(callgrind.time, "sleep", lambda _seconds: None)
+        outdir = tmp_path / "cg"
+
+        class Server:
+            def __init__(self, *_args: object, **_kwargs: object) -> None:
+                self.done = False
+
+            def poll(self) -> int | None:
+                return 0 if self.done else None
+
+            def wait(self, timeout: float | None = None) -> int:
+                (outdir / "callgrind.out.1").write_text("totals: 1234\n")
+                self.done = True
+                return 0
+
+        monkeypatch.setattr(callgrind.subprocess, "Popen", Server)
+        runner, sent = self.runner_sending(outdir, [BUILDING, READY])
+        runner.outdir = outdir
+        runner._wait_ready = lambda _server: None
+
+        assert runner.total("RETURN 1", 10) == 1234
+        ring = next(i for i, s in enumerate(sent) if "KNOWS" in s)
+        assert sent[ring - 2 : ring] == [callgrind.INDEX_STATUS_QUERY] * 2
+
+    @pytest.mark.parametrize(
+        ("stmt", "creates"),
+        [
+            ("CREATE INDEX FOR (p:Person) ON (p.id)", True),
+            ("create range index for (n:A) on (n.x)", True),
+            ("CREATE FULLTEXT INDEX FOR (d:Doc) ON (d.t)", True),
+            ("CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS {dimension: 2}", True),
+            ("CALL db.idx.fulltext.createNodeIndex('Doc', 't')", True),
+            ("DROP INDEX FOR (p:Person) ON (p.id)", False),
+            ("CALL db.idx.fulltext.drop('Doc')", False),
+            ("CREATE (:X {name: 'index'})", False),
+        ],
+    )
+    def test_the_wait_follows_every_statement_that_creates_an_index(self, stmt, creates):
+        assert bool(callgrind.CREATES_INDEX.search(stmt)) is creates
 
 
 class TestSetup:

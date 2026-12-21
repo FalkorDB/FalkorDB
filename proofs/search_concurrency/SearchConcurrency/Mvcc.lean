@@ -21,7 +21,7 @@ Since #3657 (34a708cfa) there is no write slot: a writer forks a private version
 | `Ev.swap`                  | the publish, `MvccGraph::publish` (`mvcc_graph.rs`, `self.graph.compare_and_swap(published, version)`, #3545): installs the version only if the published pointer is still the one `Ev.commit` loaded (`S.pid = p0`), else `Err(Stale)` ("another version was published while this commit ran") and nothing is published. With the host's global lock nothing publishes between the two (`cas_current_commit_publishes`); a publisher without it, e.g. an unlocked `Ev.batch`, makes the swap fail (`cas_refuses_overtaken_commit`) |
 | `Ev.batch`                 | `MvccGraph::commit_indexer_batch` (`mvcc_graph.rs`) → `prepare(.., false)` then `publish`: publishes a version at the *same* data version (`new_build_version`), changes no data, bumps `batches_published` (`S.bver`) and installs a new published pointer (`S.pid`). Its own swap is atomic here and enabled at any time (it may run without the global lock, the adversarial case for a writer's swap); its CAS refusal is native_index `Batch.commit_cas_stale` |
 | `S.gil`, `Ev.escalate`     | `QuerySession::escalate` (`query_session.rs`): drop read lock, then `acquire_write`: `Gil::acquire`, the write lock (#3816: in GIL-free slices off the main thread; a missed slice changes no state here, so it is not an event) |
-| `S.registered`             | `GRAPH_REGISTRY` membership (`graph_core.rs`, `graph_is_registered`; `Glue.registerGraph`, `renameGraph`) |
+| `S.registered`             | `GRAPH_REGISTRY` membership (`graph_core.rs`, `graph_is_registered`; `Glue.registerGraph`) |
 | `Ev.delete`                | `GRAPH.DELETE` (`src/commands/delete.rs`) → `graph_free` (`graph_core.rs`), main thread, GIL held |
 | `Ev.fork`                  | BGSAVE `fork()` on the main thread with the GIL (`redis_type.rs` `pre_fork_prepare`, `module_init.rs` `on_fork_child`) |
 
@@ -534,6 +534,7 @@ theorem batch_then_check {valid : List W → Bool} (s s' : S) (hb : step valid s
       by_cases hv : fv = s.ver <;> simp [step, hg, hf, hv]
   · simp [step, hg]
 
+-- RUST src/commands/delete.rs `graph_delete` [PROVEN] Mvcc Ev.delete on main thread with GIL; delete_blocks_writes, fork_excludes_commit
 /-- **GRAPH.DELETE during running queries.** Once the key is gone no write reaches
 the graph: `mutate` and `commit` are disabled. (Readers are unaffected: their
 snapshots are `Arc`s, freed only when the last one drops.) -/
@@ -580,7 +581,8 @@ theorem reader_cannot_commit : ∀ t, ((step (fun _ => true) init (.forkW 1)).bi
 /-! ## The MULTI write while a queued write matches
 
 Queued write `1` forks as a reader and matches; an inline writer `0` (`MULTI`/`EXEC`,
-`query_sync` → `begin_writer`, main thread, GIL and write lock) runs in that window. -/
+`query_sync`, main thread, GIL; since #4133 `QuerySession::begin` then `escalate` to the write
+lock, `escalate 0` here) runs in that window. -/
 
 def run (s : S) : List Ev → Option S
   | [] => some s

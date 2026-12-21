@@ -1,0 +1,14 @@
+# Auryn test impact (.github/workflows/rust-pr.yml `select-tests`, rust-push.yml `auryn-record`).
+#
+# One flow test file is one test: its id is the file's path, as flow_tests_done.txt names it
+# with the .py made explicit. The coverage is not produced here: rust-push.yml's coverage-flow
+# job already runs every flow file under the coverage build on each push to main and uploads its
+# LCOV, and auryn-record downloads them into $FLOW_LCOV_DIR (not AURYN_*: Auryn keeps its own
+# settings out of the tests' environment). "Running" a test is copying its LCOV; a file whose
+# coverage job failed has none, so the copy fails and it counts as failed.
+[[runner]]
+name = "flow"
+kind = "command"
+list = "sed -e '/^[[:space:]]*$/d' -e 's/\\.py$//' -e 's/$/.py/' flow_tests_done.txt"
+run = "cp \"$FLOW_LCOV_DIR/$(basename {id} .py).info\" {coverage_out}"
+format = "lcov"

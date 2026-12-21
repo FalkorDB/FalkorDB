@@ -5,10 +5,12 @@ Index and vector scans (graph/src/runtime/ops/node_by_index_scan.rs, node_by_vec
 | here | there |
 | --- | --- |
 | `IQ`, `evalIQ`        | `IndexQuery`, `NodeByIndexScanOp::evaluate_index_query` (node_by_index_scan.rs) |
-| `indexable`, `canUse` | `can_utilize_index` (:264) and its inner `is_indexable` (:267) |
-| `servesRadius`        | `Index::serves_radius` (index/mod.rs, default build) |
-| `extraLabels`, `IxSt.new` | `NodeByIndexScanOp::new` (:56) |
-| `scanRow`             | the per-row closure of `NodeByIndexScanOp::next` (:293) |
+| `indexable`, `canUse` | `can_utilize_index` and its inner `is_indexable` (node and edge op) |
+| `canUseE`             | `EdgeByIndexScanOp::can_utilize_index` |
+| `extraLabels`, `IxSt.new` | `NodeByIndexScanOp::new` |
+| `scanRow`             | the per-row closure of `NodeByIndexScanOp::next` |
+| `servedE`, `edgeRow`  | the per-row closure of `EdgeByIndexScanOp::next` |
+| `searchRadius`        | `search_radius` (index/mod.rs) |
 | `vecArgs`             | `eval_vector_args` (node_by_vector_scan.rs) |
 | `VecSt.new`           | `NodeByVectorScanOp::new` (:47) |
 | `vecRow`              | the per-row closure of `NodeByVectorScanOp::next` (:83) |
@@ -41,8 +43,23 @@ def isScalar : V → Bool
   | .int _ | .float | .str _ | .bool _ => true
   | _ => false
 
-/-- node_by_index_scan.rs. `ev` = `ExprEval::eval` on the row; `asList` = the
-`Value::List` match of the `InList` arm. -/
+/-- The `keep` closure of the `InList` arm of `evaluate_index_query`: a scalar or a point (the native
+index also holds points, #3751). -/
+def keepV (v : V) : Bool := isScalar v || v == .point
+
+/-- The evaluated `InList` members that reach the index: when some member is one no kind holds
+(a date, a map: neither kept nor `NULL`) the list is kept whole, so `can_utilize_index` sends the query
+to a scan whose filter checks every member; otherwise the members the index cannot hold (`NULL`) are
+dropped. -/
+def inListItems (items : List V) : List V :=
+  let unservable := items.any fun v => !keepV v && v != .null
+  if unservable || items.all keepV then items else items.filter keepV
+
+-- RUST graph/src/runtime/ops/node_by_index_scan.rs `NodeByIndexScanOp::evaluate_index_query` [PROVEN] IndexScan.evalIQ: evalIQ_eq, evalIQ_inList (one InList since #2383; members through inListItems), evalIQ_inList_err (a non-list IN operand errors); W2-index-3 fixed: canUse_inListItems
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `EdgeByIndexScanOp::evaluate_index_query` [PROVEN] IndexScan.evalIQ (identical to node version): evalIQ_eq, evalIQ_inList, evalIQ_inList_err
+/-- `NodeByIndexScanOp::evaluate_index_query` and `EdgeByIndexScanOp::evaluate_index_query` (the two
+bodies are the same). `ev` = `ExprEval::eval` on the row; `asList` = the `Value::List` match of
+the `InList` arm. -/
 def evalIQ {E : Type} (ev : E → Except String V) (asList : E → Except String (Option (List V))) :
     IQ E → Except String (IQ V)
   | .eq k v => do pure (.eq k (← ev v))
@@ -56,7 +73,7 @@ def evalIQ {E : Type} (ev : E → Except String V) (asList : E → Except String
   | .arr k v => do pure (.arr k (← ev v))
   | .inList k l => do
     match ← asList l with
-    | some items => pure (.inListV k (items.filter isScalar))
+    | some items => pure (.inListV k (inListItems items))
     | none => throw "IN operator requires a list"
   | .inListV k items => pure (.inListV k items)
 where
@@ -64,32 +81,38 @@ where
   | [] => pure []
   | q :: qs => do let a ← evalIQ ev asList q; let b ← evalL ev asList qs; pure (a :: b)
 
-/-- `Index::int_loses_f64_precision` (index/mod.rs): `i.unsigned_abs() & 0x7FF0_0000_0000_0000 != 0`
-(conservative: any |i| ≥ 2^52 except 2^63 falls back). -/
-def losesPrecision (i : Int) : Bool := (i.natAbs &&& 0x7FF0000000000000) != 0
+/-- `Index::int_loses_f64_precision` (index/mod.rs): `i.unsigned_abs() & 0xFFF0_0000_0000_0000 != 0`
+(conservative: any `i64` with |i| ≥ 2^52 falls back, `i64::MIN` included since #4198). -/
+def losesPrecision (i : Int) : Bool := (i.natAbs &&& 0xFFF0000000000000) != 0
 
-/-- node_by_index_scan.rs. A point is `Index::holds_point_keys()` (#2527): false in the default
-(RediSearch) build modelled here, whose GEO field answers only a radius. -/
+/-- `i64::MIN` falls back to the checked scan (#4198). -/
+theorem losesPrecision_i64_min : losesPrecision (-9223372036854775808) = true := by decide
+
+-- RUST graph/src/runtime/ops/node_by_index_scan.rs `NodeByIndexScanOp::can_utilize_index::is_indexable` [PROVEN] IndexScan.indexable: indexable_spec, canUse_spec; a point is indexable since #3751: canUse_point
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `EdgeByIndexScanOp::can_utilize_index::is_indexable` [PROVEN] IndexScan.indexable: indexable_spec, canUse_spec, canUseE_spec; points indexable: canUse_point
+/-- `is_indexable` (node_by_index_scan.rs; the edge op's is the same): an integer the index holds exactly,
+a float, string, bool, `NULL` or point (since #3751 the native index holds points: its geo kind); a
+list, map, node, path ... is not. -/
 def indexable : V → Bool
   | .int i => !losesPrecision i
-  | .float | .str _ | .bool _ | .null => true
+  | .float | .str _ | .bool _ | .null | .point => true
   | _ => false
 
-/-- Whether RediSearch's circle around a point centre reaches past its ±85.05112878° latitude
-limit (`|lat| + degrees(search_radius(r) / Point::EARTH_RADIUS) >= GEO_LAT_MAX`, the circle
-`distance()` accepts, on its own 6378140 m sphere, widened by the slack). Float geodesy over
-coordinates `V` does not keep: left abstract. -/
-opaque pastMercator : V → V → Bool
+theorem indexable_spec (i : Int) :
+    indexable (.int i) = !losesPrecision i ∧ indexable .point = true ∧ indexable .null = true ∧
+    indexable .list = false ∧ indexable .other = false ∧ indexable (.int (2 ^ 53 + 1)) = false := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, by simp only [indexable]; decide⟩
 
-/-- `Index::serves_radius` (index/mod.rs, default build, #2527): a point centre with a numeric radius
-is served unless the circle reaches past the latitudes RediSearch indexes; any other centre or
-radius (`NULL`, not a number) is served, the index answering empty. -/
-def servesRadius (c r : V) : Bool :=
+/-- `IndexQuery::Point` arm of `can_utilize_index`: a centre that is a point and a numeric radius;
+anything else (a `NULL` or non-numeric radius, a non-point centre) is checked by a scan, so a property
+`distance()` that rejects its operands still raises. -/
+def ptServed (c r : V) : Bool :=
   match c, r with
-  | .point, .int _ | .point, .float => !pastMercator c r
-  | _, _ => true
+  | .point, .int _ | .point, .float => true
+  | _, _ => false
 
-/-- node_by_index_scan.rs -/
+-- RUST graph/src/runtime/ops/node_by_index_scan.rs `NodeByIndexScanOp::can_utilize_index` [PROVEN] IndexScan.canUse: canUse_spec, canUseL_iff; InList arm: canUse_inListV_eq_or, canUse_inListV_empty, canUse_inList_nonlist, canUse_inListItems; point arms (#3751: the native Range index serves points): canUse_point, canUse_pt (ptServed)
+/-- `NodeByIndexScanOp::can_utilize_index` (node_by_index_scan.rs). -/
 def canUse : IQ V → Bool
   | .eq _ v => indexable v
   | .range _ lo hi _ _ => (lo.all indexable) && (hi.all indexable)
@@ -100,8 +123,7 @@ def canUse : IQ V → Bool
   | .inListV _ items => !items.isEmpty && items.all indexable
   -- an `InList` whose payload is not a list never reaches the index
   | .inList _ _ => false
-  -- #2527: `IndexQuery::Point { point, radius, .. } => Index::serves_radius(point, radius)`
-  | .pt _ p r => servesRadius p r
+  | .pt _ p r => ptServed p r
 where
   canUseL : List (IQ V) → Bool
   | [] => true
@@ -120,13 +142,54 @@ theorem canUse_spec (k : String) (v : V) (qs : List (IQ V)) :
     canUse (.or qs) = (!qs.isEmpty && qs.all canUse) ∧ canUse (.or []) = false := by
   refine ⟨rfl, by simp only [canUse, indexable]; decide, rfl, by simp [canUse, canUseL_iff], rfl⟩
 
-/-- `IN list` keeps only the scalar items, in order, as one `InList` (since #2383; before it was an
-`Or` of equalities over the same members, which `canUse_inListV_eq_or` shows decides alike). Known W2-index-3, still open on main:
-a non-scalar item — date, array — is dropped before the index is asked. -/
+/-- `IN list` is one `InList` (since #2383; before it was an `Or` of equalities over the same members,
+which `canUse_inListV_eq_or` shows decides alike), its members `inListItems`. -/
 theorem evalIQ_inList {E : Type} (ev : E → Except String V) (asList : E → Except String (Option (List V)))
     (k : String) (l : E) (items : List V) (h : asList l = .ok (some items)) :
-    evalIQ ev asList (.inList k l) = .ok (.inListV k (items.filter isScalar)) := by
+    evalIQ ev asList (.inList k l) = .ok (.inListV k (inListItems items)) := by
   simp [evalIQ, h, bind, Except.bind, pure, Except.pure]
+
+/-- **W2-index-3 is fixed.** The index is asked about an `IN` list only when nothing but `NULL` members
+(which match nothing) were dropped from it: a member no kind holds (a date, a list ...) keeps the list whole,
+and `can_utilize_index` then refuses it, so the scan's own filter checks every member (`IN [date, 2]`
+returns the `2` row and the date row, as C). -/
+theorem canUse_inListItems (k : String) (items : List V)
+    (h : canUse (.inListV k (inListItems items)) = true) :
+    inListItems items = items.filter (· != .null) := by
+  have hf : ∀ v ∈ items, (!keepV v && v != .null) = false → (keepV v = true ∨ v = .null) := by
+    intro v _ hv
+    cases v <;> simp_all [keepV, isScalar]
+  by_cases hu : (items.any fun v => !keepV v && v != .null) = true
+  · -- an unservable member stays in the list, and the index cannot hold it
+    exfalso
+    have e : inListItems items = items := by
+      unfold inListItems; simp [hu]
+    rw [e] at h
+    simp only [canUse, Bool.and_eq_true, List.all_eq_true] at h
+    obtain ⟨v, hv, hvp⟩ := List.any_eq_true.mp hu
+    have := h.2 v hv
+    cases v <;> simp_all [keepV, isScalar, indexable]
+  · have hu0 : (items.any fun v => !keepV v && v != .null) = false := by simpa using hu
+    have hall : ∀ v ∈ items, (!keepV v && v != .null) = false := by
+      intro v hv
+      have := List.any_eq_false.mp hu0 v hv
+      simpa using this
+    by_cases ha : items.all keepV = true
+    · have e : inListItems items = items := by
+        unfold inListItems; simp [hu0, ha]
+      rw [e]
+      symm; apply List.filter_eq_self.mpr
+      intro v hv
+      have := List.all_eq_true.mp ha v hv
+      cases v <;> simp_all [keepV, isScalar]
+    · have e : inListItems items = items.filter keepV := by
+        unfold inListItems; simp [hu0, ha]
+      rw [e]
+      apply List.filter_congr
+      intro v hv
+      have h1 := hall v hv
+      clear hall hu hu0 ha e h hf
+      cases v <;> simp [keepV, isScalar] at h1 ⊢
 
 /-- **#2383 keeps the fallback rule.** A list reaches the index iff its members, as an `Or` of
 `Equal`s, would have (the Rust test `in_list_reaches_the_index_on_the_same_terms_as_an_or_of_its_members`):
@@ -138,25 +201,22 @@ theorem canUse_inListV_eq_or (k : String) (items : List V) :
 
 theorem canUse_inListV_empty (k : String) : canUse (.inListV k []) = false := rfl
 
-/-- **A point equality, range or `IN` list is not sent to the index** (#2527; was W2-index-2): RediSearch
-holds no point keys, so `n.loc = point(..)` scans the label and the retained `Filter` decides. Before,
-the index was asked and answered nothing. -/
-theorem canUse_point (k : String) (lo hi : Option V) (a b : Bool) (items : List V) :
-    canUse (.eq k .point) = false ∧ canUse (.range k (some .point) hi a b) = false ∧
-    canUse (.range k lo (some .point) a b) = false ∧ (.point ∈ items → canUse (.inListV k items) = false) := by
-  refine ⟨rfl, by simp [canUse, indexable], by simp [canUse, indexable], fun h => ?_⟩
-  simp only [canUse, Bool.and_eq_false_iff, List.all_eq_false]
-  exact Or.inr ⟨_, h, by simp [indexable]⟩
+/-- **A point is indexable since #3751** (the native index holds points; #2527's RediSearch build
+declined them, W2-index-2): a point equality, range bound or `IN` member reaches the index. -/
+theorem canUse_point (k : String) (a b : Bool) :
+    canUse (.eq k .point) = true ∧ canUse (.range k (some .point) (some .point) a b) = true ∧
+    canUse (.inListV k [.point]) = true := by
+  refine ⟨rfl, by simp [canUse, indexable], by simp [canUse, indexable]⟩
 
-/-- **A radius query is sent to the index exactly when `serves_radius`** (#2527): a non-point or
-`NULL` centre, or a non-numeric radius, always; a point centre with a numeric radius unless the
-circle passes RediSearch's latitude limit. The edge op decides alike (`canUseE_pt`). -/
+/-- **A radius query is sent to the index exactly when its centre is a point and its radius a
+number** (`IndexQuery::Point` arm). Any other centre or radius (`NULL` included) is checked by a scan.
+The edge op decides alike (`canUseE_pt`). -/
 theorem canUse_pt (k : String) (c r : V) :
-    canUse (.pt k c r) = servesRadius c r ∧
-    (c ≠ .point → servesRadius c r = true) ∧ servesRadius .point .null = true ∧
-    (∀ i, servesRadius .point (.int i) = !pastMercator .point (.int i)) := by
-  refine ⟨rfl, fun h => ?_, rfl, fun _ => rfl⟩
-  cases c <;> simp_all [servesRadius]
+    canUse (.pt k c r) = ptServed c r ∧
+    (∀ i, ptServed .point (.int i) = true) ∧ ptServed .point .float = true ∧
+    ptServed .point .null = false ∧ (c ≠ .point → ptServed c r = false) := by
+  refine ⟨rfl, fun _ => rfl, rfl, rfl, fun h => ?_⟩
+  cases c <;> simp_all [ptServed]
 
 theorem canUse_inList_nonlist (k : String) (v : V) : canUse (.inList k v) = false := rfl
 
@@ -181,6 +241,7 @@ structure IxSt (L : Type) where
   alias : Nat
   extra : Option (List L)
 
+-- RUST graph/src/runtime/ops/node_by_index_scan.rs `NodeByIndexScanOp::new` [PROVEN] IndexScan.IxSt.new/extraLabels: ixNew_spec
 def IxSt.new {L : Type} (alias : Nat) (labels : List L) : IxSt L := ⟨alias, extraLabels labels⟩
 
 theorem ixNew_spec {L : Type} (alias : Nat) (l : L) (ls : List L) :
@@ -188,34 +249,44 @@ theorem ixNew_spec {L : Type} (alias : Nat) (l : L) (ls : List L) :
   refine ⟨rfl, ?_⟩
   cases ls <;> simp [IxSt.new, extraLabels]
 
-/-- node_by_index_scan.rs: index answer (or label scan), then the extra-label filter. -/
-def scanRow {N L : Type} (idx : IQ V → List N) (byLabel : List N) (hasLabel : N → L → Bool)
-    (extra : Option (List L)) (q : IQ V) : List N :=
-  let base := if canUse q then idx q else byLabel
+/-- node_by_index_scan.rs: what the index answers (rows, or `None`), else a label scan that checks
+the predicate itself (`node_holds`, since #3751: the planner dropped it), then the extra-label filter.
+`idx q` is the served rows (the index's, or a building column's filtered scan) after the
+`node_hit_confirmed` filter #4198 applies when the query may return `Bool` false hits or has staged
+attribute writes (native_index `scanOpH_confirmed`, `scanOpH_staged`, `falseHit_ambiguous`). -/
+def scanRow {N L : Type} (idx : IQ V → List N) (byLabel : List N) (holds : IQ V → N → Bool)
+    (hasLabel : N → L → Bool) (extra : Option (List L)) (q : IQ V) : List N :=
+  let base := if canUse q then idx q else byLabel.filter (holds q)
   match extra with
   | some ls => base.filter fun n => ls.all (hasLabel n)
   | none => base
 
-/-- Index contract (FFI): the index answers the first label's nodes satisfying `q`. -/
-def IndexSound {N : Type} (idx : IQ V → List N) (byLabel : List N) (sat : IQ V → N → Bool) : Prop :=
-  ∀ q n, canUse q → (n ∈ idx q ↔ n ∈ byLabel ∧ sat q n = true)
+/-- Index contract (FFI) and the fallback's: the index answers the first label's nodes satisfying `q`
+when `canUse q`; otherwise `holds` decides exactly as `sat`. -/
+def IndexSound {N : Type} (idx : IQ V → List N) (byLabel : List N) (holds sat : IQ V → N → Bool) : Prop :=
+  ∀ q n, (canUse q = true → (n ∈ idx q ↔ n ∈ byLabel ∧ sat q n = true)) ∧
+    (canUse q = false → holds q n = sat q n)
 
-/-- **Index scan is a sound pre-filter**: every node of the first label that satisfies the
-query and carries the extra labels is emitted, and only nodes of the first label are
-(the `Filter` the planner keeps above then makes the result exact). -/
+/-- **Index scan is exact** (the planner drops the predicate it hands an index scan since #3751, so the
+scan checks it itself): every node of the first label that satisfies the query and carries the extra
+labels is emitted, and only nodes of the first label are. -/
 theorem scanRow_spec {N L : Type} (idx : IQ V → List N) (byLabel : List N) (hasLabel : N → L → Bool)
-    (sat : IQ V → N → Bool) (hs : IndexSound idx byLabel sat) (extra : Option (List L)) (q : IQ V) (n : N) :
+    (holds sat : IQ V → N → Bool) (hs : IndexSound idx byLabel holds sat) (extra : Option (List L))
+    (q : IQ V) (n : N) :
     (n ∈ byLabel → sat q n = true → (extra.all fun ls => ls.all (hasLabel n)) →
-      n ∈ scanRow idx byLabel hasLabel extra q) ∧
-    (n ∈ scanRow idx byLabel hasLabel extra q → n ∈ byLabel) := by
-  have base_in : n ∈ byLabel → sat q n = true → n ∈ (if canUse q then idx q else byLabel) := by
+      n ∈ scanRow idx byLabel holds hasLabel extra q) ∧
+    (n ∈ scanRow idx byLabel holds hasLabel extra q → n ∈ byLabel) := by
+  have base_in : n ∈ byLabel → sat q n = true →
+      n ∈ (if canUse q then idx q else byLabel.filter (holds q)) := by
     intro h1 h2; split
-    · rename_i hc; exact (hs q n hc).mpr ⟨h1, h2⟩
-    · exact h1
-  have base_sub : n ∈ (if canUse q then idx q else byLabel) → n ∈ byLabel := by
+    · rename_i hc; exact ((hs q n).1 hc).mpr ⟨h1, h2⟩
+    · rename_i hc
+      have hf : canUse q = false := by simpa using hc
+      exact List.mem_filter.mpr ⟨h1, by rw [(hs q n).2 hf]; exact h2⟩
+  have base_sub : n ∈ (if canUse q then idx q else byLabel.filter (holds q)) → n ∈ byLabel := by
     split
-    · rename_i hc; exact fun h => ((hs q n hc).mp h).1
-    · exact id
+    · rename_i hc; exact fun h => (((hs q n).1 hc).mp h).1
+    · exact fun h => (List.mem_filter.mp h).1
   unfold scanRow
   constructor
   · intro h1 h2 h3
@@ -232,6 +303,7 @@ theorem scanRow_spec {N L : Type} (idx : IQ V → List N) (byLabel : List N) (ha
 inductive VA where
   | str (s : String) | int (i : Int) | vec (n : Nat) | other
 
+-- RUST graph/src/runtime/ops/node_by_vector_scan.rs `eval_vector_args` [PROVEN] IndexScan.vecArgs: vecArgs_ok, vecArgs_bad_k
 /-- node_by_vector_scan.rs: label, attribute (strings), `k > 0`, a `vecf32`;
 anything else is "Invalid arguments for procedure '…'"; evaluation errors pass through. -/
 def vecArgs (proc : String) (l a k v : Except String VA) : Except String (String × String × Nat × Nat) := do
@@ -257,12 +329,14 @@ structure VecSt where
   scoreCol : Option Nat
   cap : Option Nat
 
+-- RUST graph/src/runtime/ops/node_by_vector_scan.rs `NodeByVectorScanOp::new` [PROVEN] IndexScan.VecSt.new: vecNew_spec
 def VecSt.new (node : Nat) (score : Option Nat) : VecSt := ⟨node, score, none⟩
 
 theorem vecNew_spec (n : Nat) (s : Option Nat) :
     (VecSt.new n s).nodeCol = n ∧ (VecSt.new n s).scoreCol = s ∧ (VecSt.new n s).cap = none :=
   ⟨rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/node_by_vector_scan.rs `<NodeByVectorScanOp as Iterator>::next` [PROVEN] IndexScan.vecRow: vecRow_spec, scans_stream
 /-- One row of `NodeByVectorScanOp::next`: arguments, then the index's `(node, score)`
 answer (FFI) emitted as is. -/
 def vecRow {N : Type} (q : String → String → Nat → Nat → Except String (List (N × Float)))
@@ -283,8 +357,9 @@ theorem scans_stream {C R : Type} (pack : C → List (List R)) (cs : List C) :
 
 /-! ## Edge index scan (edge_by_index_scan.rs) -/
 
-/-- edge_by_index_scan.rs: as `canUse`, except `ArrayContains` also refuses integers that
-lose precision as `f64`. -/
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `EdgeByIndexScanOp::can_utilize_index` [PROVEN] IndexScan.canUseE: canUseE_spec; InList arm: canUseE_inListV_eq_or; Point arm: canUseE_pt
+/-- `EdgeByIndexScanOp::can_utilize_index` (edge_by_index_scan.rs): as `canUse`, except `ArrayContains` also
+refuses integers that lose precision as `f64`. -/
 def canUseE : IQ V → Bool
   | .arr _ v => match v with
     | .int i => !losesPrecision i
@@ -294,7 +369,7 @@ def canUseE : IQ V → Bool
   | .or qs => !qs.isEmpty && canUseEL qs
   | .eq k v => canUse (.eq k v)
   | .range k lo hi a b => canUse (.range k lo hi a b)
-  | .pt _ p r => servesRadius p r   -- #2527, as the node op
+  | .pt _ p r => ptServed p r   -- as the node op
   | .inListV _ items => !items.isEmpty && items.all indexable   -- #2383, as the node op
   | .inList _ _ => false
 where
@@ -326,6 +401,7 @@ structure EdgeCfg where
   transposed : Bool
   cap : Option Nat
 
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `EdgeByIndexScanOp::new` [PROVEN] IndexScan.edgeIxNew: edgeIxNew_spec
 def edgeIxNew (fromA toA edge : Nat) (transposed : Bool) : EdgeCfg :=
   ⟨fromA, if toA ≠ fromA then some toA else none, edge, transposed, none⟩
 
@@ -340,26 +416,75 @@ def orient (bidir : Bool) (base : List (Nat × Nat × Nat)) : List (Nat × Nat �
   if bidir then base.flatMap fun (s, d, e) => (s, d, e) :: (if s ≠ d then [(d, s, e)] else [])
   else base
 
-/-- edge_by_index_scan.rs: the index answer (or the cached full edge list), oriented
-(`orient`), then the bound-endpoint and same-alias filter (orientation by `transposed`). -/
-def edgeRow (idx : IQ V → List (Nat × Nat × Nat)) (all : List (Nat × Nat × Nat)) (q : IQ V)
+/-- What `EdgeByIndexScanOp::next` takes as the base of a row: nothing unless `can_utilize_index`; then the
+index's answer, or the filtered type scan of a column still building (`Some(Err(scan_filter))`, the rows
+`g.relationship_matches` keeps, `[]` when the filter names an attribute no edge has), or `None` when the
+native index declines the shape. Same shape as native_index's `scanOp`, which proves this part. -/
+def servedE {E : Type} (utilize : Bool) (answer : Option (Except (List E) (List E)))
+    (confirm : Option (E → Bool)) : Option (List E) :=
+  if utilize then
+    match answer with
+    | some (.ok rows) => some (match confirm with | some c => rows.filter c | none => rows)
+    | some (.error scanned) => some (match confirm with | some c => scanned.filter c | none => scanned)
+    | none => none
+  else none
+
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `<EdgeByIndexScanOp as Iterator>::next` [PROVEN] IndexScan.edgeRow/servedE/orient: edgeBase_spec (index answer, or the holds filter when the index declines), edgeBase_confirmed, edgeBase_building (#4198: index rows and a building column's scan filtered by relationship_hit_confirmed when may_return_false_hits || has_staged_relationship_attrs), edgeRow_sound, orient_mem, orient_length (undirected: both orientations, self-loop once, since #3081), scans_stream
+/-- edge_by_index_scan.rs: what the index serves, else the cached full edge list checked by
+`relationship_holds`; oriented (`orient`), then the bound-endpoint and same-alias filter
+(orientation by `transposed`). `confirm` is `some (relationship_hit_confirmed ..)` when
+`q.may_return_false_hits() || runtime.has_staged_relationship_attrs()` (#4198; decided on the float
+payload `V` does not keep and on the staged writes, so a parameter here; native_index
+`mayReturnFalseHits`, `edgeScanOpH` model it), else `none`; it filters the index's rows and a
+building column's filtered scan alike. -/
+def edgeRow (answer : Option (Except (List (Nat × Nat × Nat)) (List (Nat × Nat × Nat))))
+    (all : List (Nat × Nat × Nat)) (holds : Nat × Nat × Nat → Bool)
+    (confirm : Option (Nat × Nat × Nat → Bool)) (q : IQ V)
     (bFrom bTo : Option Nat) (sameAlias transposed bidir : Bool) : List (Nat × Nat × Nat) :=
-  let base := orient bidir (if canUseE q then idx q else all)
+  let base := orient bidir ((servedE (canUseE q) answer confirm).getD (all.filter holds))
   if bFrom.isSome || bTo.isSome || sameAlias then
     base.filter fun (s, d, _) =>
       let (f, t) := if transposed then (d, s) else (s, d)
       (bFrom.all (· == f)) && (bTo.all (· == t)) && (!sameAlias || f == t)
   else base
 
+/-- The base set of an edge row: when the index is consulted and answers, its rows; when the shape is
+declined (or the value is one no index answers exactly), every edge of the type that
+`relationship_holds` accepts. -/
+theorem edgeBase_spec {E : Type} (utilize : Bool) (answer : Option (Except (List E) (List E)))
+    (all : List E) (holds : E → Bool) (rows : List E) (confirm : Option (E → Bool)) :
+    (utilize = false → (servedE utilize answer confirm).getD (all.filter holds) = all.filter holds) ∧
+    (answer = some (.ok rows) → (servedE true answer none).getD (all.filter holds) = rows) ∧
+    (answer = none → (servedE utilize answer confirm).getD (all.filter holds) = all.filter holds) := by
+  refine ⟨fun h => by simp [servedE, h], fun h => by simp [servedE, h], fun h => ?_⟩
+  cases utilize <;> simp [servedE, h]
+
+/-- **#4198**: when the query may return `Bool` false hits or has staged attribute writes, the index's
+rows are kept only if `relationship_hit_confirmed` confirms them. -/
+theorem edgeBase_confirmed {E : Type} (answer : Option (Except (List E) (List E)))
+    (all : List E) (holds c : E → Bool) (rows : List E) (h : answer = some (.ok rows)) :
+    (servedE true answer (some c)).getD (all.filter holds) = rows.filter c := by
+  simp [servedE, h]
+
+/-- **#4198**: …and so are the rows of a building column's filtered scan; unconfirmed, they are served
+as they are. -/
+theorem edgeBase_building {E : Type} (answer : Option (Except (List E) (List E)))
+    (all : List E) (holds : E → Bool) (scanned : List E) (h : answer = some (.error scanned)) :
+    (∀ c, (servedE true answer (some c)).getD (all.filter holds) = scanned.filter c) ∧
+    (servedE true answer none).getD (all.filter holds) = scanned := by
+  simp [servedE, h]
+
 /-- Every emitted edge agrees with the bound endpoints (in pattern orientation) and is a loop
 when both endpoints share an alias. -/
-theorem edgeRow_sound (idx : IQ V → List (Nat × Nat × Nat)) (all : List (Nat × Nat × Nat)) (q : IQ V)
+theorem edgeRow_sound (answer : Option (Except (List (Nat × Nat × Nat)) (List (Nat × Nat × Nat))))
+    (all : List (Nat × Nat × Nat)) (holds : Nat × Nat × Nat → Bool)
+    (confirm : Option (Nat × Nat × Nat → Bool)) (q : IQ V)
     (bf bt : Option Nat) (sa tr bd : Bool) (s d e : Nat)
-    (h : (s, d, e) ∈ edgeRow idx all q bf bt sa tr bd) :
+    (h : (s, d, e) ∈ edgeRow answer all holds confirm q bf bt sa tr bd) :
     (∀ x, bf = some x → x = (if tr then d else s)) ∧ (∀ x, bt = some x → x = (if tr then s else d)) ∧
     (sa = true → (if tr then d else s) = (if tr then s else d)) := by
   unfold edgeRow at h
-  generalize orient bd (if canUseE q = true then idx q else all) = base at h
+  generalize orient bd ((servedE (canUseE q) answer confirm).getD (all.filter holds)) = base at h
   by_cases hc : (bf.isSome || bt.isSome || sa) = true
   · rw [ite_eq_left hc, List.mem_filter] at h
     obtain ⟨_, hp⟩ := h
@@ -410,6 +535,8 @@ theorem orient_length (base : List (Nat × Nat × Nat)) :
 
 /-! ## Fulltext scans and the edge vector scan -/
 
+-- RUST graph/src/runtime/ops/node_by_fulltext_scan.rs `<NodeByFulltextScanOp as Iterator>::next` [PROVEN] IndexScan.ftArgs (fulltext index = FFI): ftArgs_spec, ftArgs_ok_iff, ftArgs_nonstring_empty, scans_stream
+-- RUST graph/src/runtime/ops/edge_by_fulltext_scan.rs `<EdgeByFulltextScanOp as Iterator>::next` [PROVEN] IndexScan.ftArgs (fulltext index = FFI): ftArgs_spec, ftArgs_ok_iff, ftArgs_nonstring_empty, scans_stream
 /-- node_by_fulltext_scan.rs / edge_by_fulltext_scan.rs: label and query must be
 strings; a non-string one matches nothing (`.ok none`: the parent row yields no rows, as C);
 otherwise the index answer (FFI) is emitted with its scores. -/
@@ -434,6 +561,9 @@ theorem ftArgs_nonstring_empty (w : String) (l q : Option String) (h : l = none 
     ftArgs w l q = .ok none := by
   cases l <;> cases q <;> simp_all [ftArgs]
 
+-- RUST graph/src/runtime/ops/node_by_fulltext_scan.rs `NodeByFulltextScanOp::new` [PROVEN] IndexScan.ftNew: ftNew_spec
+-- RUST graph/src/runtime/ops/edge_by_fulltext_scan.rs `EdgeByFulltextScanOp::new` [PROVEN] IndexScan.ftNew: ftNew_spec
+-- RUST graph/src/runtime/ops/edge_by_vector_scan.rs `EdgeByVectorScanOp::new` [PROVEN] IndexScan.ftNew/VecSt.new: ftNew_spec
 /-- `NodeByFulltextScanOp::new` (:42) / `EdgeByFulltextScanOp::new` (:47): scored column with the
 operator's record cap; `EdgeByVectorScanOp::new` (:40): scored column, no cap. -/
 def ftNew (ent : Nat) (score : Option Nat) (cap : Option Nat) : VecSt := ⟨ent, score, cap⟩
@@ -442,6 +572,7 @@ theorem ftNew_spec (e : Nat) (s c : Option Nat) :
     (ftNew e s c).nodeCol = e ∧ (ftNew e s c).scoreCol = s ∧ (ftNew e s c).cap = c ∧
     VecSt.new e s = ftNew e s none := ⟨rfl, rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/edge_by_vector_scan.rs `<EdgeByVectorScanOp as Iterator>::next` [PROVEN] IndexScan.edgeVecRow/vecArgs: edgeVecRow_spec, vecArgs_ok
 /-- edge_by_vector_scan.rs: the relationship KNN answer `(src, dst, edge, score)` is
 projected to `(edge, score)`. -/
 def edgeVecRow (q : String → String → Nat → Nat → Except String (List (Nat × Nat × Nat × Float)))

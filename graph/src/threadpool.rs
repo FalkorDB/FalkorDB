@@ -26,7 +26,7 @@
 //!
 //! ## Initialization
 //!
-//! The pool is stored in a global `OnceCell` and must be initialized once
+//! The pool is stored in a global `OnceLock` and must be initialized once
 //! via [`init_thread_pool`] before any calls to [`spawn`].
 //!
 //! ## Other instances
@@ -37,13 +37,15 @@
 //! ([`ThreadPool::shutdown_within`]).
 
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use crossfire::{MRx, MTx, mpmc::List};
-use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
 
 use crate::thread_id::set_pool_thread;
@@ -54,7 +56,7 @@ type Job = Option<Box<dyn FnOnce() + Send + 'static>>;
 
 /// A pool of worker threads for executing jobs.
 pub struct ThreadPool {
-    /// Interior mutability only: the pool lives in a `&'static OnceCell`,
+    /// Interior mutability only: the pool lives in a `&'static OnceLock`,
     /// so reaching the workers via `&self` from `shutdown` needs a lock
     /// to call `drain(..).join()`. Never touched by `spawn` — the hot
     /// path is lock-free.
@@ -186,7 +188,7 @@ impl ThreadPool {
     }
 }
 
-static GLOBAL_THREAD_POOL: OnceCell<ThreadPool> = OnceCell::new();
+static GLOBAL_THREAD_POOL: OnceLock<ThreadPool> = OnceLock::new();
 
 pub fn spawn<F>(
     job: F,

@@ -135,6 +135,8 @@ theorem noSkip_need {as : List (Anc α)} (h : NoSkip as) :
   | limit n r => exact ⟨n, rfl, rfl⟩
   | project g r _ ih => simpa [need, effectiveLimit] using ih
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::effective_limit` [PROVEN] Budget.recordCap_sound_oneSkip; bug B1 Budget.hard_cap_unsound_expandInto/condTraverse/through_traverse
+-- RUST graph/src/runtime/runtime.rs `Runtime::effective_skip` [PROVEN] Budget.recordCap_sound_oneSkip; bug B2 Budget.hard_cap_unsound_stacked_skip
 /-- **PROVEN** (when `record_cap` is right): for a chain of `Project`s and at most one
 `Skip` below the `Limit`, `record_cap ≥ need`, so the hard cap is sound. -/
 theorem recordCap_sound_oneSkip {as : List (Anc α)} (h : OneSkip as) :
@@ -150,6 +152,7 @@ theorem recordCap_sound_oneSkip {as : List (Anc α)} (h : OneSkip as) :
     obtain ⟨c, c', h1, h2, h3⟩ := ih
     exact ⟨c, c', by simpa [need] using h1, by simpa [recordCap, effectiveLimit, effectiveSkip] using h2, h3⟩
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::record_cap` [PROVEN] Budget.recordCap_hardCap_sound_oneSkip, Budget.need_sound; soft use Emitter.drive_flatten
 theorem recordCap_hardCap_sound_oneSkip {as : List (Anc α)} (h : OneSkip as) (xs : List α) :
     run as (hardCap (recordCap as) xs) = run as xs := by
   obtain ⟨c, c', h1, h2, h3⟩ := recordCap_sound_oneSkip h

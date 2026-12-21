@@ -103,14 +103,17 @@ deriving Repr, DecidableEq
 def f32s (xs : List (BitVec 32)) : Bytes := xs.flatMap (fun f => w32 f.toNat)
 
 -- `EffectEncode<3> for Value` (`value.rs`). `interned` is
--- `string_pool::global().is_interned` (`value.rs`), which only chooses the tag.
+-- `string_pool::global().is_interned` (`value.rs`), which only chooses the tag. The empty
+-- string is never interned (`string_pool::intern` returns the static empty string unpooled),
+-- so it is always written `T_STRING`, whatever the oracle says.
 mutual
+-- RUST graph/src/effects/v3/value.rs `<Value as EffectEncode<3>>::encode` [PROVEN] encV/encL: decodeV_encV, encV_total, encV_len (Map arm = panic modelled as error)
 def encV (interned : Bytes → Bool) : Val → Except EErr Bytes
   | .null => .ok (w32 T_NULL)
   | .bool b => .ok (w32 T_BOOL ++ w8 (if b then 1 else 0))
   | .int x => .ok (w32 T_INT64 ++ w64 x.toNat)
   | .float f => .ok (w32 T_DOUBLE ++ w64 f.toNat)
-  | .str s => .ok (w32 (if interned s then T_ISTRING else T_STRING) ++ wString s)
+  | .str s => .ok (w32 (if interned s && !s.isEmpty then T_ISTRING else T_STRING) ++ wString s)
   | .list xs =>
     -- `u32::try_from(items.len())` (`value.rs`)
     if xs.length < 2 ^ 32 then
@@ -144,7 +147,9 @@ inductive Step where
   | value (v : Val)
   | opened (n : Nat)
 
+-- RUST graph/src/effects/reader.rs `Reader::f32` [PROVEN] f32 (bit pattern): f32_w32, f32_noPanic
 def f32 : R (BitVec 32) := do let n ← u32; pure (BitVec.ofNat 32 n)
+-- RUST graph/src/effects/reader.rs `Reader::i64` [PROVEN] i64: i64_w64, i64_noPanic
 def i64 : R (BitVec 64) := do let n ← u64; pure (BitVec.ofNat 64 n)
 
 /-- `for _ in 0..n { v.push(r.f32()?) }` (`value.rs`). -/
@@ -155,6 +160,7 @@ def readN : Nat → R α → R (List α)
 /-- The smallest a value can encode to (`value.rs`). -/
 def MIN_VALUE_BYTES : Nat := 4
 
+-- RUST graph/src/effects/v3/value.rs `read_one` [PROVEN] readOne/readBody (#3267: guard_count(n + owed)): readOne_scalar, readOne_list (honest bytes pass the whole-stack guard), good_readOne, readOne_progress, readOne_opened_bound (4(n+owed) <= remaining)
 /-- `read_one` (`value.rs`), arm for arm and in the same order. `owed` is
 read only by the array arm; its update `*owed += n - 1` is done by `loop` on
 `.opened n`. `n + owed` cannot overflow the Rust `u64`: `n < 2^32`, and `owed` only
@@ -225,6 +231,7 @@ def loop (utf8 : Bytes → Bool) : Nat → List Frame → Nat → R Val
       | .more st' => if owed = 0 then .error .panic else loop utf8 fuel st' (owed - 1) r'
       | .panic => .error .panic
 
+-- RUST graph/src/effects/v3/value.rs `<Value as EffectDecode<3>>::decode` [PROVEN] decodeV/loop/deliver (#3267: owed counter, owedOf invariant): decodeV_encV, decodeV_safe (no panic incl. owed -= 1, consumes, fuel enough), capTrace_linear/decode_reserves_linear (reservations <= remaining/4), hostile_refused_second_level, nest_decodes
 def decodeV (utf8 : Bytes → Bool) : R Val := fun r => loop utf8 (r.length + 1) [] 0 r
 
 /-- What `owed` is meant to be: the children the open frames still need beyond
@@ -1030,5 +1037,15 @@ def floatBack (bits : Nat) : Option Nat :=
 #guard floatBack 0x7ff4000000000001 = some 0x7ff4000000000001  -- signalling NaN, payload 1
 #guard floatBack 0xfff8000000000000 = some 0xfff8000000000000  -- negative quiet NaN
 #guard floatBack 0x8000000000000000 = some 0x8000000000000000  -- -0.0
+
+/-- The empty string is always written `T_STRING` (2048), even if the pool oracle claims it is
+interned; a non-empty interned string is written `T_INTERN | T_STRING` (526336). -/
+theorem encV_empty_string_plain (interned : Bytes → Bool) :
+    encV interned (.str []) = .ok (w32 T_STRING ++ wString []) := by
+  simp [encV]
+
+theorem encV_interned_nonempty :
+    encV (fun _ => true) (.str [97]) = .ok (w32 T_ISTRING ++ wString [97]) := by
+  simp [encV]
 
 end FalkorCodec

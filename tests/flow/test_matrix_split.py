@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Split flow_tests_done.txt into two GHA-matrix arrays based on whether each
-test file calls Env() with arguments that require a private redis instance.
+test file calls Env() with arguments that require a private server instance.
 
 A file goes to `spawn_files` if ANY Env() invocation passes one of:
   - moduleArgs WITH an immutable key (see IMMUTABLE_MODULE_ARGS below) —
     immutable keys can't be set at runtime via GRAPH.CONFIG SET, so the
-    test genuinely needs a private redis loaded with those args
+    test genuinely needs a private server loaded with those args
   - env='oss-cluster' — needs a multi-node cluster
   - shardsCount      — same as above
 
@@ -21,7 +21,12 @@ NOT spawn-forcing (the services job handles these directly):
                          shared service after FLUSHALL.
 
 Outputs are emitted as `services_files=<json>` and `spawn_files=<json>` lines
-suitable for `>> $GITHUB_OUTPUT`."""
+suitable for `>> $GITHUB_OUTPUT`.
+
+`--only FILE` keeps only the entries FILE names, one test file per line as
+Auryn's test selection prints them (`tests/flow/test_xyz.py`, the .py always
+there); the pull-request run passes it (rust-pr.yml, `select-tests`). Either
+bucket may then be empty: its matrix jobs skip on `[]`."""
 
 import json
 import os
@@ -44,24 +49,28 @@ CLUSTER_RE = re.compile(
 # moduleArgs keys that can't be changed at runtime — these force spawn so
 # the module loads with the right value baked in. Anything not on this list
 # is assumed runtime-mutable via GRAPH.CONFIG SET and can ride a shared
-# service container. The list is conservative; add to it (don't remove from
-# it) if a key turns out to be load-time-only.
-IMMUTABLE_MODULE_ARGS = (
-    "CACHE_SIZE",
-    "THREAD_COUNT",
-    "OMP_THREAD_COUNT",
-    "IMPORT_FOLDER",
-    "TEMP_FOLDER",
-    "NODE_CREATION_BUFFER",
-    "BOLT_PORT",
-    "EFFECTS_THRESHOLD",
-    "MAX_INFO_QUERIES",
-    "ASYNC_DELETE",
-    "CMD_INFO",
-    "DELAY_INDEXING",
-    "JS_HEAP_SIZE",
-    "JS_STACK_SIZE",
-    "TIMEOUT",
+# service container.
+#
+# The list lives in tests/infra/module_args.py so the service backend and the
+# root suites agree with this classifier instead of keeping a second copy. This
+# file also runs as a bare `python3 tests/flow/test_matrix_split.py` CI step,
+# where only the script's own directory is on sys.path, so add tests/ the way
+# pytest does for the suites.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from infra.module_args import IMMUTABLE_MODULE_ARGS  # noqa: E402
+
+# Lifecycle control the shared service can't provide: a test that stops,
+# starts or restarts its server, or reaches for the server process itself,
+# needs an instance of its own. Run against the shared service they
+# would only appear to pass.
+#
+# The match is syntactic: it can't tell reachable
+# code from a skipped test body, and over-routing to spawn is the safe
+# direction — spawn can do everything services can.
+LIFECYCLE_RE = re.compile(
+    r"\benv\s*\.\s*"
+    r"(stop|start|restart_and_reload|masterProcess)\b",
 )
 
 # `Env(...moduleArgs="...string...")` — capture the literal string content.
@@ -118,6 +127,9 @@ def needs_spawn(paths):
         # Cluster topology — always spawn.
         if CLUSTER_RE.search(content):
             return True
+        # Server lifecycle control — always spawn.
+        if LIFECYCLE_RE.search(content):
+            return True
         # moduleArgs with at least one immutable key — spawn.
         # Word-boundary match so e.g. "TIMEOUT" doesn't false-positive against
         # "TIMEOUT_DEFAULT" or "TIMEOUT_MAX" (those are genuinely runtime-mutable).
@@ -136,16 +148,28 @@ def needs_spawn(paths):
     return False
 
 
+def canonical(entry):
+    """The id test selection names an entry by: its file's path, with the .py."""
+    return entry if entry.endswith(".py") else entry + ".py"
+
+
 def main():
-    list_path = "flow_tests_done.txt"
-    if len(sys.argv) > 1:
-        list_path = sys.argv[1]
+    args = sys.argv[1:]
+    only = None
+    if "--only" in args:
+        i = args.index("--only")
+        with open(args[i + 1]) as f:
+            only = {line.strip() for line in f if line.strip()}
+        del args[i:i + 2]
+    list_path = args[0] if args else "flow_tests_done.txt"
 
     services, spawn = [], []
     with open(list_path) as f:
         for line in f:
             entry = line.strip()
             if not entry:
+                continue
+            if only is not None and canonical(entry) not in only:
                 continue
             paths = files_for_entry(entry)
             if not paths:
