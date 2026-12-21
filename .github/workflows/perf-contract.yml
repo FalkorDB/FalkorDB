@@ -9,12 +9,16 @@ name: perf-contract
 on:
   pull_request:
     # Everything these tests read: the toolset, the suites not yet moved into
-    # bench/, and the perf workflows, which some tests parse (this file included).
+    # bench/, and every workflow some tests parse: the perf ones (this file
+    # included), rust-pr.yml, benchmark-cov.yml and release-tag.yml.
     paths:
       - "bench/**"
       - "tests/perf/**"
       - ".github/workflows/perf-*.yml"
       - ".github/workflows/_perf-*.yml"
+      - ".github/workflows/rust-pr.yml"
+      - ".github/workflows/benchmark-cov.yml"
+      - ".github/workflows/release-tag.yml"
   merge_group:
 
 permissions:

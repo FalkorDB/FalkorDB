@@ -2188,6 +2188,7 @@ def test_ci_gate_requires_the_perf_gate_only_where_it_runs(
     names = [*job["needs"]]
     # The other gate job did what it does where it is required, or skipped elsewhere.
     results = {name: {"result": "success", "outputs": {}} for name in names}
+    results["ci-pipeline"]["outputs"]["flow_scope"] = "all"  # as in the merge queue
     other = "perf-cov" if job_name == "perf" else "perf"
     results[other]["result"] = "success" if perf_required == "true" else "skipped"
     results[job_name]["result"] = perf
@@ -2296,6 +2297,7 @@ def test_the_release_gate_runs_only_for_a_pull_request_from_this_repository(
 
     def ci_gate(perf_result):
         results = {name: {"result": "success", "outputs": {}} for name in gate["needs"]}
+        results["ci-pipeline"]["outputs"]["flow_scope"] = "all"  # the queue runs every file
         results["perf"]["result"] = results["perf-cov"]["result"] = perf_result
         env = {
             "BIN": str(tmp_path / "bin"),
@@ -2309,6 +2311,41 @@ def test_the_release_gate_runs_only_for_a_pull_request_from_this_repository(
         assert ci_gate("success") and not ci_gate("skipped")
     else:
         assert ci_gate("skipped")  # a fork's queued pull request merges without the gate
+
+
+@pytest.mark.parametrize(
+    "event, flow_scope, passes",
+    [
+        ("pull_request", "selected", True),  # a pull request may run a selection
+        ("pull_request", "all", True),
+        ("merge_group", "all", True),
+        ("merge_group", "selected", False),  # the queue runs every flow test file
+        ("merge_group", None, False),  # ... and says so: a missing scope is not "all"
+    ],
+)
+def test_ci_gate_lets_only_a_pull_request_run_a_flow_test_selection(
+    tmp_path, event, flow_scope, passes
+):
+    import shutil
+
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
+    job = workflow("rust-pr.yml")["jobs"]["ci-gate"]
+    step = job["steps"][0]
+    assert step["env"]["EVENT"] == "${{ github.event_name }}"
+    results = {name: {"result": "success", "outputs": {}} for name in job["needs"]}
+    results["perf"]["result"] = results["perf-cov"]["result"] = "skipped"
+    if flow_scope is not None:
+        results["ci-pipeline"]["outputs"]["flow_scope"] = flow_scope
+    (tmp_path / "bin").mkdir()
+    env = {
+        "BIN": str(tmp_path / "bin"),
+        "RESULTS": json.dumps(results),
+        "EVENT": event,
+        "PERF_REQUIRED": "false",
+    }
+    run = run_step(step["run"], tmp_path, env)
+    assert (run.returncode == 0) == passes, run.stdout + run.stderr
 
 
 def _fork_step(tmp_path, cwd, event, head_repos, perf_below="", head_repo=""):
