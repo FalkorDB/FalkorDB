@@ -44,10 +44,12 @@
 //! `range()` and list literals by producing values on the fly — a lazy
 //! [`RangeIter`] or an inline spread — without materializing the whole list.
 
+use arcstr::ArcStr;
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use orx_tree::{Dyn, DynNode, DynTree, NodeIdx, NodeRef};
+use orx_tree::{Dfs, Dyn, DynNode, DynTree, NodeIdx, NodeRef};
 use regex::NoExpand;
 use smallvec::SmallVec;
 use thin_vec::{ThinVec, thin_vec};
@@ -56,13 +58,17 @@ use crate::{
     graph::graph::NodeId,
     parser::ast::{ExprIR, QuantifierType, RegexFn, RegexFnKind, Variable},
     runtime::{
-        batch::{Batch, BatchRow, Column, FloatLane, NullBitmap, classify_numeric},
+        batch::{
+            BATCH_SIZE, Batch, BatchRow, Column, FloatLane, NullBitmap, classify_numeric,
+            classify_stored_slice,
+        },
         functions::{FnType, Type, apply_pow, regex_captures_list},
         ops::batched_result_emitter::RowIter,
         ordermap::OrderMap,
         row::{Row, RowView},
         runtime::Runtime,
         value::{CompareValue, Contains, DisjointOrNull, Value, ValueTypeOf},
+        vector_expr::{ExprColumn, VectorEval},
     },
 };
 
@@ -163,7 +169,7 @@ struct NeighborIter {
 impl NeighborIter {
     fn new(
         g: &crate::graph::graph::Graph,
-        rel_types: &[Arc<String>],
+        rel_types: &[ArcStr],
         directed: bool,
     ) -> Self {
         let mut fwd = Vec::new();
@@ -203,7 +209,7 @@ impl NeighborIter {
     /// holds the sources of edges pointing at `n`.
     fn new_reversed(
         g: &crate::graph::graph::Graph,
-        rel_types: &[Arc<String>],
+        rel_types: &[ArcStr],
     ) -> Self {
         let mut fwd = Vec::new();
         if rel_types.is_empty() {
@@ -264,6 +270,149 @@ impl NeighborIter {
 /// callers can pre-resolve nodes once and call [`ExprEval::eval_node`]
 /// directly, paying no validation at all.
 pub type ExprNode<'t> = DynNode<'t, ExprIR<Variable>>;
+
+/// Elements a list comprehension / quantifier body is evaluated over at a
+/// time: one batch, since the columnar path evaluates each chunk as a
+/// [`Batch`]. Bounds its scratch columns whatever the list length.
+const LIST_LOOP_CHUNK: usize = BATCH_SIZE;
+
+/// Smallest chunk the columnar path is tried on. Below it, building a batch
+/// costs more than the per-element tree walks it saves.
+const LIST_LOOP_VECTOR_MIN: usize = 16;
+
+/// The body of one list comprehension (`[x IN l WHERE p | e]`) or quantifier
+/// (`any(x IN l WHERE p)`) evaluation, run over the list a chunk at a time by
+/// [`ExprEval::list_loop_chunk`].
+///
+/// A chunk is evaluated *columnarly* when the body allows it: the loop
+/// variable becomes a batch column holding the chunk, every outer variable
+/// the body reads becomes a broadcast column, and [`VectorEval`] evaluates the
+/// predicate (then the projection, over the rows that passed) once per chunk.
+/// `n.prop` over a chunk of nodes is then one bulk attribute fetch, and a
+/// comparison one typed pass, instead of a full tree walk, a row write and a
+/// `Value` round trip per element. Everything else runs per element through
+/// an owned [`Row`], as before.
+struct ListLoop<'a> {
+    var: &'a Variable,
+    /// `None` for the always-true `WHERE` the parser supplies when absent.
+    predicate: Option<ExprNode<'a>>,
+    /// `None` for the identity projection (`[x IN l WHERE p]`) — and for a
+    /// quantifier, which has none.
+    projection: Option<ExprNode<'a>>,
+    /// The per-element row, snapshotted from the environment on first use.
+    row: Option<Row>,
+    /// `None`: not yet decided. `Some(None)`: the body must run per element.
+    /// `Some(Some(outer))`: columnar, with these outer bindings broadcast.
+    #[allow(
+        clippy::option_option,
+        reason = "three states: undecided, per-element, columnar"
+    )]
+    plan: Option<Option<Vec<(u32, Value)>>>,
+}
+
+/// What a [`ListLoop`] does with each element's result.
+enum LoopSink<'s> {
+    /// List comprehension: elements whose predicate is `true`, projected.
+    Collect(&'s mut ThinVec<Value>),
+    /// Quantifier: how many predicates were `[true, false, null]`.
+    Count(&'s mut [usize; 3]),
+    /// `size()` of a list comprehension: how many elements it would hold.
+    Tally(&'s mut usize),
+}
+
+/// True for `size(<list comprehension>)`, which
+/// [`ExprEval::eval_list_comprehension`] answers by counting.
+pub(crate) fn counts_comprehension(node: &ExprNode<'_>) -> bool {
+    // Cheapest test first: this runs for every function call evaluated.
+    node.num_children() == 1
+        && matches!(node.child(0).data(), ExprIR::ListComprehension(_))
+        && matches!(node.data(), ExprIR::FuncInvocation(func) if func.name == "size")
+}
+
+impl<'a> ListLoop<'a> {
+    fn new(
+        var: &'a Variable,
+        predicate: Option<ExprNode<'a>>,
+        projection: Option<ExprNode<'a>>,
+    ) -> Self {
+        let predicate =
+            predicate.filter(|p| !matches!(p.data(), ExprIR::Constant(Value::Bool(true))));
+        let projection =
+            projection.filter(|p| !matches!(p.data(), ExprIR::Variable(v) if v.id == var.id));
+        Self {
+            var,
+            predicate,
+            projection,
+            row: None,
+            plan: None,
+        }
+    }
+
+    /// The outer bindings to broadcast when the body can be evaluated
+    /// columnarly, or `None` when it must run per element. Decided once per
+    /// evaluation, on the first chunk large enough to ask.
+    fn vector_plan<R: RowView + ?Sized>(
+        &mut self,
+        env: &R,
+    ) -> Option<&[(u32, Value)]> {
+        if self.plan.is_none() {
+            let body = || {
+                self.predicate
+                    .iter()
+                    .chain(self.projection.iter())
+                    .flat_map(NodeRef::walk::<Dfs>)
+            };
+            let plan = body()
+                .all(columnar_node)
+                .then(|| {
+                    body()
+                        .filter_map(|data| match data {
+                            ExprIR::Variable(v) if v.id != self.var.id => Some(v.id),
+                            _ => None,
+                        })
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        // An unresolvable variable is an error the per-element
+                        // path reports; leave it to that path.
+                        .map(|id| env.value_at(id).map(|v| (id, v)))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .flatten();
+            self.plan = Some(plan);
+        }
+        self.plan.as_ref().and_then(|p| p.as_deref())
+    }
+}
+
+/// False for a body node the columnar path must not take: one that reads the
+/// whole row (a nested plan), aggregates, or writes — the last so that a write
+/// keeps happening in per-element order, as does a call to a UDF or a
+/// non-deterministic function — or binds variables of its own (a nested
+/// comprehension, quantifier or `reduce`), so that the only variable a
+/// columnar body binds is the loop variable, which every batch row holds.
+fn columnar_node(data: &ExprIR<Variable>) -> bool {
+    match data {
+        ExprIR::ListComprehension(_)
+        | ExprIR::Quantifier { .. }
+        | ExprIR::Reduce(_)
+        | ExprIR::NestedPlan(_)
+        | ExprIR::Pattern(_)
+        | ExprIR::PatternComprehension(_)
+        | ExprIR::Distinct => false,
+        // A UDF may keep state in its JavaScript globals, and `rand()` and the
+        // like draw a value per call: both depend on the per-element order of
+        // calls, and a chunk replayed after a failure would repeat them.
+        ExprIR::FuncInvocation(func) => {
+            !(func.write
+                || func.non_deterministic
+                || matches!(
+                    func.fn_type,
+                    FnType::Aggregation { .. } | FnType::Udf | FnType::Procedure(_)
+                ))
+        }
+        _ => true,
+    }
+}
 
 /// Shared expression evaluator used by both the runtime and the optimizer.
 pub struct ExprEval<'a> {
@@ -412,11 +561,30 @@ impl<'a> ExprEval<'a> {
                 let rhs = self.eval_operand(&node.child(1), env, agg_group_key)?;
                 return lhs + rhs;
             }
+            // `size([x IN l WHERE p])` counts; it never builds the list.
+            ExprIR::FuncInvocation(_) if counts_comprehension(node) => {
+                return self.eval_list_comprehension(&node.child(0), env, agg_group_key, true);
+            }
             // CASE short-circuits, so it cannot go through the eager
             // post-order stack machine below.
             ExprIR::Case { has_subject } => {
                 return self.eval_case(*has_subject, node, env, agg_group_key);
             }
+            // Boolean connectives are the backbone of `WHERE` clauses, and the
+            // per-row `Filter` fallback re-evaluates them for every row that
+            // the vectorized kernels can't serve (any `OR`/`NOT`, or a
+            // conjunction whose operands aren't all `var.attr <op> constant`).
+            //
+            // They short-circuit, so like `CASE` they were never able to use
+            // the eager stack machine in `eval_compound`: each arm there
+            // already recursed into `eval_node` directly and pushed exactly one
+            // value, leaving the two `SmallVec` scratch buffers, the node clone
+            // and the push/pop work loop as pure setup cost on the way in.
+            // Dispatching them here skips that entry overhead entirely.
+            ExprIR::And => return self.eval_and(node, env, agg_group_key),
+            ExprIR::Or => return self.eval_or(node, env, agg_group_key),
+            ExprIR::Not => return self.eval_not(node, env, agg_group_key),
+            ExprIR::Xor => return self.eval_xor(node, env, agg_group_key),
             // Fixed-arity operators, dispatched directly.
             //
             // `eval_compound` below is built to accumulate an arbitrary number
@@ -533,6 +701,108 @@ impl<'a> ExprEval<'a> {
         self.eval_node(&node.child(node.num_children() - 1), env, agg_group_key)
     }
 
+    /// Evaluates `OR` over the children, short-circuiting on the first `true`.
+    ///
+    /// Cypher's three-valued logic: `true` wins outright, otherwise a `null`
+    /// operand makes the result `null`, and only an all-`false` list is `false`.
+    fn eval_or<R: RowView + ?Sized>(
+        &self,
+        node: &ExprNode<'_>,
+        env: Option<&R>,
+        agg_group_key: Option<u64>,
+    ) -> Result<Value, String> {
+        let mut is_null = false;
+        for child in node.children() {
+            match self.eval_node(&child, env, agg_group_key)? {
+                Value::Bool(true) => return Ok(Value::Bool(true)),
+                Value::Bool(false) => {}
+                Value::Null => is_null = true,
+                ir => {
+                    return Err(format!(
+                        "Type mismatch: expected Boolean or Null but was {}",
+                        ir.name()
+                    ));
+                }
+            }
+        }
+        Ok(if is_null {
+            Value::Null
+        } else {
+            Value::Bool(false)
+        })
+    }
+
+    /// Evaluates `AND` over the children, short-circuiting on the first `false`.
+    ///
+    /// Cypher's three-valued logic: `false` wins outright, otherwise a `null`
+    /// operand makes the result `null`, and only an all-`true` list is `true`.
+    fn eval_and<R: RowView + ?Sized>(
+        &self,
+        node: &ExprNode<'_>,
+        env: Option<&R>,
+        agg_group_key: Option<u64>,
+    ) -> Result<Value, String> {
+        let mut is_null = false;
+        for child in node.children() {
+            match self.eval_node(&child, env, agg_group_key)? {
+                Value::Bool(false) => return Ok(Value::Bool(false)),
+                Value::Bool(true) => {}
+                Value::Null => is_null = true,
+                ir => {
+                    return Err(format!(
+                        "Type mismatch: expected Boolean or Null but was {}",
+                        ir.name()
+                    ));
+                }
+            }
+        }
+        Ok(if is_null {
+            Value::Null
+        } else {
+            Value::Bool(true)
+        })
+    }
+
+    /// Evaluates `XOR` by folding the children, short-circuiting on `null`.
+    fn eval_xor<R: RowView + ?Sized>(
+        &self,
+        node: &ExprNode<'_>,
+        env: Option<&R>,
+        agg_group_key: Option<u64>,
+    ) -> Result<Value, String> {
+        let mut last = None;
+        for child in node.children() {
+            match self.eval_node(&child, env, agg_group_key)? {
+                Value::Bool(b) => last = Some(last.map_or(b, |l| logical_xor(l, b))),
+                Value::Null => return Ok(Value::Null),
+                ir => {
+                    return Err(format!(
+                        "Type mismatch: expected Boolean or Null but was {}",
+                        ir.name()
+                    ));
+                }
+            }
+        }
+        Ok(Value::Bool(last.unwrap_or(false)))
+    }
+
+    /// Evaluates `NOT`, propagating `null`.
+    fn eval_not<R: RowView + ?Sized>(
+        &self,
+        node: &ExprNode<'_>,
+        env: Option<&R>,
+        agg_group_key: Option<u64>,
+    ) -> Result<Value, String> {
+        match self.eval_node(&node.child(0), env, agg_group_key)? {
+            Value::Bool(b) => Ok(Value::Bool(!b)),
+            Value::Null => Ok(Value::Null),
+            v => Err(format!(
+                "Type mismatch: expected Boolean or Null but was {}",
+                v.name()
+            )),
+        }
+    }
+
     /// Out-of-line continuation of [`eval_node`](Self::eval_node) for
     /// compound expressions. Kept separate so `eval_node`'s leaf/simple
     /// dispatch stays small enough to inline into hot per-row loops without
@@ -641,95 +911,10 @@ impl<'a> ExprEval<'a> {
                         _ => res.push(Value::Bool(false)),
                     }
                 }
-                ExprIR::Or => {
-                    let mut is_null = false;
-                    let mut found = false;
-                    for child in node.children() {
-                        match self.eval_node(&child, env, agg_group_key)? {
-                            Value::Bool(true) => {
-                                found = true;
-                                res.push(Value::Bool(true));
-                                break;
-                            }
-                            Value::Bool(false) => {}
-                            Value::Null => is_null = true,
-                            ir => {
-                                return Err(format!(
-                                    "Type mismatch: expected Boolean or Null but was {}",
-                                    ir.name()
-                                ));
-                            }
-                        }
-                    }
-                    if !found {
-                        if is_null {
-                            res.push(Value::Null);
-                        } else {
-                            res.push(Value::Bool(false));
-                        }
-                    }
-                }
-                ExprIR::Xor => {
-                    let mut last = None;
-                    let mut found = false;
-                    for child in node.children() {
-                        match self.eval_node(&child, env, agg_group_key)? {
-                            Value::Bool(b) => last = Some(last.map_or(b, |l| logical_xor(l, b))),
-                            Value::Null => {
-                                found = true;
-                                res.push(Value::Null);
-                                break;
-                            }
-                            ir => {
-                                return Err(format!(
-                                    "Type mismatch: expected Boolean or Null but was {}",
-                                    ir.name()
-                                ));
-                            }
-                        }
-                    }
-                    if !found {
-                        res.push(Value::Bool(last.unwrap_or(false)));
-                    }
-                }
-                ExprIR::And => {
-                    let mut is_null = false;
-                    let mut found = false;
-                    for child in node.children() {
-                        match self.eval_node(&child, env, agg_group_key)? {
-                            Value::Bool(false) => {
-                                found = true;
-                                res.push(Value::Bool(false));
-                                break;
-                            }
-                            Value::Bool(true) => {}
-                            Value::Null => is_null = true,
-                            ir => {
-                                return Err(format!(
-                                    "Type mismatch: expected Boolean or Null but was {}",
-                                    ir.name()
-                                ));
-                            }
-                        }
-                    }
-                    if !found {
-                        if is_null {
-                            res.push(Value::Null);
-                        } else {
-                            res.push(Value::Bool(true));
-                        }
-                    }
-                }
-                ExprIR::Not => match self.eval_node(&node.child(0), env, agg_group_key)? {
-                    Value::Bool(b) => res.push(Value::Bool(!b)),
-                    Value::Null => res.push(Value::Null),
-                    v => {
-                        return Err(format!(
-                            "Type mismatch: expected Boolean or Null but was {}",
-                            v.name()
-                        ));
-                    }
-                },
+                ExprIR::Or => res.push(self.eval_or(&node, env, agg_group_key)?),
+                ExprIR::Xor => res.push(self.eval_xor(&node, env, agg_group_key)?),
+                ExprIR::And => res.push(self.eval_and(&node, env, agg_group_key)?),
+                ExprIR::Not => res.push(self.eval_not(&node, env, agg_group_key)?),
                 ExprIR::Negate => match self.eval_node(&node.child(0), env, agg_group_key)? {
                     Value::Int(i) => res.push(Value::Int(i.checked_neg().ok_or_else(|| {
                         String::from("ArgumentError: integer overflow in unary minus")
@@ -798,7 +983,7 @@ impl<'a> ExprEval<'a> {
                 ExprIR::In => {
                     let value = self.eval_node(&node.child(0), env, agg_group_key)?;
                     let list = self.eval_node(&node.child(1), env, agg_group_key)?;
-                    res.push(list_contains(&list, value)?);
+                    res.push(self.in_list(&node.child(1), &list, value)?);
                 }
                 ExprIR::Add => res.push(
                     node.children()
@@ -884,6 +1069,16 @@ impl<'a> ExprEval<'a> {
                 }
                 ExprIR::CompiledRegex(rf) => {
                     res.push(self.eval_compiled_regex(rf, &node, env, agg_group_key)?);
+                }
+                // `size([x IN l | ...])` inside a list literal or another
+                // function's arguments counts too, as in `eval_node`.
+                ExprIR::FuncInvocation(_) if counts_comprehension(&node) => {
+                    res.push(self.eval_list_comprehension(
+                        &node.child(0),
+                        env,
+                        agg_group_key,
+                        true,
+                    )?);
                 }
                 ExprIR::FuncInvocation(func) => {
                     let rt = self.rt()?;
@@ -1008,90 +1203,10 @@ impl<'a> ExprEval<'a> {
                     quantifier_type: quantifier,
                     var,
                 } => {
-                    let list = self.eval_node(&node.child(0), env, agg_group_key)?;
-                    match list {
-                        Value::List(values) => {
-                            let e = env.ok_or_else(|| String::from("Variable not found"))?;
-                            let mut row = e.to_owned_row();
-                            let mut t = 0;
-                            let mut f = 0;
-                            let mut n = 0;
-                            for value in values.iter().cloned() {
-                                row.insert(var, value);
-
-                                match self.eval_node(&node.child(1), Some(&row), agg_group_key)? {
-                                    Value::Bool(true) => t += 1,
-                                    Value::Bool(false) => f += 1,
-                                    Value::Null => n += 1,
-                                    value => {
-                                        return Err(format!(
-                                            "Type mismatch: expected Boolean but was {}",
-                                            value.name()
-                                        ));
-                                    }
-                                }
-                            }
-
-                            res.push(eval_quantifier(quantifier, t, f, n));
-                        }
-                        Value::Null => res.push(Value::Null),
-                        value => {
-                            return Err(format!(
-                                "Type mismatch: expected List but was {}",
-                                value.name()
-                            ));
-                        }
-                    }
+                    res.push(self.eval_quantifier(&node, quantifier, var, env, agg_group_key)?);
                 }
-                ExprIR::ListComprehension(var) => {
-                    let e = env.ok_or_else(|| String::from("Variable not found"))?;
-                    let mut row = e.to_owned_row();
-                    let mut acc = thin_vec![];
-                    // A list literal or `range(..)` always yields a list, so
-                    // stream it without materialising (`eval_iter_expr`). Any
-                    // other source is checked here: `eval_iter_expr`'s UNWIND
-                    // fallback would turn null into no rows and a scalar into
-                    // one, where a comprehension gives null / a type error.
-                    let source = node.child(0);
-                    let streams = matches!(source.data(), ExprIR::List)
-                        || matches!(source.data(), ExprIR::FuncInvocation(func) if func.name == "range");
-                    let items = if streams {
-                        self.eval_iter_expr(&source, env)?
-                    } else {
-                        match self.eval_node(&source, env, agg_group_key)? {
-                            Value::List(values) => Some(RowIter::many(Box::new(
-                                Arc::unwrap_or_clone(values).into_iter(),
-                            ))),
-                            Value::Null => {
-                                res.push(Value::Null);
-                                continue;
-                            }
-                            value => {
-                                return Err(format!(
-                                    "Type mismatch: expected List or Null but was {}",
-                                    value.name()
-                                ));
-                            }
-                        }
-                    };
-                    if let Some(result) = items {
-                        for value in result {
-                            row.insert(var, value);
-                            match self.eval_node(&node.child(1), Some(&row), agg_group_key)? {
-                                Value::Bool(true) => {}
-                                Value::Bool(false) | Value::Null => continue,
-                                value => {
-                                    return Err(format!(
-                                        "Type mismatch: expected Boolean but was {}",
-                                        value.name()
-                                    ));
-                                }
-                            }
-                            acc.push(self.eval_node(&node.child(2), Some(&row), agg_group_key)?);
-                        }
-                    }
-
-                    res.push(Value::List(Arc::new(acc)));
+                ExprIR::ListComprehension(_) => {
+                    res.push(self.eval_list_comprehension(&node, env, agg_group_key, false)?);
                 }
                 ExprIR::Reduce(vars) => {
                     let (acc_var, iter_var) = (&vars.accumulator, &vars.iterator);
@@ -1174,7 +1289,7 @@ impl<'a> ExprEval<'a> {
     /// bulk-fetch the property for all active rows in one shot and classify it
     /// losslessly. Returns `None` for any other shape, so the caller falls back
     /// to per-row evaluation.
-    fn try_eval_batch_property(
+    pub(crate) fn try_eval_batch_property(
         &self,
         tree: &DynTree<ExprIR<Variable>>,
         batch: &Batch<'_>,
@@ -1217,6 +1332,390 @@ impl<'a> ExprEval<'a> {
             values.push(self.eval_node(&root, Some(&view), None)?);
         }
         Ok(classify_join_keys(values))
+    }
+
+    /// Evaluates the quantifier `node` (`any(x IN l WHERE p)` and friends).
+    ///
+    /// Kept out of line, like the other list loops: `eval_compound` recurses
+    /// for every compound expression, and inlining a loop body into it grows
+    /// the frame every one of those calls pays for.
+    #[inline(never)]
+    fn eval_quantifier<R: RowView + ?Sized>(
+        &self,
+        node: &ExprNode<'_>,
+        quantifier: &QuantifierType,
+        var: &Variable,
+        env: Option<&R>,
+        agg_group_key: Option<u64>,
+    ) -> Result<Value, String> {
+        match self.eval_node(&node.child(0), env, agg_group_key)? {
+            Value::List(values) => {
+                let e = env.ok_or_else(|| String::from("Variable not found"))?;
+                let mut lp = ListLoop::new(var, Some(node.child(1)), None);
+                let mut counts = [0usize; 3];
+                self.list_loop(
+                    &mut lp,
+                    e,
+                    agg_group_key,
+                    &values,
+                    &mut LoopSink::Count(&mut counts),
+                )?;
+                Ok(eval_quantifier(quantifier, counts[0], counts[1], counts[2]))
+            }
+            Value::Null => Ok(Value::Null),
+            value => Err(format!(
+                "Type mismatch: expected List but was {}",
+                value.name()
+            )),
+        }
+    }
+
+    /// Evaluates the list comprehension `node` (`[x IN l WHERE p | e]`): the
+    /// list, or with `count` just its length — what `size()` of it would
+    /// return, without building it. Counting still evaluates the projection,
+    /// so an error it raises is raised either way.
+    #[inline(never)]
+    fn eval_list_comprehension<R: RowView + ?Sized>(
+        &self,
+        node: &ExprNode<'_>,
+        env: Option<&R>,
+        agg_group_key: Option<u64>,
+        count: bool,
+    ) -> Result<Value, String> {
+        let ExprIR::ListComprehension(var) = node.data() else {
+            unreachable!("caller passes a list comprehension")
+        };
+        let e = env.ok_or_else(|| String::from("Variable not found"))?;
+        let mut acc = thin_vec![];
+        let mut passed = 0usize;
+        let mut sink = if count {
+            LoopSink::Tally(&mut passed)
+        } else {
+            LoopSink::Collect(&mut acc)
+        };
+        let mut lp = ListLoop::new(var, Some(node.child(1)), Some(node.child(2)));
+        // A list literal or `range(..)` always yields a list, so stream it
+        // without materialising (`eval_iter_expr`). Any other source is
+        // checked here: `eval_iter_expr`'s UNWIND fallback would turn null
+        // into no rows and a scalar into one, where a comprehension gives
+        // null / a type error.
+        let source = node.child(0);
+        let streams = matches!(source.data(), ExprIR::List)
+            || matches!(source.data(), ExprIR::FuncInvocation(func) if func.name == "range");
+        if streams {
+            if let Some(items) = self.eval_iter_expr(&source, env)? {
+                self.list_loop_iter(&mut lp, e, agg_group_key, items, &mut sink)?;
+            }
+        } else {
+            match self.eval_node(&source, env, agg_group_key)? {
+                // Iterated in place: the list is usually also held by the row
+                // it was read from, so taking it by value would deep-clone
+                // every element.
+                Value::List(values) => {
+                    // The result has at most one entry per element: size it
+                    // once instead of growing it by doubling (a copy of the
+                    // list so far each time), and give back what the filter
+                    // left unused.
+                    if let LoopSink::Collect(acc) = &mut sink {
+                        acc.reserve(values.len());
+                    }
+                    self.list_loop(&mut lp, e, agg_group_key, &values, &mut sink)?;
+                    if acc.capacity() / 2 > acc.len() {
+                        acc.shrink_to_fit();
+                    }
+                }
+                Value::Null => return Ok(Value::Null),
+                value => {
+                    return Err(format!(
+                        "Type mismatch: expected List or Null but was {}",
+                        value.name()
+                    ));
+                }
+            }
+        }
+        Ok(if count {
+            Value::Int(passed as i64)
+        } else {
+            Value::List(Arc::new(acc))
+        })
+    }
+
+    /// Runs `lp`'s body over a stored list, a chunk at a time.
+    #[allow(
+        clippy::inline_always,
+        reason = "a per-row quantifier over a few elements pays this call; measured +1-2% instructions left out of line"
+    )]
+    #[inline(always)]
+    fn list_loop<R: RowView + ?Sized>(
+        &self,
+        lp: &mut ListLoop<'_>,
+        env: &R,
+        agg_group_key: Option<u64>,
+        values: &[Value],
+        sink: &mut LoopSink<'_>,
+    ) -> Result<(), String> {
+        // A short list never takes the columnar path; for the few elements of
+        // a typical per-row quantifier (`any(x IN [a, b, c] WHERE ..)`) the
+        // chunk set-up is a measurable share of the whole call.
+        if values.len() < LIST_LOOP_VECTOR_MIN {
+            for value in values {
+                self.list_loop_element(lp, env, agg_group_key, value, sink)?;
+            }
+            return Ok(());
+        }
+        for chunk in values.chunks(LIST_LOOP_CHUNK) {
+            self.list_loop_chunk(lp, env, agg_group_key, chunk, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Runs `lp`'s body over a streamed source (a list literal or
+    /// `range(..)`). The elements are buffered into chunks only when the
+    /// columnar path can take them, which needs a chunk as a batch column;
+    /// otherwise each is evaluated as the source yields it.
+    fn list_loop_iter<R: RowView + ?Sized>(
+        &self,
+        lp: &mut ListLoop<'_>,
+        env: &R,
+        agg_group_key: Option<u64>,
+        mut items: RowIter<'_, Value>,
+        sink: &mut LoopSink<'_>,
+    ) -> Result<(), String> {
+        if lp.predicate.is_none() && lp.projection.is_none() {
+            match sink {
+                LoopSink::Collect(acc) => acc.extend(items),
+                LoopSink::Count(counts) => counts[0] += items.count(),
+                LoopSink::Tally(n) => **n += items.count(),
+            }
+            return Ok(());
+        }
+        // Sized by the source when it reports its length: a short `range(..)`
+        // in a nested comprehension runs once per outer element, and neither
+        // a full chunk buffer nor a columnar plan pays for itself there.
+        let cap = items
+            .size_hint()
+            .1
+            .map_or(LIST_LOOP_CHUNK, |n| n.min(LIST_LOOP_CHUNK));
+        if cap >= LIST_LOOP_VECTOR_MIN && self.runtime.is_some() && lp.vector_plan(env).is_some() {
+            let mut chunk = Vec::with_capacity(cap);
+            loop {
+                chunk.extend(items.by_ref().take(LIST_LOOP_CHUNK));
+                self.list_loop_chunk(lp, env, agg_group_key, &chunk, sink)?;
+                if chunk.len() < LIST_LOOP_CHUNK {
+                    return Ok(());
+                }
+                chunk.clear();
+            }
+        }
+        for value in items {
+            self.list_loop_element(lp, env, agg_group_key, &value, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Runs `lp`'s body over one chunk of its list, feeding `sink`.
+    ///
+    /// Tries the columnar path first (see [`ListLoop`]). Anything it reports
+    /// as an error is re-run per element instead, so the error raised is the
+    /// one the per-element order meets first; the columnar path commits to
+    /// `sink` only once the whole chunk has succeeded.
+    #[inline]
+    fn list_loop_chunk<R: RowView + ?Sized>(
+        &self,
+        lp: &mut ListLoop<'_>,
+        env: &R,
+        agg_group_key: Option<u64>,
+        chunk: &[Value],
+        sink: &mut LoopSink<'_>,
+    ) -> Result<(), String> {
+        if lp.predicate.is_none() && lp.projection.is_none() {
+            match sink {
+                LoopSink::Collect(acc) => acc.extend_from_slice(chunk),
+                LoopSink::Count(counts) => counts[0] += chunk.len(),
+                LoopSink::Tally(n) => **n += chunk.len(),
+            }
+            return Ok(());
+        }
+        // The columnar path, when the chunk is long enough to pay for a batch
+        // and the body can take it.
+        if chunk.len() >= LIST_LOOP_VECTOR_MIN
+            && let Some(rt) = self.runtime
+            && lp.vector_plan(env).is_some()
+            && let ListLoop {
+                var,
+                predicate,
+                projection,
+                plan: Some(Some(outer)),
+                ..
+            } = &*lp
+            && Self::list_loop_columnar(
+                rt,
+                var,
+                predicate.as_ref(),
+                projection.as_ref(),
+                outer,
+                chunk,
+                sink,
+            )
+            .is_ok()
+        {
+            return Ok(());
+        }
+        for value in chunk {
+            self.list_loop_element(lp, env, agg_group_key, value, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Runs `lp`'s body for one element, through its owned row.
+    #[allow(
+        clippy::inline_always,
+        reason = "runs once per list element; measured +2-3% instructions on short quantifiers left out of line"
+    )]
+    #[inline(always)]
+    fn list_loop_element<R: RowView + ?Sized>(
+        &self,
+        lp: &mut ListLoop<'_>,
+        env: &R,
+        agg_group_key: Option<u64>,
+        value: &Value,
+        sink: &mut LoopSink<'_>,
+    ) -> Result<(), String> {
+        let ListLoop {
+            var,
+            predicate,
+            projection,
+            row,
+            ..
+        } = lp;
+        let row = row.get_or_insert_with(|| env.to_owned_row());
+        row.insert(var, value.clone());
+        let slot = match predicate {
+            Some(p) => {
+                Self::check_predicate_result(&self.eval_node(p, Some(&*row), agg_group_key)?)?
+            }
+            None => 0,
+        };
+        match sink {
+            LoopSink::Count(counts) => counts[slot] += 1,
+            _ if slot != 0 => {}
+            LoopSink::Collect(acc) => acc.push(match projection {
+                Some(p) => self.eval_node(p, Some(&*row), agg_group_key)?,
+                None => value.clone(),
+            }),
+            LoopSink::Tally(n) => {
+                // Evaluated for its errors only.
+                if let Some(p) = projection {
+                    self.eval_node(p, Some(&*row), agg_group_key)?;
+                }
+                **n += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a predicate result counts, as a quantifier tallies them: `0` for
+    /// `true`, `1` for `false`, `2` for null. Anything else is a type error.
+    fn check_predicate_result(pass: &Value) -> Result<usize, String> {
+        match pass {
+            Value::Bool(true) => Ok(0),
+            Value::Bool(false) => Ok(1),
+            Value::Null => Ok(2),
+            value => Err(format!(
+                "Type mismatch: expected Boolean but was {}",
+                value.name()
+            )),
+        }
+    }
+
+    /// The columnar half of [`list_loop_chunk`](Self::list_loop_chunk): one
+    /// batch whose rows are the chunk's elements, the predicate evaluated over
+    /// all of them, the projection over those that passed.
+    #[inline(never)]
+    fn list_loop_columnar(
+        rt: &Runtime<'_>,
+        var: &Variable,
+        predicate: Option<&ExprNode<'_>>,
+        projection: Option<&ExprNode<'_>>,
+        outer: &[(u32, Value)],
+        chunk: &[Value],
+        sink: &mut LoopSink<'_>,
+    ) -> Result<(), String> {
+        let len = chunk.len();
+        let mut batch = Batch::new(0);
+        batch.set_column(var.id, classify_stored_slice(chunk));
+        // An outer binding is the same value on every row: one row, gathered
+        // `len` times, as the result emitter replicates a parent row.
+        for (id, value) in outer {
+            let column = classify_stored_slice(std::slice::from_ref(value));
+            batch.set_column(*id, column.gather(std::iter::repeat_n(0, len)));
+        }
+        let ve = VectorEval::new(rt);
+        let all: Vec<usize> = (0..len).collect();
+        // One pass over the predicate's results: the elements that passed
+        // when the sink reads them, the per-element tallies when it counts.
+        let keep_rows = projection.is_some() || matches!(sink, LoopSink::Collect(_));
+        let mut counts = [0usize; 3];
+        let passed = match predicate {
+            None => {
+                counts[0] = len;
+                all
+            }
+            Some(p) => {
+                let tested = ve.eval(p, &batch, &all)?;
+                let mut passed = all;
+                match &tested {
+                    // Bools columns hold only booleans. A sink that reads rows
+                    // needs only those that passed (and so how many); one
+                    // that counts never reads rows.
+                    ExprColumn::Bools(mask, nulls) if keep_rows => {
+                        passed.retain(|&i| mask[i] && !nulls.is_null(i));
+                        counts[0] = passed.len();
+                    }
+                    ExprColumn::Bools(mask, nulls) => {
+                        for (i, &b) in mask.iter().enumerate() {
+                            counts[if nulls.is_null(i) { 2 } else { usize::from(!b) }] += 1;
+                        }
+                    }
+                    column => {
+                        let slots = (0..len)
+                            .map(|i| Self::check_predicate_result(&column.get(i)))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        for &slot in &slots {
+                            counts[slot] += 1;
+                        }
+                        passed.retain(|&i| slots[i] == 0);
+                    }
+                }
+                passed
+            }
+        };
+        match sink {
+            LoopSink::Count(total) => {
+                for (t, n) in total.iter_mut().zip(counts) {
+                    *t += n;
+                }
+            }
+            LoopSink::Tally(n) => {
+                // Evaluated for its errors only.
+                if let Some(p) = projection
+                    && !passed.is_empty()
+                {
+                    ve.eval(p, &batch, &passed)?;
+                }
+                **n += counts[0];
+            }
+            LoopSink::Collect(acc) => match projection {
+                None if counts[0] == len => acc.extend_from_slice(chunk),
+                None => acc.extend(passed.iter().map(|&i| chunk[i].clone())),
+                Some(p) => {
+                    if !passed.is_empty() {
+                        acc.extend(ve.eval_values(p, &batch, &passed)?);
+                    }
+                }
+            },
+        }
+        Ok(())
     }
 
     // -------------------------------------------------------------------
@@ -1351,11 +1850,11 @@ impl<'a> ExprEval<'a> {
                     return Ok(Value::Null);
                 };
                 match replacement {
-                    None => Ok(Value::String(Arc::new(
+                    None => Ok(Value::String(ArcStr::from(
                         rf.regex.replace_all(text.as_str(), "").into_owned(),
                     ))),
                     Some(Value::Null) => Ok(Value::Null),
-                    Some(Value::String(repl)) => Ok(Value::String(Arc::new(
+                    Some(Value::String(repl)) => Ok(Value::String(ArcStr::from(
                         rf.regex
                             .replace_all(text.as_str(), NoExpand(repl.as_str()))
                             .into_owned(),
@@ -1376,7 +1875,7 @@ impl<'a> ExprEval<'a> {
         node: &ExprNode<'_>,
         env: Option<&R>,
         agg_group_key: Option<u64>,
-        rel_types: &[Arc<String>],
+        rel_types: &[ArcStr],
         min_hops: u32,
         max_hops: Option<u32>,
         directed: bool,
@@ -1465,7 +1964,7 @@ impl<'a> ExprEval<'a> {
         dst_id: crate::graph::graph::NodeId,
         max_level: u64,
         _node_cap: u64,
-        rel_types: &[Arc<String>],
+        rel_types: &[ArcStr],
         min_hops: u32,
     ) -> Value {
         use crate::graph::graph::{NodeId, RelationshipId};
@@ -1768,6 +2267,107 @@ where
     }
 }
 
+/// Shortest list worth hashing: below this the linear scan is as cheap as the
+/// set build and lookup.
+const IN_SET_MIN_LEN: usize = 16;
+
+/// A hashed view of a row-invariant `IN` list, so `x IN $list` costs one
+/// lookup per row instead of a scan of the whole list.
+///
+/// Only a list whose non-null members are all strings, or all integers, gets
+/// one. Cypher equality across other types (`1 = 1.0`, `NaN`, nested lists
+/// holding `NULL`) is not plain hash equality, so those lists, and a probe of
+/// another type, keep the linear scan that defines the semantics.
+pub enum InSet {
+    Strings(rustc_hash::FxHashSet<ArcStr>, bool),
+    Ints(rustc_hash::FxHashSet<i64>, bool),
+}
+
+impl InSet {
+    fn build(list: &[Value]) -> Option<Self> {
+        let has_null = list.iter().any(|v| matches!(v, Value::Null));
+        if list
+            .iter()
+            .all(|v| matches!(v, Value::String(_) | Value::Null))
+        {
+            Some(Self::Strings(
+                list.iter()
+                    .filter_map(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                has_null,
+            ))
+        } else if list
+            .iter()
+            .all(|v| matches!(v, Value::Int(_) | Value::Null))
+        {
+            Some(Self::Ints(
+                list.iter()
+                    .filter_map(|v| match v {
+                        Value::Int(i) => Some(*i),
+                        _ => None,
+                    })
+                    .collect(),
+                has_null,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// `x IN list` when `value` has the set's type; `None` leaves it to the scan.
+    fn contains(
+        &self,
+        value: &Value,
+    ) -> Option<Value> {
+        let (found, has_null) = match (self, value) {
+            (Self::Strings(set, n), Value::String(s)) => (set.contains(s), *n),
+            (Self::Ints(set, n), Value::Int(i)) => (set.contains(i), *n),
+            _ => return None,
+        };
+        Some(if found {
+            Value::Bool(true)
+        } else if has_null {
+            Value::Null
+        } else {
+            Value::Bool(false)
+        })
+    }
+}
+
+impl ExprEval<'_> {
+    /// `value IN list`, hashing the list when it is the same for every row (a
+    /// parameter or a constant) and long enough to pay for it.
+    fn in_list(
+        &self,
+        list_node: &ExprNode<'_>,
+        list: &Value,
+        value: Value,
+    ) -> Result<Value, String> {
+        if let Value::List(l) = list
+            && l.len() >= IN_SET_MIN_LEN
+            && matches!(list_node.data(), ExprIR::Parameter(_) | ExprIR::Constant(_))
+            && let Ok(rt) = self.rt()
+        {
+            // The list stays alive for the query (the parameter map or the plan
+            // holds it), so its address names it for the query's duration.
+            let key = Arc::as_ptr(l) as usize;
+            let set = rt
+                .in_sets
+                .borrow_mut()
+                .entry(key)
+                .or_insert_with(|| InSet::build(l).map(std::rc::Rc::new))
+                .clone();
+            if let Some(found) = set.as_ref().and_then(|s| s.contains(&value)) {
+                return Ok(found);
+            }
+        }
+        list_contains(list, value)
+    }
+}
+
 pub(crate) fn list_contains(
     list: &Value,
     value: Value,
@@ -1822,7 +2422,7 @@ pub(crate) const fn logical_xor(
     (a && !b) || (!a && b)
 }
 
-pub fn evaluate_param(expr: &DynNode<ExprIR<Arc<String>>>) -> Result<Value, String> {
+pub fn evaluate_param(expr: &DynNode<ExprIR<ArcStr>>) -> Result<Value, String> {
     match expr.data() {
         ExprIR::Constant(v) => Ok(v.clone()),
         ExprIR::List => Ok(Value::List(Arc::new(

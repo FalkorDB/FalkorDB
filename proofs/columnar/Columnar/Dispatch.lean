@@ -16,6 +16,7 @@ the tree walk around them:
 | `propertyValues` | `property_values` (:357) |
 | `hasLabels` | `eval_has_labels` (:642) |
 | `perRow` | `eval_per_row` (:706) |
+| `rowIndep`, `rowOnce` | `is_row_independent` and the `Map \| List` arm (#2527): one `eval_node` on `rows[0]`, a `Scalar` |
 | `VectorEval.new` | `new` (:202) |
 
 **`eval_sound`** (main theorem): if every arm is sound *given sound children* — which is
@@ -50,7 +51,8 @@ inductive Kind (Val : Type) where
   | case (hasSubject : Bool)
   | eq | neq | lt | le | gt | ge
   | func (name : String) (aggregation structFn write : Bool)
-  | list | distinct
+  | map | list | distinct
+  | listComp  -- `ListComprehension` (#3437: tested by the `FuncInvocation` guard)
   | other (tag : Nat)
 
 inductive Node (Val : Type) where
@@ -59,6 +61,7 @@ inductive Node (Val : Type) where
 def Node.kind : Node Val → Kind Val | .mk k _ => k
 def Node.cs : Node Val → List (Node Val) | .mk _ cs => cs
 
+-- RUST graph/src/runtime/vectorized.rs `CmpOp::from_expr_ir` [PROVEN] Dispatch fromExprIR: fromExprIR_isSome, fromExprIR_sem, flip_sem, eval_cmp
 /-- `CmpOp::from_expr_ir`. -/
 def fromExprIR : Kind Val → Option CmpOp
   | .eq => some .eq | .neq => some .neq | .lt => some .lt | .le => some .le
@@ -93,6 +96,8 @@ theorem flip_sem (op : CmpOp) (o : Ordering) : opSem op.flip o.swap = opSem op o
 /-- Everything `eval` delegates to. `C` = `ExprColumn`; `Row` = a row index. Arms that
 recurse receive the recursive evaluator restricted to the node's children. -/
 structure Arms (Val C : Type) where
+  rowIndep : Node Val → Bool
+  rowOnce : Node Val → List Nat → Except String C
   scalar : Val → C
   params : String → Option Val
   evalVariable : Nat → List Nat → C
@@ -114,6 +119,12 @@ def isArith : Kind Val → Bool
 
 def isDistinct : Node Val → Bool
   | .mk .distinct _ => true
+  | _ => false
+
+/-- `counts_comprehension` (eval.rs, #3437) on a `FuncInvocation`: `size(<list comprehension>)`,
+which `ExprEval` answers by counting and `VectorEval` leaves to `eval_per_row`. -/
+def countsComp (name : String) : List (Node Val) → Bool
+  | [.mk .listComp _] => name == "size"
   | _ => false
 
 /-- `VectorEval::eval` (:211). Each `if` is one guarded arm, in source order; a failed
@@ -145,8 +156,9 @@ noncomputable def eval : Node Val → List Nat → Except String C
        | [c] => do let x ← sub c rows; A.negate x len
        | _ => A.perRow n rows)
     | .case hs => A.case sub hs n rows
+    | .map | .list => if 0 < len && A.rowIndep n then A.rowOnce n rows else A.perRow n rows
     | .func name agg sf w =>
-      if !agg && !sf && !w && !cs.any isDistinct then
+      if !agg && !countsComp name cs && !sf && !w && !cs.any isDistinct then
         if name = "hasLabels" then
           (match A.hasLabels n rows with
            | some col => .ok col
@@ -164,6 +176,13 @@ noncomputable def eval : Node Val → List Nat → Except String C
        | _ => A.perRow n rows)
 termination_by n => sizeOf n
 decreasing_by all_goals exact h
+
+/-- #3437: `size(<list comprehension>)` is never a function lane; it runs per row, where
+`ExprEval` counts the comprehension without building it. -/
+theorem size_comprehension_per_row (agg sf w : Bool) (cs : List (Node Val)) (rows : List Nat) :
+    eval A (.mk (.func "size" agg sf w) [.mk .listComp cs]) rows =
+      A.perRow (.mk (.func "size" agg sf w) [.mk .listComp cs]) rows := by
+  rw [eval]; simp [countsComp]
 
 /-- The per-row semantics and the soundness contract. -/
 structure RowSem (Val C : Type) where
@@ -183,6 +202,7 @@ def SubSound (n : Node Val) (ev : Node Val → List Nat → Except String C) : P
 /-- What the leaves and lanes guarantee (each proved in its own module, or by the runtime
 contract for parameters / property reads). -/
 structure Lawful : Prop where
+  rowOnce : ∀ n rows col, rows ≠ [] → A.rowIndep n = true → A.rowOnce n rows = .ok col → Sound S n rows col
   scalar : ∀ v n rows, (∀ r ∈ rows, S.rowEval n r = .ok v) → Sound S n rows (A.scalar v)
   const : ∀ v cs r, S.rowEval (.mk (.const v) cs) r = .ok v
   param : ∀ name v cs r, A.params name = some v → S.rowEval (.mk (.param name) cs) r = .ok v
@@ -255,7 +275,14 @@ theorem eval_sound (L : Lawful A S) : ∀ (n : Node Val) (rows : List Nat) (col 
           · exact L.func _ _ rows col sub_sound h
         · exact L.func _ _ rows col sub_sound h
       · exact L.perRow _ rows col h
-    | paren | list | distinct | other _ | add | sub | mul | div | modulo | eq | neq | lt | le | gt | ge =>
+    | map | list =>
+      simp only at h
+      split at h
+      · rename_i hg
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
+        exact L.rowOnce _ rows col (List.ne_nil_of_length_pos hg.1) hg.2 h
+      · exact L.perRow _ rows col h
+    | paren | distinct | listComp | other _ | add | sub | mul | div | modulo | eq | neq | lt | le | gt | ge =>
       simp only at h
       split at h
       · rename_i l r
@@ -526,6 +553,7 @@ theorem perRow_error (ev : Nat → Except String Val) : ∀ (rows : List Nat) (e
 structure VectorEval (R : Type) where
   runtime : R
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::new` [PROVEN] Dispatch VectorEval.new: new_runtime
 def VectorEval.new {R : Type} (r : R) : VectorEval R := ⟨r⟩
 
 theorem new_runtime {R : Type} (r : R) : (VectorEval.new r).runtime = r := rfl

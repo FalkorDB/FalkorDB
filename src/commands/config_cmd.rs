@@ -41,9 +41,9 @@ use crate::config::{
     CONFIGURATION_DELAY_INDEXING, CONFIGURATION_IMPORT_FOLDER, CONFIGURATION_INDEX_WORKER_THREADS,
     CONFIGURATION_JS_HEAP_SIZE, CONFIGURATION_JS_STACK_SIZE, CONFIGURATION_NODE_CREATION_BUFFER,
     CONFIGURATION_TEMP_FOLDER, CONFIGURATION_VKEY_MAX_ENTITY_COUNT, DELTA_MAX_PENDING_CHANGES,
-    EFFECTS_COMPRESSION, EFFECTS_THRESHOLD_DEPRECATED, MAX_INFO_QUERIES, MAX_INFO_QUERIES_CAP,
-    MAX_QUEUED_QUERIES, OMP_THREAD_COUNT, QUERY_MEM_CAPACITY, RESULTSET_SIZE, TIMEOUT,
-    TIMEOUT_DEFAULT, TIMEOUT_MAX, WRITE_LOCK_POLL_INTERVAL, get_thread_count,
+    EFFECTS_COMPRESSION, EFFECTS_THRESHOLD_DEPRECATED, JS_SIZE_MAX, MAX_INFO_QUERIES,
+    MAX_INFO_QUERIES_CAP, MAX_QUEUED_QUERIES, OMP_THREAD_COUNT, QUERY_MEM_CAPACITY, RESULTSET_SIZE,
+    TIMEOUT, TIMEOUT_DEFAULT, TIMEOUT_MAX, WRITE_LOCK_POLL_INTERVAL, get_thread_count,
     normalize_node_creation_buffer,
 };
 use std::sync::atomic::Ordering;
@@ -191,8 +191,10 @@ pub fn validate_config_set(
             // accepted and reported back as the cap
             Ok(ConfigValue::Int(v.min(MAX_INFO_QUERIES_CAP)))
         }
-        // C: a positive integer of at least 1MB, same message for any bad value
+        // C: a positive integer of at least 1MB, same message for any bad value.
+        // Not C: at most the maximum registered with Redis (see `JS_SIZE_MAX`).
         "JS_HEAP_SIZE" | "JS_STACK_SIZE" => match value.parse::<i64>() {
+            Ok(v) if v > JS_SIZE_MAX => Err(format!("{name} must be at most 4GB ({JS_SIZE_MAX})")),
             Ok(v) if v >= JS_MIN_SIZE => Ok(ConfigValue::Int(v)),
             _ => Err(format!("{name} must be at least 1MB ({JS_MIN_SIZE})")),
         },

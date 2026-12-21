@@ -30,11 +30,29 @@ def callOf (f : Fn (V F)) (args : List (V F)) : Except String (V F) := do
   let _ ← f.validate args
   f.call args
 
-/-- `eval_function` (vector_expr.rs). -/
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_function` [PROVEN] FuncLane.evalFunction (columns then foldCall of validate_args_type+call): evalFunction_sound; Lanes foldCall_agree; fold guard func.is_deterministic() (#2527, Fn.isDeterministic): evalFunction_notDet_per_row, evalFunction_udf_per_row
+/-- `eval_function` (vector_expr.rs); the fold guard is `func.is_deterministic()` (`Fn.isDeterministic`:
+not flagged volatile and not a UDF). -/
 def evalFunction (ev : E (V F) → List Nat → Except String (EC F)) (f : Fn (V F)) (cs : List (E (V F)))
     (rows : List Nat) : Except String (EC F) := do
   let columns ← cs.mapM (fun ch => ev ch rows)
-  foldCall (callOf f) (!f.nonDeterministic) columns rows.length
+  foldCall (callOf f) f.isDeterministic columns rows.length
+
+/-- **A UDF call is never folded** (#2527): even over all-`Scalar` arguments, `eval_function`
+calls it once per row, as it does any call that is not deterministic. -/
+theorem evalFunction_notDet_per_row (ev : E (V F) → List Nat → Except String (EC F)) (f : Fn (V F))
+    (cs : List (E (V F))) (rows : List Nat) (h : f.isDeterministic = false) :
+    evalFunction ev f cs rows = (do
+      let columns ← cs.mapM (fun ch => ev ch rows)
+      ((List.range rows.length).mapM (fun i => callOf f (columns.map (·.get i)))).map EC.values) := by
+  simp [evalFunction, foldCall, h]
+
+theorem evalFunction_udf_per_row (ev : E (V F) → List Nat → Except String (EC F)) (f : Fn (V F))
+    (cs : List (E (V F))) (rows : List Nat) (h : f.udf = true) :
+    evalFunction ev f cs rows = (do
+      let columns ← cs.mapM (fun ch => ev ch rows)
+      ((List.range rows.length).mapM (fun i => callOf f (columns.map (·.get i)))).map EC.values) :=
+  evalFunction_notDet_per_row ev f cs rows (by simp [Fn.isDeterministic, h])
 
 theorem mapM_map_ok {α β : Type} (g : α → Except String β) (k : α → β) : ∀ (l : List α),
     l.mapM g = .ok (l.map k) → ∀ x ∈ l, g x = .ok (k x)
@@ -123,6 +141,7 @@ def strConst : E (V F) → Option String
   | .const (.str s) => some s
   | _ => none
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_has_labels` [PROVEN] FuncLane.hasLabelsLane: hasLabelsLane_sound (under HL; HasLabelsFn.hl_hasLabelsFn: the registry hasLabels satisfies HL); Dispatch hasLabels: hasLabels_sound, hasLabels_typecheck_first
 /-- `eval_has_labels` (vector_expr.rs): `col` is `batch.column`. -/
 def hasLabelsLane (rt : RT F) (col : Nat → Column F) (cs : List (E (V F))) (rows : List Nat) : Option (EC F) :=
   match cs with

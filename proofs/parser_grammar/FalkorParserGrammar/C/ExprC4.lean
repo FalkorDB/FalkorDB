@@ -9,9 +9,9 @@ namespace FalkorParserGrammar.C
 #3300): a name, then a `|` (with an optional `:` after it) and another name. A bare `:` after a
 name does not continue the list. -/
 inductive GSpTypes : PS → List Nat → List Nat → PS → Prop
-  | last {s acc t} : identOf s.cur = some t → s.adv.cur ≠ .pipe →
+  | last {s acc t} : identAt s = some t → s.adv.cur ≠ .pipe →
       GSpTypes s acc (acc ++ [t]) s.adv
-  | more {s acc t s1 out s'} : identOf s.cur = some t → s.adv.cur = .pipe →
+  | more {s acc t s1 out s'} : identAt s = some t → s.adv.cur = .pipe →
       (s.adv.adv.cur = .colon ∧ s1 = s.adv.adv.adv ∨ s.adv.adv.cur ≠ .colon ∧ s1 = s.adv.adv) →
       GSpTypes s1 (acc ++ [t]) out s' → GSpTypes s acc out s'
 
@@ -24,7 +24,7 @@ inductive GSpRange : PS → Nat × Option Nat → PS → Prop
 inductive GSpDet : PS → List Nat × Nat × Option Nat → PS → Prop
   | bare {s} : s.cur ≠ .lbrack → GSpDet s ([], 1, some 1) s
   | det {s sa ts sb r sc} : s.cur = .lbrack →
-      (identOf s.adv.cur ≠ none ∧ sa = s.adv.adv ∨ identOf s.adv.cur = none ∧ sa = s.adv) →
+      (identAt s.adv ≠ none ∧ sa = s.adv.adv ∨ identAt s.adv = none ∧ sa = s.adv) →
       (ts = [] ∧ sa.cur ≠ .colon ∧ sb = sa ∨ sa.cur = .colon ∧ GSpTypes sa.adv [] ts sb) →
       GSpRange sb r sc → (∀ p, sc.cur ≠ .param p) → sc.cur ≠ .lbrace → sc.cur = .rbrack →
       GSpDet s (ts, r.1, r.2) sc.adv
@@ -33,12 +33,12 @@ inductive GSpDet : PS → List Nat × Nat × Option Nat → PS → Prop
 (Neo4j syntax; FalkorDB restrictions: bound nodes, min ≤ 1, no filter). -/
 inductive GShortest : PS → ET → PS → Prop
   | mk {s src inc s1 d s2 out s3 dst} :
-      s.cur = .lparen → identOf s.adv.cur = some src → s.adv.adv.cur = .rparen →
+      s.cur = .lparen → identAt s.adv = some src → s.adv.adv.cur = .rparen →
       (inc = true ∧ s.adv.adv.adv.cur = .lt ∧ s.adv.adv.adv.adv.cur = .dash ∧ s1 = s.adv.adv.adv.adv.adv ∨
        inc = false ∧ s.adv.adv.adv.cur ≠ .lt ∧ s.adv.adv.adv.cur = .dash ∧ s1 = s.adv.adv.adv.adv) →
       GSpDet s1 d s2 → s2.cur = .dash →
       (out = true ∧ s2.adv.cur = .gt ∧ s3 = s2.adv.adv ∨ out = false ∧ s3 = s2.adv) →
-      s3.cur = .lparen → identOf s3.adv.cur = some dst → s3.adv.adv.cur = .rparen →
+      s3.cur = .lparen → identAt s3.adv = some dst → s3.adv.adv.cur = .rparen →
       s3.adv.adv.adv.cur = .rparen → d.2.1 ≤ 1 →
       GShortest s (.node (.shortest d.1 d.2.1 d.2.2 (inc || out))
         [leaf (.var (if inc && !out then dst else src)), leaf (.var (if inc && !out then src else dst))])

@@ -75,6 +75,7 @@ theorem classifyPure_lossless (vs : List (SV F)) : (classifyPure vs).toValues = 
     · rename_i fs h; exact mapM_asFloat vs fs h
     · rfl
 
+-- RUST graph/src/runtime/ops/sort.rs `classify_sort_key` [PROVEN] SortKey.classifySortKey: classifySortKey_get, classifyPure_lossless
 /-- sort.rs. `nulls` = the evaluation's `NullBitmap` as a per-row flag list. -/
 def classifySortKey (col : Col F) (nulls : List Bool) : Col F :=
   if nulls.any id then

@@ -58,6 +58,7 @@ def lookupV (m : List (V × List String)) (v : V) : List String :=
   | some p => p.2
   | none => []
 
+-- RUST graph/src/planner/mod.rs `Planner::mark_labels_verified` [PROVEN] E.markLabels: unverified_after_mark, markLabels_mono; soundness vs graph: RemoveVerified.VerifiedSound (REMOVE never unmarks: bug3450_remove_keeps_verified_label, open #3450, property RemoveKeepsVerifiedSound)
 /-- `mark_labels_verified`: no entry for an empty label list; else union in (the Rust also skips a
 label repeated inside `labels`; the inputs are `OrderSet`s, so duplicate-free). -/
 def markLabels (st : MSt) (v : V) (ls : List String) : MSt :=
@@ -98,6 +99,7 @@ theorem markLabels_mono (st : MSt) (v w : V) (ls : List String) (l : String)
     · subst hw; simp only [lookupV_cons_self]; simp_all
     · simp only [lookupV_cons_other _ _ _ _ hw]; exact h
 
+-- RUST graph/src/planner/mod.rs `Planner::unverified_labels` [PROVEN] E.unverified_spec, unverified_mark_self
 theorem unverified_spec (st : MSt) (n : QN) (l : String) :
     l ∈ unverified st n ↔ l ∈ n.labels ∧ ¬ (lookupV st.verified n.alias).contains l := by
   simp [unverified]
@@ -157,6 +159,7 @@ abbrev LW := List (Nat × Nat × Nat)
 
 def lwKey (alias : V) (ptr : Nat) : Nat × Nat × Nat := (alias.id, alias.scope, ptr)
 
+-- RUST graph/src/planner/mod.rs `lower_inline_attrs` [PROVEN] E.lowerInline: lowerInline_fresh, lowerInline_once (at most once per (alias, map)), lowerInline_two_maps (identity, not equality), lowerInline_mem/_mono/_other
 /-- `lower_inline_attrs` (mod.rs): `HashSet::insert` returns false on a repeat → `None`;
 otherwise the key is recorded and the map is lowered with `inline_attrs_to_filter`. -/
 def lowerInline (lw : LW) (alias : V) (attrs : List (String × Ex)) (ptr : Nat) : Option Ex × LW :=
@@ -209,15 +212,18 @@ theorem lowerInline_two_maps (a : V) (as bs : List (String × Ex)) (p q : Nat) (
     rw [lowerInline_other _ _ _ _ _ (by simp [lwKey]; exact fun h => hpq h.symm)]; rfl
   rw [lowerInline_fresh _ _ _ _ this]
 
+-- RUST graph/src/planner/mod.rs `strip_node_attrs` [PROVEN] E.stripNode: stripNode_spec (attrs [], alias/labels/map identity kept), stripNode_self (same node when nothing to strip)
 /-- `strip_node_attrs` (mod.rs): the same node when there is nothing to strip. -/
 def stripNode (n : QN) : QN := if n.attrs.isEmpty then n else { n with attrs := [] }
 
+-- RUST graph/src/planner/mod.rs `strip_rel_attrs` [PROVEN] E.stripRel: stripRel_spec (edge and endpoint attrs [], alias/named/kind, endpoint alias/labels and the attrs-map identities kept; the model's QR carries no relationship types, direction, hop bounds or all_shortest_paths, so those are outside the claim)
 /-- `strip_rel_attrs` (mod.rs). `Arc::ptr_eq(&from, &rel.from)` holds exactly when
 `strip_node_attrs` returned its argument, i.e. when `from` has no attrs (`stripNode_self`). -/
 def stripRel (r : QR) : QR :=
   if r.attrs.isEmpty && r.frm.attrs.isEmpty && r.to.attrs.isEmpty then r
   else { r with attrs := [], frm := stripNode r.frm, to := stripNode r.to }
 
+-- RUST graph/src/planner/mod.rs `strip_endpoint_attrs` [PROVEN] E.stripEndpoints: stripEndpoints_spec (edge attrs kept, endpoint attrs [], same fields as stripRel_spec kept; relationship types/direction/hop bounds not modelled), walk_keeps_edge_attrs
 /-- `strip_endpoint_attrs` (mod.rs): the walks keep their edge's own attrs. -/
 def stripEndpoints (r : QR) : QR :=
   if r.frm.attrs.isEmpty && r.to.attrs.isEmpty then r
@@ -430,6 +436,7 @@ theorem topFilters_core (lw : LW) (r : QR) (op : MP) : (topFilters lw r op).1.co
   unfold topFilters
   cases op.isCtEi <;> simp [core_withF]
 
+-- RUST graph/src/planner/mod.rs `Planner::plan_match` [PROVEN] E.firstRel_core/chainRel_core (operator table firstOp/chainOp), chainRel_selfloop_unbound (#2999 fixed by #3102: ExpandInto(Scan(res))), orderRels_perm/orderRels_eq_reference (self_loops_after_binders call, mod.rs:1917), sortRels_spec/tiers, planComp_binds, labelStep_spec/verifies, nodeOnly_*, elide_*, planMatch_join/cp; #2390: firstRel_/chainRel_lowers_from/_to, firstRel_/chainRel_edge_pred, walk_keeps_edge_attrs, planComp_stripped/planMatch_stripped; Match.selfloop_scan_keeps_chain; #3335: bound filters as Filter(and_of(bound_filters)) (planMatch, planMatch_join; meaning AndOf.tv_andOf); PathBind: BindsAllPaths refuted for a named path over a bound node-only component (nodeOnly_bound_no_paths, boundNode_path_not_built; bugs #2311/#2727/#2737/#2743/#2744/#2725: bug2311_optional_path_null, bug2737_optional_path_null, bug2743_bound_path_drops_rows, bug2744_bound_path_unfed_argument, bug2727_alias_path_drops_rows, bug2725_call_then_bound_path_loses_var); unbound case unbound_path_built; #2981 cross-entity inline attrs lifted to filters (planMatch = planFrom over Lift.liftPattern; QR.lifted emits the edge): planMatch_nolift, planMatch_join_nolift, q2923_lifted, q2923_bound_not_lifted, lifted_rel_emitted, PathBind.planMatch_nodeOnly (keepNode); #3593 promoted walk (orderRels st fv lead = selfLoopsAfterBinders ∘ leadOrder ∘ sortRels): leadingWalk_spec, sortRels_lead_first, sortRels_tiers (sortRels_tiers_none = pre-#3593 statement), leadOrder_spec, leadOrder_perm, outwardGo_outward, planOrder_lead, ex2558_walk_leads (planComp/planMatch over WI, WI.forClause)
 /-- The operator chosen for the first hop (attribute filters stripped): `firstOp`'s table. -/
 theorem firstRel_core (st : MSt) (c : Comp) (lw : LW) (r : QR) :
     (firstRel st c lw r).1.core = firstOp st c lw r := by

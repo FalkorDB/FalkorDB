@@ -98,6 +98,7 @@ example : uniqueCollideC    (.kbool true) (.kint 1) = true  := by simp [uniqueCo
 example : uniqueCollideRust (.klist [.kint 1, .kint 2]) (.klist [.kint 1, .kint 2]) = true  := by simp [uniqueCollideRust, uniqueCollideC, keyEmpty, rustFrag, cNumOf]
 example : uniqueCollideC    (.klist [.kint 1, .kint 2]) (.klist [.kint 1, .kint 2]) = false := by simp [uniqueCollideRust, uniqueCollideC, keyEmpty, rustFrag, cNumOf]
 
+-- RUST graph/src/graph/graph.rs `Graph::build_composite_key` [PROVEN] Constraint.rust_C_unique_disagree, disagreement_two_sided; repro lean_graph_persist
 /-- **The two engines' UNIQUE decision is not the same function.** There exist
 value pairs on which `uniqueCollideRust` and `uniqueCollideC` disagree — so a
 graph the primary (or C) accepts can be one the other rejects, and vice-versa.
@@ -132,6 +133,8 @@ def hasDup (coll : KVal → KVal → Bool) : List KVal → Bool
 def rustConstraintOK (vals : List KVal) : Bool := !hasDup uniqueCollideRust vals
 def cConstraintOK    (vals : List KVal) : Bool := !hasDup uniqueCollideC vals
 
+-- RUST graph/src/graph/graph.rs `Graph::create_constraint` [PROVEN] Constraint.constraint_creation_diverges (counterexample vs C, confirmed live)
+-- RUST graph/src/graph/graph.rs `Graph::validate_unique_constraint` [PROVEN] Constraint.constraint_creation_diverges, rust_C_unique_disagree
 /-- **CONFIRMED (constraint_over_existing).** Over data that already holds `1` and
 `1.0`, Rust brings the UNIQUE constraint up `Operational`; C marks it `FAILED`.
 So the same stored graph carries a constraint the two engines report opposite
@@ -151,6 +154,7 @@ as: a value satisfies the mandatory check iff it is not NULL. -/
 def mandatorySatisfied (v : KVal) : Bool := !keyEmpty v
 def mandatorySatisfiedC : KVal → Bool | .knull => false | _ => true
 
+-- RUST graph/src/graph/graph.rs `Graph::validate_mandatory_constraint` [PROVEN] Constraint.mandatory_agrees
 theorem mandatory_agrees (v : KVal) : mandatorySatisfied v = mandatorySatisfiedC v := by
   cases v <;> simp [mandatorySatisfied, mandatorySatisfiedC, keyEmpty]
 

@@ -48,6 +48,8 @@ inductive Expr where
   | div (a b : Expr)
   /-- one step of the `ExprIR::And` loop: `and a rest` -/
   | and (a b : Expr)
+  /-- one step of the `ExprIR::Or` loop (dual of `and`): `or a rest` -/
+  | or (a b : Expr)
   /-- `a ^ b` (`ExprIR::Pow`, eval.rs, since #2904) -/
   | pow (a b : Expr)
 deriving Repr
@@ -55,7 +57,7 @@ deriving Repr
 def Expr.vars : Expr → List Var
   | .lit _ => []
   | .var v => [v]
-  | .eq a b | .neq a b | .lt a b | .gt a b | .sub a b | .div a b | .and a b | .pow a b =>
+  | .eq a b | .neq a b | .lt a b | .gt a b | .sub a b | .div a b | .and a b | .or a b | .pow a b =>
     a.vars ++ b.vars
 
 def cmpEq : Val → Val → Val
@@ -67,6 +69,7 @@ def cmpEq : Val → Val → Val
 
 def cmpLt : Val → Val → Val
   | .int a, .int b => .bool (decide (a < b))
+  | .bool a, .bool b => .bool (!a && b)   -- `compare_value` (value.rs) orders Bool by `a.cmp(b)`: false < true
   | .str a, .str b => .bool (decide (a < b))
   | _, _ => .null   -- ComparedNull / Disjoint → NULL (eval.rs `Lt` arm)
 
@@ -86,6 +89,22 @@ def andStep (a : Except Err Val) (rest : Unit → Except Err Val) : Except Err V
     match rest () with
     | .ok (.bool false) => .ok (.bool false)
     | .ok (.bool true) => .ok .null
+    | .ok .null => .ok .null
+    | .ok _ => .error .typeMismatch
+    | .error e => .error e
+  | .ok _ => .error .typeMismatch
+
+/-- The `ExprIR::Or` step (eval.rs): `true` short-circuits, an error propagates, `false` continues,
+`null` is remembered (`null OR true = true`, otherwise `null`), a non-boolean is a type error. -/
+def orStep (a : Except Err Val) (rest : Unit → Except Err Val) : Except Err Val :=
+  match a with
+  | .error e => .error e
+  | .ok (.bool true) => .ok (.bool true)
+  | .ok (.bool false) => rest ()
+  | .ok .null =>
+    match rest () with
+    | .ok (.bool true) => .ok (.bool true)
+    | .ok (.bool false) => .ok .null
     | .ok .null => .ok .null
     | .ok _ => .error .typeMismatch
     | .error e => .error e
@@ -128,6 +147,7 @@ def eval (r : Row) : Expr → Except Err Val
   | .sub a b => do let x ← eval r a; let y ← eval r b; subV x y
   | .div a b => do let x ← eval r a; let y ← eval r b; divV x y
   | .and a b => andStep (eval r a) (fun _ => eval r b)
+  | .or a b => orStep (eval r a) (fun _ => eval r b)
   | .pow a b => do let x ← eval r a; let y ← eval r b; powV x y
 
 /-- n-ary AND: `And(c₁,…,cₙ)` — the loop over children, base `true`. -/
@@ -247,7 +267,7 @@ theorem eval_congr (e : Expr) (r₁ r₂ : Row) (h : ∀ v ∈ e.vars, r₁.get 
   | lit => rfl
   | var v => simp [eval, h v (by simp [Expr.vars])]
   | eq a b iha ihb | neq a b iha ihb | lt a b iha ihb | gt a b iha ihb
-  | sub a b iha ihb | div a b iha ihb | and a b iha ihb | pow a b iha ihb =>
+  | sub a b iha ihb | div a b iha ihb | and a b iha ihb | or a b iha ihb | pow a b iha ihb =>
     simp only [Expr.vars, List.mem_append] at h
     simp only [eval]
     rw [iha (fun v hv => h v (Or.inl hv)), ihb (fun v hv => h v (Or.inr hv))]
@@ -296,6 +316,8 @@ theorem passB_append_right (p : Expr) (x y : Row) (h : ∀ v ∈ p.vars, ¬ x.bi
   unfold passB passes
   rw [eval_congr p (x ++ y) y (fun v hv => get_append_right x y v (h v hv))]
 
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `Optimizer::push_conjuncts_down` [PROVEN] the pre-#4101 push_filters_down loop, unchanged: Basic.push_cp_left, push_cp_right, push_extend, push_sort_perm, merge_rust_same, merge_child_first_row; Passes.limit_skip_not_excluded, id_only_routing_unsound; PushPlan.main_left_untouched, main_write_excluded, fixed3352_plan; Pr2845.fixed_keeps_filter, main_sub_fixed; AndOf.flat_passes
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `rebuild_with_cp_split` [PROVEN] Basic.push_cp_left/right (CP associativity/regrouping of branches as the same identity); #3335 rebuilds the filter with ExprIR::and_of: AndOf.flat_passes (same Filter verdict, errors included), flat_eval
 /-- **push_filters_down, CP left child**: a conjunct covered by the left branch
 may be evaluated below the product. -/
 theorem push_cp_left (p : Expr) (xs ys : List Row) (hc : Covers p xs) :
@@ -469,6 +491,7 @@ theorem merge_rust_same (p q : Expr) (xs : List Row)
 
 /-! ## eliminate_true_filters -/
 
+-- RUST graph/src/planner/optimizer/eliminate_true_filters.rs `Optimizer::eliminate_true_filters` [PROVEN] Basic.filter_true, filter_and_single; ConstEval.constTrue_filter (whole filter), andLoop_drop_constTrue (conjuncts; andLoop_drop_true with htrue discharged by constEval_sound since #2904); #3335 rebuilds the filter with ExprIR::and_of: AndOf.flat_passes (same Filter verdict, errors included), flat_eval
 theorem filter_true (xs : List Row) : filterRows (.lit (.bool true)) xs = .ok xs := by
   induction xs with
   | nil => rfl

@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import glob
 import math
+import re
 import shutil
 import subprocess
 import time
@@ -87,13 +88,29 @@ MAX_SPAN = 4000
 # lands in the table looking like a measurement.
 MAX_REL_ERR = 0.02
 
+# The setup's wait for an index it created. A check is one redis-cli round trip,
+# ~0.4M server instructions, and ~1M with the sleep after it (the idle module
+# runs ~6M a second), measured natively, not under callgrind. How many checks a
+# run makes depends on timing, so two runs of a pair can differ by a check or
+# two: ~0.33% of a row per extra check, since the span is sized from
+# DRIFT_INSTR. The deadline turns a build that never finishes into a skipped
+# query instead of a hung job.
+INDEX_STATUS_QUERY = "CALL db.indexes() YIELD status RETURN status"
+# A setup statement that creates an index: CREATE [RANGE|FULLTEXT|VECTOR] INDEX,
+# or a db.idx.*.create* procedure.
+CREATES_INDEX = re.compile(r"\bCREATE\s+(?:\w+\s+)?INDEX\b|\bdb\.idx\.\w+\.create", re.IGNORECASE)
+INDEX_POLL_SECONDS = 0.1
+INDEX_READY_TIMEOUT_SECONDS = 600
+
 # A small graph that supports the cg-flagged subset. Deliberately not the full
 # SETUP: that builds 10k nodes, 20k edges, vector and fulltext indexes,
 # constraints, UDFs and a DEBUG RELOAD, and every one of those instructions
 # would be paid twice per measured query under instrumentation.
 #
 # The Person index is created before the ring so the ring build is index-driven
-# rather than a 1000x1000 nested scan.
+# rather than a 1000x1000 nested scan. Creating it is not enough: the index
+# builds on a background thread, and the runner waits for it before the next
+# statement (`Runner._await_indexes`).
 CG_SETUP: tuple[str, ...] = (
     (
         "UNWIND range(0, 999) AS i "
@@ -201,8 +218,7 @@ class Runner:
         server = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             self._wait_ready(server)
-            for stmt in self.setup:
-                self._cli(*self._graph_cmd(stmt))
+            self._build_graph()
             for extra in also_run:
                 self._cli(*self._graph_cmd(extra), check=False)
             if reps:
@@ -231,6 +247,39 @@ class Runner:
             raise Skipped(f"no parseable callgrind output in {self.outdir}")
         return max(totals)
 
+    def _build_graph(self) -> None:
+        for stmt in self.setup:
+            self._cli(*self._graph_cmd(stmt))
+            if CREATES_INDEX.search(stmt):
+                self._await_indexes()
+
+    def _await_indexes(self) -> None:
+        """Return once every index of the graph has finished building.
+
+        `CREATE INDEX` returns while the index is still being built on a
+        background thread, and a query planned before the build finishes does
+        not use it. For CG_SETUP's ring build that means a 1000x1000 scan:
+        index plus ring cost ~354M instructions instead of ~24M, measured
+        natively. Whether the build finished first depends on how valgrind
+        schedules the threads, so the extra work landed in some runs and not
+        others: in whichever run of the differenced pair it hit, it either
+        inflated a query's cost 45x or made the pair inconsistent and the query
+        was skipped. Run 49351352167 lost seven rows that way.
+        """
+        deadline = time.monotonic() + INDEX_READY_TIMEOUT_SECONDS
+        while True:
+            reply = self._cli(*self._graph_cmd(INDEX_STATUS_QUERY))
+            if "UNDER CONSTRUCTION" not in reply:
+                if "OPERATIONAL" in reply:
+                    return
+                raise Skipped(f"db.indexes lists no index after CREATE INDEX: {reply[:200]!r}")
+            if time.monotonic() >= deadline:
+                raise Skipped(
+                    f"an index was still building after {INDEX_READY_TIMEOUT_SECONDS}s "
+                    "under callgrind"
+                )
+            time.sleep(INDEX_POLL_SECONDS)
+
     def _graph_cmd(self, cypher: str) -> tuple[str, ...]:
         # In bare mode there is no module, so the payload is a plain PING-ish
         # command the differencing can still be validated against.
@@ -255,7 +304,7 @@ class Runner:
         """
         try:
             out = subprocess.run(
-                ["redis-cli", "-p", str(self.port), *args],
+                ["redis-cli", "--no-raw", "-p", str(self.port), *args],
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -267,6 +316,11 @@ class Runner:
                 f"redis-cli {' '.join(args)} failed (exit {out.returncode}): "
                 f"{out.stderr.strip()[:200]}"
             )
+        # redis-cli exits 0 for an error reply, and with -r repeats past it; under
+        # --no-raw each one is a line starting "(error)".
+        if check and any(line.startswith("(error)") for line in out.stdout.splitlines()):
+            first = next(line for line in out.stdout.splitlines() if line.startswith("(error)"))
+            raise Skipped(f"redis-cli {' '.join(args)} got an error reply: {first[:200]}")
         return out.stdout
 
 

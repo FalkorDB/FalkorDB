@@ -81,7 +81,41 @@ theorem node_rt (id : Nat) : rt (.node id) := by
   unfold rt; cases id <;> rfl
 theorem rel_rt (id : Nat) : rt (.rel id) := by
   unfold rt; cases id <;> rfl
-theorem point_rt (a b : F64) : rt (.point a b) := rfl
+/-- The coordinates of a point are f32 (`Point::new(lat as f32, lon as f32)`, point stores
+`latitude`/`longitude` as f32): a JS object marked `"point"` comes back with each coordinate
+narrowed to the nearest f32. -/
+theorem fromJs_point (a b : F64) :
+    fromJs H0 (.obj [("__falkor_type".toList, .str "point"), ("latitude".toList, .num a),
+      ("longitude".toList, .num b)] .plain) = .ok (.point a.narrow32 b.narrow32) := rfl
+
+/-- A point whose coordinates are f32 values (`narrow32 a = a`, which is what every stored point
+holds) round trips. -/
+theorem point_rt (a b : F64) (ha : a.narrow32 = a) (hb : b.narrow32 = b) : rt (.point a b) := by
+  have h : (toJs (.point a b) >>= fromJs H0) = .ok (.point a.narrow32 b.narrow32) := rfl
+  rw [ha, hb] at h
+  exact h
+
+/-- Latitude `0.1` (the f64 `0.1000000000000000055511151231257827`, bits `0x3FB999999999999A`) is
+stored as the f32 `0.100000001490116119384765625` (bits `0x3FB99999A0000000` widened), which a UDF
+returning the point gives back, as `latitude: 0.100000001490116`. -/
+theorem point_lat_0_1 :
+    fromJs H0 (.obj [("__falkor_type".toList, .str "point"),
+      ("latitude".toList, .num (.frac 4591870180066957722)), ("longitude".toList, .num (.zero false))] .plain)
+      = .ok (.point (.frac 4591870180174331904) (.zero false)) := by
+  rw [fromJs_point]
+  have h : (F64.frac 4591870180066957722).narrow32 = .frac 4591870180174331904 := by decide
+  rw [h]; rfl
+
+/-- f32 rounding: ties to even (`16777217` → `16777216`, `16777219` → `16777220`), overflow to
+infinity (`1e39`), underflow to zero (`1e-46`) and to a subnormal (`1.5e-45` →
+`1.401298464324817e-45`), values that are already f32 unchanged. -/
+theorem narrow32_cases :
+    (F64.integ 16777217).narrow32 = .integ 16777216 ∧
+    (F64.integ 16777219).narrow32 = .integ 16777220 ∧
+    (F64.frac 5190260616003865117).narrow32 = .inf false ∧
+    (F64.frac 3918770277926589793).narrow32 = .zero false ∧
+    (F64.frac 3936463288827219979).narrow32 = .frac 3936146074321813504 ∧
+    (F64.frac 4612811918334230528).narrow32 = .frac 4612811918334230528 := by decide
 
 /-- Datetime round trips inside the JS Date range (|ts| ≤ 8.64e12 s). -/
 theorem datetime_rt (ts : Int) (h : (ts * 1000).natAbs ≤ jsDateMax.toNat) : rt (.datetime ts) := by
@@ -207,6 +241,15 @@ theorem plain_obj_is_map (ps : List (List Char × JsV)) (_h1 : tag ps ≠ some "
 theorem constructor_key_roundtrips :
     rt (.map [("constructor".toList, .map [("name".toList, .str "Date")])]) := rfl
 
+/-- **#4162: a repeated key keeps its first place and its last value**, as `OrderMap::from_iter`
+does: `{b: 1, a: null, __falkor_esc_a: 2}` (the escaped key unescapes to `a`) gives
+`{b: 1, a: 2}`, the result Rust returns. -/
+theorem fromJs_dup_key_last_wins :
+    fromJs (fun _ => .null)
+      (.obj [("b".toList, .num (.integ 1)), ("a".toList, .null),
+        ("__falkor_esc_a".toList, .num (.integ 2))] .plain) =
+      .ok (.map [("b".toList, .int 1), ("a".toList, .int 2)]) := rfl
+
 /-- ... and so does `{constructor: {name: 'RegExp'}}`. -/
 theorem constructor_regexp_roundtrips :
     rt (.map [("constructor".toList, .map [("name".toList, .str "RegExp")])]) := rfl
@@ -259,8 +302,31 @@ theorem internal_keys_dropped :
 theorem symbol_rejected : fromJs H0 .sym = .error "Symbol values are not supported" := rfl
 theorem bigint_out_of_range : (fromJs H0 (.big (2 ^ 63))).toOption = none := rfl
 
-/-- Array-index keys are enumerated first (shared with C: `{b:1, `1`:2}` → `{1:2, b:1}`). -/
+/-- `obj.keys()` lists the array-index keys first, ascending by value, then the others in
+insertion order (shared with C: `{b:1, `1`:2}` → `{1:2, b:1}`). -/
 theorem index_keys_first :
     jsKeys [("b".toList, .null), ("1".toList, .null)] = ["1".toList, "b".toList] := by decide
+
+theorem index_keys_ascending :
+    jsKeys [("b".toList, .null), ("2".toList, .null), ("a".toList, .null), ("1".toList, .null)] =
+      ["1".toList, "2".toList, "b".toList, "a".toList] := by decide
+
+/-- Numeric, not lexicographic: `10` follows `9`. -/
+theorem index_keys_numeric :
+    jsKeys [("10".toList, .null), ("9".toList, .null), ("x".toList, .null)] =
+      ["9".toList, "10".toList, "x".toList] := by decide
+
+/-- What is an index key: a canonical decimal below 2^32 - 1. `01`, `-1`, `1.5`, the empty key and
+`4294967295` (= 2^32 - 1) and anything longer are ordinary string keys. -/
+theorem index_key_boundaries :
+    isIndexKey "0".toList = true ∧ isIndexKey "4294967294".toList = true ∧
+    isIndexKey "4294967295".toList = false ∧ isIndexKey "01".toList = false ∧
+    isIndexKey "-1".toList = false ∧ isIndexKey "1.5".toList = false ∧
+    isIndexKey "".toList = false ∧ isIndexKey "00000000001".toList = false := by decide
+
+/-- The order the keys are read in is the map's order: `{b, 2, a, 1}` becomes `{1, 2, b, a}`. -/
+theorem fromJs_map_key_order :
+    fromJs H0 (.obj [("b".toList, .null), ("2".toList, .null), ("a".toList, .null), ("1".toList, .null)] .plain)
+      = .ok (.map [("1".toList, .null), ("2".toList, .null), ("b".toList, .null), ("a".toList, .null)]) := rfl
 
 end AlgoUdf.Marshal

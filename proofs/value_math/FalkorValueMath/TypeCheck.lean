@@ -232,6 +232,7 @@ def validate (a : FnArgs) (n : Nat) (isUdf : Bool := false) : Bool :=
   | .fixed ts => !(n < (ts.filter (fun t => !t.isOpt)).length) && !(n > ts.length)
   | .varLength _ => if n = 0 ∧ !isUdf then false else true
 
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::validate` [PROVEN] validate_fixed_iff, validate_varLength (built-in ≥1, UDF any), coalesce_zero_args_rejected (#2956 fixed 648b41c5c), udf_zero_args_ok
 theorem validate_fixed_iff (ts : List Ty) (n : Nat) (u : Bool) :
     validate (.fixed ts) n u = true ↔ (ts.filter (fun t => !t.isOpt)).length ≤ n ∧ n ≤ ts.length := by
   simp [validate] <;> omega
@@ -280,6 +281,7 @@ def ArgsOk : List Ty → List (V F) → Prop
   | t :: ts, [] => t.isOpt = true ∧ ArgsOk ts []
   | t :: ts, v :: vs => Accepts v t ∧ ArgsOk ts vs
 
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::validate_args_type` [PROVEN] validateArgsType_go_none, numeric_body_cases
 /-- **`validate_args_type` succeeds iff** every supplied argument is accepted by its
 declared type and every declared-but-missing argument is `Optional`. Arguments beyond
 the declared list are *not* inspected (arity is the parser's `validate`). -/
@@ -364,6 +366,7 @@ theorem tyBeq_refl : ∀ t : Ty, tyBeq t t = true := by
   induction t using Ty.rec (motive_2 := fun ts => tyBeq.listBeq ts ts = true) <;>
     simp_all [tyBeq, tyBeq.listBeq]
 
+-- RUST graph/src/runtime/functions/mod.rs `Type::is_compatible_with` [PROVEN] isCompatibleWith_refl, isCompatibleWith_any, isCompatibleWith_union_mem
 theorem isCompatibleWith_refl (t : Ty) : isCompatibleWith t t = true := by
   cases t <;> simp [isCompatibleWith, tyBeq_refl]
 
@@ -404,6 +407,7 @@ def creAny : List Ty → Bool
   | t :: ts => canReturnEntity t || creAny ts
 end
 
+-- RUST graph/src/runtime/functions/mod.rs `Type::can_return_boolean` [PROVEN] canReturnBoolean_of_accepts
 /-- `can_return_boolean` is sound for values: a value accepted by `t` that is a Bool or
 Null implies `t` can return a boolean (so the C-mirroring filter placement check never
 drops a boolean-producing expression). -/
@@ -468,6 +472,7 @@ def unionDisplay (names : List String) : String :=
        | last :: _ => (if names.length > 2 then "," else "") ++ " or " ++ last
        | [] => "")
 
+-- RUST graph/src/runtime/functions/mod.rs `<Type as Display>::fmt` [PROVEN] unionDisplay_one/two/three
 theorem unionDisplay_one (a : String) : unionDisplay [a] = a := by
   simp [unionDisplay]
 
@@ -486,6 +491,7 @@ inductive FnKind where
   | function | internal | procedure | aggregation | udf
   deriving DecidableEq
 
+-- RUST graph/src/runtime/functions/mod.rs `<FnType as PartialEq>::eq` [PROVEN] fnTypeEq (constructor equality)
 /-- `PartialEq for FnType` ignores payloads: it is equality of the constructor. -/
 def fnTypeEq (a b : FnKind) : Bool := decide (a = b)
 
@@ -505,6 +511,7 @@ structure Registry where
 def alookup (m : List (String × Entry)) (k : String) : Option Entry :=
   (m.find? (·.1 = k)).map (·.2)
 
+-- RUST graph/src/runtime/functions/mod.rs `Functions::get` [PROVEN] TypeCheck regGet: regGet_builtin_ci (built-ins case-insensitive), regGet_udf_case_sensitive (#3066)
 /-- `Functions::get` (mod.rs): built-in (lowered name) of the same kind, else (for
 scalar/UDF lookups) the UDF registry under the exact, case-sensitive name (#3066). -/
 def regGet (r : Registry) (name : String) (k : FnKind) : Option Entry :=
@@ -537,6 +544,7 @@ def regIsAggregate (r : Registry) (name : String) : Bool :=
   | some e => e.kind = .aggregation
   | none => false
 
+-- RUST graph/src/runtime/functions/mod.rs `Functions::is_aggregate` [PROVEN] isAggregate_case_sensitive (latent, no caller)
 /-- Latent: with ASCII lowering, `is_aggregate("COUNT")` is false although `get("COUNT",
 Aggregation)` finds `count`. No caller today (grep: the only `is_aggregate` uses are the
 `GraphFn` method). -/

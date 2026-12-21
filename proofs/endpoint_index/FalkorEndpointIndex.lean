@@ -3,7 +3,7 @@
 
 Models `EndpointIndex` (edge id -> (src, dst), with tier promotion) and proves `get` agrees with a flat map after any
 sequence of `set` / `clear` / `prepare`. `EndpointPaged.lean` models pages and `Arc`s; `EndpointGraph.lean` the bulk `Graph` callers.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -29,13 +29,18 @@ def EMPTY : Nat → Nat
   | 2 => 4294967295
   | _ => 18446744073709551615
 
+-- RUST graph/src/graph/endpoint_index.rs `<u16 as Endpoint>::put` [PROVEN] putF 0 (truncation): fits
+-- RUST graph/src/graph/endpoint_index.rs `<u32 as Endpoint>::put` [PROVEN] putF 2 (truncation): fits
+-- RUST graph/src/graph/endpoint_index.rs `<u64 as Endpoint>::put` [PROVEN] putF 3: fits
 /-- `Endpoint::put` — a truncating cast to the width. -/
 def putF (r v : Nat) : Nat := v % 2 ^ bits r
 
+-- RUST graph/src/graph/endpoint_index.rs `Endpoint::vacant` [PROVEN] decode (EMPTY test): get_view, u64_max_pair_reads_as_absent
 /-- The read side of `EndpointIndex::get` for one slot (:469-474). -/
 def decode (r : Nat) (p : Slot) : Option Slot :=
   if p.1 = EMPTY r ∧ p.2 = EMPTY r then none else some p
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::rank_for` [PROVEN] rankFor: rankFor_le, rank_cases, fits
 /-- `EndpointIndex::rank_for` (:393): `0..u16::CEILING => 0`, ... -/
 def rankFor (v : Nat) : Nat :=
   if v < 65535 then 0
@@ -48,6 +53,7 @@ def rankFor (v : Nat) : Nat :=
 def growTo (r n : Nat) (v : List Slot) : List Slot :=
   if n > v.length then v ++ List.replicate (n - v.length) (EMPTY r, EMPTY r) else v
 
+-- RUST graph/src/graph/endpoint_index.rs `<Paged<(T, T)> as TierOps>::put` [PROVEN] putAt: view_set; paged form Paged.put_spec + flatten_pagePut (page at/P slot at%P = flat at); set_inplace_in_range, set_promote_in_range, set_append_in_range
 def putAt (r at_ s d : Nat) (v : List Slot) : List Slot :=
   v.set at_ (putF r s, putF r d)
 
@@ -76,14 +82,19 @@ def setTier (ix : Ix) : Nat → Option (List Slot) → Ix
   | 2, o => { ix with w32 := o }
   | _, o => { ix with w64 := o }
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::tier_len` [PROVEN] Ix.tierLen: tierLen_eq
 def tierLen (ix : Ix) (r : Nat) : Nat := ((ix.tier r).map List.length).getD 0
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::len` [PROVEN] Ix.len: len_view
 def len (ix : Ix) : Nat := ix.tierLen 0 + ix.tierLen 1 + ix.tierLen 2 + ix.tierLen 3
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::with_tier` [PROVEN] Ix.withTier: view_withTier, tierOK_withTier
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::resize_tier` [PROVEN] withTier r (growTo r n): view_grow
 /-- `with_tier`: `get_or_insert_with(Arc::default)`, `make_mut`, then `f`. -/
 def withTier (ix : Ix) (r : Nat) (f : List Slot → List Slot) : Ix :=
   ix.setTier r (some (f ((ix.tier r).getD [])))
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::append_rank` [PROVEN] Ix.appendRank: appendRank_le, view_set
 def appendRank (ix : Ix) : Nat :=
   if ix.w64.isSome then 3 else if ix.w32.isSome then 2 else if ix.w24.isSome then 1 else 0
 
@@ -96,6 +107,7 @@ def walk (ix : Ix) : List Nat → Nat → Option Slot
     | some v =>
       if h : slot < v.length then decode r v[slot] else walk ix rs (slot - v.length)
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::get` [PROVEN] Ix.get/walk: get_view, walk_flat, run_refines
 def get (ix : Ix) (e : Nat) : Option Slot := ix.walk [0, 1, 2, 3] e
 
 def locAux (ix : Ix) : List Nat → Nat → Nat → Option (Nat × Nat)
@@ -104,10 +116,12 @@ def locAux (ix : Ix) : List Nat → Nat → Nat → Option (Nat × Nat)
     if slot < base + ix.tierLen r then some (r, slot - base)
     else locAux ix rs (base + ix.tierLen r) slot
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::locate` [PROVEN] Ix.locate: locate_some, locate_none
 def locate (ix : Ix) (slot : Nat) : Option (Nat × Nat) := ix.locAux [0, 1, 2, 3] 0 slot
 
 end Ix
 
+-- RUST graph/src/graph/endpoint_index.rs `promote` [PROVEN] widen/Ix.promote: widen_ok, raise1, raise2, raise3
 /-- The slot re-encoding inside `promote` (:355-361). -/
 def widen (a b : Nat) (p : Slot) : Slot :=
   if p.1 = EMPTY a ∧ p.2 = EMPTY a then (EMPTY b, EMPTY b) else (putF b p.1, putF b p.2)
@@ -126,12 +140,14 @@ def promote (ix : Ix) (a b : Nat) : Ix :=
     if old.isEmpty then ix1
     else ix1.setTier b (some (old.map (widen a b) ++ (ix1.tier b).getD []))
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::raise_to` [PROVEN] Ix.raiseTo: raiseTo_spec
 def raiseTo (ix : Ix) : Nat → Ix
   | 1 => (ix.ensure 1).promote 0 1
   | 2 => (((ix.ensure 2).promote 1 2).promote 0 2)
   | 3 => ((((ix.ensure 3).promote 2 3).promote 1 3).promote 0 3)
   | _ => ix.ensure 0
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::set` [PROVEN] Ix.set: view_set, get_set, u64_max_pair_reads_as_absent (boundary); #3967 type column written with the endpoints: TIx.set, getType_set, tix_ix, putType_paged, max_type_id_reads_back
 def set (ix : Ix) (e s d : Nat) : Ix :=
   let slot := e
   let needed := rankFor (max s d)
@@ -144,11 +160,14 @@ def set (ix : Ix) (e s d : Nat) : Ix :=
     let at_ := slot - (ix.len - ix.tierLen rank)
     ix.withTier rank (fun v => putAt rank at_ s d (growTo rank (at_ + 1) v))
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::clear` [PROVEN] Ix.clear: view_clear, get_clear; #3967 type slot reset to NO_TYPE: TIx.clear, getType_clear, tix_ix
+-- RUST graph/src/graph/graph.rs `Graph::clear_edge_endpoint` [PROVEN] = EndpointIndex::clear: get_clear, run_refines; #3967 also resets the type slot: getType_clear
 def clear (ix : Ix) (e : Nat) : Ix :=
   match ix.locate e with
   | some (rank, at_) => ix.withTier rank (vacate rank at_)
   | none => ix
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::prepare` [PROVEN] Ix.prepare: view_prepare, get_prepare; #3967 type column untouched: TIx.prepare, getType_prepare
 def prepare (ix : Ix) (maxEdgeId maxEndpoint : Nat) : Ix :=
   let rank := max (rankFor maxEndpoint) ix.appendRank
   let needed := maxEdgeId + 1
@@ -166,6 +185,7 @@ def clampStarts (s1 s2 s3 len : Nat) : Nat × Nat × Nat :=
   let a3 := min (max s3 a2) len
   (a1, a2, a3)
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::prepare_tiers` [PROVEN] Ix.prepareTiers (#2905: clampStarts, starts clamped monotone): view_prepareTiers, restore_agrees (any starts, incl. the Rust test [10,5,0]), clampStarts_mono (no underflow; tier sizes sum to len), clampStarts_ordered (no-op on restore's ordered starts); #3967 type column untouched: TIx.prepareTiers, getType_prepareTiers
 /-- `prepare_tiers`: one `with_tier(rank, grow_to(n))` per non-empty tier. -/
 def prepareTiers (ix : Ix) (s1 s2 s3 len : Nat) : Ix :=
   let c := clampStarts s1 s2 s3 len
@@ -347,6 +367,8 @@ theorem fits {r s d : Nat} (hr : r ≤ 3) (hn : rankFor (max s d) ≤ r)
     refine ⟨?_, ?_, ?_, ?_⟩
     all_goals (repeat' split at hn) <;> (try simp) <;> omega
 
+-- RUST graph/src/graph/endpoint_index.rs `<u16 as Endpoint>::get` [PROVEN] slot value read at bits 0: fits, widen_ok
+-- RUST graph/src/graph/endpoint_index.rs `<u32 as Endpoint>::get` [PROVEN] slot value read at bits 2: fits, widen_ok
 theorem widen_ok {a b : Nat} (hab : a < b) (hb : b ≤ 3) {p : Slot} (hp : ok a p) :
     decode b (widen a b p) = decode a p ∧ ok b (widen a b p) := by
   have ha : a < 3 := by omega
@@ -906,6 +928,7 @@ def Shape {α} (P : Nat) : List (List α) → Prop
   | [p] => p.length ≤ P
   | p :: q :: ps => p.length = P ∧ Shape P (q :: ps)
 
+-- RUST graph/src/graph/endpoint_index.rs `Paged::at` [PROVEN] paged_at (pages[i/P][i%P] = flat[i])
 theorem paged_at {α} (P : Nat) (hP : 0 < P) :
     ∀ (pages : List (List α)), Shape P pages → ∀ i, i < pages.flatten.length →
     pages.flatten[i]? = (pages[i / P]?).bind (·[i % P]?) := by
@@ -938,10 +961,12 @@ theorem paged_at {α} (P : Nat) (hP : 0 < P) :
         simp
 
 
+-- RUST graph/src/graph/endpoint_index.rs `Paged::regrow` [PROVEN] regrow: regrow_ext; Arc side Paged.replace: replace_spec (old page intact for snapshots)
 def regrow {α} (fill : α) (page : List α) (n : Nat) : List α :=
   let held := min page.length n
   page.take held ++ List.replicate (n - held) fill
 
+-- RUST graph/src/graph/endpoint_index.rs `Paged::ensure_pages` [PROVEN] ensurePages: ensurePages_spec, shape_concat, flatten_full_len; Paged.growTo_spec (slack stays EMPTY); fresh pages pushFresh_spec
 /-- `Paged::ensure_pages` (:258), for a page size `P` (`P` in the engine). -/
 def ensurePages {α} (P : Nat) (fill : α) (pages : List (List α)) (slots : Nat) : List (List α) :=
   if slots = 0 then pages else
@@ -1171,6 +1196,7 @@ theorem detach_delete_index (ix : Ix) (hwf : WF ix) (N X : List Nat) (E : List E
 
 /-! ## The boundary, and executable checks -/
 
+-- RUST graph/src/graph/endpoint_index.rs `<u64 as Endpoint>::get` [PROVEN] slot value read at bits 3: fits, u64_max_pair_reads_as_absent
 /-- The only pair the spec has to exclude: in the `u64` tier the tombstone is
 `(u64::MAX, u64::MAX)`, so an edge with both endpoints `u64::MAX` reads back as
 deleted. Unreachable in practice (it needs a node id of 2^64 - 1), and
@@ -1207,6 +1233,239 @@ theorem u64_max_one_side_is_live :
 #print axioms detach_delete_index
 #print axioms paged_at
 #print axioms ensurePages_spec
+
+/-! ## The type column (#3967)
+
+`EndpointIndex` also holds `types: Option<Arc<Paged<u16>>>`, `edge_id -> type id`, indexed
+by edge id directly (no tiers). It is independent of the endpoint tiers: `set` writes both,
+`clear` vacates both, `prepare` / `prepare_tiers` grow both. `TIx` is the whole index: the
+endpoint tiers `ix` (everything above) and the type column's flat slot list `types` (`None`
+is the empty list: `get_type` answers `None` for every id of either, and `allocated_bytes`
+of an empty `Paged` is 0). The paging of the column is the generic `Paged<S>` of
+`EndpointPaged` with `fill = NO_TYPE` (`Paged.growTypes_paged`). -/
+
+/-- `NO_TYPE = u16::MAX`, the type column's empty marker. -/
+def NO_TYPE : Nat := 65535
+/-- `MAX_TYPE_ID = u16::MAX - 1`: the largest storable type id. -/
+def MAX_TYPE_ID : Nat := 65534
+
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::grow_types` [PROVEN] growTypes: length_growTypes, getTypeT_growTypes (new slots read NO_TYPE); paged form EndpointPaged.growTypes_paged
+/-- `grow_types(len)`: `ensure_pages(len)`, `types.len = len`, only when `len` is larger. -/
+def growTypes (ts : List Nat) (n : Nat) : List Nat :=
+  if n > ts.length then ts ++ List.replicate (n - ts.length) NO_TYPE else ts
+
+/-- `get_type`: `None` past the end or on an empty slot (`NO_TYPE`). -/
+def getTypeT (ts : List Nat) (e : Nat) : Option Nat :=
+  match ts[e]? with
+  | some t => if t = NO_TYPE then none else some t
+  | none => none
+
+structure TIx where
+  ix : Ix := {}
+  types : List Nat := []
+
+namespace TIx
+
+/-- `EndpointIndex::get`: the endpoint tiers only. -/
+def get (x : TIx) (e : Nat) : Option Slot := x.ix.get e
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::get_type` [PROVEN] TIx.getType: getType_set, getType_clear, getType_prepare, getType_prepareTiers, empty_getType, getTypeT_growTypes, fresh_type_iff_endpoints, max_type_id_reads_back (NO_TYPE = u16::MAX reads as None)
+/-- `EndpointIndex::get_type`. -/
+def getType (x : TIx) (e : Nat) : Option Nat := getTypeT x.types e
+
+/-- `EndpointIndex::set(edge_id, src, dst, type_id)`: `grow_types(slot + 1)`, write the
+type at `slot`, then the endpoint arms (`Ix.set`). -/
+def set (x : TIx) (e s d t : Nat) : TIx :=
+  { ix := x.ix.set e s d, types := (growTypes x.types (e + 1)).set e t }
+
+/-- `EndpointIndex::clear`: vacate the endpoint slot, then `NO_TYPE` at `slot` if
+`slot < types.len()`. -/
+def clear (x : TIx) (e : Nat) : TIx :=
+  { ix := x.ix.clear e, types := if e < x.types.length then x.types.set e NO_TYPE else x.types }
+
+/-- `EndpointIndex::prepare`: the endpoint tier sizing, then `grow_types(needed)`,
+`needed = max_edge_id + 1`. -/
+def prepare (x : TIx) (m n : Nat) : TIx :=
+  { ix := x.ix.prepare m n, types := growTypes x.types (m + 1) }
+
+/-- `EndpointIndex::prepare_tiers`: the four tiers, then `grow_types(len)` if `len > 0`. -/
+def prepareTiers (x : TIx) (s1 s2 s3 len : Nat) : TIx :=
+  { ix := x.ix.prepareTiers s1 s2 s3 len, types := if len > 0 then growTypes x.types len else x.types }
+
+end TIx
+
+theorem getTypeT_growTypes (ts : List Nat) (n i : Nat) : getTypeT (growTypes ts n) i = getTypeT ts i := by
+  unfold growTypes; split
+  · unfold getTypeT
+    by_cases hi : i < ts.length
+    · rw [List.getElem?_append_left hi]
+    · rw [List.getElem?_append_right (by omega), List.getElem?_replicate,
+        List.getElem?_eq_none (by omega)]
+      by_cases h : i - ts.length < n - ts.length <;> simp [h]
+  · rfl
+
+theorem length_growTypes (ts : List Nat) (n : Nat) : n ≤ (growTypes ts n).length := by
+  unfold growTypes; split
+  · simp only [List.length_append, List.length_replicate]; omega
+  · omega
+
+/-- **`get_type` after `set`**: id `e` reads the type written (any type id below the empty
+marker, i.e. up to `MAX_TYPE_ID`), every other id is unchanged. -/
+theorem getType_set (x : TIx) (e s d t : Nat) (ht : t ≤ MAX_TYPE_ID) (i : Nat) :
+    (x.set e s d t).getType i = if i = e then some t else x.getType i := by
+  simp only [TIx.getType, TIx.set]
+  by_cases hi : i = e
+  · subst hi
+    have hl := length_growTypes x.types (i + 1)
+    have hlt : i < (growTypes x.types (i + 1)).length := by omega
+    simp only [getTypeT, List.getElem?_set_self hlt, ite_true]
+    have : t ≠ NO_TYPE := by simp only [NO_TYPE, MAX_TYPE_ID] at ht ⊢; omega
+    simp [this]
+  · rw [ite_eq_right hi, ← getTypeT_growTypes x.types (e + 1) i]
+    simp only [getTypeT, List.getElem?_set_ne (Ne.symm hi)]
+
+/-- **`get_type` after `clear`**: id `e` reads absent, every other id is unchanged. -/
+theorem getType_clear (x : TIx) (e i : Nat) :
+    (x.clear e).getType i = if i = e then none else x.getType i := by
+  simp only [TIx.getType, TIx.clear]
+  split
+  · by_cases hi : i = e
+    · subst hi; simp [getTypeT, List.getElem?_set_self (by omega)]
+    · simp [getTypeT, List.getElem?_set_ne (Ne.symm hi), hi]
+  · rename_i hl
+    by_cases hi : i = e
+    · subst hi; simp [getTypeT, List.getElem?_eq_none (Nat.le_of_not_lt hl)]
+    · simp [hi]
+
+/-- `prepare` and `prepare_tiers` change no type anyone can read. -/
+theorem getType_prepare (x : TIx) (m n i : Nat) : (x.prepare m n).getType i = x.getType i := by
+  simp [TIx.getType, TIx.prepare, getTypeT_growTypes]
+
+theorem getType_prepareTiers (x : TIx) (s1 s2 s3 len i : Nat) :
+    (x.prepareTiers s1 s2 s3 len).getType i = x.getType i := by
+  simp only [TIx.getType, TIx.prepareTiers]; split
+  · exact getTypeT_growTypes _ _ _
+  · rfl
+
+/-- The endpoint half of each operation is exactly the `Ix` operation, so every theorem
+above (`get_set`, `get_clear`, `get_prepare`, `view_prepareTiers`, `run_refines`) is about
+the new `EndpointIndex` too. -/
+theorem tix_ix (x : TIx) (e s d t m n s1 s2 s3 len : Nat) :
+    (x.set e s d t).ix = x.ix.set e s d ∧ (x.clear e).ix = x.ix.clear e ∧
+    (x.prepare m n).ix = x.ix.prepare m n ∧
+    (x.prepareTiers s1 s2 s3 len).ix = x.ix.prepareTiers s1 s2 s3 len :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-! ### Any sequence of operations, with types -/
+
+inductive TOp where
+  | set (e s d t : Nat)
+  | clear (e : Nat)
+  | prepare (maxEdgeId maxEndpoint : Nat)
+
+def TOp.apply (x : TIx) : TOp → TIx
+  | .set e s d t => x.set e s d t
+  | .clear e => x.clear e
+  | .prepare m n => x.prepare m n
+
+/-- Every caller passes a type id from `edge_type_slot` (at most `MAX_TYPE_ID`; `set`'s
+`debug_assert_ne!(type_id, NO_TYPE)`). -/
+def TOp.valid : TOp → Prop
+  | .set _ s d t => Valid s d ∧ t ≤ MAX_TYPE_ID
+  | _ => True
+
+/-- The endpoint half of an operation. -/
+def TOp.ep : TOp → Op
+  | .set e s d _ => .set e s d
+  | .clear e => .clear e
+  | .prepare m n => .prepare m n
+
+/-- The reference for the type column: a flat map from edge id to type. -/
+def TOp.tref (g : Nat → Option Nat) : TOp → (Nat → Option Nat)
+  | .set e _ _ t => fun i => if i = e then some t else g i
+  | .clear e => fun i => if i = e then none else g i
+  | .prepare _ _ => g
+
+def trun (x : TIx) (ops : List TOp) : TIx := ops.foldl TOp.apply x
+def trefRun (g : Nat → Option Nat) (ops : List TOp) : Nat → Option Nat := ops.foldl TOp.tref g
+
+theorem trun_ix (ops : List TOp) : ∀ x : TIx, (trun x ops).ix = run x.ix (ops.map TOp.ep) := by
+  induction ops with
+  | nil => intro x; rfl
+  | cons op ops ih =>
+    intro x
+    simp only [trun, List.foldl_cons, List.map_cons, run] at ih ⊢
+    rw [ih]; cases op <;> rfl
+
+theorem trun_types (ops : List TOp) : ∀ (x : TIx) (g : Nat → Option Nat), (∀ i, x.getType i = g i) →
+    (∀ op ∈ ops, op.valid) → ∀ i, (trun x ops).getType i = trefRun g ops i := by
+  induction ops with
+  | nil => intro x g hg _ i; exact hg i
+  | cons op ops ih =>
+    intro x g hg hv i
+    refine ih (op.apply x) (op.tref g) (fun j => ?_) (fun o ho => hv o (List.mem_cons_of_mem _ ho)) i
+    have hop := hv op (List.mem_cons_self ..)
+    cases op with
+    | set e s d t => simp only [TOp.apply, TOp.tref]; rw [getType_set x e s d t hop.2, hg]
+    | clear e => simp only [TOp.apply, TOp.tref]; rw [getType_clear, hg]
+    | prepare m n => simp only [TOp.apply, TOp.tref]; rw [getType_prepare, hg]
+
+/-- **Headline, with types.** After any valid sequence of `set` / `clear` / `prepare` on a
+well-formed index that agrees with the two reference maps, `get` agrees with the endpoint
+map and `get_type` with the type map, id by id. -/
+theorem trun_refines (ops : List TOp) (x : TIx) (f : Nat → Option Slot) (g : Nat → Option Nat)
+    (hw : WF x.ix) (hf : ∀ i, x.get i = f i) (hg : ∀ i, x.getType i = g i)
+    (hv : ∀ op ∈ ops, op.valid) :
+    WF (trun x ops).ix ∧ (∀ i, (trun x ops).get i = refRun f (ops.map TOp.ep) i) ∧
+      ∀ i, (trun x ops).getType i = trefRun g ops i := by
+  have hv' : ∀ op ∈ ops.map TOp.ep, op.valid := by
+    intro op hop
+    obtain ⟨o, ho, rfl⟩ := List.mem_map.1 hop
+    have := hv o ho
+    cases o <;> simp_all [TOp.ep, TOp.valid, Op.valid]
+  have h := run_refines (ops.map TOp.ep) x.ix f hw hf hv'
+  refine ⟨?_, fun i => ?_, trun_types ops x g hg hv⟩
+  · rw [trun_ix]; exact h.1
+  · simp only [TIx.get]; rw [trun_ix]; exact h.2 i
+
+theorem empty_getType (i : Nat) : ({} : TIx).getType i = none := by
+  simp [TIx.getType, getTypeT]
+
+/-- The two reference maps move together: every operation either writes both (`set`),
+clears both (`clear`) or neither (`prepare`). -/
+theorem ref_isSome (ops : List TOp) : ∀ (f : Nat → Option Slot) (g : Nat → Option Nat),
+    (∀ i, (f i).isSome = (g i).isSome) →
+    ∀ i, (refRun f (ops.map TOp.ep) i).isSome = (trefRun g ops i).isSome := by
+  induction ops with
+  | nil => intro f g h i; exact h i
+  | cons op ops ih =>
+    intro f g h i
+    simp only [List.map_cons, refRun, trefRun, List.foldl_cons] at ih ⊢
+    apply ih
+    intro j
+    cases op with
+    | set e s d t => simp only [TOp.ep, Op.ref, TOp.tref]; split <;> simp_all
+    | clear e => simp only [TOp.ep, Op.ref, TOp.tref]; split <;> simp_all
+    | prepare m n => exact h j
+
+/-- **An edge has endpoints iff it has a type.** From a fresh index, after any valid
+sequence of operations, `get` and `get_type` are absent for exactly the same ids: the type
+column never reports a type for a deleted or never-created edge, and never loses the type of
+a live one (what `relationship_type_matrix` held before #3967). -/
+theorem fresh_type_iff_endpoints (ops : List TOp) (hv : ∀ op ∈ ops, op.valid) (i : Nat) :
+    ((trun {} ops).get i).isSome = ((trun {} ops).getType i).isSome := by
+  obtain ⟨_, h1, h2⟩ := trun_refines ops {} (fun _ => none) (fun _ => none) empty_wf
+    (fun i => empty_get i) empty_getType hv
+  rw [h1, h2]
+  exact ref_isSome ops _ _ (fun _ => rfl) i
+
+/-- The Rust test `types_round_trip_and_clear_with_the_endpoints`: the largest storable
+type id is not the empty marker, and a cleared id reads absent. -/
+theorem max_type_id_reads_back (x : TIx) (e s d : Nat) :
+    (x.set e s d MAX_TYPE_ID).getType e = some MAX_TYPE_ID ∧ ((x.set e s d MAX_TYPE_ID).clear e).getType e = none := by
+  refine ⟨by rw [getType_set x e s d _ (Nat.le_refl _)]; simp, by rw [getType_clear]; simp⟩
+
+#print axioms trun_refines
+#print axioms fresh_type_iff_endpoints
 -- PROOFS
 
 end Falkor.EndpointIndex

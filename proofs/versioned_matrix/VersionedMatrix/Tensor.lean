@@ -42,12 +42,14 @@ structure PairSt where
   me : List Nat
 deriving DecidableEq, Repr
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::eff_get` [PROVEN] effV: addBatch_correct, removeBatch_correct, encoding
 /-- `eff_get` (:441). -/
 def effV (s : PairSt) : Option Val :=
   match s.dp with
   | some v => some v
   | none => if s.dm then none else s.m
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::get` [PROVEN] edges: addBatch_correct, removeBatch_correct
 /-- `get` (:462): the pair's edge ids. -/
 def edges (s : PairSt) : List Nat :=
   match effV s with
@@ -81,6 +83,7 @@ structure Entry where
   val : Val
   masked : Option Val
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::set_all_from_slices` [PROVEN] vacant/occupied/writeEntry/addBatch: addBatch_correct, insAll_spec
 /-- Read phase for the pair's first edge in the batch (`Entry::Vacant`,
 :551-592). Returns the `me` row, the queued entry, and whether the pair is
 known multi (`batch` slot = `usize::MAX`). -/
@@ -157,6 +160,7 @@ def writePlan (s : PairSt) (del : List Nat) : Plan → PairSt
     else { s with me := dropMe s.me del, dp := some (.id id) }
   | _ => { s with me := dropMe s.me del }
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::remove_all` [PROVEN] removeBatch (slow) + removeFast: removeBatch_correct, removeFast_correct
 def removeBatch (s : PairSt) (ids : List Nat) : PairSt :=
   let r := ids.foldl planStep (initPlan s, [])
   writePlan s r.2 r.1
@@ -173,6 +177,7 @@ def dpOr (s : PairSt) : Option Val :=
   | some v => some v
   | none => s.m
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::flush` [PROVEN] foldP: foldP_correct (the (true,true) fold's mask is structural, RSC, since #3471; see Delta.lean header)
 def foldP (s : PairSt) (a b : Bool) : PairSt :=
   match a, b with
   | true, true => { s with m := if s.dm then none else dpOr s, dp := none, dm := false }
@@ -184,6 +189,7 @@ def foldP (s : PairSt) (a b : Bool) : PairSt :=
 
 def b2i (b : Bool) : Int := if b then 1 else 0
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::edge_count` [PROVEN] partials/countTerms: count_correct
 /-- The running totals of `edge_count` (:1257-1283) restricted to one pair:
 `|m| + |dp|`, `− |dm|`, `− |dp ∩ m|`, `− multi`, `+ |me|`. -/
 def partials (s : PairSt) : List Int :=
@@ -197,6 +203,7 @@ def partials (s : PairSt) : List Int :=
 
 def B : Nat := 2 ^ 30
 
+-- RUST graph/src/graph/graphblas/tensor.rs `compound_key` [PROVEN] compoundKey: compoundKey_injective, compoundKey_row_lt, compoundKey_bits
 /-- `compound_key` (:222), on values `< 2^64` (no `u64` shift overflows:
 `(src & MASK) << 30 < 2^60`). `x & (2^30 - 1) = x % 2^30`, `<< 30 = * 2^30`,
 `>> 30 = / 2^30`, and `|` of disjoint bit ranges is `+`
@@ -204,6 +211,7 @@ def B : Nat := 2 ^ 30
 def compoundKey (s d : Nat) : (Nat × Nat) × Nat :=
   ((s / B, d / B), (s % B) * B + d % B)
 
+-- RUST graph/src/graph/graphblas/tensor.rs `compound_key_inverse` [PROVEN] compoundKeyInv: compoundKey_inv
 /-- `compound_key_inverse` (:241). -/
 def compoundKeyInv (blk : Nat × Nat) (row : Nat) : Nat × Nat :=
   (blk.1 * B + row / B, blk.2 * B + row % B)

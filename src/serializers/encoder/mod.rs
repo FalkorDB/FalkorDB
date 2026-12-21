@@ -1,9 +1,11 @@
+use arcstr::ArcStr;
 use graph::graph::graph::Graph;
 use graph::graph::graphblas::serialization::{Encode, EncodeState, PayloadEntry, Writer};
 use valkey_module::raw::RedisModuleIO;
 
 use super::buffered_io::BufferedWriter;
 use super::{Header, Schema};
+use crate::graph_registry::KeyName;
 
 /// Encode a full graph into a single RDB key (v19 format, single-key mode).
 ///
@@ -11,7 +13,7 @@ use super::{Header, Schema};
 pub fn rdb_save_graph(
     rdb: *mut RedisModuleIO,
     graph: &Graph,
-    graph_name: &str,
+    graph_name: &KeyName,
 ) {
     let payloads = build_payloads(graph);
     rdb_save_graph_key(rdb, graph, graph_name, &payloads, 1);
@@ -21,7 +23,7 @@ pub fn rdb_save_graph(
 pub fn rdb_save_graph_key(
     rdb: *mut RedisModuleIO,
     graph: &Graph,
-    graph_name: &str,
+    graph_name: &KeyName,
     payloads: &[PayloadEntry],
     key_count: u64,
 ) {
@@ -48,19 +50,35 @@ pub fn pipe_save_graph(
     let payloads = build_payloads(graph);
     let mut w = super::buffered_io::PipeWriter::new(fd);
     let global_attrs = graph.build_global_attrs();
-    encode_graph(&mut w, graph, graph.name(), &payloads, 1, &global_attrs);
+    encode_graph(
+        &mut w,
+        graph,
+        &KeyName::new(graph.name().as_bytes()),
+        &payloads,
+        1,
+        &global_attrs,
+    );
     w.finish();
 }
 
 /// Encode a full graph into a `Vec<u8>` (for GRAPH.RESTORE replication).
 ///
-/// Uses the same v19 format as RDB, with `VecWriter` instead of `BufferedWriter`.
-/// The returned bytes can be decoded with `BufferedReader::from_vec()`.
+/// Uses the same v19 logical content as the RDB, with `VecWriter` instead of `BufferedWriter`
+/// (the same tag byte before each value, but a large buffer is always inline, never a blob). Decode with `decoder::vec_load_graph`, which also reads the untagged
+/// layout a C master writes. A C replica cannot read this one: its stream reader has no tags to
+/// skip, so a Rust master's `GRAPH.COPY` is not replicated to a C replica.
 pub fn vec_save_graph(graph: &Graph) -> Vec<u8> {
     let payloads = build_payloads(graph);
     let mut w = super::buffered_io::VecWriter::new();
     let global_attrs = graph.build_global_attrs();
-    encode_graph(&mut w, graph, graph.name(), &payloads, 1, &global_attrs);
+    encode_graph(
+        &mut w,
+        graph,
+        &KeyName::new(graph.name().as_bytes()),
+        &payloads,
+        1,
+        &global_attrs,
+    );
     w.into_vec()
 }
 
@@ -68,10 +86,10 @@ pub fn vec_save_graph(graph: &Graph) -> Vec<u8> {
 fn encode_graph(
     w: &mut dyn Writer,
     graph: &Graph,
-    graph_name: &str,
+    graph_name: &KeyName,
     payloads: &[PayloadEntry],
     key_count: u64,
-    global_attrs: &[std::sync::Arc<String>],
+    global_attrs: &[ArcStr],
 ) {
     Header::from_graph(graph, graph_name, key_count).encode(w);
     Schema::from_graph(graph, global_attrs.to_vec()).encode(w);

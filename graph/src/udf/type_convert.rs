@@ -41,6 +41,7 @@
 //! Integer round-tripping: JS numbers that equal their floor and fit within
 //! the safe integer range are converted back to `Value::Int`, not `Value::Float`.
 
+use arcstr::ArcStr;
 use std::sync::Arc;
 
 use rquickjs::function::This;
@@ -308,7 +309,7 @@ fn js_to_value_level(
 
     if let Some(s) = val.as_string() {
         let s = s.to_string().map_err(|e| format!("JS string error: {e}"))?;
-        return Ok(Value::String(Arc::new(s)));
+        return Ok(Value::String(ArcStr::from(s)));
     }
 
     // Check for symbol early - it's not an object
@@ -353,7 +354,12 @@ fn js_to_value_level(
             return Ok(entity);
         }
 
-        if let Ok(ftype) = obj.get::<_, String>("__falkor_type")
+        let keys: Vec<String> = obj
+            .keys::<String>()
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("Object keys error: {e}"))?;
+        if keys.iter().any(|key| key == "__falkor_type")
+            && let Ok(ftype) = obj.get::<_, String>("__falkor_type")
             && ftype == "point"
         {
             let lat: f64 = obj.get("latitude").map_err(|e| format!("{e}"))?;
@@ -392,7 +398,7 @@ fn js_to_value_level(
             let s: String = to_string
                 .call((This(obj.clone()),))
                 .map_err(|e| format!("RegExp toString error: {e}"))?;
-            return Ok(Value::String(Arc::new(s)));
+            return Ok(Value::String(ArcStr::from(s)));
         }
 
         // Plain object -> Map
@@ -400,9 +406,8 @@ fn js_to_value_level(
             return Err(udf_nesting_error());
         }
         // Filter out internal __falkor_* metadata, but keep escaped user keys (__falkor_esc_*)
-        let keys: Vec<String> = obj
-            .keys::<String>()
-            .filter_map(Result::ok)
+        let keys: Vec<String> = keys
+            .into_iter()
             .filter(|k| !k.starts_with("__falkor_") || k.starts_with("__falkor_esc_"))
             .collect();
         let mut map = Vec::with_capacity(keys.len());
@@ -416,7 +421,7 @@ fn js_to_value_level(
             } else {
                 key
             };
-            map.push((Arc::new(original_key), js_to_value_at(v, depth + 1)?));
+            map.push((ArcStr::from(original_key), js_to_value_at(v, depth + 1)?));
         }
         return Ok(Value::Map(Arc::new(map.into_iter().collect())));
     }
@@ -429,6 +434,7 @@ mod nesting_tests {
     use super::{MAX_UDF_VALUE_NESTING, js_to_value, udf_nesting_error, value_to_js};
     use crate::graph::{graph::Graph, graphblas::test_init::ensure_init};
     use crate::runtime::value::Value;
+    use arcstr::ArcStr;
     use rquickjs::{Context, Runtime, Value as JsValue};
     use std::sync::Arc;
     use thin_vec::thin_vec;
@@ -559,11 +565,54 @@ mod nesting_tests {
             let g = Graph::new(16, 16, 1, 0, "udf_nesting");
             let v = Value::List(Arc::new(thin_vec![
                 Value::Int(1),
-                Value::List(Arc::new(thin_vec![Value::String(Arc::new("a".into()))])),
+                Value::List(Arc::new(thin_vec![Value::String(ArcStr::from("a"))])),
                 Value::List(Arc::new(thin_vec![])),
             ]));
             let js = value_to_js(ctx, &v, &g, None).unwrap();
             assert_eq!(js_to_value(js).unwrap(), v);
+        });
+    }
+
+    #[test]
+    fn object_key_enumeration_failure_is_an_error() {
+        in_js_on_worker_stack(|ctx| {
+            let object: JsValue = ctx
+                .eval("new Proxy({a: 1}, { ownKeys() { throw new Error('cannot enumerate'); } })")
+                .unwrap();
+            let err = js_to_value(object).unwrap_err();
+            assert!(err.starts_with("Object keys error:"), "{err}");
+        });
+    }
+
+    #[test]
+    fn proto_point_key_does_not_change_map_type() {
+        ensure_init();
+        in_js_on_worker_stack(|ctx| {
+            let g = Graph::new(16, 16, 1, 0, "udf_proto_key");
+            let v = Value::Map(Arc::new(
+                [
+                    (ArcStr::from("a"), Value::Int(1)),
+                    (
+                        ArcStr::from("__proto__"),
+                        Value::Point(crate::runtime::value::Point::new(1.0, 2.0)),
+                    ),
+                    (ArcStr::from("b"), Value::Int(2)),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+
+            let js = value_to_js(ctx, &v, &g, None).unwrap();
+            let round_tripped = js_to_value(js).unwrap();
+            let expected = Value::Map(Arc::new(
+                [
+                    (ArcStr::from("a"), Value::Int(1)),
+                    (ArcStr::from("b"), Value::Int(2)),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            assert_eq!(round_tripped, expected);
         });
     }
 }

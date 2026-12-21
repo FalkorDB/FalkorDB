@@ -28,6 +28,7 @@ def pathStep (acc : List Nat × QG) (p : QP) : List Nat × QG :=
     (acc.1 ++ [p.var.id], (addPath AV.eqv acc.2 p).1)
   else acc
 
+-- RUST graph/src/parser/ast.rs `QueryGraph::dfs` [PROVEN] Ast2.dfs (one id-only visited set for nodes, rels, paths): dfs_mono, dfs_marks, relStep_mono
 def dfs (g : QG) : Nat → QN → List Nat → QG → List Nat × QG
   | 0, _, vis, comp => (vis, comp)
   | f + 1, n, vis, comp =>
@@ -139,6 +140,7 @@ inductive EK
   | reduce (a i : String) | patComp | paren | pattern | nested (id : Nat) | shortestPath | mapProjection
   | regexMatches | regexMatchList | regexReplace | case_
 
+-- RUST graph/src/parser/ast.rs `<ExprIR<TVar> as Display>::fmt` [PROVEN] Ast2.exprFmt (every variant), exprFmt_ops_distinct, exprFmt_param, exprFmt_func
 def exprFmt : EK → String
   | .null => "null" | .bool b => b | .int i => i | .float f => f | .str s => s | .otherConst d => "const(" ++ d ++ ")"
   | .list => "[]" | .map => "{}" | .var v => v | .param p => "@" ++ p
@@ -168,6 +170,7 @@ theorem exprFmt_func (n : String) : exprFmt (.func n) = n ++ "()" := rfl
 
 inductive QK | all | any | none | single
 
+-- RUST graph/src/parser/ast.rs `<QuantifierType as Display>::fmt` [PROVEN] Ast2.quantFmt, quantFmt_injective
 def quantFmt : QK → String
   | .all => "all" | .any => "any" | .none => "none" | .single => "single"
 
@@ -179,6 +182,7 @@ def setItemFmt : (String × String × Bool) ⊕ (String × List String) → Stri
   | .inl (t, v, replace) => t ++ " " ++ (if replace then "=" else "+=") ++ " " ++ v
   | .inr (var, labels) => var ++ ":" ++ ":".intercalate labels
 
+-- RUST graph/src/parser/ast.rs `<SetItem<L, TVar> as Display>::fmt` [PROVEN] Ast2.setItemFmt_replace, setItemFmt_merge
 theorem setItemFmt_replace (t v : String) : setItemFmt (.inl (t, v, true)) = t ++ " = " ++ v := by
   simp [setItemFmt, String.append_assoc]
 theorem setItemFmt_merge (t v : String) : setItemFmt (.inl (t, v, false)) = t ++ " += " ++ v := by
@@ -192,6 +196,7 @@ inductive CK
   | return_ (names : List String) | query (cs : List String) | union (all : Bool) (bs : List String)
   | foreach (var list : String) (body : List String) | callSub (body : String)
 
+-- RUST graph/src/parser/ast.rs `<QueryIR<TVar> as Display>::fmt` [PROVEN] Ast2.clauseFmt, clauseFmt_union, clauseFmt_match
 def clauseFmt : CK → String
   | .call n as => n ++ "():\n" ++ String.join as
   | .match_ p => "MATCH " ++ p ++ "\n"

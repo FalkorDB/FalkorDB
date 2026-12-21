@@ -16,6 +16,7 @@ structure BSt where
 
 def BSt.default : BSt := ⟨[[]], false, [], [], [], []⟩
 
+-- RUST graph/src/planner/binder.rs `Binder::current_env` [PROVEN] Stack.BSt.current, current_setCurrent
 /-- `env_stack.last()` (the stack is never empty). -/
 def BSt.current (b : BSt) : Env := b.stack.getLastD []
 
@@ -35,10 +36,12 @@ def BSt.toSt (b : BSt) : St :=
   { cur := b.current, parent := b.stack.dropLast.getLastD [], depth := b.stack.length - 1,
     useParent := b.useParent, p2c := b.p2c, cfp := b.cfp, matchRels := b.matchRels }
 
+-- RUST graph/src/planner/binder.rs `<Binder as Default>::default` [PROVEN] Stack.default_spec (one empty scope, no parent lookup); #2981 no MATCH relationship aliases yet (BSt.default.matchRels = [])
 theorem default_spec : BSt.default.stack.length = 1 ∧ BSt.default.current = [] ∧
     BSt.default.scopeVars = [[]] ∧ BSt.default.useParent = false ∧ BSt.default.matchRels = [] :=
   ⟨rfl, rfl, by simp [BSt.default, BSt.scopeVars, sortedScopeVars], rfl, rfl⟩
 
+-- RUST graph/src/planner/binder.rs `Binder::current_env_mut` [PROVEN] Stack.current_setCurrent, setCurrent_outer (only the innermost table changes)
 theorem current_setCurrent (b : BSt) (e : Env) : (b.setCurrent e).current = e := by
   simp [BSt.setCurrent, BSt.current]
 
@@ -50,6 +53,7 @@ theorem setCurrent_outer (b : BSt) (e : Env) (h : b.stack ≠ []) :
   have : b.stack.length ≠ 0 := by simpa using h
   omega
 
+-- RUST graph/src/planner/binder.rs `Binder::push_scope` [PROVEN] Stack.push_current, push_toSt (empty child table, parent = old current, p2c/cfp kept)
 theorem push_current (b : BSt) : b.push.current = [] := by simp [BSt.push, BSt.current]
 
 /-- `push_scope` opens an empty table one level deeper, with the old current
@@ -65,6 +69,7 @@ theorem push_toSt (b : BSt) (h : b.stack ≠ []) :
   · simp
   · omega
 
+-- RUST graph/src/planner/binder.rs `Binder::commit_scope` [PROVEN] Stack.commit_spec
 theorem commit_spec (b : BSt) : b.commit.useParent = false ∧ b.commit.p2c = [] ∧ b.commit.stack = b.stack :=
   ⟨rfl, rfl, rfl⟩
 
@@ -74,6 +79,7 @@ theorem keLe_trans (a b c : Var) (h1 : decide (a.id ≤ b.id) = true) (h2 : deci
 theorem keLe_total (a b : Var) : (decide (a.id ≤ b.id) || decide (b.id ≤ a.id)) = true := by
   simp; omega
 
+-- RUST graph/src/planner/binder.rs `sorted_scope_vars` [PROVEN] Stack.sortedScopeVars_spec (permutation of the table, sorted by id, same length)
 /-- `sorted_scope_vars`: the table's variables, sorted by id, one per entry —
 so the planner's `scope_vars[s].len()` is the table's `len()`. -/
 theorem sortedScopeVars_spec (e : Env) :
@@ -84,6 +90,7 @@ theorem sortedScopeVars_spec (e : Env) :
     (fun a b c h1 h2 => keLe_trans a b c h1 h2) (fun a b => keLe_total a b) (e.map (·.2))
   exact this.imp (fun h => by simpa using h)
 
+-- RUST graph/src/planner/binder.rs `Binder::scope_vars` [PROVEN] Stack.scopeVars_lengths (one sorted table per live scope, lengths preserved); sortedScopeVars_spec
 /-- `scope_vars`: one sorted table per live scope, lengths preserved. -/
 theorem scopeVars_lengths (b : BSt) (s : Nat) :
     lenAt b.scopeVars s = (b.stack.getD s []).length := by
@@ -113,6 +120,7 @@ def updGraph (nl : List (VKey × List Name)) (union : Bool) (nodes : List (VKey 
     List (VKey × List Name) × List ((VKey × List Name) × (VKey × List Name)) :=
   (nodes.map (updNode nl union), rels.map fun r => (updNode nl union r.1, updNode nl union r.2))
 
+-- RUST graph/src/planner/binder.rs `Binder::update_graph_labels` [PROVEN] Stack.updNode_replace (MATCH: accumulated set), updNode_union (OPTIONAL: own labels kept + accumulated added), updNode_none, updNode_idem
 theorem updNode_replace (nl : List (VKey × List Name)) (n : VKey × List Name) (acc : List Name)
     (h : nl.lookup n.1 = some acc) : updNode nl false n = (n.1, acc) := by
   simp [updNode, h, mergedLabels]

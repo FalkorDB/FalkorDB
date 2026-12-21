@@ -93,9 +93,9 @@ theorem foldl_rmStep_remL : ∀ (L : List ((Nat × Nat × Nat) × Nat)) (p : P),
 /-- **`deletePendingNode_clears_remL`** (#3459): whatever the graph's cancels do, a
 successful `delete_pending_node` drops the node's `remove_labels` entry and leaves every
 other node's (before #3459 it left `remove_labels` exactly as it was). -/
-theorem deletePendingNode_clears_remL {Gr : Type} (cancelN cancelR : Gr → Nat → Option Gr)
+theorem deletePendingNode_clears_remL {Gr : Type} (fit : Gr → List Nat → Bool) (cancelN cancelR : Gr → Nat → Option Gr)
     (regT : Gr → Nat → Gr) (p : P) (g : Gr)
-    (id : Nat) (p' : P) (g' : Gr) (h : deletePendingNode cancelN cancelR regT p g id = some (p', g')) :
+    (id : Nat) (p' : P) (g' : Gr) (h : deletePendingNode fit cancelN cancelR regT p g id = some (p', g')) :
     p'.remL = frem p.remL id := by
   unfold deletePendingNode at h
   simp only at h
@@ -107,7 +107,7 @@ theorem deletePendingNode_clears_remL {Gr : Type} (cancelN cancelR : Gr → Nat 
     | some g4 =>
       simp only [hcn, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      unfold removeRelsG at hrm
+      replace hrm := removeRelsG_foldlM hrm
       have hc : ∀ (L : List ((Nat × Nat × Nat) × Nat)) (q : P) (gq : Gr) (q' : P) (gq' : Gr),
           L.foldlM (rmStepG cancelR regT) (q, gq) = some (q', gq') → q'.remL = q.remL := by
         intro L
@@ -127,18 +127,18 @@ theorem deletePendingNode_clears_remL {Gr : Type} (cancelN cancelR : Gr → Nat 
 
 /-- `CREATE (n:Foo) REMOVE n:Foo` as staged **before #3459** for node 0: created, `Foo` (id 0) in
 `remove_labels`, no `set_labels`. -/
-def pCreateRemove : P := ⟨[0], [], [], [], [], [], [], [], [], [], [], [], [], [(0, [0])], 0⟩
+def pCreateRemove : P := ⟨[0], [], [], [], [], [], [], [], [], [], [], [], [], [(0, [0])], 0, []⟩
 
 /-- **#3448 repro, fixed by #3459**: `CREATE (n:Foo) REMOVE n:Foo DELETE n`. Even from the state the
 old `remove_node_labels` left (`pCreateRemove`), `delete_pending_node` now drops the node's
 `remove_labels` entry, so the cancelled node satisfies `RemLLive` and no `RemoveLabels [0]` precedes
 its `CreateNode [0]` (before #3459: `fget p'.remL 0 = some [0]`, `¬ RemLLive p'`, and the replica
 refused node 0 as not live). -/
-theorem fixed3448_cancelled_node_clears_remL {Gr : Type} (cancelN cancelR : Gr → Nat → Option Gr)
+theorem fixed3448_cancelled_node_clears_remL {Gr : Type} (fit : Gr → List Nat → Bool) (cancelN cancelR : Gr → Nat → Option Gr)
     (regT : Gr → Nat → Gr) (g : Gr)
-    (p' : P) (g' : Gr) (h : deletePendingNode cancelN cancelR regT pCreateRemove g 0 = some (p', g')) :
+    (p' : P) (g' : Gr) (h : deletePendingNode fit cancelN cancelR regT pCreateRemove g 0 = some (p', g')) :
     0 ∈ p'.cancelledN ∧ fget p'.remL 0 = none ∧ RemLLive p' := by
-  have hr := deletePendingNode_clears_remL cancelN cancelR regT pCreateRemove g 0 p' g' h
+  have hr := deletePendingNode_clears_remL fit cancelN cancelR regT pCreateRemove g 0 p' g' h
   have hc : 0 ∈ p'.cancelledN := by
     unfold deletePendingNode at h
     simp only at h
@@ -155,7 +155,7 @@ theorem fixed3448_cancelled_node_clears_remL {Gr : Type} (cancelN cancelR : Gr �
 
 /-- The unwind does succeed when the graph's cancels do (a trivial graph). -/
 theorem fixed3448_cancelled_node_clears_remL_reached :
-    ∃ p' g', deletePendingNode (fun (g : Unit) _ => some g) (fun g _ => some g) (fun g _ => g) pCreateRemove () 0 = some (p', g') :=
+    ∃ p' g', deletePendingNode (fun (_ : Unit) _ => true) (fun (g : Unit) _ => some g) (fun g _ => some g) (fun g _ => g) pCreateRemove () 0 = some (p', g') :=
   ⟨_, _, rfl⟩
 
 /-! ## #3453: `get_pending_nodes_with_labels` (fixed by #3467, a477d9aa3) -/
@@ -175,7 +175,7 @@ theorem pendingWithLabels_live (p : P) (C : Nat → Nat → Bool) (hk : (p.setL.
   · exact hd
 
 /-- `MATCH (n:A) SET n:B` on committed node 0 (`B` = 1 staged). -/
-def pSetB : P := ⟨[], [], [], [], [], [], [], [], [], [], [], [], [(0, [1])], [], 0⟩
+def pSetB : P := ⟨[], [], [], [], [], [], [], [], [], [], [], [], [(0, [1])], [], 0, []⟩
 
 /-- **#3453 (1), fixed**: `MATCH (n:A) SET n:B DELETE n MERGE (m:B)`: the deleted node is not a pending `:B`
 node any more (before the fix the list was `[0]`). -/
@@ -185,7 +185,7 @@ theorem fixed3453_deleted_not_pending :
 /-- **#3453 (2), fixed**: `MATCH (n:A) SET n:A`: the node already has `A` committed, so it is left to the
 scan, not listed again (before the fix: a second row). -/
 theorem fixed3453_resets_committed_label :
-    pendingWithLabels ⟨[], [], [], [], [], [], [], [], [], [], [], [], [(0, [0])], [], 0⟩
+    pendingWithLabels ⟨[], [], [], [], [], [], [], [], [], [], [], [], [(0, [0])], [], 0, []⟩
       (fun _ l => l == 0) [0] = [] := by decide
 
 /-- **#3453 (3), fixed**: `MATCH (n:A) SET n:B MERGE (m:A:B)`: node 0 has `A` committed and `B` staged; it

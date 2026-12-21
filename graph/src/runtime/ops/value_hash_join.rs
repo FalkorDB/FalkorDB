@@ -33,9 +33,9 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use ahash::RandomState;
-use once_cell::sync::Lazy;
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 
@@ -110,7 +110,7 @@ impl JoinHashTable {
 /// O(n²) chain scans. `aHash` stays close to `FxHash` speed (it uses AES
 /// intrinsics where available) while resisting that attack. The same seed is
 /// shared by the build and probe sides, so equal keys still hash identically.
-static JOIN_HASH_SEED: Lazy<RandomState> = Lazy::new(RandomState::new);
+static JOIN_HASH_SEED: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 /// Hash a join key with the shared, seeded hasher (see [`JOIN_HASH_SEED`]).
 /// Buckets re-check exact `Value` equality, so the hash only needs to spread
@@ -514,6 +514,7 @@ impl<'a> Iterator for ValueHashJoinOp<'a> {
 
 #[cfg(test)]
 mod tests {
+    use arcstr::ArcStr;
     use std::sync::Arc;
 
     use super::RightRowRef;
@@ -528,13 +529,13 @@ mod tests {
         Value::Map(Arc::new(OrderMap::from_vec(
             entries
                 .into_iter()
-                .map(|(k, v)| (Arc::new(k.to_string()), v))
+                .map(|(k, v)| (ArcStr::from(k), v))
                 .collect(),
         )))
     }
 
     fn string(s: &str) -> Value {
-        Value::String(Arc::new(s.to_string()))
+        Value::String(ArcStr::from(s))
     }
 
     #[test]

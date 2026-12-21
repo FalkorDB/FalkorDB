@@ -53,7 +53,8 @@ structure Ops (V : Type) where
 /-- `GraphFn` (functions/mod.rs) as a `FuncInvocation(Arc<GraphFn>)` node holds it, with
 the fields `eval_node` and `VectorEval::eval` read: `call` is `func.func.call(rt, args)` with
 the runtime fixed, `validate` is `validate_args_type` (mod.rs), `structFn`/`structSlots`
-the positional struct-constructor form. Aggregations are not `func` nodes (see `E`). -/
+the positional struct-constructor form, `udf` whether `fn_type` is `FnType::Udf`.
+Aggregations are not `func` nodes (see `E`). -/
 structure Fn (V : Type) where
   name : String
   write : Bool
@@ -62,17 +63,24 @@ structure Fn (V : Type) where
   structSlots : Nat
   validate : List V → Except String Unit
   call : List V → Except String V
+  udf : Bool := false
+
+/-- `GraphFn::is_deterministic` (functions/mod.rs): `!non_deterministic && !Udf`. -/
+def Fn.isDeterministic {V : Type} (f : Fn V) : Bool := !f.nonDeterministic && !f.udf
 
 /-- Expression trees (`ExprIR<Variable>`, parser/ast.rs). Every arm `eval_node` /
 `eval_compound` (eval.rs) treats specially that a list-comprehension body can reach
 has its own constructor (since 2026-10-21); `compound` is every remaining arm
 (`Length`, `GetElements`, `IsNode`, `IsRelationship`, `Negate`, `Pow`, `Add`…`Modulo` and
-`Eq`/`Neq` with other than two children, `CompiledRegex`, `ShortestPath`, aggregate calls and
-the binders `Quantifier` / `ListComprehension` / `Reduce`, `NestedPlan`, `Pattern`, …),
+`Eq`/`Neq` with other than two children, `CompiledRegex`, `ShortestPath`, aggregate calls,
+`size(<ListComprehension>)` (#3437: `counts_comprehension`, answered by
+`eval_list_comprehension(.., count = true)` ahead of the `FuncInvocation` arm and without its
+runtime check; proofs/functions_str_list `comprehensionCount_eq_size`) and the binders `Quantifier` / `ListComprehension` / `Reduce`, `NestedPlan`, `Pattern`, …),
 evaluated by a parameter that receives its children as *thunks* — it may evaluate them
 lazily, in any order, or not at all — on the same row. Shapes: `case` is
 `Case { has_subject }` with children `[subject?] ++ [List(arms)] ++ [else]`; `func` is a
-non-aggregate `FuncInvocation` whose children are not `[Distinct, _]`; `mapProj` is
+non-aggregate `FuncInvocation` whose children are not `[Distinct, _]` and that is not
+`size(<ListComprehension>)`; `mapProj` is
 `MapProjection` with children `[base, items…]`, items `projAll` (a child `MapProjection`),
 `projProp` (`Property(name)` without children) and `key` (`Constant(String)` with a child). -/
 inductive E (V : Type) where
@@ -111,10 +119,13 @@ abbrev Compound (V : Type) := Nat → List (Unit → Except String V) → Except
 structure Ev (V : Type) where
   runtime : Option (String → Option V)
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::from_runtime` [PROVEN] Eval.Ev.fromRuntime: rt_cases
 /-- `from_runtime` (eval.rs) and `constant` (:273). -/
 def Ev.fromRuntime (params : String → Option V) : Ev V := ⟨some params⟩
+-- RUST graph/src/runtime/eval.rs `ExprEval::constant` [PROVEN] Eval.Ev.constant: rt_cases, constant_param, constant_prop_node
 def Ev.constant : Ev V := ⟨none⟩
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::rt` [PROVEN] Eval.Ev.rt: rt_cases
 /-- `rt()` (eval.rs). -/
 def Ev.rt (ev : Ev V) : Except String (String → Option V) :=
   match ev.runtime with
@@ -125,6 +136,7 @@ theorem rt_cases (p : String → Option V) :
     (Ev.fromRuntime p).rt = .ok p ∧ (Ev.constant : Ev V).rt = .error "not a constant expression" :=
   ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::resolve_var` [PROVEN] Eval.resolveVar: resolveVar_spec
 /-- `resolve_var` (eval.rs): the row's value, else "Variable {name} not found". -/
 def resolveVar (env : Option (Nat → Option V)) (id : Nat) (name : String) : Except String V :=
   match env.bind (fun e => e id) with
@@ -153,6 +165,7 @@ def cmpResult (op : CmpOp) (r : Ordering × Flag) : V :=
 /-- The AND/OR/XOR/NOT operand type error (eval.rs). -/
 def boolMismatchMsg (v : V) : String := s!"Type mismatch: expected Boolean or Null but was {O.name v}"
 
+-- RUST graph/src/runtime/eval.rs `logical_xor` [PROVEN] Eval.logicalXor: logicalXor_eq, xor_two; scalarXor: xor_kleene
 /-- `logical_xor` (eval.rs). -/
 def logicalXor (a b : Bool) : Bool := (a && !b) || (!a && b)
 
@@ -165,6 +178,7 @@ def caseHit (sv : Option V) (w : V) : Bool :=
     | some (some false) | some none => false
     | _ => true
 
+-- RUST graph/src/runtime/eval.rs `list_contains` [PROVEN] Eval.listContains (List / Null / type error): in_spec; Contains::contains: contains_is_kleene_any, null_in
 /-- `list_contains` (eval.rs). -/
 def listContains (list value : V) : Except String V :=
   match O.asList list with

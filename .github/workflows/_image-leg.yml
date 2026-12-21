@@ -2,7 +2,8 @@
 #
 # Builds the RC images for ONE server (redis or valkey) and runs the suites
 # against them: e2e/TCK/MVCC on the service (test-image), the release flow
-# matrix, and Trivy. _ci-pipeline.yml calls it once per server, so the two
+# matrix, Trivy, and in the merge queue the bundled browser (browser-check).
+# _ci-pipeline.yml calls it once per server, so the two
 # servers' legs are separate jobs: one leg failing does not stop the other from
 # running, and each call gets its own 256-cell matrix budget for the flow cells.
 #
@@ -44,6 +45,23 @@ on:
           built; an architecture left out here is built and not tested.
         required: true
         type: string
+      browser_tag:
+        description: >
+          falkordb-browser tag the `full` images bundle: `latest` (the released
+          browser) for a version branch X.Y, which a release re-tags; `edge`
+          for main, which becomes falkordb/falkordb:edge.
+        required: false
+        type: string
+        default: edge
+      browser_check:
+        description: >
+          What browser-check does with the `full` images: `off` (not run, on a
+          pull request), `block` (a failure fails this leg: a version branch's
+          merge queue, whose images a release re-tags) or `report` (a failure
+          goes to Chat and the leg passes: main's merge queue).
+        required: false
+        type: string
+        default: "off"
 
 permissions:
   contents: read
@@ -60,7 +78,7 @@ jobs:
       tag: rc-${{ inputs.ci_key }}-${{ inputs.server }}
       commit_sha: ${{ inputs.commit_sha }}
       cells: '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"full","repo":"falkordb"},{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"full","repo":"falkordb"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"server","repo":"falkordb-server"}]'
-      browser_tag: edge
+      browser_tag: ${{ inputs.browser_tag }}
       build_image: ${{ inputs.build_image }}
       # push_to_dockerhub left at default false — PR RC builds stay on GHCR.
       # create_manifest defaults true (release is multi-arch).
@@ -184,6 +202,97 @@ jobs:
                    | "| \(.Severity) | \(.VulnerabilityID) | \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion) | \($t) |"' \
               trivy-report.json
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The bundled browser on the `full` images this leg built, as a user meets
+  # it: start the image, sign in as the default user, run a query through the
+  # browser (build/browser-check.sh). 6.2.0 shipped a browser no one could sign
+  # in to, and nothing here had ever started it.
+  #
+  # Merge queue only, where the images that ship are built. In a version
+  # branch's queue (`block`) a failure fails this leg and so ci-gate: a release
+  # re-tags these images. In main's queue (`report`) the leg still passes:
+  # main bundles falkordb-browser:edge, so a break there usually comes from
+  # the browser repository rather than from the change in the queue. Either
+  # way rust-pr.yml's browser-report posts the failure to the core team's Chat
+  # space.
+  browser-check:
+    needs: [build-rc-image]
+    if: ${{ !cancelled() && inputs.browser_check != 'off' && needs.build-rc-image.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64v8
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE: ghcr.io/falkordb/falkordb:rc-${{ inputs.ci_key }}-${{ inputs.server }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit_sha }}
+          sparse-checkout: build
+          persist-credentials: false
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A browser that never answers fails this step at its own timeout, which
+      # continue-on-error covers; the job's timeout would fail the leg in
+      # report mode too.
+      - name: Check the bundled browser
+        id: check
+        timeout-minutes: 10
+        continue-on-error: ${{ inputs.browser_check != 'block' }}
+        run: |
+          docker pull --quiet "$IMAGE"
+          BROWSER_CHECK_OUTPUT="$GITHUB_OUTPUT" build/browser-check.sh "$IMAGE"
+
+      # browser-report in rust-pr.yml reads every cell's result and posts one
+      # Chat line for the run.
+      - name: Record the result
+        if: ${{ !cancelled() }}
+        env:
+          CELL: ${{ inputs.server }}/${{ matrix.arch }}
+          CHECK: ${{ steps.check.outcome }}
+          FAILED_STEP: ${{ steps.check.outputs.failed_step }}
+          BROWSER_VERSION: ${{ steps.check.outputs.browser_version }}
+          BROWSER_TAG: ${{ inputs.browser_tag }}
+          MODE: ${{ inputs.browser_check }}
+          FILE: browser-check-${{ inputs.server }}-${{ matrix.arch }}.json
+        run: |
+          set -euo pipefail
+          failed=""
+          if [ "$CHECK" != success ]; then
+            failed=${FAILED_STEP:-check}
+            what="the bundled browser failed at $failed on $CELL (falkordb-browser:$BROWSER_TAG, ${BROWSER_VERSION:-version unknown})"
+            if [ "$MODE" = block ]; then outcome="this blocks the merge"; else outcome="reported only, the merge goes ahead"; fi
+            echo "::warning::$what; $outcome. The check step's log says why."
+            echo "### Browser check: $what; $outcome" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          mkdir -p "$RUNNER_TEMP/result"
+          jq -n --arg cell "$CELL" --arg failed "$failed" --arg browser "${BROWSER_VERSION:-}" \
+            '{cell: $cell, failed: $failed, browser: $browser}' > "$RUNNER_TEMP/result/$FILE"
+
+      - name: Upload the result
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-check-${{ inputs.server }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/result/
+          if-no-files-found: error
+          retention-days: 7
 
   # e2e, TCK, MVCC and concurrency suites against the RC image, amd64 only.
   test-image:

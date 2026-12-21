@@ -11,41 +11,33 @@
 //! whether any expression references the edge alias. If the edge is never
 //! consumed, `emit_relationship` is set to false.
 
-use orx_tree::{Bfs, DynTree, NodeRef};
-
 use super::super::IR;
-use super::references::ir_references_variable;
+use orx_tree::NodeRef;
 
-pub(super) fn reduce_expand_into(plan: &mut DynTree<IR>) {
-    let indices: Vec<_> = plan.root().indices::<Bfs>().collect();
-    for idx in indices {
-        let edge = match plan.node(idx).data() {
-            IR::ExpandInto {
-                emit_relationship: true,
-                relationship,
-                ..
-            }
-            | IR::CondTraverse {
-                emit_relationship: true,
-                relationship,
-                ..
-            } => relationship.alias.key(),
-            _ => continue,
-        };
+use super::Optimizer;
 
-        // Walk ancestors to check if the edge variable is referenced.
-        let mut referenced = false;
-        let mut cur = idx;
-        while let Some(parent) = plan.node(cur).parent() {
-            if ir_references_variable(parent.data(), edge) {
-                referenced = true;
-                break;
-            }
-            cur = parent.idx();
-        }
-
-        if !referenced {
-            match plan.node_mut(idx).data_mut() {
+impl Optimizer {
+    pub(super) fn reduce_expand_into(&mut self) {
+        let mut unread = Vec::new();
+        self.unread_by_ancestors(
+            self.plan.root().idx(),
+            &|ir| match ir {
+                IR::ExpandInto {
+                    emit_relationship: true,
+                    relationship,
+                    ..
+                }
+                | IR::CondTraverse {
+                    emit_relationship: true,
+                    relationship,
+                    ..
+                } => Some(relationship.alias.key()),
+                _ => None,
+            },
+            &mut unread,
+        );
+        for idx in unread {
+            match self.plan.node_mut(idx).data_mut() {
                 IR::ExpandInto {
                     emit_relationship, ..
                 }

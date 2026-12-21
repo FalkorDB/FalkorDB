@@ -32,6 +32,7 @@ structure DS (M Tn Nm Ix Cn : Type) where
 
 def DS.empty : DS M Tn Nm Ix Cn := ⟨none, none, []⟩
 
+-- RUST src/serializers/decoder/mod.rs `finalize_pending_graph` [PROVEN] Persist.finalizePG: run_keys, multi_load; #3967 RelationMatrices tensors pass push_tensor (Persist.decTns; WF.tfit): decTns_rt0, decTn_refuses; #3643 returns Result: check_assembled and Graph::restore's checks (endpoint_index restoreCheck_complete: every saved graph passes), so the Ok path is the modelled one
 /-- `finalize_pending_graph`: `Graph::restore` from the pending graph's fields. -/
 def finalizePG (pg : PG M Tn Nm Ix Cn) : Restore M Tn Nm Ix Cn :=
   ⟨pg.hdr.name, pg.hdr.nodeCount, pg.hdr.edgeCount, pg.acc, pg.sch.labels, pg.sch.types, pg.sch.attrs,

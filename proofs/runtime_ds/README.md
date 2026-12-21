@@ -46,7 +46,7 @@ Yes, with no caveat on duplicates, for elements whose equality is an equivalence
 
 **5. Does string interning give one pointer per string, and keep it stable?**
 
-Yes. `intern_injective` says two different strings never share a pointer. `intern_idem` says interning the same string twice returns the same pointer. `prune_keeps_held` says the pool's cleanup in `stats` never evicts a string that someone still holds. `reintern_fresh` says a string interned again after being pruned gets a brand-new pointer, so an old pointer can never be mistaken for it (no ABA).
+Yes for every non-empty string. Since #3966 `intern` hands a static `ArcStr` (the empty string) back unpooled, so `is_interned` is false for an interned empty string and `GRAPH.INFO ObjectPool` does not count it (`internArc_empty_not_interned`, `internArc_isInterned_fails`); every other string still gets its canonical entry (`internArc_isInterned`), and `internArc_idem`/`internArc_injective` hold for the whole fn. On the pool path, `intern_injective` says two different strings never share a pointer. `intern_idem` says interning the same string twice returns the same pointer. `prune_keeps_held` says the pool's cleanup in `stats` never evicts a string that someone still holds. `reintern_fresh` says a string interned again after being pruned gets a brand-new pointer, so an old pointer can never be mistaken for it (no ABA).
 
 **6. Does `Cow::new_version` isolate the committed version from the writer?**
 
@@ -119,13 +119,13 @@ Also worth knowing, not filed as a bug: the examples after `hashed_pad` in `Row.
 | `Cow.lean` | `Cow` over a heap of handles; `newVersion_isolated`, `siblings_isolated`, the one-directional counterexample, and the debug `branched` flag |
 | `NarrowInt.lean` | `width_for` and the truncating cast it guards |
 | `IdentifierLimits.lean` | `validate_identifier_len` and `is_identifier_too_long` over UTF-8 byte length |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no dependencies beyond Lean core.
 
 ## Coverage
 
-`COVERAGE.tsv` has 75 rows, all PROVEN:
+The project has 75 coverage rows, all PROVEN:
 
 | Bucket | Rows |
 |---|---|
@@ -154,7 +154,7 @@ bash proofs/coverage.sh               # repo-wide coverage report
 
 **When you change `row.rs`, `bitset.rs`, `ordermap.rs`, `orderset.rs`, `string_pool.rs`, `cow.rs`, `narrow_int.rs` or `identifier_limits.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match (the table at the top of each `.lean` file says which definition models it).
 3. Re-run the build.
 

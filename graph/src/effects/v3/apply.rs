@@ -32,13 +32,13 @@ use crate::{
     index::{IndexType, indexer::IndexOptions},
     runtime::{pending::IndexDocs, value::Value},
 };
+use arcstr::ArcStr;
 // Not v3's: applying a payload can fail the same ways whatever version
 // wrote it, so the error lives beside `DecodeError`. Re-exported because
 // this is where callers have always found it.
 pub use crate::effects::error::{ApplyError, LocalName};
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
-use std::sync::Arc;
 
 /// Ids expanded per label write when a `CreateNode` record has no attribute
 /// rows to bound its id count.
@@ -59,6 +59,28 @@ pub fn apply_effects(
     g: &mut Graph,
     buf: &[u8],
 ) -> Result<(), ApplyError> {
+    apply_effects_with(g, buf, true)
+}
+
+/// [`apply_effects`] on a version built beside the readers, holding no write lock.
+///
+/// A record that changes an index, which every version shares, or a constraint, kept with them
+/// under the same lock (see `changes_shared_state`), is refused ([`ApplyError::NeedsWriteLock`])
+/// before it applies. The records before it have already changed `g`, so the caller must
+/// discard this version and apply the whole buffer again, under the lock, to a new one.
+pub fn apply_effects_beside_readers(
+    g: &mut Graph,
+    buf: &[u8],
+) -> Result<(), ApplyError> {
+    apply_effects_with(g, buf, false)
+}
+
+/// [`apply_effects`], refusing a record that changes shared state unless `shared`.
+fn apply_effects_with(
+    g: &mut Graph,
+    buf: &[u8],
+    shared: bool,
+) -> Result<(), ApplyError> {
     // Decode one record, apply it, drop it. The alternative — decoding every
     // record first — holds the whole buffer's worth of owned ids, labels and
     // values before touching the graph, and walks that memory twice. Streaming
@@ -76,7 +98,11 @@ pub fn apply_effects(
     // and only has to be whole at the end.
     let mut docs = IndexDocs::default();
     for record in payload.records() {
-        apply_record(g, record?, &mut docs)?;
+        let record = record?;
+        if !shared && changes_shared_state(&record) {
+            return Err(ApplyError::NeedsWriteLock);
+        }
+        apply_record(g, record, &mut docs)?;
     }
 
     // Refusing a divergent buffer is this function's contract, and the refusal
@@ -97,6 +123,19 @@ pub fn apply_effects(
     Ok(())
 }
 
+/// Whether `record` changes what every version of the graph shares rather than only the version
+/// it is applied to: the indexes (the indexer map, and RediSearch for a Fulltext or Vector one),
+/// and — kept with them, though the list is the version's own — the constraints.
+const fn changes_shared_state(record: &Record) -> bool {
+    matches!(
+        record,
+        Record::CreateIndex { .. }
+            | Record::DropIndex { .. }
+            | Record::CreateConstraint { .. }
+            | Record::DropConstraint { .. }
+    )
+}
+
 /// A refusal from a bulk node operation, as the divergence it is.
 ///
 /// Two arms, and only one of them is really the graph's: whatever it reported
@@ -109,6 +148,9 @@ impl From<NodeOpError> for ApplyError {
             NodeOpError::Graph(e) => Self::Graph(e),
             NodeOpError::IdSpace { kind, source } => id_space_error_map(kind, source),
             NodeOpError::DanglingRelationship { id } => Self::DanglingRelationship { id },
+            // A master holding the edge passed the same check, so this is a
+            // divergence between the two schemas; reported as the graph words it.
+            e @ NodeOpError::TooManyRelationshipTypes { .. } => Self::Graph(e.to_string()),
         }
     }
 }
@@ -186,7 +228,7 @@ fn apply_record(
             // rejected correct buffers whose name was already registered.
             // `apply_add_schema` above avoids this by taking the id its getter
             // returns; this now does the same.
-            let key = Arc::new(name.clone());
+            let key = ArcStr::from(name.as_str());
             g.add_node_attribute_name(&name);
             // Not `expect`. `add_node_attribute_name` is silent when it does not
             // register: `AttrNameMap::insert` returns without inserting once the
@@ -455,22 +497,21 @@ fn apply_record(
             // record about all three, and checking only the one that fits
             // through `create_index` would report the wrong reason when the
             // dictionary has diverged on another.
-            let label = Arc::new(single_index_label(schemas)?);
-            let fields: Vec<Arc<String>> = fields.into_iter().map(|f| Arc::new(f.name)).collect();
-            // Population is spawned, not run here. `populate_indexes_sync` ran
+            let label = ArcStr::from(single_index_label(schemas)?);
+            let fields: Vec<ArcStr> = fields.into_iter().map(|f| ArcStr::from(f.name)).collect();
+            // Population is not run here, nor started here. `populate_indexes_sync` ran
             // on the Redis main thread, so a replica applying an index over a
             // large label froze for the whole build — the same class of problem
             // as expanding ids while decoding.
             //
-            // Spawning is safe for the reason it is safe on the primary, which
-            // has always done it under concurrent writes: `populate_index_batch`
-            // populates from a snapshot in 10,000-row batches, and entities
-            // written *after* the snapshot are indexed by the write path instead
-            // (`docs` into `commit_index`). A later record that drops
-            // or recreates the index does not race it either — the population
-            // ticket carries a generation, and a worker whose generation is
-            // stale releases its ticket and stops rather than committing
-            // documents into the new spec.
+            // The index is part of the version this buffer builds: a later record that
+            // refuses the buffer discards it, index included. Population starts when the
+            // version is published, from the committed graph, in 10,000-row batches;
+            // entities written *after* that are indexed by the write path instead
+            // (`docs` into `commit_index`). A later record that drops or recreates the
+            // index does not race it either: the index is a new generation, and a worker
+            // whose generation is stale releases its ticket and stops rather than
+            // committing documents into the new spec.
             g.create_index(
                 &index_type,
                 &schema_type,
@@ -498,8 +539,8 @@ fn apply_record(
             // caller that reaches apply without decoding gets a refusal rather
             // than a silent misclassification.
             let index_type = index_type_of(field_type).map_err(DecodeError::from)?;
-            let label = Arc::new(single_index_label(schemas)?);
-            let fields: Vec<Arc<String>> = fields.into_iter().map(|f| Arc::new(f.name)).collect();
+            let label = ArcStr::from(single_index_label(schemas)?);
+            let fields: Vec<ArcStr> = fields.into_iter().map(|f| ArcStr::from(f.name)).collect();
             g.drop_index(&index_type, &schema_type, &label, &fields)?;
             Ok(())
         }
@@ -516,8 +557,7 @@ fn apply_record(
             for AttrRef { id, name } in &props {
                 verify_attribute(g, *id, name)?;
             }
-            let properties: Vec<Arc<String>> =
-                props.into_iter().map(|p| Arc::new(p.name)).collect();
+            let properties: Vec<ArcStr> = props.into_iter().map(|p| ArcStr::from(p.name)).collect();
             // Install the master's outcome rather than re-deriving it. A replica
             // that validated independently would scan at a different time
             // against different interleavings, and could legitimately reach a
@@ -530,7 +570,7 @@ fn apply_record(
             g.upsert_constraint_raw(
                 constraint_type,
                 entity_type,
-                &Arc::new(label),
+                &ArcStr::from(label),
                 &properties,
                 status,
             );
@@ -548,8 +588,7 @@ fn apply_record(
             for AttrRef { id, name } in &props {
                 verify_attribute(g, *id, name)?;
             }
-            let properties: Vec<Arc<String>> =
-                props.into_iter().map(|p| Arc::new(p.name)).collect();
+            let properties: Vec<ArcStr> = props.into_iter().map(|p| ArcStr::from(p.name)).collect();
             g.drop_constraint(&constraint_type, &entity_type, &label, &properties)?;
             Ok(())
         }
@@ -667,7 +706,7 @@ fn resolved(
 fn resolve_type(
     g: &Graph,
     relation_id: u32,
-) -> Result<Arc<String>, ApplyError> {
+) -> Result<ArcStr, ApplyError> {
     g.get_type(TypeId(relation_id as usize))
         .ok_or_else(|| ApplyError::IdOutOfRange {
             kind: "relationship type",
@@ -1282,7 +1321,7 @@ mod tests {
         .unwrap();
         apply_effects(&mut g, &buf).expect("create must apply");
         assert_eq!(
-            g.get_node_attribute(0.into(), &Arc::new("drop".into())),
+            g.get_node_attribute(0.into(), &ArcStr::from("drop")),
             Some(Value::Int(10))
         );
 
@@ -1299,12 +1338,12 @@ mod tests {
         apply_effects(&mut g, &buf).expect("update must apply");
 
         assert_eq!(
-            g.get_node_attribute(0.into(), &Arc::new("drop".into())),
+            g.get_node_attribute(0.into(), &ArcStr::from("drop")),
             None,
             "the null must have removed it"
         );
         assert_eq!(
-            g.get_node_attribute(0.into(), &Arc::new("keep".into())),
+            g.get_node_attribute(0.into(), &ArcStr::from("keep")),
             Some(Value::Int(1)),
             "and left the rest alone"
         );
@@ -1355,7 +1394,7 @@ mod tests {
 
         assert_eq!(g.get_labels().len(), 2);
         assert_eq!(
-            g.label_node_count(&Arc::new("B".to_string())),
+            g.label_node_count(&ArcStr::from("B")),
             3,
             "every node must have picked up the new label"
         );
@@ -1633,9 +1672,9 @@ mod tests {
             labels: vec![0],
             attr_ids: vec![0],
             rows: vec![
-                Value::String(Arc::new("a".into())),
-                Value::String(Arc::new("b".into())),
-                Value::String(Arc::new("c".into())),
+                Value::String(ArcStr::from("a")),
+                Value::String(ArcStr::from("b")),
+                Value::String(ArcStr::from("c")),
             ],
         }
         .encode(&mut buf)
@@ -1751,6 +1790,56 @@ mod tests {
     }
 
     #[test]
+    fn beside_the_readers_an_index_change_is_refused_before_it_applies() {
+        // `GRAPH.EFFECT` applies a buffer holding only the read lock when it can; one that
+        // changes an index, which every version shares, must be refused before it touches
+        // anything, so the same buffer can then be applied whole under the write lock.
+        let mut g = graph();
+        g.get_label_id_mut("A");
+        g.add_node_attribute_name("p");
+        let mut buf = new_buffer();
+        Record::AddLabel {
+            id: 1,
+            name: "B".to_owned(),
+        }
+        .encode(&mut buf)
+        .unwrap();
+        Record::CreateIndex {
+            schema_type: EntityType::Node,
+            schemas: vec![SchemaRef {
+                id: 0,
+                name: "A".to_owned(),
+            }],
+            field_type: INDEX_FLD_RANGE,
+            fields: vec![AttrRef {
+                id: 0,
+                name: "p".to_owned(),
+            }],
+            options: IndexFieldOptions::none_given(None),
+        }
+        .encode(&mut buf)
+        .unwrap();
+
+        let err = apply_effects_beside_readers(&mut g.new_version(), &buf)
+            .expect_err("an index change was applied beside the readers");
+        assert!(matches!(err, ApplyError::NeedsWriteLock), "{err:?}");
+        // Refused before the index was made: under the lock the whole buffer applies, which
+        // it would not if the index were there already.
+        apply_effects(&mut g, &buf).expect("the same buffer must apply under the lock");
+
+        // A buffer with no such record applies beside the readers as it would under the lock.
+        let mut g = graph();
+        let mut buf = new_buffer();
+        Record::AddLabel {
+            id: 0,
+            name: "C".to_owned(),
+        }
+        .encode(&mut buf)
+        .unwrap();
+        apply_effects_beside_readers(&mut g, &buf).expect("a label change applies");
+    }
+
+    #[test]
     fn a_stale_label_id_is_caught_by_its_name() {
         // VerifySchema's job: the id resolves, but to something else.
         let mut g = graph();
@@ -1807,7 +1896,7 @@ mod tests {
         .unwrap();
 
         apply_effects(&mut g, &buf).expect("must apply");
-        assert_eq!(g.label_node_count(&Arc::new("L".to_string())), 4);
+        assert_eq!(g.label_node_count(&ArcStr::from("L")), 4);
     }
 
     #[test]
@@ -1967,10 +2056,7 @@ mod tests {
             "attribute ids must line up"
         );
         assert_eq!(replica.node_count(), 600);
-        assert_eq!(
-            replica.label_node_count(&Arc::new("Person".to_string())),
-            600
-        );
+        assert_eq!(replica.label_node_count(&ArcStr::from("Person")), 600);
     }
 
     #[test]

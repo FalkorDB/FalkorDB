@@ -31,6 +31,7 @@ inductive TM where
   | u64 (fwd : Mat)   -- a tensor; only its forward layer is read
   | union (fwds : List Mat)   -- several types kept apart (#3492); forward layers
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `TraversalMatrix::ncols` [PROVEN] CTGlue.ncolsT: ncolsT_spec, ncolsT_union (first tensor), ncolsT_union_all (shared node capacity), ncolsT_union_nil (#3492 Union arm)
 /-- cond_traverse.rs: the union's column count is the first tensor's (every
 relationship tensor is sized to the node capacity), 0 for an (unreachable) empty list. -/
 def ncolsT : TM → Nat
@@ -53,6 +54,7 @@ theorem ncolsT_union_all (fs : List Mat) (c : Nat) (hne : fs ≠ []) (h : ∀ f 
 /-- cond_traverse.rs: an iterator over a fresh 0×0 matrix. -/
 def emptyMat : Mat := ⟨0, 0, []⟩
 def iterOf (m : Mat) (lo hi : Nat) : List (Nat × Nat) := m.entries.filter fun p => lo ≤ p.1 ∧ p.1 ≤ hi
+-- RUST graph/src/runtime/ops/cond_traverse.rs `empty_edge_iter` [PROVEN] CTGlue.emptyIter: emptyIter_nil
 def emptyIter : List (Nat × Nat) := iterOf emptyMat 0 (2 ^ 64 - 1)
 
 theorem emptyIter_nil : emptyIter = [] := rfl
@@ -83,6 +85,7 @@ structure CtCfg where
   toCol : Option Nat
   produced : Nat
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::new` [PROVEN] CTGlue.ctNew: ctNew_spec, ctNew_eligible_iff (#2390: no inline-attr gate); BidirDedup.dedupRows
 def ctNew (rp : RelPat) (emitRel : Bool) (siblings : List Nat) (chainBidir : List Bool)
     (child : Option ChildCT) : CtCfg :=
   -- cond_traverse.rs `rp.from.alias.is_unnamed()` (no name)
@@ -172,6 +175,7 @@ structure CtState where
   /-- `union.rev` exists: a bidirectional multi-type pattern -/
   unionRev : Bool
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::build_state` [PROVEN] CTGlue.buildState: buildState_spec; multi-type branch (#3492): buildState_multi (union iterators carry the pattern, rev_iter never built), UnionGlue.fwdOkOf_multi (no_match iff no type exists)
 /-- `resolve` = `g.resolve_label_ids` (`None` when a label is unknown); `typeId` =
 `get_type_id`; `fwdIter`/`revIter` = whether `build_unrestricted_iter` found the matrix. -/
 def buildState (resolve : List String → Option (List Nat)) (typeId : String → Option Nat)
@@ -223,6 +227,7 @@ theorem buildState_multi (resolve : List String → Option (List Nat)) (typeId :
 
 /-! ## `trim_to_cap`, `out_alias_id`, `null_pad` -/
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::trim_to_cap` [PROVEN] CTGlue.trimToCap: trimToCap_spec
 /-- cond_traverse.rs: keep the first `cap - produced` active rows. -/
 def trimToCap {R : Type} (cap : Option Nat) (produced : Nat) (rows : List R) : List R × Nat :=
   match cap with
@@ -245,6 +250,7 @@ theorem trimToCap_spec {R : Type} (cap : Nat) (p : Nat) (rows : List R) :
     have : rows.take (cap - p) = rows := List.take_of_length_le (by omega)
     simp [this]
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::out_alias_id` [PROVEN] CTGlue.outAlias: outAlias_spec
 /-- cond_traverse.rs -/
 def outAlias (chainLastTo : Option Nat) (transposed : Bool) (fromA toA : Nat) : Nat :=
   match chainLastTo with
@@ -255,6 +261,7 @@ theorem outAlias_spec (c : Option Nat) (tr : Bool) (f t : Nat) :
     (∀ x, c = some x → outAlias c tr f t = x) ∧ outAlias none true f t = f ∧ outAlias none false f t = t := by
   refine ⟨fun x hx => by simp [outAlias, hx], rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::null_pad` [PROVEN] CTGlue.nullPad: nullPad_spec
 /-- cond_traverse.rs: gather the unmatched rows, bind the edge and the out alias to
 `Null` (`none`). -/
 def nullPad {V : Type} (rows : List (Nat → Option V)) (unmatched : List Nat) (relA outA : Nat)
@@ -289,6 +296,7 @@ theorem nullPad_spec {V : Type} (rows : List (Nat → Option V)) (un : List Nat)
 
 /-! ## `CondTraverseOp::next` (cond_traverse.rs) -/
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `<CondTraverseOp as Iterator>::next` [PROVEN] CTGlue.ctPack + Drive.capDrive: ctNext_stream, capDrive_flatten; BidirDedup.dedupBatches (bug)
 /-- Output batches for one child batch: the batched F·A path's batches when it handles the
 batch, else the emitter's packed batches followed (for OPTIONAL) by one null-padded batch of the
 rows that expanded to nothing. -/
@@ -313,6 +321,7 @@ structure EiCfg where
   relCol : Option Nat
   produced : Nat
 
+-- RUST graph/src/runtime/ops/expand_into.rs `ExpandIntoOp::new` [PROVEN] CTGlue.eiNew: eiNew_spec
 /-- expand_into.rs: a synthetic multi-label check `(a:A:B)` (same alias, labels only on
 `to`) binds no relationship column. -/
 def eiNew (fromA toA relA : Nat) (fromLabels toLabels : List String) : EiCfg :=
@@ -338,15 +347,20 @@ structure EmitCfg where
   col : Option Nat
   cap : Option Nat
 
+-- RUST graph/src/runtime/ops/node_by_label_scan.rs `NodeByLabelScanOp::new` [PROVEN] CTGlue.labelScanNew: ctors_spec
 def labelScanNew (alias : Nat) (cap : Option Nat) : EmitCfg := ⟨some alias, cap⟩
+-- RUST graph/src/runtime/ops/node_by_id_seek.rs `NodeByIdSeekOp::new` [PROVEN] CTGlue.idSeekNew: ctors_spec
 def idSeekNew (alias : Nat) : EmitCfg := ⟨some alias, none⟩
+-- RUST graph/src/runtime/ops/node_by_label_and_id_scan.rs `NodeByLabelAndIdScanOp::new` [PROVEN] CTGlue.labelIdScanNew: ctors_spec
 def labelIdScanNew (alias : Nat) (cap : Option Nat) : EmitCfg := ⟨some alias, cap⟩
+-- RUST graph/src/runtime/ops/all_shortest_paths.rs `AllShortestPathsOp::new` [PROVEN] CTGlue.aspNew: ctors_spec
 def aspNew (pathAlias : Nat) : EmitCfg := ⟨some pathAlias, none⟩
 
 structure PbSt (C P : Type) where
   child : C
   paths : P
 
+-- RUST graph/src/runtime/ops/path_builder.rs `PathBuilderOp::new` [PROVEN] CTGlue.pathBuilderNew: pathBuilderNew_spec
 def pathBuilderNew {C P : Type} (child : C) (paths : P) : PbSt C P := ⟨child, paths⟩
 
 theorem ctors_spec (a : Nat) (cap : Option Nat) :

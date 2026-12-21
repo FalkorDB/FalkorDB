@@ -7,7 +7,7 @@
 # startup failure, not a skipped job.
 #
 # No service containers and no registry read: the caller built the engine and
-# uploaded it, RLTest spawns `<server>-server` (redis-server or valkey-server, from the
+# uploaded it, the tests spawn `<server>-server` (redis-server or valkey-server, from the
 # toolchain image) locally with --loadmodule, and coverage profiles land straight in the
 # workspace. That is what lets a fork — and a
 # stacked pull request — run the flow suite at all.
@@ -35,7 +35,7 @@ on:
         type: string
       server:
         description: >
-          Server RLTest starts: redis or valkey, from the toolchain image (flow.sh's
+          Server the tests start: redis or valkey, from the toolchain image (flow.sh's
           FALKORDB_SERVER).
         required: true
         type: string
@@ -59,13 +59,22 @@ on:
         required: false
         type: boolean
         default: false
+      flow_scope:
+        description: >
+          `all` when test_files is every flow file, `selected` when it is a pull
+          request's selection. Picks the Codecov flag: codecov.yml carries
+          flow-<flavour> forward from the parent commit, so a selected run
+          uploads under flow-<flavour>-selected and leaves it whole.
+        required: false
+        type: string
+        default: all
 
 permissions:
   contents: read
 
 jobs:
   #  No service containers, no registry read: the caller has
-  # already built the engine and uploaded it, RLTest spawns redis locally with
+  # already built the engine and uploaded it, the tests spawn the server locally with
   # --loadmodule, and coverage profiles land straight in the workspace. This is
   # what lets a fork — and a stacked pull request — run the flow suite at all.
   #
@@ -73,6 +82,9 @@ jobs:
   # that split exists to decide which cells can share a docker service, and
   # there is no docker here.
   flow:
+    # A pull request may select no flow file (rust-pr.yml, select-tests): an
+    # empty matrix is an error, so the job skips instead.
+    if: ${{ inputs.test_files != '[]' }}
     name: ${{ inputs.flavour }}-flow ${{ matrix.test_file }} (${{ inputs.server }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     container: ${{ inputs.build_image }}
@@ -137,7 +149,7 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./codecov.txt
-          flags: flow-${{ inputs.flavour }}
+          flags: flow-${{ inputs.flavour }}${{ inputs.flow_scope == 'selected' && '-selected' || '' }}
           disable_search: true
       - name: Upload flow logs on failure
         if: failure()

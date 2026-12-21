@@ -32,6 +32,7 @@ theorem buildL_eq (st : PSt) (sub : CP) (l : List EC) :
   | nil => rfl
   | cons i is ih => simp only [buildL, buildPlans, List.foldl_cons]; rw [ih]
 
+-- RUST graph/src/planner/mod.rs `Planner::build_pattern_comprehension_plan` [PROVEN] E.build_shape (Aggregate(collect) / Filter / nested Applys / PathBuilder / plan_match; acc minted after nested), build_frame, build_minv
 theorem build_shape (st : PSt) (var : V) (g : QG) (wh : Option Ex) (res : Ex)
     (path : Option (V × List V)) (nested : List EC) :
     let b := buildPlans { st with visited := st.visited ++ g.vars } nested
@@ -86,6 +87,8 @@ def clauseStep (scope : Option Nat) (x : Ex × PSt × List EC) : Ex × PSt × Li
   | none => x
   | some ps => extract (scope.getD ps) x.2.1 x.2.2 .collect x.1
 
+-- RUST graph/src/planner/mod.rs `Planner::extract_list_expr_comprehensions` [PROVEN] E.extractClause with Some scope (Nested2): chainOf_innermost, chainOf_some, extractClause_visited, clauseStep_noPat
+-- RUST graph/src/planner/mod.rs `Planner::extract_clause_expr_comprehensions` [PROVEN] E.extractClause/chainOf: chainOf_innermost (innermost Apply single-child), chainOf_some, extractClause_visited, clauseStep_noPat
 def extractClause (scope : Option Nat) (st : PSt) (exprs : List Ex) : List Ex × Option CP × PSt :=
   let step := fun (acc : List Ex × PSt × List EC) (e : Ex) =>
     let r := clauseStep scope (e, acc.2.1, acc.2.2)
@@ -189,6 +192,7 @@ def extractFilter (st : PSt) (e : Ex) (sc : Nat) : Ex × List CP × PSt :=
     let ps := buildPlans x.2.1 x.2.2
     (x.1, ps.1, { ps.2 with visited := ps.2.visited ++ x.2.2.map EC.var })
 
+-- RUST graph/src/planner/mod.rs `Planner::extract_filter_comprehensions` [PROVEN] E.extractFilter_clean (result always satisfies plan_filter precondition), extract_* theorems
 /-- Whatever comes back is a valid input for `plan_filter`'s decomposition. -/
 theorem extractFilter_clean (st : PSt) (e : Ex) (sc : Nat) (hp : pcOK e = true) :
     needsExtraction (extractFilter st e sc).1 .semiApply = false := by

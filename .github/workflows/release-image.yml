@@ -8,10 +8,12 @@ name: Release image
 # publish an ad-hoc tag.
 #
 # Both servers are built, into GHCR only, as rc-rebuild-<sha>-<server> (and
-# rc-rebuild-<sha>-<server>-<arch> under it). The publish job then retags them
-# the way a release is: <tag>-valkey, <tag>-redis and <tag> (Valkey), plus
-# latest* when asked, on both repositories and both registries. No public tag
-# names an architecture. build/publish_tags.py works out the tags.
+# rc-rebuild-<sha>-<server>-<arch> under it). browser-check then starts each
+# `full` image and uses its bundled browser, and only when every one passes
+# does the publish job retag them the way a release is: <tag>-valkey,
+# <tag>-redis and <tag> (Valkey), plus latest* when asked, on both
+# repositories and both registries. No public tag names an architecture.
+# build/publish_tags.py works out the tags.
 on:
   workflow_dispatch:
     inputs:
@@ -126,8 +128,51 @@ jobs:
       push_to_dockerhub: false
       is_latest: false
 
-  publish:
+  # The bundled browser on each rebuilt `full` image, before anything public
+  # is pushed: start it, sign in as the default user, run a query through the
+  # browser (build/browser-check.sh). The merge queue runs the same check on
+  # the images a release retags (_image-leg.yml); here a failure stops the
+  # publish. The script comes from this workflow's own commit, since the
+  # commit being built may predate it.
+  browser-check:
     needs: [prepare, build]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [valkey, redis]
+        arch: [x64, arm64v8]
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64v8
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE: ghcr.io/falkordb/falkordb:rc-rebuild-${{ needs.prepare.outputs.sha }}-${{ matrix.server }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: build
+          persist-credentials: false
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check the bundled browser
+        run: |
+          docker pull --quiet "$IMAGE"
+          build/browser-check.sh "$IMAGE"
+
+  publish:
+    needs: [prepare, build, browser-check]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -43,6 +43,7 @@ theorem layer_eq (C : LayerCount) (l : Mat Unit) (S : List Nat) : layer C l S = 
     rw [this]; rfl
   · exact C.spec l S
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::count_in_rows` [PROVEN] VMCount.vmCountInRows: vmCountInRows_spec (exact over the effective entries (m \ dm) ∪ dp in the selected rows; layer(dm) <= layer(m), no u64 underflow) (#3022); the counter hypothesis is discharged: VMCount.vmCountInRowsOn_spec takes a well-formedness-indexed LayerCountOn P, and proofs/graphblas_wrappers CountLink.vmCountInRows_linked instantiates it with Matrix::count_in_rows itself (countLayer_spec from Bulk.countInRows_spec; P = MatWf layer + sorted in-bounds rows)
 /-- `count_in_rows` (versioned_matrix.rs, fn `count_in_rows`): `self.wait(); self.m.wait();` then `layer(m) + layer(dp) − layer(dm)`. -/
 def vmCountInRows (C : LayerCount) (v : BVM) (S : List Nat) : Nat :=
   let w := wait v
@@ -167,6 +168,7 @@ open VMTensor VMTensorOps
 /-- The backward matrix `mt`'s logical keys: `(dst, src)` for every pair whose `mt` bit is set. -/
 def mtKeys (t : TT) : List VMMat.Pair := (t.ps.filter (fun p => (t.st p).mt)).map (fun p => (p.2, p.1))
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::count_pairs_into` [PROVEN] VMCount.countPairsInto: countPairsInto_spec (pairs with dst in the set; positive iff a live pair ends there, under AllInv mt_eff) (#3022)
 /-- `count_pairs_into` (tensor.rs, fn `count_pairs_into`): `self.mt.count_in_rows(dsts)`, with
 `count_in_rows` exact on `mt` (`vmCountInRows_spec`). -/
 def countPairsInto (vmCount : List VMMat.Pair → List Nat → Nat) (t : TT) (dsts : List Nat) : Nat :=

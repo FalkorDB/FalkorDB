@@ -1,6 +1,6 @@
 import time
 import threading
-from common import Env, Environment, FlowTestsBase, Graph, ResponseError, SANITIZER
+from common import Env, FlowTestsBase, Graph, ResponseError, SANITIZER, pytest
 
 GRAPH_ID = "pause_replication_race"
 
@@ -58,11 +58,11 @@ def _pauser(env):
 def _master_died(env, probe_conn):
     """True once the master process is gone.
 
-    `envRunner.masterProcess` exists only when RLTest spawned redis itself
-    (local dev). Both CI modes in common.py build `Environment(env='existing-env')`,
-    whose runner has no such attribute, so fall back to probing the server.
+    `env.masterProcess` is a handle only when the test process spawned the
+    server itself (local dev); under a container or a shared service it is
+    None, so fall back to probing the server.
     """
-    proc = getattr(env.envRunner, "masterProcess", None)
+    proc = env.masterProcess
     if proc is not None:
         return proc.poll() is not None
     try:
@@ -91,12 +91,13 @@ def _master_died(env, probe_conn):
 # This continuously hammers the master with concurrent writes while pulsing
 # CLIENT PAUSE ... WRITE, trying to land a pause pulse inside that window.
 class testPauseReplicationRace(FlowTestsBase):
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
-        self.env, self.db = Env(env='oss', useSlaves=True)
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
 
     def test_pause_during_inflight_write_does_not_crash_master(self):
         env = self.env
@@ -131,14 +132,7 @@ class testPauseReplicationRace(FlowTestsBase):
             t.join(timeout=5)
         pauser.join(timeout=5)
 
-        if crashed:
-            # don't let RLTest's teardown try to interact with the dead
-            # process / print its own crash report
-            if getattr(env.envRunner, "masterProcess", None) is not None:
-                env.envRunner.masterProcess = None
-
-        env.assertFalse(crashed,
-            message="master crashed under concurrent CLIENT PAUSE + "
+        assert not crashed, ("master crashed under concurrent CLIENT PAUSE + "
                     "GRAPH.QUERY writes - see the master log for details")
 
         # data integrity: every write that came back successful must have
@@ -146,17 +140,14 @@ class testPauseReplicationRace(FlowTestsBase):
         # applied around a rejected commit) or lost (dropped despite a
         # success reply) under the pause/race stress
         expected_count = sum(create_counts)
-        env.assertEqual(unexpected, [],
-            message=f"writers saw unexpected errors: {unexpected[:3]}")
+        assert unexpected == [], f"writers saw unexpected errors: {unexpected[:3]}"
 
-        env.assertGreater(expected_count, 0,
-            message="no writes ever succeeded - the stress loop isn't "
+        assert expected_count > 0, ("no writes ever succeeded - the stress loop isn't "
                     "exercising the write path")
 
         master_graph = Graph(env.getConnection(), GRAPH_ID)
         actual_count = master_graph.ro_query(
             "MATCH (n:P) RETURN count(n)").result_set[0][0]
-        env.assertEquals(actual_count, expected_count,
-            message="node count diverged from the number of writes "
+        assert actual_count == expected_count, ("node count diverged from the number of writes "
                     "reported successful - possible duplication or loss "
                     "under pause/race stress")

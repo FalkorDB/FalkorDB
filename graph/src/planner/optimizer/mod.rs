@@ -53,7 +53,7 @@ mod absorb_edge_filters_into_vlt;
 mod eliminate_true_filters;
 mod fuse_anonymous_traverse;
 mod fuse_optional_traverse;
-mod push_filters_down;
+pub(in crate::planner) mod push_filters_down;
 mod reduce_bound_edge;
 mod reduce_count;
 mod reduce_expand_into;
@@ -66,10 +66,10 @@ mod select_scan_node;
 mod utilize_index;
 mod utilize_node_by_id;
 
+use arcstr::ArcStr;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
-use orx_tree::{Bfs, DynNode, DynTree, NodeRef};
+use orx_tree::{Bfs, DynNode, DynTree, NodeRef, Traversal};
 
 use crate::{
     graph::graph::Graph,
@@ -77,33 +77,25 @@ use crate::{
     runtime::value::Value,
 };
 
-use super::IR;
+use super::{IR, Planner, with_optimizer_stack};
 
-use absorb_edge_filters_into_vlt::absorb_edge_filters_into_vlt;
-use eliminate_true_filters::eliminate_true_filters;
-use fuse_anonymous_traverse::fuse_anonymous_traverse;
-use fuse_optional_traverse::fuse_optional_traverse;
-use push_filters_down::push_filters_down;
-use reduce_bound_edge::reduce_bound_edge;
-use reduce_count::reduce_count;
-use reduce_expand_into::reduce_expand_into;
-use reduce_var_len_path::reduce_var_len_path;
-use reorder_labels::reorder_labels;
-use replace_cartesian_with_hash_join::replace_cartesian_with_hash_join;
-use replace_cartesian_with_index_seek::replace_cartesian_with_index_seek;
-use select_scan_node::select_scan_node;
-use utilize_index::utilize_index;
-use utilize_node_by_id::utilize_node_by_id;
-
-/// Collects all variable IDs referenced in an expression tree.
-pub(crate) fn collect_expr_variables(expr: &DynTree<ExprIR<Variable>>) -> HashSet<u32> {
-    let mut vars = HashSet::new();
-    for idx in expr.root().indices::<Bfs>() {
-        if let ExprIR::Variable(var) = expr.node(idx).data() {
-            vars.insert(var.id);
+impl Optimizer {
+    /// Collects all variable IDs referenced in an expression tree, walking
+    /// with the optimizer's traverser so a pass that calls it per conjunct
+    /// reuses one queue instead of allocating one per call — the reuse
+    /// orx-tree documents for repeated walks (`walk_with`).
+    fn collect_expr_variables(
+        &mut self,
+        expr: &DynTree<ExprIR<Variable>>,
+    ) -> HashSet<u32> {
+        let mut vars = HashSet::new();
+        for data in expr.root().walk_with(&mut self.traverser) {
+            if let ExprIR::Variable(var) = data {
+                vars.insert(var.id);
+            }
         }
+        vars
     }
-    vars
 }
 
 /// Collects the `VarKey` of every variable an expression references.
@@ -197,15 +189,35 @@ pub(crate) fn collect_subtree_variables(node: &orx_tree::DynNode<IR>) -> HashSet
 /// Applies all optimization passes to the plan and returns the optimized version.
 /// The original plan is not modified.
 ///
+/// The passes recurse once per plan level and can make a plan far taller than
+/// it came in, so this first rejects a plan that can outgrow [`MAX_PLAN_DEPTH`]
+/// ([`Planner::check_depth`]), runs the passes on a stack sized for what they
+/// can build ([`with_optimizer_stack`]), and rejects a result that did outgrow
+/// it ([`Planner::check_height`]). A plan from the plan cache goes through the
+/// same checks as a fresh one.
+///
 /// # Arguments
 /// * `plan` - The unoptimized execution plan
 /// * `graph` - The graph (needed to check for index availability)
 ///
 /// # Returns
-/// An optimized copy of the plan
-#[must_use]
+/// An optimized copy of the plan, or the error for a plan nested too deep
+///
+/// [`MAX_PLAN_DEPTH`]: super::MAX_PLAN_DEPTH
 #[allow(clippy::implicit_hasher)]
 pub fn optimize(
+    plan: &DynTree<IR>,
+    graph: &Graph,
+    params: &HashMap<String, Value>,
+) -> Result<DynTree<IR>, String> {
+    Planner::check_depth(plan)?;
+    let optimized = with_optimizer_stack(plan, || optimize_tree(plan, graph, params));
+    Planner::check_height(&optimized)?;
+    Ok(optimized)
+}
+
+/// The passes of [`optimize`], without its depth checks.
+fn optimize_tree(
     plan: &DynTree<IR>,
     graph: &Graph,
     params: &HashMap<String, Value>,
@@ -214,42 +226,71 @@ pub fn optimize(
     if matches!(plan.root().data(), IR::NestedPlans) {
         let mut root = DynTree::new(IR::NestedPlans);
         for child in plan.root().children() {
-            let optimized = optimize(&child.clone_as_tree(), graph, params);
+            let optimized = optimize_tree(&child.clone_as_tree(), graph, params);
             root.root_mut().push_child_tree(optimized);
         }
         return root;
     }
-    let mut optimized_plan = plan.clone();
+    Optimizer::new(plan.clone()).run(graph, params)
+}
 
-    reduce_count(&mut optimized_plan, graph);
-    reduce_expand_into(&mut optimized_plan);
-    reduce_var_len_path(&mut optimized_plan);
-    eliminate_true_filters(&mut optimized_plan, params);
-    select_scan_node(&mut optimized_plan, graph);
-    push_filters_down(&mut optimized_plan);
-    fuse_anonymous_traverse(&mut optimized_plan);
-    replace_cartesian_with_index_seek(&mut optimized_plan, graph, params);
-    replace_cartesian_with_hash_join(&mut optimized_plan);
-    absorb_edge_filters_into_vlt(&mut optimized_plan);
-    // Re-run path reduction: folding an edge-only filter into a
-    // CondVarLenTraverse can remove the last ancestor that consumed the path
-    // alias, so a path kept by the first pass may now be skippable. Safe here
-    // because `ir_references_variable` inspects `ValueHashJoin` keys, the only
-    // path consumer `replace_cartesian_with_hash_join` adds in between.
-    reduce_var_len_path(&mut optimized_plan);
-    utilize_index(&mut optimized_plan, graph);
-    utilize_node_by_id(&mut optimized_plan);
+/// One `optimize()` call: the plan being rewritten and the traverser every
+/// walk reuses. Each pass is a `&mut self` method; the graph and the query
+/// parameters are arguments of the passes that read them, so a unit test can
+/// run a pass that reads neither without a graph.
+struct Optimizer {
+    plan: DynTree<IR>,
+    // orx-tree's `indices::<Bfs>()` / `walk::<Bfs>()` build a fresh traverser,
+    // and so a fresh queue, on every walk, while `indices_with` / `walk_with`
+    // reuse this one's. The passes walk the plan, and every expression they
+    // inspect, many times over, and `optimize()` runs on every execution — a
+    // plan-cache hit included.
+    traverser: Bfs,
+}
 
-    reorder_labels(&mut optimized_plan, graph);
+impl Optimizer {
+    fn new(plan: DynTree<IR>) -> Self {
+        Self {
+            plan,
+            traverser: Traversal.bfs(),
+        }
+    }
 
-    // Runs last so no earlier pass has to reason about optional traverses.
-    fuse_optional_traverse(&mut optimized_plan);
+    fn run(
+        mut self,
+        graph: &Graph,
+        params: &HashMap<String, Value>,
+    ) -> DynTree<IR> {
+        self.reduce_count(graph);
+        self.reduce_expand_into();
+        self.reduce_var_len_path();
+        self.eliminate_true_filters(params);
+        self.select_scan_node(graph);
+        self.push_filters_down(params);
+        self.fuse_anonymous_traverse();
+        self.replace_cartesian_with_index_seek(graph, params);
+        self.replace_cartesian_with_hash_join();
+        self.absorb_edge_filters_into_vlt();
+        // Re-run path reduction: folding an edge-only filter into a
+        // CondVarLenTraverse can remove the last ancestor that consumed the path
+        // alias, so a path kept by the first pass may now be skippable. Safe here
+        // because `ir_references_variable` inspects `ValueHashJoin` keys, the only
+        // path consumer `replace_cartesian_with_hash_join` adds in between.
+        self.reduce_var_len_path();
+        self.utilize_index(graph);
+        self.utilize_node_by_id();
 
-    // After every pass that rebuilds a CondTraverse or moves its ancestors, so
-    // the "does anything read this edge" answer is the final plan's.
-    reduce_bound_edge(&mut optimized_plan);
+        self.reorder_labels(graph);
 
-    optimized_plan
+        // Runs last so no earlier pass has to reason about optional traverses.
+        self.fuse_optional_traverse();
+
+        // After every pass that rebuilds a CondTraverse or moves its ancestors, so
+        // the "does anything read this edge" answer is the final plan's.
+        self.reduce_bound_edge();
+
+        self.plan
+    }
 }
 
 /// The top-level conjuncts of `expr`: the children of an `AND`, or `expr`
@@ -266,7 +307,7 @@ pub(super) fn conjuncts(expr: &DynTree<ExprIR<Variable>>) -> Vec<DynNode<'_, Exp
 /// The node count of the smallest of `node`'s labels, or `None` when it has
 /// no label.
 pub(super) fn min_label_count(
-    node: &QueryNode<Arc<String>, Variable>,
+    node: &QueryNode<ArcStr, Variable>,
     graph: &Graph,
 ) -> Option<u64> {
     node.labels.iter().map(|l| graph.label_node_count(l)).min()

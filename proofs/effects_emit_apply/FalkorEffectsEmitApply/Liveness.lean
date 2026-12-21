@@ -86,6 +86,7 @@ def firstWithRels (g : G) (ids : List Nat) : Option Nat := (ids.filter g.hasRel)
 def upd {α} (ids : List Nat) (f : Nat → α) (v : Nat → α) : Nat → α :=
   fun i => if ids.contains i then v i else f i
 
+-- RUST graph/src/effects/v3/apply.rs `apply_record` [PROVEN] Liveness.applyRec (checked arms since #3022; CREATE_NODE refuses a repeated id since #3298; since #3446 the CREATE_NODE arm checks the shape on the id count and writes labels in NODE_LABEL_CHUNK chunks: Apply.chunkLoop_eq_write, chunkLoop_labels): applyRec_binv, applyAll_binv, wf_of_validate, apply_wf (whole buffer keeps the replica WF), edge_to_dead_refused (#2924), cancelled_pair, updates_on_dead_refused (W2-effects-2), delete_with_edges_refused (W2-effects-3), detach_delete_applies; store writes Apply.wf_createOne/wf_deleteNode/wf_updateNode_live/wf_setLabels_live; #3298 createNode_repeat_refused, createNode_ok_nodup, a_repeated_node_id_in_one_create_is_refused
 def applyRec (g : G) : Rec → Except AErr G
   | .createNode ids lbls => do
     -- (`apply.rs`): the id set must be as long as the id list
@@ -123,12 +124,16 @@ def applyRec (g : G) : Rec → Except AErr G
 
 def applyAll (g : G) (recs : List Rec) : Except AErr G := recs.foldlM applyRec g
 
-/-- `verify_created_relationships`: the first relationship this batch took that is
-still live and does not end at two live nodes. -/
-def danglingRel (g : G) : Option Nat :=
-  g.taken.find? fun r => match g.rels.find? (·.id == r) with
-    | some e => !(g.nlive e.src && g.nlive e.dst)
-    | none => false
+/-- A relationship this batch took that is still live and does not end at two live nodes. -/
+def isDangling (g : G) (r : Nat) : Bool :=
+  match g.rels.find? (·.id == r) with
+  | some e => !(g.nlive e.src && g.nlive e.dst)
+  | none => false
+
+/-- `verify_created_relationships`: the *lowest* id among them (it walks `rels.taken()`, a
+`RoaringTreemap`, ascending; the error doc says "naming the lowest such id"), whatever order the
+batch created them in. -/
+def danglingRel (g : G) : Option Nat := (g.taken.filter (isDangling g)).min?
 
 /-- Well formed: a dead node carries nothing, a dead relationship carries no
 properties, relationship ids are distinct, and every relationship ends at two
@@ -361,7 +366,7 @@ and `verify_created_relationships` checks exactly those. -/
 theorem wf_of_validate (g : G) (hi : BInv g) (hv : danglingRel g = none) : WF g := by
   refine ⟨hi.dead, hi.edead, hi.nodup, fun e he => ?_⟩
   by_cases ht : e.id ∈ g.taken
-  · have := List.find?_eq_none.mp hv e.id ht
+  · have := List.filter_eq_nil_iff.mp (List.min?_eq_none_iff.mp hv) e.id ht
     have hf : g.rels.find? (·.id == e.id) = some e := by
       cases hfe : g.rels.find? (·.id == e.id) with
       | none => have := List.find?_eq_none.mp hfe e he; simp at this
@@ -369,7 +374,7 @@ theorem wf_of_validate (g : G) (hi : BInv g) (hv : danglingRel g = none) : WF g 
         have h1 := List.mem_of_find?_eq_some hfe
         have h2 := List.find?_some hfe; simp at h2
         rw [eq_of_id_eq hi.nodup h1 he h2]
-    rw [hf] at this; simpa using this
+    simp only [isDangling, hf] at this; simpa using this
   · have := hi.ends e he
     exact ⟨this.1.resolve_right (fun h => ht h.1), this.2.resolve_right (fun h => ht h.1)⟩
 
@@ -423,6 +428,11 @@ theorem cancelled_pair :
       .deleteEdge [1]]) = some none ∧
     okDangling (applyAll s0 [.createNode [2] [], .deleteNode [2], .createEdge [⟨1, 0, 2⟩]])
       = some (some 1) := by decide
+
+/-- Two dangling relationships: `validate` names the lowest id (4), not the first created (5). -/
+theorem dangling_names_lowest :
+    okDangling (applyAll s0 [.createNode [2] [], .deleteNode [2], .createEdge [⟨5, 0, 2⟩],
+      .createEdge [⟨4, 0, 2⟩]]) = some (some 4) := by decide
 
 /-- `updating_a_node_that_is_not_live_is_refused` / `relabelling_…` /
 `updating_an_edge_that_is_not_live_is_refused` (W2-effects-2). -/
