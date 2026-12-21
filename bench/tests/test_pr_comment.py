@@ -574,6 +574,36 @@ def test_the_answer_has_every_verdict_both_images_and_commits_and_both_links(tmp
     assert "resolved by the run" not in text
 
 
+def test_a_check_broken_only_where_the_baseline_breaks_too_reads_so(tmp_path):
+    """#4364: its only regression is a pass/fail check the baseline breaks too. The run stays
+    red; a break only the candidate has as well makes it a regression again."""
+    night = examples.example("nightly-red-both-broken.json")
+    text = pc.answer(write(tmp_path, night), "/perf all baseline 6.2.0", run=RUN)
+    assert text.startswith(pc.MARKER + "\n### Perf: RED\n")
+    assert "| soak-b | broken (baseline too) | 1 pass/fail check broken on the candidate:" in text
+    assert "| micro | pass |" in text
+    assert "**soak-b**, worst regression rows" in text
+    soak = night["checks"][1]
+    soak["findings"].insert(
+        1,
+        {
+            "name": "s9 counts add up",
+            "metric": "invariant",
+            "candidate": 0,
+            "baseline": 1,
+            "ratio": None,
+            "threshold": None,
+            "direction": "lower_is_worse",
+            "status": "regression",
+        },
+    )
+    soak["broken"].append(
+        {"name": "s9 counts add up", "baseline_too": False, "issue": None, "introduced": True}
+    )
+    text = pc.answer(write(tmp_path, night), "/perf all baseline 6.2.0", run=RUN)
+    assert "| soak-b | regression (confirmed) |" in text
+
+
 def test_a_main_baseline_says_the_run_resolved_it(tmp_path):
     text = pc.answer(
         write(tmp_path, examples.example("nightly-green.json")),
