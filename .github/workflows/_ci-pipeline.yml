@@ -138,15 +138,20 @@ jobs:
       # code but no runner here records (bench/ pytest, Rust unit tests), so
       # a percentage of its list says nothing about the flow files; the step
       # below keeps only those.
+      #
+      # comment: off. Its "selected / total" counts that whole list against
+      # the flow files alone, so it would overstate what runs; the step
+      # below writes the count of flow files to the summary instead.
       - name: Select the flow tests
         id: auryn
         if: ${{ steps.paths.outputs.all != 'true' }}
         continue-on-error: true
-        uses: FalkorDB/auryn-test-impact@44af9959fc2db3da407ee8d92f932c884d217b9b # v1.2.0
+        uses: FalkorDB/auryn-test-impact@51dce304eaba87f83998f0ea38148ddb28b7cff6 # v1.6.5
         with:
           auryn-version: "1.4.0"
           runners: flow
           run-all-above: "100000"
+          comment: "false"
 
       - name: Pick the scope
         id: pick
