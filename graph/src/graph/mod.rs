@@ -68,6 +68,7 @@ pub mod graph;
 pub mod graphblas;
 pub mod id_space;
 pub mod mvcc_graph;
+pub(crate) mod prefetch;
 pub mod schema;
 pub mod schema_hash;
 pub(crate) mod shared_vector;
