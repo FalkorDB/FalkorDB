@@ -881,6 +881,10 @@ pub struct Index {
     /// the job. It stays set: later versions share this `Index`'s `Arc`, and
     /// `Indexer::changes_since` reports only an `Index` the published version lacks.
     population_owed: bool,
+    /// Set on an `Index` a statement that only added fields built over a spec that already
+    /// answered queries: the fields the spec held stay complete while the new ones populate,
+    /// so a fulltext query may be answered from it though the index is not operational.
+    answers_while_building: bool,
     /// Fields added to a spec this `Index` shares with the published one
     /// ([`Self::fork_for_ddl`] with `share_spec`), not yet registered in it.
     /// Registering is a change to the spec the published version reads, so it waits
@@ -1029,6 +1033,7 @@ impl Default for Index {
             language: None,
             stopwords: None,
             population_owed: false,
+            answers_while_building: false,
             deferred_fields: Mutex::new(Vec::new()),
         }
     }
@@ -1092,6 +1097,9 @@ impl Index {
             language: self.language.clone(),
             stopwords: self.stopwords.clone(),
             population_owed: false,
+            answers_while_building: share_spec
+                && self.spec.is_some()
+                && (self.answers_while_building || self.is_operational()),
             deferred_fields: Mutex::new(if share_spec {
                 self.deferred_fields.lock().clone()
             } else {
@@ -1902,6 +1910,14 @@ impl Index {
         } else {
             slots.stale_pending
         }
+    }
+
+    /// Whether a fulltext query may be answered from this `Index`: it is operational, or it only
+    /// added fields to a spec that already answered queries and its earlier fields stay complete
+    /// while the new ones populate. A first population in flight is neither, and is refused.
+    #[must_use]
+    pub fn answers_fulltext(&self) -> bool {
+        self.is_operational() || self.answers_while_building
     }
 
     /// Get the current pending changes count.
