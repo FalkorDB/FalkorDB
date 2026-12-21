@@ -461,6 +461,6 @@ class testWithClause(FlowTestsBase):
             for query, expected in cases:
                 res = g.query(query)
                 # the query is in the comparison so that a failure names it
-                self.env.assertEqual((query, res.result_set), (query, expected))
+                assert (query, res.result_set) == (query, expected)
         finally:
             g.delete()

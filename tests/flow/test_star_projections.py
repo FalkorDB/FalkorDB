@@ -120,7 +120,7 @@ class testStarProjections():
         actual_result = self.graph.query(query)
         # SKIP 1 LIMIT 2 keeps (1, 4) and (2, 3); the WHERE runs after them
         expected = [[2, 3]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         query = """UNWIND range(5, 0, -1) AS x WITH x ORDER BY x SKIP 2 LIMIT 3 RETURN *"""
         actual_result = self.graph.query(query)
