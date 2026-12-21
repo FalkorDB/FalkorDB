@@ -316,6 +316,24 @@ impl<'a> VectorEval<'a> {
         Ok(self.eval(node, batch, rows)?.into_values(rows.len()))
     }
 
+    /// [`eval_values`](Self::eval_values) as a batch column. A variable
+    /// passthrough is gathered from its own column, so a typed lane stays one
+    /// instead of going through a `Value` per row and back.
+    pub fn eval_column(
+        &self,
+        node: &ExprNode<'_>,
+        batch: &Batch<'_>,
+        rows: &[usize],
+    ) -> Result<Column, String> {
+        if let ExprIR::Variable(var) = node.data() {
+            let col = batch.column(var.id);
+            if !matches!(col, Column::Unbound) {
+                return Ok(col.gather(rows.iter().copied()));
+            }
+        }
+        Ok(Column::Values(self.eval_values(node, batch, rows)?))
+    }
+
     /// A bound variable: gathered from the batch column it lives in.
     fn eval_variable(
         &self,

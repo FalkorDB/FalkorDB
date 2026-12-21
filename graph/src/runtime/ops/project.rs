@@ -64,9 +64,9 @@ impl<'a> ProjectOp<'a> {
         // node it has no columnar arm for degrades to per-row evaluation of
         // that subtree alone.
         let eval = VectorEval::new(self.runtime);
-        let mut columns: Vec<Vec<Value>> = Vec::with_capacity(self.trees.len());
+        let mut columns: Vec<Column> = Vec::with_capacity(self.trees.len());
         for (_target, tree) in self.trees {
-            columns.push(eval.eval_values(&tree.root(), batch, &active)?);
+            columns.push(eval.eval_column(&tree.root(), batch, &active)?);
         }
 
         // Fast path: move the projected columns straight into the output batch
@@ -94,7 +94,7 @@ impl<'a> ProjectOp<'a> {
         {
             let mut out = Batch::rows_only(active.len());
             for ((target, _tree), col) in self.trees.iter().zip(columns) {
-                out.set_column(target.id, Column::Values(col));
+                out.set_column(target.id, col);
             }
             for (old_var, new_var) in self.copy_from_parent {
                 let col = batch.column(old_var.id);
@@ -129,7 +129,7 @@ impl<'a> ProjectOp<'a> {
             let mut result = Row::with_capacity(cap);
             result.origin_row = batch.origin_row(row);
             for (proj_idx, (target, _tree)) in self.trees.iter().enumerate() {
-                result.insert(target, columns[proj_idx][out_idx].clone());
+                result.insert(target, columns[proj_idx].get(out_idx));
             }
             for (old_var, new_var) in self.copy_from_parent {
                 match batch.value_at(old_var.id, row) {

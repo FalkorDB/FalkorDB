@@ -424,3 +424,39 @@ class testWithClause(FlowTestsBase):
             assert res == [[13, 13, 13]]
         finally:
             g.delete()
+
+    def test16_renamed_variables_keep_their_values(self):
+        """A projection that only renames variables gathers their columns as
+        they are: nodes, edges and integers keep their values, and the nulls
+        an OPTIONAL MATCH leaves stay null, over more rows than one batch."""
+        g = self.db.select_graph("with_rename_passthrough")
+        try:
+            n = 3000
+            g.query(f"""UNWIND range(0, {n - 1}) AS i
+                        CREATE (:N {{id: i}})""")
+            g.query("MATCH (a:N) WHERE a.id % 2 = 0 SET a:Even")
+            # node i points at i + 1 and, for one in three, at i + 2 as well
+            edges = {}
+            for i in range(n - 2):
+                edges[2 * i] = (i, i + 1)
+                if i % 3 == 0:
+                    edges[2 * i + 1] = (i, i + 2)
+            g.query("CREATE INDEX FOR (a:N) ON (a.id)")
+            g.query("""UNWIND $rows AS r
+                       MATCH (a:N {id: r[1]}), (b:N {id: r[2]})
+                       CREATE (a)-[:R {eid: r[0]}]->(b)""",
+                    params={"rows": [[e, s, d] for e, (s, d) in edges.items()]})
+
+            res = g.query("""MATCH (a:N)
+                             OPTIONAL MATCH (a)-[e:R]->(b:Even)
+                             WITH b AS x, a AS y, e AS z, a.id AS i
+                             RETURN x.id, y.id, z.eid, i""").result_set
+            expected = {}
+            for eid, (s, d) in edges.items():
+                if d % 2 == 0:
+                    expected.setdefault(s, []).append([d, s, eid, s])
+            rows = [r for s in range(n) for r in expected.get(s, [[None, s, None, s]])]
+            key = lambda r: (r[1], -1 if r[2] is None else r[2])
+            assert sorted(res, key=key) == sorted(rows, key=key)
+        finally:
+            g.delete()
