@@ -279,6 +279,9 @@ jobs:
   # Coverage is artifact-only, both events. The profiles have to land in the
   # workspace, and the queue run's upload is what gives main its Codecov
   # baseline - it is keyed on the commit SHA, which is the SHA that lands.
+  # A run of every file uploads as flow-coverage; a pull request's selection
+  # as flow-coverage-selected, so Codecov carries the files it skipped forward
+  # from the parent commit (codecov.yml).
   flow-coverage:
     needs: [build-engine-coverage, flow-test-matrix]
     if: ${{ !cancelled() && needs.build-engine-coverage.result == 'success' && needs.flow-test-matrix.result == 'success' }}
@@ -294,6 +297,7 @@ jobs:
       artifact_name: coverage-binary
       artifact_path: target/debug
       collect_coverage: true
+      flow_scope: ${{ needs.flow-test-matrix.outputs.scope }}
     secrets: inherit
 
   # The image vehicle, one leg per server: build the RC images, then run
