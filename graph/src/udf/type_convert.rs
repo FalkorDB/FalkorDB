@@ -338,7 +338,7 @@ fn js_to_value_level(
         }
         let mut items = Vec::with_capacity(arr.len());
         for i in 0..arr.len() {
-            let item: JsValue = arr.get(i).map_err(|e| format!("Array item error: {e}"))?;
+            let item: JsValue = arr.get(i).map_err(|e| format!("Array item {i}: {e}"))?;
             items.push(js_to_value_at(item, depth + 1)?);
         }
         return Ok(Value::List(Arc::new(items.into())));
