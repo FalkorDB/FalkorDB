@@ -381,7 +381,10 @@ green.
   of each regressed check (the first five, in the check's order), and on a red
   night the commits since `previous_green_commit` with their PR numbers (from
   `git log` in this checkout; each PR number is the last `(#N)` of the commit
-  title) and the same pre-filled issue link.
+  title) and the same pre-filled issue link. A check whose regression findings are all
+  pass/fail checks the baseline breaks too, and that left nothing `incomplete`, reads
+  "broken (baseline too)" instead of "regression" here, on the dashboard and in the `/perf`
+  answer; it still makes the night red.
 * **Exit code:** 0 whenever it reported the night, whatever its status: the merge
   step owns the status and alone decides the run's colour. 1 only when it could not
   report: a file it cannot read, an unknown status, or its own crash (whose ERROR
