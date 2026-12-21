@@ -286,7 +286,7 @@ def test_a_check_broken_only_where_the_baseline_breaks_too_reads_so_in_its_own_c
         "<td class=regression>regression</td>",
         "<td class=regression>regression</td>",
         "<td class=broken title='soak-s03 broken (baseline too), soak-s05 pass'>"
-        "broken (baseline too)</td>",
+        + "broken (baseline too)</td>",
     ]
     assert "<td class=regression>regression</td>" in newest
     assert ".broken{color:var(--violet)}" in index
