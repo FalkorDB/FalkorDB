@@ -228,6 +228,9 @@ pub struct Runtime<'a> {
     pub effects_buffer: RefCell<Option<EffectsBuffer>>,
     /// Total number of effect records across all commits in this query.
     pub effects_count: Cell<u64>,
+    /// How many times this query has borrowed its graph mutably. See
+    /// [`Self::mutation_epoch`].
+    mutation_epoch: Cell<u64>,
     /// Whether commits should serialize an effects buffer.
     ///
     /// Cleared only when replication has no possible consumer — no AOF, and no
@@ -559,6 +562,7 @@ impl<'a> Runtime<'a> {
             result_set_size,
             effects_buffer: RefCell::new(None),
             effects_count: Cell::new(0),
+            mutation_epoch: Cell::new(0),
             build_effects: Cell::new(true),
             transaction_timestamp: Utc::now(),
             profile,
@@ -620,9 +624,20 @@ impl<'a> Runtime<'a> {
     /// queries, so this is a planner bug.
     #[must_use]
     pub fn graph_mut(&self) -> RefMut<'_, Graph> {
+        self.mutation_epoch.set(self.mutation_epoch.get() + 1);
         RefMut::map(self.fork.borrow_mut(), |fork| {
             fork.as_mut().expect("graph_mut on a published version")
         })
+    }
+
+    /// A number that moves whenever this query may have changed its graph, and
+    /// never on a read query. An operator that keeps something it read from the
+    /// graph across calls to `next()` compares it to know that the graph is
+    /// still the one it read: an operator elsewhere in the plan can commit
+    /// between two of those calls.
+    #[must_use]
+    pub const fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch.get()
     }
 
     /// Publish this write query's fork with `commit`, which takes it by value

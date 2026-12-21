@@ -46,6 +46,7 @@ pub mod expand_into;
 pub mod filter;
 pub mod foreach;
 pub mod include_pending;
+mod label_probe;
 pub mod limit;
 pub mod load_csv;
 pub mod merge;
