@@ -57,6 +57,8 @@ def bU (k : Nat) : Blk Nat where
 
 abbrev bU8 := bU 1
 abbrev bU16 := bU 2
+-- RUST graph/src/effects/v3/blocks.rs `<RelType as EffectEncode<3>>::encode` [PROVEN] RecBlocks.bU32 via schemaId: relType_rt, schemaId_roundtrip
+-- RUST graph/src/effects/v3/blocks.rs `<RelType as EffectDecode<3>>::decode` [PROVEN] RecBlocks.bU32: relType_rt; used in bodyUpdEdge/bodyCrEdge/bodyDelEdge
 abbrev bU32 := bU 4
 abbrev bU64 := bU 8
 
@@ -123,6 +125,8 @@ def bRows (utf8 I : Bytes → Bool) (count attrs : Nat) : Blk (List Val) where
     rw [ite_eq_right (by simp [MIN_VALUE_BYTES]; omega)]
     simp only; rw [← hl, readN_decodeV utf8 I rows bs rest e hw]
 
+-- RUST graph/src/effects/v3/records.rs `put_opt` [PROVEN] RecBlocks.bOpt (enc): bOpt.rt
+-- RUST graph/src/effects/v3/records.rs `take_opt` [PROVEN] RecBlocks.bOpt (dec, BadBool on other tag): bOpt.rt
 /-- `put_opt` (`records.rs`) / `take_opt`. -/
 def bOpt {α} (A : Blk α) : Blk (Option α) where
   enc

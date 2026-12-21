@@ -27,21 +27,31 @@ structure Row (β : Type) where
   values : List (Option β)
   bound : BitSet
 
+-- RUST graph/src/runtime/row.rs `Row::new` [PROVEN] Row.new: new_spec
 def Row.new : Row β := ⟨[], empty⟩
 
+-- RUST graph/src/runtime/row.rs `Row::insert` [PROVEN] insertById: getById_insertById, isBound_insertById, length_insertById
+-- RUST graph/src/runtime/row.rs `Row::insert_by_id` [PROVEN] insertById: getById_insertById, isBound_insertById, length_insertById
 /-- row.rs — `resize_with(idx + 1, || Null)` when too short, then write & mark bound. -/
 def insertById (r : Row β) (id : Nat) (v : Option β) : Row β :=
   let vals := if r.values.length ≤ id then r.values ++ List.replicate (id + 1 - r.values.length) none
               else r.values
   { values := vals.set id v, bound := set r.bound id }
 
+-- RUST graph/src/runtime/row.rs `Row::get_by_id` [PROVEN] getById: getById_insertById, getById_unbind
+-- RUST graph/src/runtime/row.rs `Row::get` [PROVEN] getById: getById_insertById, getById_unbind
+-- RUST graph/src/runtime/row.rs `<Row as RowView>::value_at` [PROVEN] getById: getById_insertById
 /-- row.rs — `None` iff out of range; `Some(Null)` for an in-range padded slot. -/
 def getById (r : Row β) (id : Nat) : Option (Option β) := r.values[id]?
 
+-- RUST graph/src/runtime/row.rs `Row::is_bound_by_id` [PROVEN] isBound: isBound_insertById, isBound_unbind
 def isBound (r : Row β) (id : Nat) : Bool := test r.bound id
 
+-- RUST graph/src/runtime/row.rs `Row::unbind` [PROVEN] unbind: isBound_unbind, getById_unbind
+-- RUST graph/src/runtime/row.rs `Row::unbind_by_id` [PROVEN] unbind: isBound_unbind, getById_unbind
 def unbind (r : Row β) (id : Nat) : Row β := { r with bound := clear r.bound id }
 
+-- RUST graph/src/runtime/row.rs `Row::take` [PROVEN] take: take_returns, take_leaves_null, take_keeps_bound
 /-- row.rs — take the value, leave `Null`; `None` if out of range or already `Null`.
 The bound bit is **not** touched. -/
 def take (r : Row β) (id : Nat) : Row β × Option β :=
@@ -49,6 +59,7 @@ def take (r : Row β) (id : Nat) : Row β × Option β :=
   | none => (r, none)
   | some x => ({ r with values := r.values.set id none }, x)
 
+-- RUST graph/src/runtime/row.rs `Row::clone_with` [PROVEN] cloneWith: cloneWith_get
 def cloneWith (r : Row β) (id : Nat) (v : Option β) : Row β := insertById r id v
 
 /-- row.rs — `for id in 0..other.values.len() { if other.bound.test(id) { insert } }`. -/
@@ -58,8 +69,10 @@ def mergeFrom (self other : Row β) : List Nat → Row β
     let self' := if test other.bound id then insertById self id ((other.values[id]?).getD none) else self
     mergeFrom self' other ids
 
+-- RUST graph/src/runtime/row.rs `Row::merge` [PROVEN] merge: mergeFrom_preserve, mergeFrom_get, merge_get_bound
 def merge (self other : Row β) : Row β := mergeFrom self other (List.range other.values.length)
 
+-- RUST graph/src/runtime/row.rs `<Row as Hash>::hash` [PROVEN] hashed (key/value sequence fed to the hasher): hashed_pad; hasher abstract
 /-- row.rs — the `(key, value)` pairs hashed: every slot except unbound `Null`s. -/
 def hashed (r : Row β) : List (Nat × Option β) :=
   (List.range r.values.length).filterMap fun i =>

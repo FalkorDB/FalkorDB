@@ -48,6 +48,7 @@ That criterion ignores writes. Since 2026-10-20, `PushPlan.lean` also gives the 
 - **Yes** (`constTrue_filter`, `andLoop_drop_constTrue`, `filter_true`, `filter_and_single`). The plan-time constant evaluator is the runtime `eval_node` with no row, so every variable is an error. `constEval_sound` proves that whenever it returns a value, every row gives that value. This holds because no modelled operator swallows a child's error.
 - `^` is not constant when an operand is a variable: `x ^ true` is not constant (`pow_var_not_constTrue`), and at runtime it is C's type error (`pow_true_type_error`).
 - The rebuilt filter goes through `ExprIR::and_of`, which keeps the verdict, errors included (`flat_passes`, `flat_eval`, `scL_splice`).
+- Since #4101, `add_implied_restrictions` appends what each `OR` implies for one input alone (`(a.v = 1 AND b.v = 2) OR (a.v = 2 AND b.v = 1)` gives `a.v = 1 OR a.v = 2` for `a`). The restriction never fails and is true wherever the `OR` is, so the Filter's verdict is unchanged, errors included (`Implied.add_implied_sound`, `implied_holds`, `implied_total`, `implied_reads`). Which inputs receive one (`routing_targets`, the `Skip`/`Limit` and joined-`CartesianProduct` exclusions) is not modelled.
 
 **4. Is the id seek exact?**
 
@@ -84,8 +85,10 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 | `merge_rust_same` | The merge (`mergeRust`, child first) gives the stacked outcome when the inner verdict is boolean | `Basic.lean` |
 | `constEval_sound`, `constTrue_filter`, `andLoop_drop_constTrue` | The plan-time constant verdict is the runtime verdict on every row, so removing a constant-true filter or conjunct is exact | `ConstEval.lean` |
 | `flat_passes` | Rebuilding a filter with `and_of` gives the same verdict, errors included | `AndOf.lean` |
+| `add_implied_sound`, `implied_holds`, `implied_total`, `implied_reads` | Appending a disjunction's implied restriction (#4101) keeps the Filter's verdict, errors included; the restriction never fails and reads only its input | `Implied.lean` |
 | `refsNew_complete`, `refsNew_sound` | The "is this variable read?" oracle is exact per operator | `References.lean` |
 | `fuse_unread_sound` | Fusion's whole-plan check sees every reader | `References2.lean` |
+| `mem_unreadByAncestors` | `unread_by_ancestors` (#3468, shared by the three `reduce_*` passes) picks exactly the nodes whose alias no ancestor reads | `References2.lean` |
 | `idFilter_correct`, `step_no_wrap`, `idFilter_nonint` | The id seek is exact for every integer bound; a non-integer one matches nothing | `Passes.lean` |
 | `vhj_correct` | The hash join equals Filter(=) over CP when key equality is `=` | `Passes.lean` |
 | `fuse_same_support`, `fuse_optional_correct` | Traversal fusion keeps the rows | `Passes.lean` |
@@ -93,6 +96,7 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 | `routesScoped_sound` | Push-down routing by `(id, scope)` only pushes where the variable is bound | `Passes.lean` |
 | `applyAll_sound` | Pass-by-pass correctness gives correctness of `optimize` | `Sequence.lean` |
 | `absorb_correct` | Absorbing edge filters into a var-length traverse keeps the rows (per-edge reading) | `Sequence.lean` |
+| `replaceHJ_eq` | `replace_cartesian_with_hash_join`'s early return (no `Filter` over a `CartesianProduct`) gives the same plan as the full rebuild | `Sequence.lean` |
 
 ### How `push_cp_left` is proved
 
@@ -126,6 +130,7 @@ Shared with C, not Rust regressions: `reduce_count` bakes the count at plan time
 | `Basic.lean` | Rows, `Val`, `eval` (three-valued, errors, `^`), Filter, push-down below CP/extend/Sort/Limit, filter merge, `eliminate_true_filters` |
 | `ConstEval.lean` | The plan-time constant evaluator and its soundness (`constEval_sound`) |
 | `AndOf.lean` | `ExprIR::and_of`: splicing an AND into an AND keeps the runtime value |
+| `Implied.lean` | `add_implied_restrictions` / `implied_restriction` / `cannot_fail` (#4101): the implied restriction of an `OR` for one input |
 | `Helpers.lean` | Syntactic helpers: parameters, variable references, count extraction, fusion preconditions, Project/Aggregate outputs |
 | `Passes.lean` | Fusion, optional fusion, the id seek, `reduce_count`, `reorder_labels`, hash join, push-down routing and the exclusion list |
 | `References.lean` | The "is this variable read?" oracle (`refsNew`) and the PR #2918 walk |
@@ -133,22 +138,25 @@ Shared with C, not Rust regressions: `reduce_count` bakes the count at plan time
 | `Sequence.lean` | `optimize` sequencing, the tree rebuilds (`rebuild_with_hash_joins`), edge-filter absorption |
 | `CallBoundary.lean` | Push-down across the `CALL {}` entry projection (namespace `Pr2845`): the Case-2 walk stops at a two-child `Optional` (#3281) |
 | `PushPlan.lean` | Gap closed 2026-10-20: push-down on a plan tree with graph writes (only creating a bare node, which bumps the node count; labels, relationships and attributes are not written) and main's id-only routing; `EffectSound` (rows and node count kept), `RowSound`. Also `select_scan_node`'s chain rebuild and `KeepsFiltersBound` (#2556) |
-| `IndexSeek.lean` | `replace_cartesian_with_index_seek` (#3889): the `UNWIND range(..)` row estimate `unwound_len` (`rangeEst_exact`, `rangeEst_upper`) |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `IndexSeek.lean` | `replace_cartesian_with_index_seek` (#3889): the `UNWIND range(..)` row estimate `unwound_len` (`rangeEst_exact`, `rangeEst_upper`; no estimate from 2^64, `usize::try_from`) |
+| `SeekSyntax.lean` | The syntactic walks of `replace_cartesian_with_index_seek` on a tree of tags: `conjuncts`, `has_non_deterministic`, `may_fail`, `reads_node_bare`, `min_label_count` (`hasNonDet_iff`, `mayFail_iff`, `readsBare_iff`, `minLabelCount_spec`), and `mayFail_noErr`: an And-free expression `may_fail` rejects raises no error |
+| `SeekRows.lean` | Row algebra for it: `cpN` (n-ary product), `Eqv`/`Bag` (rows up to column order and row order), `bag_cp_swap`, `passB_andL` (the verdict of an AND with no erroring conjunct is the conjunction of the verdicts) |
+| `SeekRewrite.lean` | `replace_cartesian_with_index_seek` (#3889): the plan fragment, `scan_chain`, every decision of `try_seek_rewrite` with the graph/index/cost answers as an `Oracle`, `build_sound` (the rewritten plan produces the same rows as `Filter -> CartesianProduct`, as a bag, whatever the oracle answers), the post-order restart loop (`seekLoop_sound`), `estimate_rows` and `is_point_lookup` |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 91 function rows:
+The project has 102 coverage rows:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 40 |
-| NOT COVERED | 51 |
+| PROVEN | 60 |
+| NOT COVERED | 42 |
 
 - **PROVEN:** every production function in the optimizer files this project owns. The five planner helpers in `optimizer/mod.rs` added by the var-length anchor change (#2558: `collect_expr_scoped_variables`, `collect_single_variable_conjuncts`, `walk`, `endpoint_scan_score`, `walk_scans_to_endpoint`) are proven in `planner_build` (`Anchor.lean`), next to the `plan_match` model that uses them.
-- **NOT COVERED:** the plan rewrite of `replace_cartesian_with_index_seek.rs` (#3889: `try_seek_rewrite` and its helpers; only `unwound_len` is proven, `IndexSeek.lean`), and test or benchmark code. 16 rows are `#[cfg(test)]` plan-shape unit tests in `reduce_bound_edge.rs` and `reduce_var_len_path.rs`. 26 rows are the GraphBLAS `*_bench.rs` harnesses, listed here only so `bash proofs/coverage.sh` can exclude them.
+- **NOT COVERED:** test or benchmark code only. 16 rows are `#[cfg(test)]` plan-shape unit tests in `reduce_bound_edge.rs` and `reduce_var_len_path.rs`. 26 rows are the GraphBLAS `*_bench.rs` harnesses, listed here only so `bash proofs/coverage.sh` can exclude them.
 
 ## Open PRs touching these files
 
@@ -185,8 +193,12 @@ bash proofs/coverage.sh                      # repo-wide coverage report
 
 **When you change a pass in `graph/src/planner/optimizer/` (other than `utilize_index.rs` and, apart from its #2556 chain rebuild modelled in `PushPlan.lean`, `select_scan_node.rs`), or `references.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 
 If a theorem stops holding, either the change introduced a bug or the theorem needs a new hypothesis. Either way, say which in the PR. A fix for one of the open bugs should turn its counterexample into a `pre<PR>_` history theorem and add the matching correctness theorem.
+
+## `replace_cartesian_with_index_seek` (#3889, #3963)
+
+`build_sound` is CONDITIONAL (the three `try_seek_rewrite` / `try_rewrite_at` / `replace_cartesian_with_index_seek` rows): `Cond` assumes no conjunct raises on a row of the new scan's input (the pass guards this with `safe_key`, `safeKey_noErr`), the CP branches bind disjoint variables, and the branch's own filters read none of the feeders' variables (the planner's CP invariant, as for `push_cp_right`). The rows are the same as a bag, not as a sequence: the feeders become the outer loop. `Expr` now has `OR` (`orStep`, `Basic.lean`, with `ConstEval`/`SeekSyntax` extended) and `safeKey` has the Rust's `Or`-root clause. The error case is stated on its own: `seek_error_original`/`seek_error_rewritten` show a nested `AND`/`OR` conjunct (which `may_fail` does not list, `andFree` is false for it) is evaluated first by the rewrite and raises a type error where the original's branch filter drops the row first and returns no rows. Live probes (Rust, with and without the index, and C) of `p.z = 99 AND (p.k = e.x AND e.y)` all raised the same type error in the single-MATCH form the seek does not fire on, and the two-MATCH form took the hash join, so the divergence is not reproduced end to end.

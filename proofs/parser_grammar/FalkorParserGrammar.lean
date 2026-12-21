@@ -4,7 +4,7 @@
 The Cypher parser (`graph/src/parser/cypher.rs`, `ast.rs`): the expression layer as a hand-written
 precedence parser with a no-panic proof, and the clause layer proven sound against a transcription
 of Cypher.g4 (`C/*`).
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 import FalkorParserGrammar.Model
 import FalkorParserGrammar.NoPanic

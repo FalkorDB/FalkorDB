@@ -39,6 +39,7 @@ def fmtDuration (years months remaining : Int) : String :=
           else "")
   if s.length = 1 then s ++ "T0S" else s
 
+-- RUST graph/src/runtime/value.rs `Value::format_duration` [PROVEN] fmtDuration_fields, fmtDuration_zero, fmtDuration_ex (decompose_duration from functions_temporal)
 /-- The clock fields are the base-(86400, 3600, 60) digits of `remaining`. -/
 theorem fmtDuration_fields (y mo d h mi se : Int) (hd : 0 ≤ d) (hh : 0 ≤ h ∧ h < 24)
     (hm : 0 ≤ mi ∧ mi < 60) (hs : 0 ≤ se ∧ se < 60) :
@@ -54,73 +55,104 @@ theorem fmtDuration_ex2 : fmtDuration 0 0 90000 = "P1DT1H" := by decide
 
 /-! ## Memory accounting -/
 
-/-- Heap view of a value: payload lengths, capacities and `Arc` strong counts. -/
+/-- Heap view of a value: payload lengths, capacities and `Arc` strong counts.
+A string is an `arcstr::ArcStr` (since #3966): one allocation of header and bytes, no
+spare capacity; `stat` marks arcstr's static strings (the empty string, `literal!`),
+which own no heap and have no strong count (`ArcStr::strong_count` is `None`). -/
 inductive HV where
   | scalar                                              -- Null..Node: inline
   | rel                                                 -- Relationship
-  | str (len cap rc : Nat)
+  | str (len : Nat) (stat : Bool) (rc : Nat)
   | list (items : List HV) (cap rc : Nat)               -- List and Path
-  | map (entries : List (Nat × Nat × Nat × HV)) (rc : Nat) -- (key len, key cap, key rc, value)
+  | map (entries : List (Nat × Bool × Nat × HV)) (rc : Nat) -- (key len, key static, key rc, value)
   | vec (len cap rc : Nat)
 
-/-- `size_of` constants on 64-bit targets (checked by `sizes_are_as_modelled` in
-graph/tests/lean_value_math.rs). -/
+/-- `size_of` constants on 64-bit targets (`size_of::<ArcStr>() = 8` is checked by
+`value_stays_two_words` in value.rs). -/
 def SZ_VALUE : Nat := 16
-def SZ_STRING : Nat := 24
-def SZ_ARC : Nat := 8
+def SZ_ARCSTR : Nat := 8
 def SZ_REL : Nat := 24
 def ARC_HDR : Nat := 16
+/-- `ARCSTR_HDR` in `arcstr_alloc_size` (value.rs): length and refcount words. -/
+def ARCSTR_HDR : Nat := 16
+
+-- RUST graph/src/runtime/value.rs `arcstr_alloc_size` [PROVEN] arcstrAlloc: arcstrAlloc_static, arcstrAlloc_heap, arcstrShare_unshared
+/-- `arcstr_alloc_size` (value.rs): a static owns no heap, else header plus bytes. -/
+def arcstrAlloc (len : Nat) (stat : Bool) : Nat := if stat then 0 else ARCSTR_HDR + len
+
+-- RUST graph/src/runtime/value.rs `arcstr_heap_size` [PROVEN] arcstrShare: arcstrShare_unshared, arcstrShare_le
+/-- `arcstr_heap_size` (value.rs): `strong_count` is `None` for a static (0), else
+the allocation divided by the `rc` shares. -/
+def arcstrShare (len : Nat) (stat : Bool) (rc : Nat) : Nat :=
+  if stat then 0 else arcstrAlloc len stat / rc
+
+theorem arcstrAlloc_static (len : Nat) : arcstrAlloc len true = 0 := rfl
+theorem arcstrAlloc_heap (len : Nat) : arcstrAlloc len false = 16 + len := rfl
+/-- One share of an unshared string is its whole allocation; a static is free. -/
+theorem arcstrShare_unshared (len : Nat) (stat : Bool) :
+    arcstrShare len stat 1 = arcstrAlloc len stat := by
+  cases stat <;> simp [arcstrShare, arcstrAlloc]
+/-- The `rc` holders of one string are charged at most its allocation in total. -/
+theorem arcstrShare_le (len rc : Nat) (stat : Bool) :
+    rc * arcstrShare len stat rc ≤ arcstrAlloc len stat := by
+  cases stat
+  · simp only [arcstrShare]; exact Nat.mul_div_le _ _
+  · simp [arcstrShare, arcstrAlloc]
 
 mutual
+-- RUST graph/src/runtime/value.rs `Value::heap_size` [PROVEN] heapSize (ArcStr strings, #3966): heap_le_amortized, rel_charged
 def heapSize : HV → Nat
   | .scalar => 0
   | .rel => SZ_REL
-  | .str len _ _ => SZ_STRING + len
+  | .str len stat _ => arcstrAlloc len stat
   | .list items _ _ => items.length * SZ_VALUE + heapSizeList items
   | .map entries _ => heapSizeMap entries
   | .vec len _ _ => len * 4
 def heapSizeList : List HV → Nat
   | [] => 0
   | x :: xs => heapSize x + heapSizeList xs
-def heapSizeMap : List (Nat × Nat × Nat × HV) → Nat
+def heapSizeMap : List (Nat × Bool × Nat × HV) → Nat
   | [] => 0
-  | (klen, _, _, v) :: xs => (SZ_ARC + SZ_STRING + klen + SZ_VALUE + heapSize v) + heapSizeMap xs
+  | (klen, kstat, _, v) :: xs => (SZ_ARCSTR + arcstrAlloc klen kstat + SZ_VALUE + heapSize v) + heapSizeMap xs
 end
 
 mutual
+-- RUST graph/src/runtime/value.rs `Value::amortized_heap_size` [PROVEN] amortized (ArcStr strings, #3966): heap_le_amortized, shares_le, arcstrShare_le
 def amortized : HV → Nat
   | .scalar => 0
   | .rel => SZ_REL
-  | .str _ cap rc => (ARC_HDR + SZ_STRING + cap) / rc
+  | .str len stat rc => arcstrShare len stat rc
   | .list items cap rc => (ARC_HDR + cap * SZ_VALUE + amortizedList items) / rc
   | .map entries rc => (ARC_HDR + amortizedMap entries) / rc
   | .vec _ cap rc => (ARC_HDR + cap * 4) / rc
 def amortizedList : List HV → Nat
   | [] => 0
   | x :: xs => amortized x + amortizedList xs
-def amortizedMap : List (Nat × Nat × Nat × HV) → Nat
+def amortizedMap : List (Nat × Bool × Nat × HV) → Nat
   | [] => 0
-  | (_, kcap, krc, v) :: xs => (SZ_ARC + (ARC_HDR + SZ_STRING + kcap) / krc + SZ_VALUE + amortized v) + amortizedMap xs
+  | (klen, kstat, krc, v) :: xs => (SZ_ARCSTR + arcstrShare klen kstat krc + SZ_VALUE + amortized v) + amortizedMap xs
 end
 
-/- Unshared, well-formed (capacity ≥ length) heap views. -/
+/- Unshared, well-formed (capacity ≥ length) heap views. A static string is never
+shared in the counted sense (it has no count). -/
 mutual
 def Unshared : HV → Prop
   | .scalar | .rel => True
-  | .str len cap rc => rc = 1 ∧ len ≤ cap
+  | .str _ stat rc => stat = true ∨ rc = 1
   | .list items cap rc => rc = 1 ∧ items.length ≤ cap ∧ UnsharedList items
   | .map entries rc => rc = 1 ∧ UnsharedMap entries
   | .vec len cap rc => rc = 1 ∧ len ≤ cap
 def UnsharedList : List HV → Prop
   | [] => True
   | x :: xs => Unshared x ∧ UnsharedList xs
-def UnsharedMap : List (Nat × Nat × Nat × HV) → Prop
+def UnsharedMap : List (Nat × Bool × Nat × HV) → Prop
   | [] => True
-  | (klen, kcap, krc, v) :: xs => krc = 1 ∧ klen ≤ kcap ∧ Unshared v ∧ UnsharedMap xs
+  | (_, kstat, krc, v) :: xs => (kstat = true ∨ krc = 1) ∧ Unshared v ∧ UnsharedMap xs
 end
 
 /- For values nobody shares, `amortized_heap_size ≥ heap_size`: the amortized figure
-additionally charges the `Arc` headers and spare capacity. -/
+additionally charges the `Arc` headers and spare capacity (a string's `ArcStr` header
+is in both). -/
 theorem heap_le_amortized : ∀ (n : Nat) (h : HV), sizeOf h < n → Unshared h → heapSize h ≤ amortized h := by
   intro n
   induction n with
@@ -139,28 +171,32 @@ theorem heap_le_amortized : ∀ (n : Nat) (h : HV), sizeOf h < n → Unshared h 
         have := ih x (by simp at hsz; omega) hux.1
         have := ihx (by simp at hsz; omega) hux.2
         omega
-    have hm : ∀ es : List (Nat × Nat × Nat × HV), sizeOf es < n → UnsharedMap es →
+    have hm : ∀ es : List (Nat × Bool × Nat × HV), sizeOf es < n → UnsharedMap es →
         heapSizeMap es ≤ amortizedMap es := by
       intro es
       induction es with
       | nil => intro _ _; simp [heapSizeMap, amortizedMap]
       | cons e es ihe =>
-        obtain ⟨klen, kcap, krc, v⟩ := e
+        obtain ⟨klen, kstat, krc, v⟩ := e
         intro hsz hue
         simp only [UnsharedMap] at hue
-        obtain ⟨hk, hlen, hv, hrest⟩ := hue
-        subst hk
-        simp only [heapSizeMap, amortizedMap, Nat.div_one]
+        obtain ⟨hk, hv, hrest⟩ := hue
+        have hkey : arcstrAlloc klen kstat ≤ arcstrShare klen kstat krc := by
+          rcases hk with hk | hk
+          · subst hk; simp [arcstrShare, arcstrAlloc]
+          · subst hk; rw [arcstrShare_unshared]; exact Nat.le_refl _
+        simp only [heapSizeMap, amortizedMap]
         have := ih v (by simp at hsz; omega) hv
         have := ihe (by simp at hsz; omega) hrest
-        simp only [SZ_ARC, SZ_STRING, SZ_VALUE, ARC_HDR] at *
         omega
     cases h with
     | scalar => simp [heapSize, amortized]
     | rel => simp [heapSize, amortized]
-    | str len cap rc =>
-      simp only [Unshared] at hu; obtain ⟨rfl, hc⟩ := hu
-      simp [heapSize, amortized, SZ_STRING, ARC_HDR]; omega
+    | str len stat rc =>
+      simp only [Unshared] at hu
+      rcases hu with hu | hu
+      · subst hu; simp [heapSize, amortized, arcstrShare, arcstrAlloc]
+      · subst hu; simp only [heapSize, amortized]; rw [arcstrShare_unshared]; exact Nat.le_refl _
     | vec len cap rc =>
       simp only [Unshared] at hu; obtain ⟨rfl, hc⟩ := hu
       simp [heapSize, amortized, ARC_HDR]; omega
@@ -185,6 +221,22 @@ theorem shares_le (x rc : Nat) (h : 0 < rc) : rc * (x / rc) ≤ x ∧ x < rc * (
     have := Nat.mod_lt x h
     rw [Nat.mul_comm] at *; omega
 
+-- RUST graph/src/runtime/value.rs `concat_str` [PROVEN] concatStr: concatStr_eq
+/-- `concat_str` (value.rs, the `String + String` arm of `add_slow` since #3966): the
+empty result is arcstr's static `ArcStr::new()`, any other one allocation written with
+`a`'s bytes then `b`'s. -/
+def concatStr (a b : String) : String :=
+  if a.isEmpty && b.isEmpty then "" else a ++ b
+
+/-- `concat_str` is concatenation, the empty case included. -/
+theorem concatStr_eq (a b : String) : concatStr a b = a ++ b := by
+  unfold concatStr
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true, String.isEmpty_iff] at h
+    obtain ⟨rfl, rfl⟩ := h; rfl
+  · rfl
+
 /-- A `Relationship` value owns no heap (it is an id, value.rs), yet both
 estimates charge it 24 bytes — a fixed over-count (suspicion; no user-visible effect
 known, relationships are never stored as attributes). -/
@@ -204,6 +256,7 @@ def pointComponent (widen : F → F) (la lo : F) (attr : String) : V F :=
   else if eqIC attr "longitude" then .float (widen lo)
   else .null
 
+-- RUST graph/src/runtime/value.rs `Value::get_point_component` [PROVEN] point_component_case
 /-- `p.LATITUDE` is the latitude in Rust; C's `Point` accessor is case-sensitive and
 returns null (live). -/
 theorem point_component_case (widen : F → F) (la lo : F) :
@@ -237,6 +290,7 @@ def getAttr (widen : F → F) (dt d t du : Int → String → Except String (V F
   | .null => .ok .null
   | v => .error s!"Type mismatch: expected Map, Node, Edge, Datetime, Date, Time, Duration, Null, or Point but was {v.name}"
 
+-- RUST graph/src/runtime/value.rs `Value::get_attr` [PROVEN] getAttr_null, getAttr_map_missing (temporal extractors parameters)
 theorem getAttr_null (widen : F → F) (dt d t du : Int → String → Except String (V F)) (a : String) :
     getAttr widen dt d t du .null a = .ok .null := rfl
 
@@ -252,6 +306,8 @@ def getNumeric (ofInt : Int → F) (zero : F) : V F → Option F
   | .null => some zero
   | _ => none   -- unreachable!() panics
 
+-- RUST graph/src/runtime/value.rs `Value::get_numeric` [PROVEN] getNumeric_after_validation
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::validate_args_domain` [PROVEN] getNumeric_after_validation
 /-- `validate_args_domain` (mod.rs) calls `get_numeric` on `args[1]` of
 `percentile*` after `validate_args_type`: with the declared `Int | Float` slot (and the
 explicit Null test) the panic arm is dead. -/
@@ -363,11 +419,13 @@ def encodeList : List (V F) → List (Tok F)
   | x :: xs => encode x ++ encodeList xs
 end
 
+/-- The `T_VECTOR_F32` arm of `decode_value`: a 4-byte LE `dim`, then exactly `dim` floats.
+Since #3643 a buffer longer than `4 + 4 * dim` is refused too (both writers emit exactly that). -/
 def readVec (bytes : List Nat) : Option (List F) :=
   if bytes.length < 4 then none else
   let dim := fromLe4 (bytes.take 4)
   let body := bytes.drop 4
-  if body.length < 4 * dim then none
+  if body.length ≠ 4 * dim then none
   else some ((List.range dim).map (fun i => co.ofBits (fromLe4 ((body.drop (4 * i)).take 4))))
 
 /- `Decode<19>` without the nesting cap (fuel bounds the recursion). The current decoder is
@@ -384,7 +442,7 @@ def decodeUncapped : Nat → List (Tok F) → Option (V F × List (Tok F))
       | .d f :: r => some (.float f, r) | _ => none
     else if tag = T_STRING ∨ tag = T_INTERN + T_STRING then match rest with
       | .buf b :: r =>
-        some (.str (co.fromUtf8Lossy (if b.getLast? = some 0 then b.dropLast else b)), r)
+        if b.getLast? = some 0 then some (.str (co.fromUtf8Lossy b.dropLast), r) else none
       | _ => none
     else if tag = T_ARRAY then match rest with
       | .u len :: r => (decodeN fuel len r).map (fun (l, r') => (.list l, r'))
@@ -462,6 +520,23 @@ theorem readVec_vecBytes (v : List F) (hl : v.length < 2 ^ 32) : readVec co (vec
   simp only [List.getElem_map, List.getElem_range]
   rw [chunks_get co v i h2, fromLe4_le4 _ (co.bits_lt _), co.ofBits_bits]
 
+/-- **`readVec_exact`** (#3643): a vector buffer decodes only when its length is exactly
+`4 + 4 * dim`; trailing bytes (which used to be ignored, restoring the first `dim` floats) are
+refused. -/
+theorem readVec_exact (bytes : List Nat) (v : List F) (h : readVec co bytes = some v) :
+    bytes.length = 4 + 4 * fromLe4 (bytes.take 4) ∧ v.length = fromLe4 (bytes.take 4) := by
+  unfold readVec at h
+  split at h
+  · cases h
+  · simp only at h
+    split at h
+    · cases h
+    · rename_i h1 h2
+      cases h
+      simp only [List.length_drop, ne_eq, Decidable.not_not] at h2
+      refine ⟨by omega, by simp⟩
+
+-- RUST graph/src/runtime/value.rs `<Value as Encode<19>>::encode` [PROVEN] decodeUncapped_encode, decode_encode, stored_roundtrip, encode_map_is_null
 /-- **Codec roundtrip**: every storable value decodes to itself, leaving the rest of
 the stream untouched (fuel: any bound above the value's size). -/
 theorem decodeUncapped_encode : ∀ (fuel : Nat) (v : V F) (rest : List (Tok F)), sizeOf v < fuel → Storable v →

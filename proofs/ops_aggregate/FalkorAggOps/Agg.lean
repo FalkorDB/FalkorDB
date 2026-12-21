@@ -54,6 +54,7 @@ theorem skipFold_append {S : Type} (step : S → V → S) (acc : S) (xs ys : Lis
     skipFold step acc (xs ++ ys) = skipFold step (skipFold step acc xs) ys := by
   simp [skipFold, List.foldl_append]
 
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::consume_input_vectorized` [PROVEN] batchDriver_eq_join, vectorized_eq_rowwise, *_hom; fallback gets no implicit keys since analyze refuses them (analyzeOp_implicit, #3579); group id = insertion index (#2977): GroupId.insert_new_id, gid_inj, distinct_by_group_id_exact (fixed by #2977 c652e505e)
 /-- Batch-boundary independence: any batching of the input column gives the
 same accumulator as one big batch. -/
 theorem batchDriver_eq_join {S : Type} (step : S → V → S) (acc : S) (bs : List (List V)) :
@@ -68,6 +69,8 @@ theorem batchDriver_eq_join {S : Type} (step : S → V → S) (acc : S) (bs : Li
 theorem skipFold_cons {S : Type} (step : S → V → S) (acc : S) (x : V) (xs : List V) :
     skipFold step acc (x :: xs) = skipFold step (if x.isNull then acc else step acc x) xs := rfl
 
+-- RUST graph/src/runtime/ops/aggregate.rs `VectorizableAgg::fold` [PROVEN] rowDriver_eq_batch (fold = batch_fn on a 1-slice)
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::run_agg_expr` [PROVEN] rowDriver_eq_batch; DISTINCT branch keyed (node, group id) since #2977: GroupId.distinct_by_group_id_exact, fixed2977_collision_example; distinct_fold_clear_overcounts (BUG #2779, apply.rs:283)
 theorem rowDriver_eq_batch {S : Type} (step : S → V → S) (acc : S) (xs : List V) :
     rowDriver (skipFold step) acc xs = skipFold step acc xs := by
   unfold rowDriver
@@ -90,6 +93,7 @@ def countBatch (acc : Int) (xs : List V) : Int := skipFold countStep acc xs
 /-- `count_batch` with no column (`count(*)`, aggregation.rs): adds `num_rows`. -/
 def countStarBatch (acc : Int) (numRows : Nat) : Int := acc + numRows
 
+-- RUST graph/src/runtime/functions/aggregation.rs `count_batch` [PROVEN] countBatch_spec, countStar_hom, countStar_rowwise, count_hom
 theorem countBatch_spec (acc : Int) (xs : List V) :
     countBatch acc xs = acc + (xs.filter (fun v => !v.isNull)).length := by
   induction xs generalizing acc with
@@ -123,6 +127,7 @@ def sumBatch (acc : Float) (xs : List V) : Float := skipFold sumStep acc xs
 def collectStep (l : List V) (v : V) : List V := l ++ [v]
 def collectBatch (acc : List V) (xs : List V) : List V := skipFold collectStep acc xs
 
+-- RUST graph/src/runtime/functions/aggregation.rs `collect_batch` [PROVEN] collectBatch_spec, collect_hom
 theorem collectBatch_spec (acc xs : List V) :
     collectBatch acc xs = acc ++ xs.filter (fun v => !v.isNull) := by
   induction xs generalizing acc with
@@ -153,6 +158,8 @@ def mmStep {α : Type} (c : Cmp α) (want : Ordering) (best : Option α) (v : α
   | none => some v
   | some b => if c.ord v b == want && !c.nullFlag v b && !c.nanFlag v b then some v else some b
 
+-- RUST graph/src/runtime/functions/aggregation.rs `max_batch` [PROVEN] mmBatch (null and NaN comparisons ignored, #2917): minmax_hom
+-- RUST graph/src/runtime/functions/aggregation.rs `min_batch` [PROVEN] mmBatch (null and NaN comparisons ignored, #2917): minmax_hom; proofs/value_order min_nan_ignored
 def mmBatch {α : Type} (c : Cmp α) (want : Ordering) (best : Option α) (xs : List (Option α)) :
     Option α :=
   xs.foldl (fun a v => match v with | none => a | some v => mmStep c want a v) best
@@ -208,6 +215,7 @@ structure AvgS where
   count : Int
   ovf : Bool
 
+-- RUST graph/src/runtime/functions/aggregation.rs `about_to_overflow` [PROVEN] Agg.aboutToOverflow: avgStep_switch_iff (avg_batch switches to incremental averaging exactly when ovf || about_to_overflow, and stays switched); avg_no_overflow_is_sum; #eval vs C (avg of [MAX,MAX,-MAX])
 /-- `about_to_overflow` (aggregation.rs). -/
 def aboutToOverflow (a b : Float) : Bool :=
   (if a < 0 then -1.0 else if a > 0 then 1.0 else if a.isNaN then a else
@@ -247,6 +255,7 @@ def finalizeAvg (s : AvgS) : Option Float :=
 
 def avgInit : AvgS := { sum := 0.0, count := 0, ovf := false }
 
+-- RUST graph/src/runtime/functions/aggregation.rs `avg_batch` [PROVEN] avg_count, avg_no_overflow_is_sum, avg_hom
 theorem avg_count (acc : AvgS) (xs : List V) :
     (avgBatch acc xs).count = acc.count + (xs.filter (fun v => !v.isNull)).length := by
   induction xs generalizing acc with
@@ -263,6 +272,7 @@ theorem avg_count (acc : AvgS) (xs : List V) :
         simp only [avgStep]; split <;> rfl
       rw [this]; simp [List.filter, h]; omega
 
+-- RUST graph/src/runtime/functions/aggregation.rs `finalize_avg` [PROVEN] avg_empty
 /-- Empty (or all-null) input: `avg` is `null` (openCypher, C). -/
 theorem avg_empty (xs : List V) (h : ∀ v ∈ xs, v.isNull = true) :
     finalizeAvg (avgBatch avgInit xs) = none := by
@@ -311,6 +321,7 @@ theorem avg_no_overflow_is_sum (acc : AvgS) (xs : List V)
 def stdevStep (s : Float × List Float) (v : V) : Float × List Float := (s.1 + v.num, s.2 ++ [v.num])
 def stdevBatch (acc : Float × List Float) (xs : List V) := skipFold stdevStep acc xs
 
+-- RUST graph/src/runtime/functions/aggregation.rs `finalize_stdev` [PROVEN] Agg.finalizeStdev: finalizeStdev_small (n<=1 -> 0.0), finalizeStdev_big (divisor n-1), stdev_empty
 /-- `finalize_stdev` (aggregation.rs): `n ≤ 1` → `0.0` (C and openCypher). -/
 def finalizeStdev (s : Float × List Float) : Float :=
   if s.2.length ≤ 1 then 0.0 else
@@ -331,6 +342,7 @@ theorem finalizeStdev_big (s : Float × List Float) (h : ¬ s.2.length ≤ 1) :
         (· + ·) 0.0 / Float.ofNat (s.2.length - 1)) := by
   simp [finalizeStdev, h]
 
+-- RUST graph/src/runtime/functions/aggregation.rs `finalize_stdevp` [PROVEN] Agg.finalizeStdevp: finalizeStdevp_empty, finalizeStdevp_nonempty (divisor n)
 /-- `finalize_stdevp` (aggregation.rs): population variant, `n = 0` → `0.0`, divisor `n`. -/
 def finalizeStdevp (s : Float × List Float) : Float :=
   if s.2.isEmpty then 0.0 else
@@ -354,6 +366,7 @@ row's percentile is the aggregate's, as in C (`agg_percentile.c`). -/
 def pctStep (s : Float × List Float) (vp : V × Float) : Float × List Float :=
   if vp.1.isNull then s else (if s.2.isEmpty then vp.2 else s.1, s.2 ++ [vp.1.num])
 
+-- RUST graph/src/runtime/functions/aggregation.rs `percentile_batch` [PROVEN] pctFold: pct_first_wins, pct_stable, pct_repro_first_row (W2-agg-4 fixed by #3007: first row's percentile, as C)
 def pctFold (acc : Float × List Float) (xs : List (V × Float)) := xs.foldl pctStep acc
 
 /-- Once a value has been collected the stored percentile never changes. -/
@@ -407,6 +420,7 @@ theorem pct_repro_first_row :
 theorem count_hom (a : Int) (bs : List (List V)) :
     batchDriver countBatch a bs = rowDriver countBatch a bs.flatten :=
   vectorized_eq_rowwise countStep a bs
+-- RUST graph/src/runtime/functions/aggregation.rs `sum_batch` [PROVEN] sum_hom (f64 accumulator: #eval of i64::MAX+1)
 theorem sum_hom (a : Float) (bs : List (List V)) :
     batchDriver sumBatch a bs = rowDriver sumBatch a bs.flatten :=
   vectorized_eq_rowwise sumStep a bs
@@ -416,6 +430,7 @@ theorem collect_hom (a : List V) (bs : List (List V)) :
 theorem avg_hom (a : AvgS) (bs : List (List V)) :
     batchDriver avgBatch a bs = rowDriver avgBatch a bs.flatten :=
   vectorized_eq_rowwise avgStep a bs
+-- RUST graph/src/runtime/functions/aggregation.rs `stdev_batch` [PROVEN] stdev_hom
 theorem stdev_hom (a : Float × List Float) (bs : List (List V)) :
     batchDriver stdevBatch a bs = rowDriver stdevBatch a bs.flatten :=
   vectorized_eq_rowwise stdevStep a bs

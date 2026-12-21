@@ -107,6 +107,7 @@ def pendingGet (w : W) (id a : Nat) : Option Val :=
     | some v => some v
     | none => (w.exAttrs id).bind (lookupA a)
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_node_attribute_no_delete_check` [CONDITIONAL] Accessors.noDelete; attrs_agree; Discharge.attrs_agree_discharged (nameOk, hc proved) || hdisj/huniq are proved for every reachable Pending state in proofs/pending_commit (PendingCommit/AttrInv.lean PA.inv_hdisj, PA.inv_huniq; AccessorBridge.lean attrs_agree_pending, relAttrs_agree_pending, *_discharged_pending; caller premises in AttrCallers.lean, AttrAlloc.lean), and AttrAlloc.exLive_stageEx's premise (SET/REMOVE stage attributes only on a live entity) is discharged from ops_apply's SetRemove model (guard side) in PendingCommit/AttrLive.lean: exLive_setStage, exLive_removeStage (the deleted-entity guard of set.rs/remove.rs, set_guard_skips, removeItem_gone_noop; bound ids stay live-or-freed: liveOrFreed_del, liveOrFreed_create). W2-pending-3 (write to a deleted/DETACH-cascaded relationship) does not break it: exLive_stageEx_freed, a cascade victim is still live when the write is staged. CONDITIONAL on hbound only: AttrLive.exLive_setStage / exLive_removeStage take that the entity ids a row carries are live or freed this segment (needed where set.rs skip_delete_checks is true and in remove.rs's unguarded relationship arm); that is a fact about the read pipeline (scans, traversals, procedures, UDF returns, id seek), not proved; liveOrFreed_del/liveOrFreed_create show only that DELETE and CREATE preserve it
 /-- `get_node_attribute_no_delete_check` (`runtime.rs`), with the attr id
 already resolved (see `attrIdM` for the memo). -/
 def noDelete (w : W) (id : Nat) (name : String) : Option Val :=
@@ -117,6 +118,7 @@ def noDelete (w : W) (id : Nat) (name : String) : Option Val :=
     | some v => some v
     | none => w.committed id a
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_node_attribute` [CONDITIONAL] Accessors.getNodeAttribute; attrs_agree, materialize_eq; Discharge.attrs_agree_discharged (nameOk, hc, hbg proved from the name-table/store models: Discharge.nameOk_of_reach, hc_of_reach, hbg_rfl) || hdisj/huniq are proved for every reachable Pending state in proofs/pending_commit (PendingCommit/AttrInv.lean PA.inv_hdisj, PA.inv_huniq; AccessorBridge.lean attrs_agree_pending, relAttrs_agree_pending, *_discharged_pending; caller premises in AttrCallers.lean, AttrAlloc.lean), and AttrAlloc.exLive_stageEx's premise (SET/REMOVE stage attributes only on a live entity) is discharged from ops_apply's SetRemove model (guard side) in PendingCommit/AttrLive.lean: exLive_setStage, exLive_removeStage (the deleted-entity guard of set.rs/remove.rs, set_guard_skips, removeItem_gone_noop; bound ids stay live-or-freed: liveOrFreed_del, liveOrFreed_create). W2-pending-3 (write to a deleted/DETACH-cascaded relationship) does not break it: exLive_stageEx_freed, a cascade victim is still live when the write is staged. CONDITIONAL on hbound only: AttrLive.exLive_setStage / exLive_removeStage take that the entity ids a row carries are live or freed this segment (needed where set.rs skip_delete_checks is true and in remove.rs's unguarded relationship arm); that is a fact about the read pipeline (scans, traversals, procedures, UDF returns, id seek), not proved; liveOrFreed_del/liveOrFreed_create show only that DELETE and CREATE preserve it
 /-- `Runtime::get_node_attribute` (`runtime.rs`). -/
 def getNodeAttribute (w : W) (id : Nat) (name : String) : Option Val :=
   match (if !w.deletedEmpty then w.deleted id else none) with
@@ -275,6 +277,7 @@ def Val.norm : Option Val → Val
   | none => .null
   | some v => v
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_node_attrs` [CONDITIONAL] Accessors.attrs_agree (and reuse_diverges witness); Discharge.attrs_agree_discharged (nameOk, hc proved) || hdisj/huniq are proved for every reachable Pending state in proofs/pending_commit (PendingCommit/AttrInv.lean PA.inv_hdisj, PA.inv_huniq; AccessorBridge.lean attrs_agree_pending, relAttrs_agree_pending, *_discharged_pending; caller premises in AttrCallers.lean, AttrAlloc.lean), and AttrAlloc.exLive_stageEx's premise (SET/REMOVE stage attributes only on a live entity) is discharged from ops_apply's SetRemove model (guard side) in PendingCommit/AttrLive.lean: exLive_setStage, exLive_removeStage (the deleted-entity guard of set.rs/remove.rs, set_guard_skips, removeItem_gone_noop; bound ids stay live-or-freed: liveOrFreed_del, liveOrFreed_create). W2-pending-3 (write to a deleted/DETACH-cascaded relationship) does not break it: exLive_stageEx_freed, a cascade victim is still live when the write is staged. CONDITIONAL on hbound only: AttrLive.exLive_setStage / exLive_removeStage take that the entity ids a row carries are live or freed this segment (needed where set.rs skip_delete_checks is true and in remove.rs's unguarded relationship arm); that is a fact about the read pipeline (scans, traversals, procedures, UDF returns, id seek), not proved; liveOrFreed_del/liveOrFreed_create show only that DELETE and CREATE preserve it
 /-- **PROVEN** (headline for attributes): `n.prop` and `properties(n).prop` agree, for
 deleted, pending-written and committed nodes, where `null` stands for "absent" —
 provided (1) the name table is a bijection, (2) the committed all-attrs listing agrees
@@ -391,6 +394,7 @@ def attrIdM (nameOf : Nat → String) (attrId : String → Option Nat) (memo : L
 def MemoOk (nameOf : Nat → String) (attrId : String → Option Nat) (memo : List (Nat × Nat)) :
     Prop := (∀ e ∈ memo, attrId (nameOf e.1) = some e.2) ∧ memo.length ≤ ATTR_ID_MEMO_CAP
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::memo_lookup` [PROVEN] Accessors.memoLookup_ok
 theorem memoLookup_ok {nameOf attrId memo ptr id} (h : MemoOk nameOf attrId memo)
     (hl : memoLookup nameOf memo ptr = some id) : attrId (nameOf ptr) = some id := by
   simp only [memoLookup, Option.map_eq_some_iff] at hl
@@ -399,6 +403,9 @@ theorem memoLookup_ok {nameOf attrId memo ptr id} (h : MemoOk nameOf attrId memo
   have := List.find?_some he
   simp at this; rw [← this]; exact h.1 e hm
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::memo_insert` [PROVEN] Accessors.attrIdM_correct (validity + 32-entry cap)
+-- RUST graph/src/runtime/runtime.rs `Runtime::node_attr_id` [PROVEN] Accessors.attrIdM_correct, memo_ok_mono
+-- RUST graph/src/runtime/runtime.rs `Runtime::rel_attr_id` [PROVEN] Accessors.attrIdM_correct (same code over rel memo)
 /-- **PROVEN**: the memoized id lookup returns exactly what the name table returns, and
 keeps the memo valid and within its cap. -/
 theorem attrIdM_correct (nameOf : Nat → String) (attrId : String → Option Nat)
@@ -452,6 +459,7 @@ def hasLabelId (w : W) (id l : Nat) : Bool :=
   | some dn => decide (l ∈ dn.labels)
   | none => (pendingHas w id l).getD (decide (l ∈ w.committedLabels id))
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_node_labels` [PROVEN] Accessors.getLabelIds; hasLabelId_iff, hasLabel_iff
 /-- `Runtime::get_node_labels` (`runtime.rs`), as label ids. -/
 def getLabelIds (w : W) (id : Nat) : List Nat :=
   match w.deleted id with
@@ -495,6 +503,7 @@ theorem mem_foldl_remove : ∀ (xs s : List Nat) (l : Nat), l ∈ xs.foldl osRem
     · rintro ⟨⟨h1, h2⟩, h3⟩; exact ⟨h1, h2, h3⟩
     · rintro ⟨h1, h2, h3⟩; exact ⟨⟨h1, h2⟩, h3⟩
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::node_has_label_id` [PROVEN] Accessors.hasLabelId_iff
 /-- **PROVEN** (headline for labels): the one-bit label test `n:L` (`node_has_label_id`)
 answers exactly "is `L` in `labels(n)`" — for deleted, pending-relabelled and committed
 nodes — with no disjointness assumption on the staged add/remove sets. -/
@@ -519,6 +528,7 @@ def hasLabel (w : W) (id : Nat) (name : String) : Bool :=
   | none => false
   | some l => hasLabelId w id l
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::node_has_label` [PROVEN] Accessors.hasLabel_iff
 /-- **PROVEN**: testing by name equals "the name is among `labels(n)`", given that every
 label id the node can carry is registered and the label table is a bijection. -/
 theorem hasLabel_iff (w : W) (id : Nat) (name : String)
@@ -596,6 +606,10 @@ def degree (endp : Edge → Nat) (E C : List Edge) (D : Edge → Bool) (nodeGone
     let removed := E.countP (fun e => D e && endp e = v && tyOk types e)
     base + added - removed
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_node_indegree` [PROVEN] Accessors.degree_exact (endp = dst, types = [])
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_node_indegree_by_type` [PROVEN] Accessors.degree_exact (endp = dst)
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_node_outdegree` [PROVEN] Accessors.degree_exact (endp = src, types = [])
+-- RUST graph/src/runtime/runtime.rs `Runtime::get_node_outdegree_by_type` [PROVEN] Accessors.degree_exact (endp = src)
 /-- **PROVEN** (no `usize` underflow, exact count): `base + added - removed` never
 underflows, and it is the number of live edges at `v` of the requested types —
 committed ones not deleted by this query, plus the ones it created. -/
@@ -669,6 +683,7 @@ theorem hasKey_eq (m : List Nat) (id : Nat) : hasKey m id = decide (id ∈ m) :=
   | nil => simp [hasKey]
   | cons a m => simp [hasKey]
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::node_differs_from_committed` [PROVEN] Accessors.differs_spec, not_differs_labels (guard false ⇒ get_node_labels = committed labels), not_differs_attrs (⇒ get_node_attrs = committed all-attrs), reads_differ_imp_differs; differs_overapprox (sufficient, not exact; #3464); Pending side proofs/pending_commit PC.nodeHasChanges_spec
 /-- **PROVEN**: the guard is true only for a node deleted by this query or with a staged
 label/attribute change. -/
 theorem differs_spec (w : W) (k : Keys) (id : Nat) :

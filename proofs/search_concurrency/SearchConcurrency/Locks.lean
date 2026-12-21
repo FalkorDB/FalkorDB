@@ -6,7 +6,7 @@
 | `Lock.gil < .graph < .indexer` | `graph/src/locks.rs` ordering rule; `query_session.rs` `Mode` |
 | `writerProg`, `pollWriterProg` | `QuerySession::escalate` (`query_session.rs`): release R, then `acquire_write`: per slice GIL, timed W; since #3816 the `WriterGate` closes after two misses |
 | `gate`, `rank3816`, `gateReaderProg` | #3816: `WriterGate`, `read_past_gate` |
-| `inlineWriterProg`             | `QuerySession::begin_writer`: GIL, W |
+| `inlineWriterProg`, `inlineConcurrentProg` | an inline (main-thread) write, `query_sync`/`profile_sync` (#4133: `QuerySession::begin`, then `escalate` under the held GIL, or a concurrent writer's `publish_concurrent`; `begin_writer` is gone) |
 | `retryWriterProg`              | `QuerySession::begin_writer_checked` (#3559) from `execute_query_write`'s / `graph_bulk_insert`'s retry: `begin_with`, then `escalate`; `authorize_write`'s registry check runs under each slice's GIL |
 | `populateProg`                 | `populate_index_batch` (`graph.rs`): indexer lock only |
 | `commitIndexProg`              | `Graph::commit_index` under writer mode (`graph.rs`): GIL, W, indexer |
@@ -95,7 +95,15 @@ def okProg : List Nat → List Op → Bool
 def writerProg : List Op :=
   [.acq graphR, .rel graphR, .acq gil, .acq graphR, .acq indexer, .rel indexer,
    .acq registry, .rel registry, .rel graphR, .rel gil]
-def inlineWriterProg : List Op := [.acq gil, .acq graphR, .acq indexer, .rel indexer, .rel graphR]
+/-- An inline write (#4133): the main thread holds the GIL throughout; `QuerySession::begin`
+(read lock), `escalate` (drop it, the write lock), the commit's indexer lock. -/
+def inlineWriterProg : List Op :=
+  [.acq gil, .acq graphR, .rel graphR, .acq graphR, .acq indexer, .rel indexer, .rel graphR]
+/-- An inline write that runs as a concurrent writer (#4133, `try_query_write` allows it on the
+main thread): `begin` (read lock), `publish_concurrent` (drop it; the GIL is already held, so
+`Gil::acquire` takes nothing; read lock back, commit), released at `release_locks`. -/
+def inlineConcurrentProg : List Op :=
+  [.acq gil, .acq graphR, .rel graphR, .acq graphR, .rel graphR]
 def populateProg : List Op := [.acq indexer, .rel indexer]
 def dropIndexBgProg : List Op := [.acq indexer, .rel indexer]
 def forkProg : List Op := [.acq gil, .acq registry, .rel registry]
@@ -103,9 +111,12 @@ def telemetryProg : List Op := [.acq gil, .acq registry, .rel registry, .rel gil
 /-- The #726 inversion that `escalate` exists to avoid: GIL while still reading. -/
 def badEscalateProg : List Op := [.acq graphR, .acq gil]
 
+-- RUST graph/src/locks.rs `WriteEscalation::upgrade_to_write` [PROVEN] Locks.all_programs_ordered/no_cycle (trait contract: escalation order); takes the fork as `&mut Graph` since #3578 (the host checks it: Session.checkFork); #4133 `shared` flag: shared=false may keep a concurrent writer on its read lock, then publish_concurrent: Locks.concurrent_writer_ordered, concurrent_writer_noReacquire
 theorem all_programs_ordered :
     okProg [] writerProg ∧ okProg [] inlineWriterProg ∧ okProg [] populateProg ∧
     okProg [] dropIndexBgProg ∧ okProg [] forkProg ∧ okProg [] telemetryProg := by decide
+
+theorem inline_concurrent_ordered : okProg [] inlineConcurrentProg = true := by decide
 
 /-- #3559: a queued write that keeps going stale reruns from `begin_writer_checked` on its worker:
 `begin_with` (read lock), then `escalate` — drop the read lock, GIL, `authorize_write`'s registry
@@ -115,6 +126,17 @@ def retryWriterProg : List Op :=
    .acq indexer, .rel indexer, .rel graphR, .rel gil]
 
 theorem retry_writer_ordered : okProg [] retryWriterProg = true := by decide
+
+/-- #4133: a concurrent writer (a queued write off the GIL, no index DDL, on a graph with no
+Fulltext or Vector index) keeps its read lock through `CommitOp::next` (`upgrade_to_commit` with
+no RediSearch document: no escalation, no indexer lock) and takes the GIL only in
+`publish_concurrent`: drop the read lock, GIL, read lock back, `authorize_write`'s registry
+check, commit, GIL back; the read lock goes at `release_locks`. -/
+def concurrentWriterProg : List Op :=
+  [.acq graphR, .rel graphR, .acq gil, .acq graphR, .acq registry, .rel registry,
+   .rel gil, .rel graphR]
+
+theorem concurrent_writer_ordered : okProg [] concurrentWriterProg = true := by decide
 
 theorem bad_escalate_rejected : okProg [] badEscalateProg = false := by decide
 
@@ -163,6 +185,9 @@ once the RediSearch locks are in the model. `no_cycle`'s premise is `Ordered s` 
 `WaitState`; `okProg` on every program is what establishes it for the states those
 programs reach. -/
 abbrev LockOrdered (p : List Op) : Prop := okProg [] p = true
+
+/-- #4133: the concurrent writer never re-takes a lock it holds either. -/
+theorem concurrent_writer_noReacquire : noReacquire [] concurrentWriterProg = true := by decide
 
 /-- A read query's index scan, opened and drained under the per-graph read lock. -/
 def readerScanProg : List Op :=
@@ -426,6 +451,7 @@ theorem never_stuck_3014 (max : Nat) (s : P3014) (hw : 0 < w)
   · simp [h] at h3
   · simp [h] at h4
 
+-- RUST src/graph_core.rs `query_mut` [PROVEN] Locks.main_never_blocks/never_stuck_3014/inv3014_step (admit + unbounded spawn, #3014); drain producer (send then CAS)
 /-- **The main thread never blocks**: with a command pending, dispatching it (admitted or
 rejected) is always enabled (the pre-#3014 model blocked on a full queue). -/
 theorem main_never_blocks (max : Nat) (s : P3014) (h : s.pending > 0) :

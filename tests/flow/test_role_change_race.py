@@ -1,6 +1,6 @@
 import time
 import threading
-from common import Env, Environment, FlowTestsBase, ResponseError, SANITIZER
+from common import Env, FlowTestsBase, ResponseError, SANITIZER, pytest
 
 GRAPH_ID = "role_change_race"
 
@@ -11,7 +11,7 @@ DEMOTE_AT_SEC       = 1.0  # demote this far into the stress window
 
 # A demotion is driven by pointing the master at a master that does not exist:
 # it becomes a replica (READONLY / SLAVE set, master_link_status:down) without
-# disturbing the real replica RLTest attached, and `REPLICAOF NO ONE` restores it.
+# disturbing the real replica Env() attached, and `REPLICAOF NO ONE` restores it.
 DEAD_MASTER_HOST = "127.0.0.1"
 DEAD_MASTER_PORT = "1"
 
@@ -65,7 +65,7 @@ def _writer(env, idx, create_counts, unblocked_counts, unexpected):
 
 
 def _master_died(env, probe_conn):
-    proc = getattr(env.envRunner, "masterProcess", None)
+    proc = env.masterProcess
     if proc is not None:
         return proc.poll() is not None
     try:
@@ -76,18 +76,19 @@ def _master_died(env, probe_conn):
 
 
 class testRoleChangeRace(FlowTestsBase):
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
         # useSlaves so the master has a replica attached: propagation is only
         # attempted at all when there is somewhere to propagate to
         # (Redis `shouldPropagate`), which is what makes these paths live.
-        self.env, self.db = Env(env='oss', useSlaves=True)
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
 
-    def tearDown(self):
-        # Always hand the instance back as a master, or RLTest's teardown and
+    def teardown_method(self):
+        # Always hand the instance back as a master, or the teardown and
         # every later class inherit a read-only server.
         try:
             self.env.getConnection().execute_command("REPLICAOF", "NO", "ONE")
@@ -134,17 +135,10 @@ class testRoleChangeRace(FlowTestsBase):
         for t in writers:
             t.join(timeout=5)
 
-        if crashed and getattr(env.envRunner, "masterProcess", None) is not None:
-            # keep RLTest's teardown away from the dead process
-            env.envRunner.masterProcess = None
-
-        env.assertFalse(crashed,
-            message="master crashed when demoted with writes in flight - "
+        assert not crashed, ("master crashed when demoted with writes in flight - "
                     "see the master log for details")
-        env.assertTrue(demoted,
-            message="the demotion never ran, so this test proved nothing")
-        env.assertEqual(unexpected, [],
-            message=f"writers saw unexpected errors: {unexpected[:3]}")
+        assert demoted, "the demotion never ran, so this test proved nothing"
+        assert unexpected == [], f"writers saw unexpected errors: {unexpected[:3]}"
 
         # Back to master, and verify the instance is actually usable again rather
         # than merely alive.
@@ -165,11 +159,9 @@ class testRoleChangeRace(FlowTestsBase):
         confirmed = sum(create_counts) + 1  # +1 for the CREATE just above
         ambiguous = sum(unblocked_counts)
         actual = graph.query("MATCH (n:P) RETURN count(n)").result_set[0][0]
-        env.assertGreaterEqual(actual, confirmed,
-            message=f"writes were lost: {actual} nodes for {confirmed} successful "
+        assert actual >= confirmed, (f"writes were lost: {actual} nodes for {confirmed} successful "
                     f"replies")
-        env.assertLessEqual(actual, confirmed + ambiguous,
-            message=f"writes were duplicated: {actual} nodes exceeds "
+        assert actual <= confirmed + ambiguous, (f"writes were duplicated: {actual} nodes exceeds "
                     f"{confirmed} successful replies plus {ambiguous} "
                     f"force-unblocked writes of unknown outcome")
 
@@ -203,8 +195,7 @@ class testRoleChangeRace(FlowTestsBase):
         graph.query("CREATE (:P {v: 1})")
         time.sleep(0.5)
         before = added()
-        env.assertGreater(before, 0,
-            message="telemetry stream is empty before the pause - the flusher "
+        assert before > 0, ("telemetry stream is empty before the pause - the flusher "
                     "never dispatched")
 
         # Reads still run under PAUSE WRITE, and each one is logged while the
@@ -212,13 +203,11 @@ class testRoleChangeRace(FlowTestsBase):
         conn.execute_command("CLIENT", "PAUSE", "3000", "WRITE")
         for _ in range(20):
             graph.ro_query("MATCH (n:P) RETURN count(n)")
-        env.assertEqual(wait_for_added(before + 20), before + 20,
-            message="reads served during a pause were not logged while it was open")
+        assert wait_for_added(before + 20) == before + 20, "reads served during a pause were not logged while it was open"
 
         # Demoted, the instance still logs the reads it serves.
         conn.execute_command("REPLICAOF", DEAD_MASTER_HOST, DEAD_MASTER_PORT)
         graph.ro_query("MATCH (n:P) RETURN count(n)")
-        env.assertEqual(wait_for_added(before + 21), before + 21,
-            message="a read served by a replica was not logged to its own stream")
+        assert wait_for_added(before + 21) == before + 21, "a read served by a replica was not logged to its own stream"
 
         conn.execute_command("REPLICAOF", "NO", "ONE")

@@ -3,6 +3,7 @@
 #![allow(unused_must_use)]
 
 use super::*;
+use arcstr::ArcStr;
 use std::collections::BTreeSet;
 
 fn splitmix(mut z: u64) -> u64 {
@@ -346,16 +347,21 @@ fn snapshot_is_isolated_from_a_concurrent_writer() {
 
     let done = Arc::new(AtomicBool::new(false));
     let done_reader = Arc::clone(&done);
+    // Set once the reader has read the snapshot whole. The writer waits for it: on a loaded machine
+    // the reader thread could otherwise first run after the writer had finished, and test nothing.
+    let reading = Arc::new(AtomicBool::new(false));
+    let reading_reader = Arc::clone(&reading);
     let reader = thread::spawn(move || {
         // Re-read the whole snapshot for as long as the writer is mutating; it must never change.
         let mut reads = 0u64;
-        while !done_reader.load(Ordering::Relaxed) {
+        while reads == 0 || !done_reader.load(Ordering::Relaxed) {
             assert_eq!(
                 snapshot.range(0, u64::MAX).collect::<Vec<_>>(),
                 expected,
                 "snapshot observed a concurrent writer's mutation"
             );
             reads += 1;
+            reading_reader.store(true, Ordering::Release);
         }
         assert_eq!(snapshot.range(0, u64::MAX).collect::<Vec<_>>(), expected);
         reads
@@ -365,6 +371,9 @@ fn snapshot_is_isolated_from_a_concurrent_writer() {
     // disjoint range. Each step path-copies through pages the snapshot still holds — exercising
     // copy-on-write path-copying against a live reader.
     let mut writer = base;
+    while !reading.load(Ordering::Acquire) {
+        std::hint::spin_loop();
+    }
     for i in 0..n {
         writer.remove(i, i);
     }
@@ -1292,7 +1301,7 @@ fn check_invariants<const L: usize, const B: usize, const DOC_BYTES: usize>(
     use super::node::Node;
     // Returns (subtree min (key,doc), subtree max (key,doc), depth, entry count).
     fn walk<const L: usize, const B: usize, const DOC_BYTES: usize>(
-        node: &Node<L, B, DOC_BYTES>,
+        node: &Node<Leaf<L, DOC_BYTES>, B>,
         is_root: bool,
         min_fill: bool,
     ) -> ((u64, u64), (u64, u64), usize, usize) {
@@ -1716,5 +1725,131 @@ fn doc_bytes_accepts_exactly_the_readable_widths() {
             0x0807_0605_0403_0201 & mask,
             "width {w}"
         );
+    }
+}
+
+/// The 55 strings of a page the writer fills to 4050 bytes, as `(kept, [(byte, run length)…])`.
+/// Dropping the 13 unkept ones shifts every later string's restart boundary (each
+/// `RESTART_EVERY`-th string is stored whole), so two of the ~2284-byte keys that share all but
+/// their last two bytes land on restarts: the 42 that stay re-encode to 5897 bytes, and no cut of
+/// them fits two pages of `LEAF_BYTES`.
+const NO_SPLIT_PAGE: &[(bool, &[(u8, usize)])] = &[
+    (false, &[(b'b', 1), (b'a', 1), (b's', 1)]),
+    (true, &[(b'b', 2), (b'a', 1)]),
+    (false, &[(b'b', 2), (b'x', 1)]),
+    (false, &[(b'b', 1), (b'c', 1), (b'h', 1)]),
+    (false, &[(b'b', 1), (b'd', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'd', 2)]),
+    (true, &[(b'b', 1), (b'f', 1), (b'q', 1)]),
+    (false, &[(b'b', 1), (b'g', 1), (b'q', 1)]),
+    (true, &[(b'b', 1), (b'j', 1), (b'z', 1)]),
+    (false, &[(b'b', 1), (b'l', 1), (b'd', 1)]),
+    (true, &[(b'b', 1), (b'n', 1), (b'd', 1)]),
+    (false, &[(b'b', 1), (b'q', 1), (b'l', 1)]),
+    (true, &[(b'b', 1), (b's', 1), (b'j', 1)]),
+    (true, &[(b'b', 1), (b't', 1), (b'n', 1)]),
+    (true, &[(b'b', 1), (b'x', 1), (b'i', 1)]),
+    (true, &[(b'b', 1), (b'y', 1), (b'b', 1)]),
+    (true, &[(b'b', 1), (b'z', 1)]),
+    (true, &[(b'b', 1), (b'z', 1), (b'b', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 1), (b'c', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 1), (b'd', 1), (b'a', 1)]),
+    (false, &[(b'b', 1), (b'z', 1), (b'e', 1), (b'a', 1)]),
+    (false, &[(b'b', 1), (b'z', 1), (b'f', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 1), (b'g', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 1), (b'h', 1), (b'a', 1)]),
+    (false, &[(b'b', 1), (b'z', 1), (b'i', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 1700), (b'j', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 2281), (b'k', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 2281), (b'l', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 2281), (b'm', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 2281), (b'n', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 2281), (b'o', 1), (b'a', 1)]),
+    (true, &[(b'b', 1), (b'z', 2281), (b'p', 1), (b'a', 1)]),
+    (false, &[(b'c', 1), (b'z', 1), (b'b', 1), (b'a', 1)]),
+    (false, &[(b'c', 1), (b'z', 1), (b'd', 1), (b'a', 1)]),
+    (false, &[(b'c', 1), (b'z', 1), (b'e', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 169)]),
+    (true, &[(b'c', 1), (b'z', 173), (b'c', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 173), (b'f', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 189), (b'g', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 195), (b'h', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 201), (b'i', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 207), (b'j', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 213), (b'k', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 219), (b'l', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 227), (b'm', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 227), (b'n', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 227), (b'o', 1), (b'a', 1)]),
+    (true, &[(b'c', 1), (b'z', 228), (b'p', 1), (b'a', 1)]),
+    (true, &[(b'd', 1), (b'z', 125), (b'b', 1), (b'a', 1)]),
+    (true, &[(b'd', 1), (b'z', 127), (b'c', 1), (b'a', 1)]),
+    (true, &[(b'd', 1), (b'z', 164), (b'd', 1), (b'a', 1)]),
+    (true, &[(b'd', 1), (b'z', 649), (b'e', 1), (b'a', 1)]),
+    (true, &[(b'e', 1), (b'k', 1), (b'z', 1)]),
+    (true, &[(b'e', 1), (b'z', 127)]),
+    (true, &[(b'e', 1), (b'z', 518), (b'b', 1), (b'a', 1)]),
+];
+
+fn leaf_counts<P: Page, const B: usize>(
+    n: &Node<P, B>,
+    out: &mut Vec<usize>,
+) {
+    match n {
+        Node::Leaf(l) => out.push(l.count()),
+        Node::Branch(b) => b.children.iter().for_each(|c| leaf_counts(c, out)),
+    }
+}
+
+/// A leaf emptied by `remove` next to a page that cannot be split in two must merge into it: the
+/// pair once came back unchanged, leaving an empty non-root leaf (emptied leaf first) or panicking
+/// on the empty page's `min` (emptied leaf last).
+#[test]
+fn str_remove_empties_a_leaf_beside_a_page_with_no_split() {
+    let run_key = |runs: &[(u8, usize)]| -> ArcStr {
+        let bytes: Vec<u8> = runs
+            .iter()
+            .flat_map(|&(b, n)| std::iter::repeat_n(b, n))
+            .collect();
+        ArcStr::from(String::from_utf8(bytes).unwrap())
+    };
+    for blocker in [
+        format!("a{}", "y".repeat(4080)),
+        format!("z{}", "y".repeat(1100)),
+    ] {
+        let blocker = ArcStr::from(blocker);
+        let mut pairs: Vec<(ArcStr, u64)> = NO_SPLIT_PAGE
+            .iter()
+            .map(|(_, runs)| (run_key(runs), 1))
+            .collect();
+        pairs.push((blocker.clone(), 1));
+        pairs.sort();
+        let mut t: StrTree<4> = StrTree::from_sorted(&pairs);
+        let mut leaves = vec![];
+        leaf_counts(&t.root, &mut leaves);
+        assert_eq!(
+            leaves.len(),
+            2,
+            "the blocker sits in its own leaf: {leaves:?}"
+        );
+        for (kept, runs) in NO_SPLIT_PAGE {
+            if !kept {
+                assert!(t.remove(run_key(runs), 1));
+            }
+        }
+        assert!(t.remove(blocker, 1));
+        let mut leaves = vec![];
+        leaf_counts(&t.root, &mut leaves);
+        assert_eq!(leaves, vec![42], "one leaf holds the 42 kept strings");
+        assert_eq!(t.len(), 42);
+        let kept: Vec<ArcStr> = NO_SPLIT_PAGE
+            .iter()
+            .filter(|(k, _)| *k)
+            .map(|(_, runs)| run_key(runs))
+            .collect();
+        for k in &kept {
+            assert!(t.remove(k.clone(), 1));
+        }
+        assert!(t.is_empty());
     }
 }

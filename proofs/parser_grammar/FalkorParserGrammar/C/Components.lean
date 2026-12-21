@@ -316,6 +316,7 @@ theorem ccLoop_spec (g : G) (f : Nat) : ∀ (ns : List (QNode Var)) (vis : List 
         · intro x hm; apply e2; unfold allNodes at *; rw [List.flatMap_append]
           exact List.mem_append_left _ hm
 
+-- RUST graph/src/parser/ast.rs `QueryGraph::connected_components` [PROVEN] C.Components connectedComponents_spec (disjoint, from the graph, covering up to shared ids)
 /-- **connected_components** (whenever the model's budget suffices):
 the components' nodes are pairwise distinct by id (no node is in two
 components or twice in one), each is a node of the graph or an endpoint of
@@ -373,6 +374,7 @@ theorem foldAddPath_nodes : ∀ (l : List (QPath Var)) (acc : G),
     simp only [List.foldl_cons]; rw [foldAddPath_nodes l]
     rcases QG.addPath_spec acc p with ⟨_, e⟩ | ⟨_, e⟩ <;> rw [e]
 
+-- RUST graph/src/parser/ast.rs `QueryGraph::filter_visited` [PROVEN] C.Components filterVisited_nodes; #3890 `HashSet<VarKey>`: C.Graph Var.key, Var.key_scope (the key keeps the scope, `==` does not)
 /-- **filter_visited** keeps only nodes of the graph whose `(id, scope)` is
 not visited. -/
 theorem filterVisited_nodes (g : G) (vis : List (Nat × Nat)) :

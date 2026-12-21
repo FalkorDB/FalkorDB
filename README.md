@@ -59,14 +59,15 @@ Our goal is to build a high-performance Knowledge Graph tailored for Large Langu
 
 ### Step 1
 
-To quickly try out FalkorDB, launch an instance using docker:
+The default FalkorDB Docker image runs Valkey with the FalkorDB graph module.
+If a Redis-based FalkorDB image wrote your `./data` directory, follow the
+[Redis-to-Valkey migration guide](docs/valkey-migration.md) before reusing it.
+
+Start FalkorDB with Docker:
 
 ```
 docker run -p 6379:6379 -p 3000:3000 -it --rm -v ./data:/var/lib/falkordb/data falkordb/falkordb
 ```
-
-If `./data` was written by a Redis image of FalkorDB and the image you run is a
-Valkey one, see [Moving a data volume from Redis to Valkey](docs/valkey-migration.md).
 
 ### Step 2
 
@@ -111,18 +112,18 @@ print(res.result_set[0][0])
 
 ## USING FALKORDB
 
-You can call FalkorDB's commands from any Redis client. Here are several methods:
+You can run FalkorDB commands with `valkey-cli` or a Valkey-compatible client.
 
-### With `redis-cli`
+### With `valkey-cli`
 
 ```sh
-$ redis-cli
+$ valkey-cli
 127.0.0.1:6379> GRAPH.QUERY social "CREATE (:person {name: 'roi', age: 33, gender: 'male', status: 'married'})"
 ```
 
 ### With any other client
 
-You can interact with FalkorDB using your client's ability to send raw Redis commands.
+Use your client's raw command API to send `GRAPH.QUERY` and other FalkorDB commands.
 
 >Note: Depending on your client of choice, the exact method for doing that may vary.
 
@@ -289,9 +290,9 @@ reply = g.query("CREATE (:person {name:'roi', age:33, gender:'male', status:'mar
 
 ## Developer Guide
 
-This repository is the Rust implementation of FalkorDB. It builds the `falkordb` Redis
-module (`libfalkordb.{so,dylib}`) from Rust, using GraphBLAS sparse matrices for graph
-storage and traversal.
+This repository is the Rust implementation of FalkorDB. It builds the `falkordb` module
+(`libfalkordb.{so,dylib}`) for Valkey and Redis, using GraphBLAS sparse matrices for
+graph storage and traversal.
 
 ### Quick Start with Dev Container (Recommended)
 

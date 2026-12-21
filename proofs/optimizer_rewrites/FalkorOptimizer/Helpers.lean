@@ -46,6 +46,7 @@ def isParam : XD → Bool | .param _ => true | _ => false
 
 def hasParam (e : X) : Bool := anyX isParam e
 
+-- RUST graph/src/planner/optimizer/eliminate_true_filters.rs `Optimizer::expr_has_parameter` [PROVEN] Helpers.hasParam_iff
 theorem hasParam_iff (e : X) : hasParam e = true ↔ ∃ n, XD.param n ∈ nodesX e := by
   unfold hasParam; rw [anyX_eq, List.any_eq_true]
   constructor
@@ -67,6 +68,7 @@ def substL (ps : List (String × Val)) : List X → List X
 end
 
 mutual
+-- RUST graph/src/planner/optimizer/eliminate_true_filters.rs `Optimizer::substitute_params` [PROVEN] Helpers.subst_params (only unknown params remain), evX_subst (value unchanged)
 /-- After substitution only parameters missing from the map remain. -/
 theorem subst_params (ps : List (String × Val)) : ∀ e n, XD.param n ∈ nodesX (subst ps e) → ps.lookup n = none
   | .node d cs, n, h => by
@@ -168,6 +170,7 @@ theorem mem_collectIds (e : X) (i : Nat) : i ∈ collectIds e ↔ ∃ v, XD.var 
 /-- `collect_subtree_variables`: the ids of what `get_variables` reports. -/
 def subtreeIds (getVars : List Var) : List Nat := getVars.map Var.id
 
+-- RUST graph/src/planner/optimizer/mod.rs `collect_subtree_variables` [PROVEN] Helpers.mem_subtreeIds (ids of get_variables); ids only — Passes.id_only_routing_unsound; PushPlan.gv stops at Project and Aggregate (their outputs only, as get_variables): gv_aggregate_stops
 theorem mem_subtreeIds (gv : List Var) (i : Nat) : i ∈ subtreeIds gv ↔ ∃ v ∈ gv, v.id = i := by
   simp [subtreeIds]
 
@@ -177,6 +180,7 @@ def countVar : X → Option Nat
   | .node (.func "count") (.node (.var v) _ :: _) => some v.id
   | _ => none
 
+-- RUST graph/src/planner/optimizer/reduce_count.rs `extract_count_variable` [PROVEN] Helpers.countVar_spec (count(var) -> var.id, scope dropped)
 theorem countVar_spec (e : X) (i : Nat) :
     countVar e = some i ↔ ∃ v cs rest, e = .node (.func "count") (.node (.var v) cs :: rest) ∧ v.id = i := by
   constructor
@@ -199,6 +203,7 @@ def attrsEmpty : X → Bool
   | .node .map [] => true
   | _ => false
 
+-- RUST graph/src/planner/optimizer/fuse_anonymous_traverse.rs `rel_attrs_empty` [PROVEN] Helpers.attrsEmpty_iff (exactly the empty Map)
 theorem attrsEmpty_iff (a : X) : attrsEmpty a = true ↔ a = .node .map [] := by
   constructor
   · intro h; match a, h with | .node .map [], _ => rfl
@@ -222,6 +227,7 @@ def Alias.name : Alias → Option String
 `alias : Option<Alias>` is `None` for a planner temporary. -/
 def varIsUnnamed (alias : Option Alias) : Bool := (alias.bind Alias.name).isNone
 
+-- RUST graph/src/parser/ast.rs `Variable::is_unnamed` [PROVEN] Helpers.varIsUnnamed_iff, varIsUnnamed_named, varIsUnnamed_eq (alias None or Anon is unnamed; a written name, _anon_x included, never; isUnnamed is the test on the name Alias::name yields)
 /-- **PROVEN** (`Variable::is_unnamed`, #3303): a variable is unnamed exactly when its alias is
 absent (a planner temporary) or numbered (`Anon`); a written name, `_anon_x` included, never is.
 `isUnnamed` above is the test applied to the name this yields. -/
@@ -264,6 +270,7 @@ def canFuse (p c : CT) (unread : Var → Bool) : Bool :=
   p.fromV == c.toV && isUnnamed p.fromName && p.fromLabels.isEmpty &&
   unread p.fromV && unread p.edgeV && unread c.edgeV
 
+-- RUST graph/src/planner/optimizer/fuse_anonymous_traverse.rs `can_fuse` [PROVEN] Helpers.canFuse_spec (all preconditions of Passes.fuse_same_support; #2390: no node_attrs_empty, both edges also unreferenced)
 /-- Fusion only happens on two plain, storage-direction, anonymous, unfiltered,
 fixed-length hops whose shared middle node is anonymous, unlabelled and — like both
 edges — read by no operator of the plan (its inline map, if any, is a Filter that reads
@@ -300,6 +307,7 @@ def fusable (s : OptSub) (vars : List Var) : Bool :=
   (let out := if s.transposed then s.fromV else s.toV
    vars.contains out && vars.all fun v => v == s.edge || v == out)
 
+-- RUST graph/src/planner/optimizer/fuse_optional_traverse.rs `fusable_traverse` [PROVEN] Helpers.fusable_spec (= hypothesis of Passes.fuse_optional_correct)
 /-- Fusable exactly when the Optional's null-padded variables are the traverse's
 edge and destination: the hypothesis of `fuse_optional_correct`. -/
 theorem fusable_spec (s : OptSub) (vars : List Var) (h : fusable s vars = true) :
@@ -314,6 +322,7 @@ theorem fusable_spec (s : OptSub) (vars : List Var) (h : fusable s vars = true) 
 /-- `fused_traverse`: the same traverse, now optional. -/
 def fusedCT (c : CT) : CT := { c with optional := true }
 
+-- RUST graph/src/planner/optimizer/fuse_optional_traverse.rs `fused_traverse` [PROVEN] Helpers.fusedCT_spec (same traverse, optional = true); Passes.optCT
 theorem fusedCT_spec (c : CT) : (fusedCT c).optional = true ∧ { fusedCT c with optional := c.optional } = c := by
   cases c; exact ⟨rfl, rfl⟩
 
@@ -337,6 +346,7 @@ def branchOut (inc : Bool) : OutIR → Option (List Nat)
   | .aggregate ns ps => some (ns.map Var.id ++ copied inc ps)
   | .other => none
 
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `branch_output_variables` [PROVEN] Helpers.branchOut_spec (Project/Aggregate outputs, ids only, copy destinations only when include_copies; none otherwise), branchOut_copy_new (#3281); PushPlan.branchOut (reset-env children in the tree model)
 /-- Above a Project/Aggregate only its outputs are visible (the named ones, and
 the copies' destinations when `inc`); elsewhere `none` (the subtree's variables).
 Ids only — scope is dropped (see `id_only_routing_unsound`). -/

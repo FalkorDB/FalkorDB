@@ -10,14 +10,12 @@ from redis.exceptions import ResponseError
 
 def setup_module(module):
     global is_extra
-    from conftest import pytest_config
-
-    is_extra = "extra" in pytest_config.getoption("-m")
-    common.start_redis()
+    is_extra = "extra" in common.pytest_config.getoption("-m")
+    common.start_server()
 
 
 def teardown_module(module):
-    common.shutdown_redis()
+    common.shutdown_server()
 
 
 def setup_function(function):

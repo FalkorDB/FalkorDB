@@ -15,6 +15,8 @@ import FalkorEffectsEmitApply.Digests
 | `checkAttrShape`, `attrMap` | |
 | `indexOptions`, `singleIndexLabel` | |
 | `applyEffects` | `apply_effects` |
+| `applyEffectsWith`, `applyEffectsBesideReaders` | `apply_effects_with`, `apply_effects_beside_readers` |
+| `RecTag`, `changesSharedState` | `Record`'s variant, `changes_shared_state` |
 -/
 namespace FalkorEA
 
@@ -37,6 +39,8 @@ inductive AErr where
   | nodeHasRelationships (id : Nat)
   /-- #3022: the buffer left a relationship it created on a node that is not live. -/
   | danglingRelationship (id : Nat)
+  /-- An index or constraint record met beside the readers (`apply_effects_beside_readers`). -/
+  | needsWriteLock
 deriving DecidableEq, Repr
 
 /-- `impl From<String> for ApplyError`. -/
@@ -72,6 +76,7 @@ def IdSpaceErr.divergence : IdSpaceErr → Bool
   | .inconsistent .. | .alreadyTaken _ => false
   | _ => true
 
+-- RUST graph/src/effects/v3/apply.rs `id_space_error_map` [PROVEN] ApplyHelpers.idSpaceErrorMap: idSpaceErrorMap_injective (divergences), idSpaceErrorMap_internal (Inconsistent/AlreadyTaken -> Graph), idSpaceErrorMap_divergence_not_graph
 /-- `id_space_error_map`. -/
 def idSpaceErrorMap (k : Kind) : IdSpaceErr → AErr
   | .alreadyLive id eb => .alreadyLive k id eb
@@ -98,16 +103,27 @@ theorem idSpaceErrorMap_divergence_not_graph (k : Kind) (e : IdSpaceErr) (he : e
   cases e <;> simp_all [idSpaceErrorMap, IdSpaceErr.divergence]
 
 /-- `NodeOpError` (`graph.rs`, #2846: the id-space arm carries its `kind`;
-#3022: `DanglingRelationship`) and `impl From<NodeOpError> for ApplyError`. -/
+#3022: `DanglingRelationship`; #3967: `TooManyRelationshipTypes`) and
+`impl From<NodeOpError> for ApplyError`. -/
 inductive NodeOpErr | graph (s : String) | idSpace (k : Kind) (e : IdSpaceErr)
-  | danglingRelationship (id : Nat)
+  | danglingRelationship (id : Nat) | tooManyRelationshipTypes (name : String) (max : Nat)
+/-- `TooManyRelationshipTypes`'s `Display` (`#[error(..)]`, graph.rs). -/
+def tooManyRelTypesMsg (name : String) (max : Nat) : String :=
+  "cannot create a relationship of type '" ++ name ++ "': a graph supports at most " ++
+    toString max ++ " relationship types with relationships"
 def fromNodeOp : NodeOpErr → AErr
   | .graph s => .graph s
   | .idSpace k e => idSpaceErrorMap k e
   | .danglingRelationship id => .danglingRelationship id
+  | .tooManyRelationshipTypes n m => .graph (tooManyRelTypesMsg n m)
 theorem fromNodeOp_spec (k : Kind) (s : String) (e : IdSpaceErr) (id : Nat) :
     fromNodeOp (.graph s) = .graph s ∧ fromNodeOp (.idSpace k e) = idSpaceErrorMap k e ∧
     fromNodeOp (.danglingRelationship id) = .danglingRelationship id := ⟨rfl, rfl, rfl⟩
+
+/-- #3967: a type-limit refusal surfaces as `ApplyError::Graph` with the graph's own words
+(`e.to_string()`), never as an id-space divergence. -/
+theorem fromNodeOp_tooMany (n : String) (m : Nat) :
+    fromNodeOp (.tooManyRelationshipTypes n m) = .graph (tooManyRelTypesMsg n m) := rfl
 
 /-- `Graph::validate` (`graph.rs`) = `verify_id_batches()?` (the node space,
 then the relationship space, each refusal wrapped with its kind), then — since
@@ -133,6 +149,7 @@ theorem validateG_ok {G} (verifyN verifyE : G → Except IdSpaceErr Unit) (dangl
   cases verifyE g <;> simp
   cases dangling g <;> simp
 
+-- RUST graph/src/effects/v3/apply.rs `require_live` [PROVEN] ApplyHelpers.requireLive: requireLive_ok, requireLive_notLive; Liveness.needLive: needLive_ok (#3022)
 /-- `require_live` (#3022): `refuse_not_live` on the kind's id space,
 refusals through `id_space_error_map`. `refuse` is `IdSpace::refuse_not_live`,
 which accepts exactly the live ids (`proofs/id_space`, `refuseNotLive_live`) and
@@ -396,6 +413,7 @@ theorem singleIndexLabel_ok (schemas : List (Nat × Name)) (n : Name) :
 
 /-! ### `apply_effects` -/
 
+-- RUST graph/src/effects/v3/apply.rs `apply_effects` [PROVEN] ApplyHelpers.applyEffects (records then g.validate() then g.commit_index_docs, #2846/#3307): applyEffects_ok, applyEffects_validate_refused, validateG_ok (verify_id_batches then verify_created_relationships, #3022) (BUG W2-effects-4: not atomic for CREATE_INDEX, still present at 2c874022a, live repro); #4133 = apply_effects_with(true): applyEffects_eq_with_shared; the dangling relationship `validate` names is the lowest id (Liveness.danglingRel, dangling_names_lowest)
 /-- Open, apply every record in order threading the `IndexDocs` (stop at the
 first refusal), `g.validate()?` (the batch `Graph::new_version` opened: both id
 spaces verified, refusals through `From<NodeOpError>`), then commit the index
@@ -447,5 +465,124 @@ theorem applyEffects_validate_refused {G R D} (openP applyRec commit) (verifyN v
     (hv : validateG verifyN verifyE dangling g' = .error e) :
     applyEffects openP applyRec (validateG verifyN verifyE dangling) commit g d = .error (fromNodeOp e) := by
   simp [applyEffects, ho, hf, hv]
+
+/-! ### `apply_effects_with`, `apply_effects_beside_readers`, `changes_shared_state` -/
+
+/-- A record's variant, as `changes_shared_state` reads it. -/
+inductive RecTag where
+  | createIndex | dropIndex | createConstraint | dropConstraint | other
+deriving DecidableEq, Repr
+
+-- RUST graph/src/effects/v3/apply.rs `changes_shared_state` [PROVEN] ApplyHelpers.changesSharedState (schema, index, constraint records): changesSharedState_spec
+/-- `changes_shared_state`: the index and constraint records. -/
+def changesSharedState : RecTag → Bool
+  | .createIndex | .dropIndex | .createConstraint | .dropConstraint => true
+  | .other => false
+
+theorem changesSharedState_spec (t : RecTag) :
+    changesSharedState t = true ↔
+      t = .createIndex ∨ t = .dropIndex ∨ t = .createConstraint ∨ t = .dropConstraint := by
+  cases t <;> simp [changesSharedState]
+
+/-- One step of `apply_effects_with`'s loop: unless `shared`, a record that changes shared
+state is refused with `NeedsWriteLock` before `apply_record` runs. -/
+def stepWith {G R D} (shared : Bool) (isShared : R → Bool) (applyRec : G → D → R → Except AErr (G × D))
+    (st : G × D) (r : R) : Except AErr (G × D) :=
+  if !shared && isShared r then .error .needsWriteLock else applyRec st.1 st.2 r
+
+-- RUST graph/src/effects/v3/apply.rs `apply_effects_with` [PROVEN] ApplyHelpers.applyEffectsWith/stepWith: applyEffectsWith_true, foldlM_stepWith_noShared, applyEffects_eq_with_shared
+/-- `apply_effects_with`: `applyEffects` with the `shared` check in the record loop. -/
+def applyEffectsWith {G R D} (shared : Bool) (isShared : R → Bool) (openP : Except AErr (List R))
+    (applyRec : G → D → R → Except AErr (G × D))
+    (validate : G → Except NodeOpErr Unit) (commit : G → D → G) (g : G) (d : D) :
+    Except AErr G :=
+  applyEffects openP (fun g d r => stepWith shared isShared applyRec (g, d) r) validate commit g d
+
+-- RUST graph/src/effects/v3/apply.rs `apply_effects_beside_readers` [PROVEN] ApplyHelpers.applyEffectsBesideReaders (#4133: NeedsWriteLock before the first record that changes shared state): besideReaders_eq_of_noShared, besideReaders_ok_noShared, besideReaders_refuses_at_shared
+/-- `apply_effects_beside_readers`. -/
+def applyEffectsBesideReaders {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
+    (applyRec : G → D → R → Except AErr (G × D))
+    (validate : G → Except NodeOpErr Unit) (commit : G → D → G) (g : G) (d : D) : Except AErr G :=
+  applyEffectsWith false isShared openP applyRec validate commit g d
+
+/-- **`apply_effects` is `apply_effects_with(.., true)`, the old model unchanged.** -/
+theorem applyEffects_eq_with_shared {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g : G) (d : D) :
+    applyEffects openP applyRec validate commit g d =
+      applyEffectsWith true isShared openP applyRec validate commit g d := by
+  simp [applyEffectsWith, stepWith]
+
+theorem foldlM_stepWith_noShared {G R D} (isShared : R → Bool) (applyRec : G → D → R → Except AErr (G × D)) :
+    ∀ (recs : List R) (st : G × D), (∀ r ∈ recs, isShared r = false) →
+      recs.foldlM (fun (st : G × D) r => stepWith false isShared applyRec st r) st =
+        recs.foldlM (fun (st : G × D) r => applyRec st.1 st.2 r) st
+  | [], _, _ => rfl
+  | r :: rs, st, h => by
+    have hr : isShared r = false := h r (by simp)
+    simp only [List.foldlM_cons, stepWith, hr, Bool.and_false, Bool.false_eq_true, if_false]
+    cases applyRec st.1 st.2 r with
+    | error e => rfl
+    | ok st' => exact foldlM_stepWith_noShared isShared applyRec rs st' (fun x hx => h x (by simp [hx]))
+
+/-- **Beside the readers, a buffer with no index or constraint record applies exactly as
+under the lock.** -/
+theorem besideReaders_eq_of_noShared {G R D} (isShared : R → Bool) (recs : List R)
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g : G) (d : D) (h : ∀ r ∈ recs, isShared r = false) :
+    applyEffectsBesideReaders isShared (.ok recs) applyRec validate commit g d =
+      applyEffects (.ok recs) applyRec validate commit g d := by
+  simp only [applyEffectsBesideReaders, applyEffectsWith, applyEffects]
+  rw [foldlM_stepWith_noShared isShared applyRec recs (g, d) h]
+
+/-- **Beside the readers, a buffer that holds an index or constraint record never succeeds**:
+its first such record is refused with `NeedsWriteLock`, or an earlier one refused first. -/
+theorem besideReaders_ok_noShared {G R D} (isShared : R → Bool) (recs : List R)
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g g' : G) (d : D)
+    (h : applyEffectsBesideReaders isShared (.ok recs) applyRec validate commit g d = .ok g') :
+    ∀ r ∈ recs, isShared r = false := by
+  unfold applyEffectsBesideReaders applyEffectsWith at h
+  obtain ⟨recs', g1, d1, ho, hf, -, -⟩ := applyEffects_ok _ _ _ _ _ _ _ h
+  injection ho with ho; subst ho
+  suffices ∀ (rs : List R) (st st' : G × D),
+      rs.foldlM (fun (st : G × D) r => stepWith false isShared applyRec st r) st = .ok st' →
+      ∀ r ∈ rs, isShared r = false from this recs _ _ hf
+  intro rs
+  induction rs with
+  | nil => intro _ _ _ r hr; cases hr
+  | cons x xs ih =>
+    intro st st' hx r hr
+    simp only [List.foldlM_cons] at hx
+    cases hs : stepWith false isShared applyRec st x with
+    | error e => rw [hs] at hx; cases hx
+    | ok st1 =>
+      rw [hs] at hx
+      rcases List.mem_cons.mp hr with rfl | hr'
+      · cases hc : isShared r
+        · rfl
+        · simp [stepWith, hc] at hs
+      · exact ih st1 st' hx r hr'
+
+/-- **The refusal comes before the record applies**: when the records before a shared one
+applied to `st`, the loop stops there with `NeedsWriteLock`; `apply_record` never sees it. -/
+theorem besideReaders_refuses_at_shared {G R D} (isShared : R → Bool) (pre post : List R) (r : R)
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g : G) (d : D) (st : G × D) (hr : isShared r = true)
+    (hpre : pre.foldlM (fun (st : G × D) r => stepWith false isShared applyRec st r) (g, d) = .ok st) :
+    applyEffectsBesideReaders isShared (.ok (pre ++ r :: post)) applyRec validate commit g d =
+      .error .needsWriteLock := by
+  simp only [applyEffectsBesideReaders, applyEffectsWith, applyEffects]
+  rw [List.foldlM_append, hpre]
+  simp [List.foldlM_cons, stepWith, hr, bind, Except.bind]
+
+/-- **Under the lock (`shared`), nothing is refused with `NeedsWriteLock` that the old
+`apply_effects` would not refuse the same way.** -/
+theorem applyEffectsWith_true {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g : G) (d : D) :
+    applyEffectsWith true isShared openP applyRec validate commit g d =
+      applyEffects openP applyRec validate commit g d :=
+  (applyEffects_eq_with_shared isShared openP applyRec validate commit g d).symm
 
 end FalkorEA

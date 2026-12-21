@@ -38,14 +38,18 @@ def le64 (x : Nat) : List Nat := (List.range 8).map fun i => x / 256 ^ i % 256
 /-- `str::as_bytes`. -/
 def nameBytes (s : String) : List Nat := s.toUTF8.data.toList.map UInt8.toNat
 
+-- RUST graph/src/graph/schema_hash.rs `extend_chain` [PROVEN] SchemaHash.push (xxh3_64 over tag ‖ h ‖ len ‖ name, streamed; xxh3 an abstract parameter): chainOf_snoc (push_matches_of), internLabelC_inv, registerRelTypeC_inv
 /-- `extend_chain(tag, chain, name)` (schema_hash.rs): `xxh3_64(tag ‖ h ‖ len ‖ name)`,
 streamed (XXH3 of the concatenation). -/
 def push (tag : Nat) (c : Nat) (s : String) : Nat :=
   xxh ([tag] ++ le64 c ++ le64 (nameBytes s).length ++ nameBytes s)
 
+-- RUST graph/src/graph/schema_hash.rs `chain_of` [PROVEN] SchemaHash.chainOf (foldl push from 0): chainOf_snoc, chainOf_nil, restoreGC_inv, restore_same_hash
 /-- `chain_of(tag, names)` (:54-61): a fold of `extend_chain` from 0. -/
 def chainOf (tag : Nat) (l : List String) : Nat := l.foldl (push xxh tag) 0
 
+-- RUST graph/src/graph/schema_hash.rs `schema_hash` [PROVEN] SchemaHash.schemaHash (wrapping sum mod 2^64): empty_hash, schemaHash_lt, graphSchemaHash_eq
+-- RUST graph/src/graph/schema.rs `Schema::hash` [PROVEN] SchemaHash.schemaHash over the three NameMap chains (Schema::hash): graphSchemaHash_eq, empty_hash, schemaHash_lt
 /-- `schema_hash` (:65-71). -/
 def schemaHash (lc tc kc : Nat) : Nat := (lc + tc + kc) % 2 ^ 64
 
@@ -66,6 +70,7 @@ theorem empty_hash : listsHash xxh [] [] [] = 0 := by
 
 /-! ## The chains on `Graph` -/
 
+-- RUST graph/src/graph/graph.rs `Graph::schema` [PROVEN] SchemaHash.GC (the schema's label/type chains with the graph's lists): graphSchemaHash_eq; Accessors.labelById_getLabelId, typeById_getTypeId (names via schema)
 /-- `Graph` with its label and type `NameMap` chains (`schema.labels.chain()`,
 `schema.relationship_types.chain()`). -/
 structure GC (V : Type) where
@@ -149,6 +154,7 @@ theorem registerRelTypeC_inv (chunk : Nat) (hc : 0 < chunk) (gc : GC V) (s : Str
   · simp only [registerRelType, hs, k4, h.2]
     exact chainOf_snoc xxh 1 _ s
 
+-- RUST graph/src/graph/graph.rs `Graph::schema_hash` [PROVEN] SchemaHash.graphSchemaHash: graphSchemaHash_eq (= listsHash labels types attrs under Inv + NameMap.ChainInv), restore_same_hash; Inv kept by newGC_inv, restoreGC_inv, newVersionGC_inv, internLabelC_inv, registerRelTypeC_inv
 /-- `Graph::schema_hash` (:1242-1244) = `Schema::hash` (schema.rs); `kc` is
 `property_keys.chain()`. -/
 def graphSchemaHash (gc : GC V) (kc : Nat) : Nat := schemaHash gc.lc gc.tc kc

@@ -13,7 +13,7 @@ User-facing behaviour that depends on it:
 - commit-time validation (`Graph::validate`), which refuses a write whose ids do not add up;
 - `GRAPH.EFFECT` replay on a replica, which must refuse records that create an id that is already live, or act on an entity that is not live (#3022).
 
-The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv). This README explains *what* is proven and *why it matters*.
+The Lean↔Rust map is the `-- RUST` comments in the Lean files. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -112,13 +112,13 @@ There are no CONDITIONAL rows.
 | `Lifecycle.lean` | `release` in a reachable state, `roll_inv`, `lifecycle_fresh` |
 | `Released.lean` | `released`, `taken()`, `released()`, `refuse_not_live` (#3022) |
 | `FalkorIdSpace.lean` | A short header and `#guard` replays of the Rust unit tests at `N = 32` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile has no path dependencies. `proofs/graph_queries` depends on this project's results without importing it. Its `IdRust.lean` copies this model into list form to prove the `IdSpaceContract` that `graph.rs` relies on (`rustIdOps_contract`).
 
 ## Coverage
 
-`COVERAGE.tsv` has 24 rows, all in `id_space.rs`:
+The project has 24 coverage rows, all in `id_space.rs`:
 
 | Bucket | Rows |
 |---|---|
@@ -143,7 +143,7 @@ bash proofs/coverage.sh             # repo-wide coverage report
 
 **When you change `id_space.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model in `Model.lean` to match.
 3. Update the list-form copy in `proofs/graph_queries/GraphQueries/IdRust.lean`.
 4. Re-run both builds.

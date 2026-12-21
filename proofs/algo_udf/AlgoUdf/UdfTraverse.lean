@@ -158,6 +158,7 @@ theorem runLevels_nodes (es : List E) (c : TCfg) (hn : c.retEdges = false) :
     · rw [hnext, ← List.cons_append, ← hv]; exact hnd'
     · apply ih _ _ _ start (by rw [hvis]; exact hnd') (by rw [hvis, hv, hnext]; simp)
 
+-- RUST graph/src/udf/js_classes.rs `js_traverse_impl` [PROVEN] UdfTraverse.traverse_nodes_nodup, traverse_both_edges_nodup, fixed3084_traverse_self_loop_once, traverse_drops_self_neighbour (BUG); source ids via node_id_of (UdfClasses.nodeIdOf_spec); UdfClasses.traverseSources, traverseSources_nodes, traverseSources_forged (sources must be current node entities, #2976)
 /-- **Node results never repeat and never contain the start node.** -/
 theorem traverse_nodes_nodup (es : List E) (c : TCfg) (hn : c.retEdges = false) (start : Nat) :
     (start :: (traverse1 es c start).1).Nodup :=

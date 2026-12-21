@@ -37,6 +37,7 @@ inductive GChainN (o : Oracle) (x : Ext) (y : GExt) (cl : CK) (p : Nat) :
         (addPatNode cl ((gs.1.addRel rr.1).2, gs.2) rr.2) s1 out s' →
       GChainN o x y cl p left vars gs s out s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::add_pattern_relationship` [PROVEN] C.PatternG2 relOk_of (chainA_sound/chainN_sound/aspLoop_sound: a repeated alias fails, so every accepted relationship is fresh, in every clause; #3289), PatternBugs create_named_path_dup_rel_rejected, merge_dup_rel_rejected; C.ExprC2 pcChain (the pattern-comprehension caller keeps the first repeat as the `repeated` flag) with PatComp GPcChain, ClauseBugs pattern_comprehension_repeated_rel_refused
 theorem relOk_of {y : GExt} {g : QG Alias} {r : QRel Alias}
     (h : ¬((!(g.addRel r).1) = true)) : RelOk y g r := by
   unfold RelOk
@@ -130,11 +131,11 @@ inductive GPart (o : Oracle) (x : Ext) (y : GExt) (cl : CK) :
     QG Alias × List Alias → PS → PEnd × (QG Alias × List Alias) → PS → Prop
   | anon {gs s left s1 out s'} : GNode o s left s1 →
       GChainA o x y cl left (addPatNode cl gs left) s1 out s' → GPart o x y cl gs s (.sep, out) s'
-  | named {gs s p left s1 out s'} : identOf s.cur = some p → s.adv.cur = .eq →
+  | named {gs s p left s1 out s'} : identAt s = some p → s.adv.cur = .eq →
       GNode o s.adv.adv left s1 →
       GChainN o x y cl p left [left.alias] (addPatNode cl gs left) s1 out s' →
       GPart o x y cl gs s (.sep, out) s'
-  | asp {gs s p left s1 res s2 e} : x.asp = true → identOf s.cur = some p → s.adv.cur = .eq →
+  | asp {gs s p left s1 res s2 e} : x.asp = true → identAt s = some p → s.adv.cur = .eq →
       identOf s.adv.adv.cur = some nmAllShortest → s.adv.adv.adv.cur = .lparen →
       GNode o s.adv.adv.adv.adv left s1 → (s1.cur = .dash ∨ s1.cur = .lt) →
       GAsp o x y cl left.alias left false [left.alias] (addPatNode cl gs left) s1 res s2 →
@@ -243,6 +244,7 @@ theorem patternLoop_sound (o : Oracle) (F : Nat) (cl : CK) : ∀ (n : Nat) gs (s
                    simp only [Bool.false_eq_true, ite_false] at h
                    obtain ⟨rfl, rfl⟩ := pure_ok h; exact .last gp (by simp))
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_pattern` [PROVEN] C.PatternG2 patternP_sound (GPat/GPart/GChainA/GChainN/GAsp), np_patternP; C.Pattern aspRel_same_alias (#3112 is_incoming); C.PatternG2 relOk_of / GExt.rust = GExt.g4 (#3289: a repeated relationship alias fails in every clause); PatternBugs create_named_path_dup_rel_rejected, merge_dup_rel_rejected, create_anon_path_dup_rel_rejected (W4-parse-2/3 fixed by #3289), fixed3303_anon_name_distinct (W4-parse-1 fixed by #3303); #2981 sepP continues only on ',' (MATCH a MATCH b no longer folded, GExt.rust = ⟨false, true⟩): PredicateBugs.fixed2502_pred_stops_at_match, fixed2502_where_match_split
 /-- **parse_pattern is sound**: an accepted MATCH / CREATE / MERGE pattern
 is an `oC_Pattern` (one `oC_PatternPart` for MERGE) under the extension
 `allShortestPaths` (keyword folding is off in `Ext.rust` since #2981); `[:A:B]` and a silently

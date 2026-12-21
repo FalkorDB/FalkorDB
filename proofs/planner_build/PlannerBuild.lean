@@ -3,7 +3,7 @@
 
 The planner (`graph/src/planner/mod.rs`, `ast.rs`): clause plans, stitching into whole queries,
 MATCH lowering, filter and expression planning, hop ordering and renaming.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 import PlannerBuild.Core
 import PlannerBuild.Stitch
@@ -29,3 +29,4 @@ import PlannerBuild.Rename
 import PlannerBuild.Ast
 import PlannerBuild.Ast2
 import PlannerBuild.PathBind
+import PlannerBuild.PlanStack

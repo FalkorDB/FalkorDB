@@ -33,19 +33,18 @@
 //! Write operations (CREATE, DELETE, SET) are batched in [`Pending`] and
 //! applied atomically by [`CommitOp`] at the end of the query.
 
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::cast_possible_truncation)]
-#![allow(clippy::cast_precision_loss)]
 use crate::effects::EffectsBuffer;
 use crate::{
     graph::graph::{Graph, LabelId, NodeId, RelationshipId},
     identifier_limits::validate_identifier_len,
-    index::indexer::{IndexOptions, IndexType, TextIndexOptions, VectorIndexOptions},
+    index::indexer::{IndexOptions, IndexQuery, IndexType, TextIndexOptions, VectorIndexOptions},
     parser::ast::{ExprIR, QueryExpr, Variable},
-    planner::IR,
+    planner::{IR, with_plan_stack},
     runtime::{
-        batch::{Batch, BatchBuilder, BatchOp, BatchRow, Column, NullBitmap, classify_column},
+        batch::{
+            Batch, BatchBuilder, BatchOp, BatchRow, Column, NullBitmap, classify_column,
+            classify_exact_column,
+        },
         ops::{
             AggregateOp, AllShortestPathsOp, ApplyOp, CartesianProductOp, CommitOp, CondTraverseOp,
             CondVarLenTraverseOp, CreateOp, DeleteOp, DistinctOp, EdgeByFulltextScanOp,
@@ -62,12 +61,12 @@ use crate::{
         value::{DeletedNode, DeletedRelationship, Value, ValuesDeduper},
     },
 };
+use arcstr::ArcStr;
 use chrono::{DateTime, Utc};
-use once_cell::unsync::Lazy;
 use orx_tree::{Dyn, DynNode, DynTree, MemoryPolicy, NodeIdx, NodeRef};
 use roaring::RoaringTreemap;
 use std::{
-    cell::{Cell, OnceCell, Ref, RefCell, RefMut},
+    cell::{Cell, LazyCell, OnceCell, Ref, RefCell, RefMut},
     collections::{HashMap, VecDeque},
     marker::PhantomData,
     sync::Arc,
@@ -172,7 +171,7 @@ pub struct Runtime<'a> {
     /// Whether this is a write query
     pub write: bool,
     /// Batched mutations (lazy-initialized)
-    pub pending: Lazy<RefCell<Pending>>,
+    pub pending: LazyCell<RefCell<Pending>>,
     /// Execution statistics
     pub stats: RefCell<QueryStatistics>,
     /// Query execution plan tree
@@ -191,6 +190,10 @@ pub struct Runtime<'a> {
     /// expression trees it points into are immutable for the query lifetime.
     pub value_dedupers:
         RefCell<rustc_hash::FxHashMap<(NodeIdx<Dyn<ExprIR<Variable>>>, u64), ValuesDeduper>>,
+    /// Hashed views of long row-invariant `IN` lists, keyed by the list's
+    /// address (see `Eval::in_list`); `None` records a list that cannot be hashed.
+    pub in_sets:
+        RefCell<rustc_hash::FxHashMap<usize, Option<std::rc::Rc<crate::runtime::eval::InSet>>>>,
     /// Variables to return in query results
     pub return_names: Vec<Variable>,
     /// Debug mode: record operator execution
@@ -210,15 +213,15 @@ pub struct Runtime<'a> {
     /// do its own match-or-create.
     pub merge_pattern_cache: RefCell<HashMap<(NodeIdx<Dyn<IR>>, u64), Vec<(u32, Value)>>>,
     /// Pointer-identity memo of resolved node attribute ids. Plan
-    /// expressions hold the same `Arc<String>` across all rows, so after
+    /// expressions hold the same `ArcStr` across all rows, so after
     /// the first resolution a lookup is a short pointer scan instead of a
     /// string hash + equality probe. Entries hold the `Arc` so a memoized
     /// address can never be freed and recycled by a different name
     /// mid-query. Capped so per-row computed keys can't grow it unboundedly.
-    node_attr_id_memo: RefCell<Vec<(Arc<String>, u16)>>,
+    node_attr_id_memo: RefCell<Vec<(ArcStr, u16)>>,
     /// Relationship-space counterpart of `node_attr_id_memo` (the two id
     /// spaces are independent).
-    rel_attr_id_memo: RefCell<Vec<(Arc<String>, u16)>>,
+    rel_attr_id_memo: RefCell<Vec<(ArcStr, u16)>>,
     /// Maximum number of result rows to return. Negative means unlimited.
     pub result_set_size: i64,
     /// Effects buffer built before commit, for replication.
@@ -522,7 +525,7 @@ impl<'a> Runtime<'a> {
         } else {
             vec![]
         };
-        let pending = Lazy::new((|| RefCell::new(Pending::new())) as fn() -> RefCell<Pending>);
+        let pending = LazyCell::new((|| RefCell::new(Pending::new())) as fn() -> RefCell<Pending>);
         // A write query runs on its own fork, a read query on a published version.
         let (published, fork) = match g.into() {
             QueryGraph::Published(g) => (OnceCell::from(g), None),
@@ -544,6 +547,7 @@ impl<'a> Runtime<'a> {
             write_escalation,
             return_names,
             value_dedupers: RefCell::new(rustc_hash::FxHashMap::default()),
+            in_sets: RefCell::new(rustc_hash::FxHashMap::default()),
             inspect,
             record: RefCell::new(vec![]),
             import_folder,
@@ -660,7 +664,21 @@ impl<'a> Runtime<'a> {
     /// [`WriteEscalation`]: crate::locks::WriteEscalation
     pub fn upgrade_to_write(&self) -> Result<(), String> {
         self.write_escalation
-            .upgrade_to_write(&mut self.graph_mut())
+            .upgrade_to_write(&mut self.graph_mut(), true)
+    }
+
+    /// Become a writer to publish this `Commit`'s index documents: as
+    /// [`Self::upgrade_to_write`], telling the host whether there are any RediSearch
+    /// documents to publish. Without them the commit changes nothing outside this
+    /// query's version, so the host may keep the query beside the readers.
+    ///
+    /// # Errors
+    ///
+    /// If the host refuses the escalation.
+    pub fn upgrade_to_commit(&self) -> Result<(), String> {
+        let shared = !self.pending.borrow().deferred_docs.is_empty();
+        self.write_escalation
+            .upgrade_to_write(&mut self.graph_mut(), shared)
     }
 
     /// Undo the index documents earlier `Commit`s published, after this query
@@ -682,6 +700,12 @@ impl<'a> Runtime<'a> {
     }
 
     pub fn query(&'a self) -> Result<ResultSummary<'a>, String> {
+        // Building, pulling and dropping the operator tree all recurse once
+        // per plan level.
+        with_plan_stack(&self.plan, || self.query_inner())
+    }
+
+    fn query_inner(&'a self) -> Result<ResultSummary<'a>, String> {
         let start = Instant::now();
         let idx = self.plan.root().idx();
         let labels_count = self.graph().labels_count();
@@ -1546,7 +1570,7 @@ impl<'a> Runtime<'a> {
     pub(crate) fn set_pending_node_attr(
         &self,
         id: NodeId,
-        key: &Arc<String>,
+        key: &ArcStr,
         value: Value,
     ) -> Result<(), String> {
         validate_identifier_len(key, "Property name")?;
@@ -1565,7 +1589,7 @@ impl<'a> Runtime<'a> {
     pub(crate) fn set_pending_relationship_attr(
         &self,
         id: RelationshipId,
-        key: &Arc<String>,
+        key: &ArcStr,
         value: Value,
     ) -> Result<(), String> {
         validate_identifier_len(key, "Property name")?;
@@ -1580,18 +1604,18 @@ impl<'a> Runtime<'a> {
     }
 
     fn memo_lookup(
-        memo: &RefCell<Vec<(Arc<String>, u16)>>,
-        attr: &Arc<String>,
+        memo: &RefCell<Vec<(ArcStr, u16)>>,
+        attr: &ArcStr,
     ) -> Option<u16> {
         memo.borrow()
             .iter()
-            .find(|(name, _)| Arc::ptr_eq(name, attr))
+            .find(|(name, _)| ArcStr::ptr_eq(name, attr))
             .map(|&(_, id)| id)
     }
 
     fn memo_insert(
-        memo: &RefCell<Vec<(Arc<String>, u16)>>,
-        attr: &Arc<String>,
+        memo: &RefCell<Vec<(ArcStr, u16)>>,
+        attr: &ArcStr,
         id: u16,
     ) {
         let mut memo = memo.borrow_mut();
@@ -1607,7 +1631,7 @@ impl<'a> Runtime<'a> {
     fn node_attr_id(
         &self,
         g: &Graph,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<u16> {
         if let Some(id) = Self::memo_lookup(&self.node_attr_id_memo, attr) {
             return Some(id);
@@ -1621,7 +1645,7 @@ impl<'a> Runtime<'a> {
     fn rel_attr_id(
         &self,
         g: &Graph,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<u16> {
         if let Some(id) = Self::memo_lookup(&self.rel_attr_id_memo, attr) {
             return Some(id);
@@ -1631,10 +1655,145 @@ impl<'a> Runtime<'a> {
         Some(id)
     }
 
+    /// The attribute ids `query` reads, each resolved once: a scan evaluating the query on every
+    /// node would otherwise look the names up per row. `None` for a name no node has.
+    #[must_use]
+    pub fn resolve_node_query_attrs(
+        &self,
+        query: &IndexQuery<Value>,
+    ) -> Vec<(ArcStr, Option<u16>)> {
+        let g = self.graph();
+        let mut keys = Vec::new();
+        query.keys(&mut keys);
+        keys.into_iter()
+            .map(|key| {
+                let id = self.node_attr_id(&g, &key);
+                (key, id)
+            })
+            .collect()
+    }
+
+    /// [`Self::resolve_node_query_attrs`] for relationship attributes.
+    #[must_use]
+    pub fn resolve_relationship_query_attrs(
+        &self,
+        query: &IndexQuery<Value>,
+    ) -> Vec<(ArcStr, Option<u16>)> {
+        let g = self.graph();
+        let mut keys = Vec::new();
+        query.keys(&mut keys);
+        keys.into_iter()
+            .map(|key| {
+                let id = self.rel_attr_id(&g, &key);
+                (key, id)
+            })
+            .collect()
+    }
+
+    /// Whether node `id` satisfies `query`, reading its attributes as this query sees them: the
+    /// staged writes first, then the graph. `attrs` is [`Self::resolve_node_query_attrs`].
+    #[must_use]
+    pub fn node_holds(
+        &self,
+        id: NodeId,
+        query: &IndexQuery<Value>,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        query.holds(&mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            self.pending
+                .borrow()
+                .get_node_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_node_attribute_by_idx(id, attr))
+        })
+    }
+
+    /// Whether this query has staged an attribute write on a node: until it has, the index and
+    /// the graph agree. Does not start the staging area.
+    #[must_use]
+    pub fn has_staged_node_attrs(&self) -> bool {
+        LazyCell::get(&self.pending).is_some_and(|p| p.borrow().has_node_attrs())
+    }
+
+    /// [`Self::has_staged_node_attrs`] for relationships.
+    #[must_use]
+    pub fn has_staged_relationship_attrs(&self) -> bool {
+        LazyCell::get(&self.pending).is_some_and(|p| p.borrow().has_relationship_attrs())
+    }
+
+    /// [`IndexQuery::confirms_hit`] for node `id`, a hit of the index.
+    #[must_use]
+    pub fn node_hit_confirmed(
+        &self,
+        id: NodeId,
+        query: &IndexQuery<Value>,
+        may_return_false_hits: bool,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        let pending = self.pending.borrow();
+        let staged = pending.has_node_attrs()
+            && attrs
+                .iter()
+                .any(|(_, a)| a.is_some_and(|a| pending.get_node_attribute(id, a).is_some()));
+        query.confirms_hit(staged, may_return_false_hits, &mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            pending
+                .get_node_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_node_attribute_by_idx(id, attr))
+        })
+    }
+
+    /// [`Self::node_hit_confirmed`] for relationship `id`.
+    #[must_use]
+    pub fn relationship_hit_confirmed(
+        &self,
+        id: RelationshipId,
+        query: &IndexQuery<Value>,
+        may_return_false_hits: bool,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        let pending = self.pending.borrow();
+        let staged = pending.has_relationship_attrs()
+            && attrs.iter().any(|(_, a)| {
+                a.is_some_and(|a| pending.get_relationship_attribute(id, a).is_some())
+            });
+        query.confirms_hit(staged, may_return_false_hits, &mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            pending
+                .get_relationship_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_relationship_attribute_by_idx(id, attr))
+        })
+    }
+
+    /// [`Self::node_holds`] for relationship `id`.
+    #[must_use]
+    pub fn relationship_holds(
+        &self,
+        id: RelationshipId,
+        query: &IndexQuery<Value>,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        query.holds(&mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            self.pending
+                .borrow()
+                .get_relationship_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_relationship_attribute_by_idx(id, attr))
+        })
+    }
+
     pub fn get_node_attribute(
         &self,
         id: NodeId,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<Value> {
         let deleted = self.deleted_nodes.borrow();
         if !deleted.is_empty()
@@ -1654,7 +1813,7 @@ impl<'a> Runtime<'a> {
     pub fn get_node_attribute_no_delete_check(
         &self,
         id: NodeId,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<Value> {
         let g = self.graph();
         let attr_id = self.node_attr_id(&g, attr)?;
@@ -1668,7 +1827,7 @@ impl<'a> Runtime<'a> {
     pub fn get_relationship_attribute_no_delete_check(
         &self,
         id: RelationshipId,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<Value> {
         let g = self.graph();
         let attr_id = self.rel_attr_id(&g, attr)?;
@@ -1685,7 +1844,7 @@ impl<'a> Runtime<'a> {
     pub fn get_relationship_attribute(
         &self,
         id: RelationshipId,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<Value> {
         let deleted = self.deleted_relationships.borrow();
         if !deleted.is_empty()
@@ -1717,9 +1876,39 @@ impl<'a> Runtime<'a> {
     pub fn materialize_node_property(
         &self,
         node_ids: &[NodeId],
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> (Column, NullBitmap) {
         classify_column(self.materialize_node_property_values(node_ids, attr))
+    }
+
+    /// `node_ids`' values of `attr`, classified losslessly: what
+    /// `classify_exact_column(self.materialize_node_property_values(..))`
+    /// returns, without the intermediate `Vec<Value>` when the stored values
+    /// are all integers or null — the common shape of a property a predicate
+    /// compares. On the read-only path the integers are read straight out of
+    /// the attribute store into the typed lane; any other shape (or pending
+    /// writes / deletions) takes the `Value` path.
+    pub fn materialize_node_property_exact(
+        &self,
+        node_ids: &[NodeId],
+        attr: &ArcStr,
+    ) -> (Column, NullBitmap) {
+        {
+            let g = self.graph();
+            if let Some(attr_idx) = self.node_attr_id(&g, attr)
+                && self.deleted_nodes.borrow().is_empty()
+                && !self.pending.borrow().has_node_attrs()
+            {
+                let mut ints = Vec::new();
+                let mut nulls = NullBitmap::none(node_ids.len());
+                if g.get_node_int_attributes_by_idx(node_ids, attr_idx, &mut ints, |i| {
+                    nulls.set(i);
+                }) {
+                    return (Column::Ints(ints), nulls);
+                }
+            }
+        }
+        classify_exact_column(self.materialize_node_property_values(node_ids, attr))
     }
 
     /// Like [`materialize_node_property`](Self::materialize_node_property) but
@@ -1731,7 +1920,7 @@ impl<'a> Runtime<'a> {
     pub fn materialize_node_property_values(
         &self,
         node_ids: &[NodeId],
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Vec<Value> {
         let g = self.graph();
         let attr_idx = self.node_attr_id(&g, attr);
@@ -1779,7 +1968,7 @@ impl<'a> Runtime<'a> {
     pub fn materialize_relationship_property(
         &self,
         rel_ids: &[RelationshipId],
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> (Column, NullBitmap) {
         classify_column(self.materialize_relationship_property_values(rel_ids, attr))
     }
@@ -1791,7 +1980,7 @@ impl<'a> Runtime<'a> {
     pub fn materialize_relationship_property_values(
         &self,
         rel_ids: &[RelationshipId],
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Vec<Value> {
         let g = self.graph();
         let attr_idx = self.rel_attr_id(&g, attr);
@@ -1850,7 +2039,7 @@ impl<'a> Runtime<'a> {
     pub fn get_node_labels(
         &self,
         id: NodeId,
-    ) -> OrderSet<Arc<String>> {
+    ) -> OrderSet<ArcStr> {
         let g = self.graph();
         if let Some(dn) = self.deleted_nodes.borrow().get(&id) {
             return dn.labels.iter().map(|l| g.get_label_by_id(*l)).collect();
@@ -1871,7 +2060,7 @@ impl<'a> Runtime<'a> {
     /// the committed label matrix.
     ///
     /// `n:Person` reaches the runtime as a `hasLabels` call, and answering it
-    /// through `get_node_labels` costs two `OrderSet`s and an `Arc<String>`
+    /// through `get_node_labels` costs two `OrderSet`s and an `ArcStr`
     /// clone per stored label, then compares label *names*, for every row. On
     /// the benchmark graph `MATCH (n) WHERE n:Person RETURN count(n)` spent
     /// 48.9M instructions over 15k nodes — 3.3k a row — against 22.4M on the C
@@ -1929,7 +2118,7 @@ impl<'a> Runtime<'a> {
     pub fn get_node_attrs(
         &self,
         id: NodeId,
-    ) -> OrderMap<Arc<String>, Value> {
+    ) -> OrderMap<ArcStr, Value> {
         if let Some(dn) = self.deleted_nodes.borrow().get(&id) {
             let attrs = dn
                 .attrs
@@ -1947,7 +2136,7 @@ impl<'a> Runtime<'a> {
     pub fn get_relationship_attrs(
         &self,
         id: RelationshipId,
-    ) -> OrderMap<Arc<String>, Value> {
+    ) -> OrderMap<ArcStr, Value> {
         if let Some(dr) = self.deleted_relationships.borrow().get(&id) {
             let attrs = dr
                 .attrs
@@ -1980,7 +2169,7 @@ impl<'a> Runtime<'a> {
     pub fn get_relationship_type(
         &self,
         id: RelationshipId,
-    ) -> Option<Arc<String>> {
+    ) -> Option<ArcStr> {
         if let Some(dr) = self.deleted_relationships.borrow().get(&id) {
             return Some(dr.type_name.clone());
         }
@@ -2011,7 +2200,7 @@ impl<'a> Runtime<'a> {
     pub fn get_node_indegree_by_type(
         &self,
         id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> usize {
         if self.deleted_nodes.borrow().contains_key(&id)
             || self.pending.borrow().is_node_deleted(id)
@@ -2046,7 +2235,7 @@ impl<'a> Runtime<'a> {
     pub fn get_node_outdegree_by_type(
         &self,
         id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> usize {
         if self.deleted_nodes.borrow().contains_key(&id)
             || self.pending.borrow().is_node_deleted(id)
@@ -2070,7 +2259,7 @@ impl<'a> Runtime<'a> {
 /// approximation.
 pub fn map_to_index_options(
     index_type: &IndexType,
-    kv_map: &OrderMap<Arc<String>, Value>,
+    kv_map: &OrderMap<ArcStr, Value>,
 ) -> Result<Option<IndexOptions>, String> {
     let get = |key: &str| -> Option<&Value> {
         kv_map

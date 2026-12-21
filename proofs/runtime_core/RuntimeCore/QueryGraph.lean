@@ -58,6 +58,7 @@ structure Rt (G : Type) where
   write : Bool
   baseline : Bool
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::new` [PROVEN] QueryGraph.new: new_published, new_fork, new_write_iff (write = fork.is_some()), new_inv (never both a published version and a fork), new_cur; Plan.rtNew: rtNew_spec; Misc.checkTimeout_spec (deadline). #3683: QueryGraph::{Published,Fork}; Cell.new/DropOrder/Proto.readNew (HeldRead) are history
 /-- `Runtime::new`: `(published, fork)` from the `QueryGraph`, `write = fork.is_some()`,
 the schema baseline only for a fork. -/
 def new {G : Type} : QueryGraph G → Rt G
@@ -69,11 +70,13 @@ inductive GraphRef (G : Type) where
   | published (g : G)
   | fork (g : G)
 
+-- RUST graph/src/runtime/runtime.rs `<GraphRef as std::ops::Deref>::deref` [PROVEN] QueryGraph.GraphRef.deref: deref_spec (both arms deref to the graph they hold); graph_deref/graph_same_result (whatever graph() returns derefs to Rt.cur). Re-targeted to #3683 (08616ec29); Cell.deref (HeldRead) is history
 /-- `impl Deref for GraphRef`: both arms are the graph they hold. -/
 def GraphRef.deref {G : Type} : GraphRef G → G
   | .published g => g
   | .fork g => g
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::graph` [PROVEN] QueryGraph.graph: graph_published/read_graph_total (a published version is read with no borrow and no state change), graph_fork/graph_fork_release (shared borrow of the fork cell), graph_panics_iff, graph_deref, graph_same_result, graphMut_while_reading, graph_while_writing, graph_after_publish, graph_after_refusal; Reuse.read_plan_no_update (premise discharged on RedisLayer.Ro). #3683; Cell.graph/Proto.reader_guard_sound (HeldRead) are history
 /-- `Runtime::graph`. A published version is returned as is. Otherwise the fork cell is
 borrowed shared first (`fork.borrow()`, which panics iff it is exclusively borrowed), and only then
 `expect` panics if the fork is gone. -/
@@ -93,6 +96,7 @@ def dropRef {G : Type} (rt : Rt G) : GraphRef G → Rt G
   | .published _ => rt
   | .fork _ => { rt with forkB := release rt.forkB }
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::graph_mut` [PROVEN] QueryGraph.graphMut: graphMut_panics_iff, graphMut_read_panics (read runtime has no fork), graphMut_write, graphMut_release, graphMut_after_publish. #3683; Cell.graphMut (assert!(write)) is history
 /-- `Runtime::graph_mut`: `fork.borrow_mut()` (panics unless no borrow is out), then
 `expect` (panics without a fork). The `RefMut` derefs to the fork. -/
 def graphMut {G : Type} (rt : Rt G) : R (G × Rt G) :=
@@ -106,6 +110,7 @@ def graphMut {G : Type} (rt : Rt G) : R (G × Rt G) :=
 /-- Dropping the `RefMut` returned by `graph_mut`. -/
 def dropMut {G : Type} (rt : Rt G) : Rt G := { rt with forkB := releaseMut rt.forkB }
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::publish` [PROVEN] QueryGraph.publish: publish_ok, publish_refused, publish_write (the write flag stays), publish_inv, publish_twice_panics, publish_read_panics, graph_after_publish, graphMut_after_publish, graph_after_refusal
 /-- `Runtime::publish`. `fork.borrow_mut()` is a temporary of the first statement, so
 the borrow word is back to what it was after `take`; `take().expect(..)` panics without a fork;
 `commit` consumes the fork and either refuses (`Err`: the fork stays gone, nothing is published) or
@@ -126,6 +131,7 @@ def publish {G E : Type} (commit : G → Except E G) (rt : Rt G) : R (Rt G × Ex
         | some _ => .panic
         | none => .ok ({ rt1 with published := some p }, .ok ())
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::upgrade_to_write` [PROVEN] QueryGraph.upgradeToWrite: upgrade_spec (the host receives exactly the fork and its answer is returned), upgrade_release (the RefMut temporary leaves no borrow), upgrade_read_panics; passes shared = true since #4133 (esc abstract)
 /-- `Runtime::upgrade_to_write`: the host (`esc`, `WriteEscalation::upgrade_to_write`)
 receives `&mut` the fork borrowed by `graph_mut()` and may change it; the `RefMut` temporary is
 dropped at the end of the statement. -/
@@ -145,6 +151,8 @@ def Rt.cur {G : Type} (rt : Rt G) : Option G := rt.published.or rt.fork
 
 /-! ### `QueryGraph` / `new` -/
 
+-- RUST graph/src/runtime/runtime.rs `<QueryGraph as From<Graph>>::from` [PROVEN] QueryGraph.QueryGraph.published/.fork: new_published, new_fork (From<Arc<Graph>> / From<Graph> pick the arm)
+-- RUST graph/src/runtime/runtime.rs `<QueryGraph as From<Arc<Graph>>>::from` [PROVEN] QueryGraph.QueryGraph.published/.fork: new_published, new_fork (From<Arc<Graph>> / From<Graph> pick the arm)
 theorem new_published {G : Type} (g : G) :
     (new (QueryGraph.published g)).published = some g ∧ (new (QueryGraph.published g)).fork = none ∧
     (new (QueryGraph.published g)).write = false ∧ (new (QueryGraph.published g)).baseline = false ∧
@@ -395,5 +403,32 @@ theorem upgrade_release {G : Type} (esc : G → Except String Unit × G) (rt rt'
 theorem upgrade_read_panics {G : Type} (esc : G → Except String Unit × G) (g : G) :
     upgradeToWrite esc (new (QueryGraph.published g)) = .panic := by
   simp [upgradeToWrite, graphMut, new, borrowMut]
+
+/-! ### `upgrade_to_commit` (#4133) -/
+
+-- RUST graph/src/runtime/runtime.rs `Runtime::upgrade_to_commit` [PROVEN] QueryGraph.upgradeToCommit (#4133, shared = !deferred_docs.is_empty()): upgradeToCommit_spec, upgradeToCommit_docs (= upgrade_to_write with documents), upgradeToCommit_release, upgradeToCommit_read_panics
+/-- `Runtime::upgrade_to_commit`: the host's `upgrade_to_write(fork, shared)` with
+`shared = !pending.deferred_docs.is_empty()` (`docsEmpty`); the `pending` borrow ends before
+`graph_mut()`. `Runtime::upgrade_to_write` is `upgradeToWrite (esc true)`. -/
+def upgradeToCommit {G : Type} (esc : Bool → G → Except String Unit × G) (docsEmpty : Bool)
+    (rt : Rt G) : R (Except String Unit × Rt G) :=
+  upgradeToWrite (esc (!docsEmpty)) rt
+
+/-- The host sees exactly the fork, and `shared` iff there are RediSearch documents to publish. -/
+theorem upgradeToCommit_spec {G : Type} (esc : Bool → G → Except String Unit × G) (d : Bool) (f : G) :
+    upgradeToCommit esc d (new (QueryGraph.fork f)) =
+      .ok ((esc (!d) f).1, { (new (QueryGraph.fork f)) with fork := some (esc (!d) f).2 }) :=
+  upgrade_spec (esc (!d)) f
+
+/-- With documents to publish it is `upgrade_to_write` (`shared = true`). -/
+theorem upgradeToCommit_docs {G : Type} (esc : Bool → G → Except String Unit × G) (rt : Rt G) :
+    upgradeToCommit esc false rt = upgradeToWrite (esc true) rt := rfl
+
+theorem upgradeToCommit_release {G : Type} (esc : Bool → G → Except String Unit × G) (d : Bool)
+    (rt rt' : Rt G) (r : Except String Unit) (h : upgradeToCommit esc d rt = .ok (r, rt')) :
+    rt'.forkB = .shared 0 := upgrade_release _ rt rt' r h
+
+theorem upgradeToCommit_read_panics {G : Type} (esc : Bool → G → Except String Unit × G) (d : Bool) (g : G) :
+    upgradeToCommit esc d (new (QueryGraph.published g)) = .panic := upgrade_read_panics _ g
 
 end RuntimeCore.QG

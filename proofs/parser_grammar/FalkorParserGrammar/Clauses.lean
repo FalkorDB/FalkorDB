@@ -18,6 +18,7 @@ if recurse {
 `recurse` is also `true` for a list literal `[` (2880-2884); `reject_unparenthesized_target` (3395-3402) refuses any root but
 `Paren` before the `)` is demanded. -/
 
+-- RUST graph/src/parser/cypher.rs `Parser::reject_unparenthesized_target` [PROVEN] Clauses.rejectUnparen / C.rejectUnparenP (Ok iff root is Paren): setTarget_only_paren, targetP_sound (GTarget.paren needs `(`), np_targetP
 /-- `reject_unparenthesized_target` (3395): `Ok` iff the root is `ExprIR::Paren`. -/
 def rejectUnparen (e : RT) (ts : List Tok) : Res Unit :=
   if e.root = .paren then .ok () ts else .err ts

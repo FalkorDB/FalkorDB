@@ -27,13 +27,14 @@ variable (U : Utf8)
 def maskOf (r ft v : Bool) : Nat :=
   (if r then RANGEW else 0) ||| (if ft then FULLTEXT else 0) ||| (if v then VECTOR else 0)
 
-/-- C's vector option words: dimension, M, efConstruction, efRuntime, metric code. -/
+/-- C's vector option words: dimension, M, efConstruction, efRuntime, metric code
+(`VecSimMetric`: L2 = 0, IP = 1, Cosine = 2). -/
 structure VWords where
   dim : Nat
   m : Nat
   efc : Nat
   efr : Nat
-  sc : Nat
+  sc : Fin 3
   deriving DecidableEq, Repr
 
 /-- `_RdbSaveIndexField`: name, type mask, weight, nostem, phonetic, then the vector
@@ -41,14 +42,14 @@ options iff the VECTOR bit is set. -/
 def encFieldC (attr : Bytes) (r ft v : Bool) (w ns : Nat) (ph : Bytes) (vw : VWords) :
     List W :=
   [.buf (nullTerm attr), .u (maskOf r ft v), .d w, .u ns, .buf (nullTerm ph)]
-  ++ (if v then [.u vw.dim, .u vw.m, .u vw.efc, .u vw.efr, .u vw.sc] else [])
+  ++ (if v then [.u vw.dim, .u vw.m, .u vw.efc, .u vw.efr, .u vw.sc.val] else [])
 
 /-- The fields an entry stands for, in `db.indexes()` order. -/
 def cFields (r ft v : Bool) (w ns : Nat) (ph : Bytes) (vw : VWords) : List Fld :=
   (if r then [⟨.range, none, none, none, none⟩] else [])
   ++ (if ft then [⟨.fulltext, some w, some (ns ≠ 0), some (phonNorm ph), none⟩] else [])
   ++ (if v then [⟨.vector, none, none, none,
-        some ⟨vw.dim, some vw.m, some vw.efc, some vw.efr, some (simName vw.sc)⟩⟩] else [])
+        some ⟨vw.dim, some vw.m, some vw.efc, some vw.efr, some (simName vw.sc.val)⟩⟩] else [])
 
 /-! ## History: a decoder that keeps one type -/
 
@@ -60,19 +61,19 @@ theorem decField_encFieldC (attr ph : Bytes) (ha : U.valid attr) (hp : U.valid p
     decField U (encFieldC attr r ft v w ns ph vw ++ ts)
       = some ((attr, cFields r ft v w ns ph vw), ts) := by
   cases r <;> cases ft <;> cases v <;> simp at hne <;>
-  simp [decField, encFieldC, cFields, maskOf, Dec.bind, rdB, rdU, rdD, pure',
-    strip_nullTerm U attr ha, strip_nullTerm U ph hp, ANYW, RANGEW, NUMERIC, STR, GEO,
-    VECTOR, FULLTEXT]
+  simp [decField, encFieldC, cFields, maskOf, Dec.bind, rdU, rdD, pure',
+    rdCS_valid U attr ha, rdCS_valid U ph hp, ANYW, RANGEW, NUMERIC, STR, GEO,
+    VECTOR, FULLTEXT, vw.sc.isLt]
 
 /-- A word with no type is refused, as C's `_RdbLoadIndex` does. -/
 theorem decField_empty_refused (attr ph : Bytes) (w ns : Nat) (vw : VWords) (ts : List W) :
     decField U (encFieldC attr false false false w ns ph vw ++ ts) = none := by
-  simp [decField, encFieldC, maskOf, Dec.bind, rdB, rdU, rdD, failD]
+  simp [decField, encFieldC, maskOf, Dec.bind, rdU, rdD, failD]
 
 /-- An unknown bit (here `0x20`) is refused too. -/
 theorem decField_unknown_bit_refused (attr ph : Bytes) (w ns : Nat) (ts : List W) :
     decField U ([.buf (nullTerm attr), .u 0x20, .d w, .u ns, .buf (nullTerm ph)] ++ ts) = none := by
-  simp [decField, Dec.bind, rdB, rdU, rdD, failD, ANYW, RANGEW, NUMERIC, STR, GEO, VECTOR,
+  simp [decField, Dec.bind, rdU, rdD, failD, ANYW, RANGEW, NUMERIC, STR, GEO, VECTOR,
     FULLTEXT]
 
 /-- C's phonetic `"no"` (its default on every field it did not enable) decodes to the explicit

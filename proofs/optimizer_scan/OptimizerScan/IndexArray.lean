@@ -23,19 +23,6 @@ namespace OptimizerScan.Index
 section
 variable (idx : Nat → List Nat) (L : Nat)
 
-/-- Literals the array tree answers exactly for membership: non-lossy Int, String, Bool
-(`Q.contains` is built for `b`/`i`/`s`, `build_query_node` `ArrayContains` arm). -/
-def goodC : V → Bool
-  | .i x => !lossy x
-  | .s _ => true
-  | .b _ => true
-  | _ => false
-
-/-- `x IN n.k`, with a literal `x` and the bare property on the right. -/
-def goodAC : A → Bool
-  | .inn (.lit c) (.term (.prop _)) => goodC c
-  | _ => false
-
 theorem isArrayContains_ac (a : A) (h : goodAC a = true) : isArrayContains a = true := by
   match a, h with
   | .inn (.lit _) (.term (.prop _)), _ => rfl
@@ -46,6 +33,15 @@ theorem good_not_ac (a : A) (h : goodA a = true) : goodAC a = false := by
   | .cmp _ (.lit _) (.prop _), _ => rfl
   | .inn (.prop _) (.list _), _ => rfl
   | .opq _, _ => rfl
+
+theorem goodConj_not_ac (a : A) (h : goodConj a = true) : goodAC a = false := by
+  cases hd : isDisj a
+  · have : goodA a = true := by cases a <;> simp_all [goodConj, isDisj]
+    exact good_not_ac a this
+  · cases a <;> simp_all [isDisj, goodAC]
+
+theorem goodAC_not_disj (a : A) (h : goodAC a = true) : isDisj a = false := by
+  cases a <;> simp_all [goodAC, isDisj]
 
 /-- What `try_single_filter_scan` returns for an array-contains atom. -/
 theorem trySingle_ac (a : A) (h : goodAC a = true) (L' : Nat) (q : IQ)
@@ -98,65 +94,66 @@ theorem bool_ac_some (q x r e s : Bool) (h : e = true → x = true) :
     (q && x && (r && e) && s) = (q && r && (e && s)) := by
   cases q <;> cases x <;> cases r <;> cases e <;> cases s <;> simp_all
 
-/-- The conjuncts the AND branch handles here: a covered atom (no strict string bound) or an
-array-contains. -/
-def okA (a : A) : Prop := (goodA a = true ∧ strictStr a = false) ∨ goodAC a = true
-
 /-- **PROVEN** (the AND branch of `try_filter_pushdown` with array-contains conjuncts): on a
 single-label scan, the merged query and the leftover conjuncts (which now include every pushed
 array-contains conjunct) together select exactly the conjunction; the merged query stays on `L`,
 well-formed, and usable by the runtime when no pushed conjunct is an `IN` list. -/
 theorem pushAnd_spec_ac (opq : Nat → Node → Bool) :
-    ∀ (as : List A) (m : Option (Nat × IQ)) (rem : List A),
-    (∀ a ∈ as, okA a) →
+    ∀ (as : List (Nat × A)) (m : Option (Nat × IQ)) (rem : List (Nat × A)),
+    (∀ p ∈ as, okA p.2) →
     (∀ L0 q0, m = some (L0, q0) → L0 = L ∧ rangeOK idx L q0 = true) →
     (∀ L0 q0, (pushAnd idx [L] as m rem).1 = some (L0, q0) → L0 = L ∧ rangeOK idx L q0 = true) ∧
     (∀ n : Node, Faithful n → L ∈ n.labels →
-      (mSem idx L (pushAnd idx [L] as m rem).1 n && (pushAnd idx [L] as m rem).2.all (evalA opq n))
-        = (mSem idx L m n && rem.all (evalA opq n) && as.all (evalA opq n))) ∧
-    ((∀ a ∈ as, isInn a = false ∨ goodAC a = true) →
+      (mSem idx L (pushAnd idx [L] as m rem).1 n &&
+          (pushAnd idx [L] as m rem).2.all (fun p => evalA opq n p.2))
+        = (mSem idx L m n && rem.all (fun p => evalA opq n p.2) &&
+            as.all (fun p => evalA opq n p.2))) ∧
+    ((∀ p ∈ as, innFree p.2 = true ∨ goodAC p.2 = true) →
       (∀ L0 q0, m = some (L0, q0) → canUtilize (evalIQ q0) = true) →
       ∀ L0 q0, (pushAnd idx [L] as m rem).1 = some (L0, q0) → canUtilize (evalIQ q0) = true)
   | [], m, rem, _, hm => by
     refine ⟨hm, fun n _ _ => by simp [pushAnd], fun _ h => h⟩
-  | a :: as, m, rem, hg, hm => by
-    have hga := hg a (by simp)
-    have hgs : ∀ b ∈ as, okA b := fun b hb => hg b (by simp [hb])
+  | (i, a) :: as, m, rem, hg, hm => by
+    have hga : okA a := hg (i, a) (by simp)
+    have hgs : ∀ p ∈ as, okA p.2 := fun p hp => hg p (by simp [hp])
     simp only [pushAnd]
     split
     · next L' q hs =>
       rcases hga with hga | hac
-      · -- a covered atom: exactly as in `pushAnd_spec`
-        obtain ⟨hL', hex, hro, hcu, -⟩ := trySingle_spec idx L opq a L' q hga.1 hs
+      · -- a covered conjunct: exactly as in `pushAnd_spec`
+        obtain ⟨hL', hex, hro, hcu, hnac⟩ := conjScan_spec idx L opq m a L' q hga hs
         subst L'
-        simp only [isArrayContains_good a hga.1, Bool.false_eq_true, ite_false]
+        simp only [hnac, Bool.false_eq_true, ite_false]
         have hm' : ∀ L0 q0, mergeInto m L q = some (L0, q0) →
               L0 = L ∧ rangeOK idx L q0 = true := by
           intro L0 q0 h
           cases m with
-          | none => simp [mergeInto] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨rfl, hro hga.2⟩
+          | none => simp [mergeInto] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨rfl, hro⟩
           | some p =>
             obtain ⟨L1, q1⟩ := p
             simp [mergeInto] at h; obtain ⟨rfl, rfl⟩ := h
             have := hm L1 q1 rfl
-            exact ⟨this.1, rangeOK_merge idx L _ _ this.2 (hro hga.2)⟩
+            exact ⟨this.1, rangeOK_merge idx L _ _ this.2 hro⟩
         obtain ⟨ih1, ih2, ih3⟩ := pushAnd_spec_ac opq as _ rem hgs hm'
-        refine ⟨ih1, fun n hn hL => ?_, fun hni hcm => ih3 (fun b hb => hni b (by simp [hb])) ?_⟩
+        refine ⟨ih1, fun n hn hL => ?_, fun hni hcm => ih3 (fun p hp => hni p (by simp [hp])) ?_⟩
         · rw [ih2 n hn hL]
           cases m with
-          | none => simp [mSem, mergeInto, hex n hn hL]; cases evalA opq n a <;> simp
+          | none =>
+            simp only [mSem, mergeInto, hex n hn hL, List.all_cons]
+            cases evalA opq n a <;> simp
           | some p =>
             obtain ⟨L1, q1⟩ := p
             have := hm L1 q1 rfl
             simp only [mSem, mergeInto]
-            rw [sel_merge idx L n _ _ this.2 (hro hga.2) hn hL, hex n hn hL]
+            rw [sel_merge idx L n _ _ this.2 hro hn hL, hex n hn hL]
             simp only [List.all_cons]
-            cases qsem idx L q1 n <;> cases rem.all (evalA opq n) <;> cases evalA opq n a <;> simp
+            cases qsem idx L q1 n <;> cases rem.all (fun p => evalA opq n p.2) <;>
+              cases evalA opq n a <;> simp
         · intro L0 q0 h
           have hcq : canUtilize (evalIQ q) = true := by
-            rcases hni a (by simp) with hi | hi
+            rcases hni (i, a) (by simp) with hi | hi
             · exact hcu hi
-            · rw [good_not_ac a hga.1] at hi; exact absurd hi (by simp)
+            · rw [goodConj_not_ac a hga] at hi; exact absurd hi (by simp)
           cases m with
           | none => simp [mergeInto] at h; obtain ⟨rfl, rfl⟩ := h; exact hcq
           | some p =>
@@ -164,6 +161,7 @@ theorem pushAnd_spec_ac (opq : Nat → Node → Bool) :
             simp [mergeInto] at h; obtain ⟨rfl, rfl⟩ := h
             exact cu_merge _ _ (hcm L1 q1 rfl) hcq
       · -- an array-contains: pushed, and kept among the leftovers
+        rw [conjScan_nondisj idx [L] m a (goodAC_not_disj a hac)] at hs
         obtain ⟨k, c, rfl, hL', rfl, hk, hcg⟩ := trySingle_ac idx L a hac L' q hs
         subst L'
         simp only [isArrayContains_ac _ hac, ite_true]
@@ -178,8 +176,9 @@ theorem pushAnd_spec_ac (opq : Nat → Node → Bool) :
             simp [mergeInto] at h; obtain ⟨rfl, rfl⟩ := h
             have := hm L1 q1 rfl
             exact ⟨this.1, rangeOK_merge idx L _ _ this.2 hro⟩
-        obtain ⟨ih1, ih2, ih3⟩ := pushAnd_spec_ac opq as _ (rem ++ [.inn (.lit c) (.term (.prop k))]) hgs hm'
-        refine ⟨ih1, fun n hn hL => ?_, fun hni hcm => ih3 (fun b hb => hni b (by simp [hb])) ?_⟩
+        obtain ⟨ih1, ih2, ih3⟩ :=
+          pushAnd_spec_ac opq as _ (rem ++ [(i, .inn (.lit c) (.term (.prop k)))]) hgs hm'
+        refine ⟨ih1, fun n hn hL => ?_, fun hni hcm => ih3 (fun p hp => hni p (by simp [hp])) ?_⟩
         · rw [ih2 n hn hL]
           have hex := contains_no_fn idx L opq k c hcg n hk hL
           cases m with
@@ -201,19 +200,14 @@ theorem pushAnd_spec_ac (opq : Nat → Node → Bool) :
             obtain ⟨L1, q1⟩ := p
             simp [mergeInto] at h; obtain ⟨rfl, rfl⟩ := h
             exact cu_merge _ _ (hcm L1 q1 rfl) hcq
-    · obtain ⟨ih1, ih2, ih3⟩ := pushAnd_spec_ac opq as m (rem ++ [a]) hgs hm
-      refine ⟨ih1, fun n hn hL => ?_, fun hni hcm => ih3 (fun b hb => hni b (by simp [hb])) hcm⟩
+    · obtain ⟨ih1, ih2, ih3⟩ := pushAnd_spec_ac opq as m (rem ++ [(i, a)]) hgs hm
+      refine ⟨ih1, fun n hn hL => ?_, fun hni hcm => ih3 (fun p hp => hni p (by simp [hp])) hcm⟩
       rw [ih2 n hn hL]
       simp only [List.all_append, List.all_cons, List.all_nil, Bool.and_true]
-      cases mSem idx L m n <;> cases rem.all (evalA opq n) <;> cases evalA opq n a <;> simp
+      cases mSem idx L m n <;> cases rem.all (fun p => evalA opq n p.2) <;>
+        cases evalA opq n a <;> simp
 
-/-- The filter shapes `utilize_sound_ac` adds: a single array-contains atom, or an AND whose
-conjuncts are covered atoms (no strict string bound) or array-contains atoms. -/
-def goodFAC : F → Bool
-  | .atom a => goodAC a
-  | .and as => as.all (fun a => (goodA a && !strictStr a) || goodAC a)
-  | .or _ => false
-
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_filter_pushdown/array-contains` [PROVEN] IndexArray.utilize_sound_ac (an array-contains conjunct, alone or in an AND, keeps its filter: pushAnd_spec_ac, contains_no_fn, cu_contains); the OR branch keeps none: IndexArray.tryPushdown_or_ac_drops_filter, Cex C12 (confirmed live, shared with C)
 /-- **PROVEN** (headline for array-contains, #3736): on a single-label scan whose property values
 are Null/Int/String/lists of scalars, a filter that is a single `x IN n.k` or an AND of covered atoms
 and `x IN n.k` atoms (literal `x`: non-lossy Int, String, Bool) is rewritten into a plan that
@@ -223,15 +217,11 @@ positives (`1 IN [true]`) are removed by the kept filter: this is what `pushAnd`
 theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f = true)
     (n : Node) (hn : Faithful n) :
     (utilize idx [L] f).sel idx opq n = (reference [L] f).sel idx opq n := by
-  have hok : ∀ a ∈ (match f with | .and as => as | .atom a => [a] | .or _ => []), okA a := by
-    cases f with
-    | atom a => intro b hb; simp at hb; subst hb; exact Or.inr (by simpa [goodFAC] using hf)
-    | and as =>
-      intro b hb
-      have := List.all_eq_true.mp hf b hb
-      simp only [Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true'] at this
-      exact this
-    | or _ => simp
+  have hok : ∀ as, f = .and as → ∀ p ∈ orsLast (tagged 0 as), okA p.2 := by
+    intro as hfa p hp
+    subst hfa
+    have := mem_conjs (fun a => goodConj a || goodAC a) as hf p hp
+    simpa [okA] using this
   by_cases hL : L ∈ n.labels
   case neg =>
     have hr : (reference [L] f).sel idx opq n = false := by
@@ -240,7 +230,7 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
     unfold utilize
     have hsc : ∀ L' q, L' = L → (Plan.idxScan [L] L' q).sel idx opq n = false := by
       intro L' q h; subst h
-      simp [Plan.sel, idxSel, hasAll_single, hL]
+      simp [Plan.sel, hitSel, idxSel, hasAll_single, hL]
     split
     · simp [Plan.sel, hasAll_single, hL]
     · next L' q rem hp =>
@@ -258,17 +248,18 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
           simp only at hp; split at hp
           · next L2 q2 rem2 he =>
             simp at hp; obtain ⟨rfl, -⟩ := hp
-            exact ((pushAnd_spec_ac idx L opq as none [] hok (by simp)).1 L2 q2 (by rw [he])).1
+            exact ((pushAnd_spec_ac idx L opq _ none [] (hok as rfl) (by simp)).1 L2 q2
+              (by rw [he])).1
           · simp at hp
         | or as => simp [goodFAC] at hf
       subst L'
       simp only
-      split <;> (try split) <;> simp [Plan.sel, idxSel, hasAll_single, hL]
+      split <;> (try split) <;> simp [Plan.sel, hitSel, idxSel, hasAll_single, hL]
   case pos =>
     have hsel : ∀ q, (Plan.idxScan [L] L q).sel idx opq n =
-        (if canUtilize (evalIQ q) then qsem idx L q n else true) := by
+        (if canUtilize (evalIQ q) then hitSel idx L (evalIQ q) n else qholds (evalIQ q) n) := by
       intro q
-      simp [Plan.sel, hL, qsem, hasAll]
+      simp [Plan.sel, hL, hasAll]
     have href : (reference [L] f).sel idx opq n = evalF opq n f := by
       simp [reference, Plan.sel, hasAll_single, hL]
     rw [href]
@@ -277,6 +268,7 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
     | some t =>
       obtain ⟨L', q, rem⟩ := t
       rw [utilize_some idx [L] f L' q rem hp]
+      have hH := tryPushdown_holds idx L opq f (Or.inr hf) L' q rem hp n
       have key : L' = L ∧ (∀ m : Node, Faithful m → L ∈ m.labels →
             (qsem idx L q m && rem.all (evalA opq m)) = evalF opq m f) ∧
           (needsPost f = false → canUtilize (evalIQ q) = true) := by
@@ -293,54 +285,77 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
           cases ha : evalA opq m (.inn (.lit c) (.term (.prop k))) <;> simp_all
         | and as =>
           obtain ⟨h1, h2⟩ := tp_and idx [L] as L' q rem hp
-          obtain ⟨hlab, heq, hcu⟩ := pushAnd_spec_ac idx L opq as none [] hok (by simp)
+          obtain ⟨hlab, heq, hcu⟩ := pushAnd_spec_ac idx L opq _ none [] (hok as rfl) (by simp)
           obtain ⟨rfl, -⟩ := hlab L' q h1
           refine ⟨rfl, fun m hm hLm => ?_, fun hk => ?_⟩
           · have := heq m hm hLm
-            rw [h1, h2] at this
-            simpa [mSem, evalF] using this
-          · refine hcu (fun a ha => ?_) (by simp) L' q h1
-            have hoka := hok a ha
-            rcases hoka with hg | hac
-            · cases hi : isInn a
-              · exact Or.inl rfl
-              · have := needsPost_inn a hg.1 hi
-                simp only [needsPost, List.any_eq_false] at hk
-                exact absurd this (by simpa using hk a ha)
-            · exact Or.inr hac
+            rw [h1] at this
+            rw [h2, all_rem]
+            simpa [mSem, evalF, all_conjs] using this
+          · refine hcu (mem_conjs (fun a => innFree a || goodAC a) as ?_ |>
+              fun h p hp => by simpa using h p hp) (by simp) L' q h1
+            replace hk := needsPost_false hk
+            simp only [needsPostBase, List.any_eq_false, Bool.not_eq_true] at hk
+            refine List.all_eq_true.mpr (fun a ha => ?_)
+            have hga : goodConj a = true ∨ goodAC a = true := by
+              have := List.all_eq_true.mp hf a ha; simpa using this
+            rcases hga with hga | hac
+            · have := innFree_of_good a hga (hk a ha); simp [this]
+            · simp [hac]
         | or as => simp [goodFAC] at hf
       obtain ⟨rfl, hsem, hcu⟩ := key
       have hs := hsem n hn hL
+      -- #4198: the confirmation keeps a subset of the hits, and every hit the filter accepts
+      have hle : hitSel idx L' (evalIQ q) n = true → qsem idx L' q n = true := fun h => by
+        simp only [hitSel, Bool.and_eq_true] at h; exact h.1
+      have heq : evalF opq n f = true → hitSel idx L' (evalIQ q) n = qsem idx L' q n :=
+        fun he => hitSel_eq idx L' _ n (fun _ => hH he)
+      have bridge : ∀ X : Bool, (qsem idx L' q n && X) = evalF opq n f →
+          (hitSel idx L' (evalIQ q) n && X) = evalF opq n f := by
+        intro X hx
+        cases hh : hitSel idx L' (evalIQ q) n <;> cases hq : qsem idx L' q n <;>
+          cases he : evalF opq n f <;> cases X <;> simp_all
       have sel_filter : ∀ (g : F) (p : Plan), (Plan.filter g p).sel idx opq n =
           (p.sel idx opq n && evalF opq n g) := fun _ _ => rfl
       cases hk : needsPost f <;> cases hr : rem.isEmpty <;>
         simp only [ite_true, ite_false, Bool.false_eq_true, sel_filter, hsel]
-      · rw [ite_eq_left (hcu hk)]; exact hs
+      · rw [ite_eq_left (hcu hk)]; exact bridge _ hs
       · have : rem = [] := List.isEmpty_iff.mp hr
         subst this
-        rw [ite_eq_left (hcu hk)]; simpa using hs
-      · split <;> cases hq : qsem idx L' q n <;> cases hf' : evalF opq n f <;> simp_all
-      · split <;> cases hq : qsem idx L' q n <;> cases hf' : evalF opq n f <;> simp_all
+        rw [ite_eq_left (hcu hk)]; simpa using bridge true (by simpa using hs)
+      · split <;> cases hh : hitSel idx L' (evalIQ q) n <;> cases hq : qsem idx L' q n <;>
+          cases hf' : evalF opq n f <;> simp_all
+      · split <;> cases hh : hitSel idx L' (evalIQ q) n <;> cases hq : qsem idx L' q n <;>
+          cases hf' : evalF opq n f <;> simp_all
 
-/-- **OR branch does not keep the array-contains filter** (confirmed bug, shared with C): `pushOr`
-converts the disjunct `1 IN n.arr` into the index query `contains` and `tryPushdown` returns no
-leftover filter, while `needs_post_filter` has nothing to flag. Keys: `3 = arr`, `0 = k`. -/
-theorem tryPushdown_or_ac_drops_filter :
+/-- **An array probe in an `OR` keeps the filter** (#3751, `needs_post_filter`'s `OR` check; it
+fixes W9-scan-1, where the OR branch used to drop the filter of an array-contains disjunct and the
+index's false positive survived): any `OR` with an array-contains disjunct needs the post-filter. -/
+theorem needsPost_or_ac (as : List A) (a : A) (ha : a ∈ as) (h : isArrayContains a = true) :
+    needsPost (.or as) = true := by
+  have hp : probeA a = true := by
+    cases a <;> simp_all [isArrayContains, probeA]
+  simp [needsPost, orProbe, List.any_eq_true]
+  exact Or.inl ⟨a, ha, hp⟩
+
+/-- The former C12 query `1 IN n.arr OR n.k = 9`: `pushOr` still converts the array-contains
+disjunct into the index query `contains` with no leftover, but `needs_post_filter` now flags the
+`OR`, so the plan keeps the Filter above the scan. Keys: `3 = arr`, `0 = k`. -/
+theorem tryPushdown_or_ac_keeps_filter :
     tryPushdown (fun _ => [3, 0]) [0]
         (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))]) =
       some (0, .or [.contains 3 (.lit (.i 1)), .eq 0 (.lit (.i 9))], []) ∧
-    needsPost (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))]) = false :=
-  ⟨rfl, rfl⟩
+    needsPost (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))]) = true :=
+  ⟨rfl, by decide⟩
 
-/-- C12 (CONFIRMED, shared with C): `1 IN n.arr OR n.k = 9` on `{arr: [true], k: 0}` — the plan has
-no Filter, the array tree holds `true` under the key of `1`, the row is returned with the index and
-not without (Rust with index `[true],[1],[2]`; without `[1],[2]`; C with index `[true],[1],[2]`). -/
+/-- On the node `{arr: [true], k: 0}` the rewritten plan (index scan, Filter kept) selects what
+`Filter -> NodeByLabelScan` does: not the node (live: Rust with and without the index `[1],[2]`). -/
 example : (utilize (fun _ => [3, 0]) [0]
       (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))])).sel
-      (fun _ => [3, 0]) (fun _ _ => true) ⟨[0], fun k => if k = 3 then .arr [.b true] else if k = 0 then .i 0 else .null⟩ = true ∧
+      (fun _ => [3, 0]) (fun _ _ => true) ⟨[0], fun k => if k = 3 then .arr [.b true] else if k = 0 then .i 0 else .null⟩ =
     (reference [0]
       (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))])).sel
-      (fun _ => [3, 0]) (fun _ _ => true) ⟨[0], fun k => if k = 3 then .arr [.b true] else if k = 0 then .i 0 else .null⟩ = false := by
+      (fun _ => [3, 0]) (fun _ _ => true) ⟨[0], fun k => if k = 3 then .arr [.b true] else if k = 0 then .i 0 else .null⟩ := by
   decide
 
 end

@@ -1,10 +1,24 @@
 #!/usr/bin/env bash
 # Aggregate Lean-verification coverage.
 #
-# Concatenates every proofs/*/COVERAGE.tsv (columns: file, function, line,
-# bucket, lean_name_or_reason; header row optional, '#' lines are comments),
-# cross-checks each row against the Rust functions found by `grep -n "fn "` over
-# graph/src and src, and prints per-file and total counts / % by bucket.
+# Reads every coverage row, a comment in a proofs/*/ .lean file above the
+# definition or theorem that covers one Rust function:
+#
+#   -- RUST graph/src/runtime/ops/merge.rs `MergeOp::new` [PROVEN] mergeNew_spec
+#
+# (file, function, bucket, then free text: the Lean names or the reason),
+# cross-checks each row against the Rust functions found in graph/src and src,
+# and prints per-file and total counts / % by bucket.
+#
+# A row names its function without a line number, so moving Rust code never
+# touches a row: `f`, `Type::f`, `<Type as Trait>::f`, `module::f` or
+# `outer_fn::inner_fn`. Type arguments are left out (`Matrix::new`) unless the
+# file has several such functions (`Matrix<u64>::new`, `Matrix<bool>::new`).
+# `coverage.sh --fns FILE` prints the name to use for every function of a file.
+# A row that names no function, or several, is unmatched.
+#
+# Functions declared in an `extern` block (the C API bindings) need no row:
+# they count as AXIOMATISED.
 #
 # Rust source root: $COVERAGE_RUST_ROOT if set, else this checkout. The proofs
 # cite origin/main; when this checkout is on another branch, point
@@ -13,7 +27,7 @@
 #
 # Buckets: PROVEN, CONDITIONAL, AXIOMATISED, MODELLED, NOT COVERED. A function
 # listed by several projects counts once, in its best bucket (PROVEN >
-# CONDITIONAL > AXIOMATISED > MODELLED > NOT COVERED). Rust functions no TSV
+# CONDITIONAL > AXIOMATISED > MODELLED > NOT COVERED). Rust functions no row
 # mentions are UNLISTED.
 #
 # Arm rows: a project may split one function into rows named `fn/Arm` (one per
@@ -35,7 +49,7 @@
 #     out-of-line `mod x;` file),
 #   - a single `#[cfg(test)]` fn,
 #   - in a file named *_bench.rs, tests.rs or test_aux.rs, or
-#   - listed by some TSV row whose bucket is TEST-ONLY, or NOT COVERED with a
+#   - listed by some row whose bucket is TEST-ONLY, or NOT COVERED with a
 #     reason starting `TEST-ONLY:` (and by no row with a better bucket).
 # TEST functions are excluded from every denominator (fns, cov%, prov%) and
 # reported in the separate TEST column / totals. TEST-ONLY rows pointing at a
@@ -45,8 +59,11 @@
 #
 # Usage: proofs/coverage.sh [--all-files] [--unmatched] [--fns FILE]
 #   --all-files   also print files with no coverage rows
-#   --unmatched   list TSV rows that match no Rust fn (stale line/name/path)
-#   --fns FILE    print "line<TAB>name<TAB>test|prod" for one Rust file and exit
+#   --unmatched   list rows that match no Rust fn, or several (stale name/path)
+#   --fns FILE    print "line<TAB>name<TAB>test|prod|extern<TAB>row name" for one
+#                 Rust file and exit
+#   --rows        print every row as "file<TAB>row name<TAB>bucket<TAB>text<TAB>
+#                 project<TAB>lean file:line" and exit
 set -euo pipefail
 PROOFS="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$PROOFS/.." && pwd)"
@@ -56,7 +73,7 @@ else
   RUST_ROOT="$REPO"
 fi
 exec python3 - "$PROOFS" "$RUST_ROOT" "$@" <<'PY'
-import glob, os, re, sys
+import os, re, sys
 from collections import defaultdict
 
 proofs, repo, *flags = sys.argv[1:]
@@ -73,9 +90,109 @@ FN_RE = re.compile(r'\bfn\s+([A-Za-z_][A-Za-z0-9_]*)')
 MOD_BLOCK = re.compile(r'(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{')
 MOD_DECL = re.compile(r'(pub(\([^)]*\))?\s+)?mod\s+(\w+)\s*;')
 TEST_FILES = re.compile(r'(_bench|^tests|^test_aux)\.rs$')
+ROW = re.compile(r'^\s*-- RUST\b')
+ROW_PARTS = re.compile(r'^\s*-- RUST (\S+\.rs) `([^`]+)` \[([^\]]*)\]\s*(.*?)\s*$')
+
+def lean_rows():
+    """(project, 'lean file:line', file, fn, bucket, text) for every `-- RUST` comment;
+    file is None for one that does not parse."""
+    for d in sorted(os.listdir(proofs)):
+        for dp, dns, fs in os.walk(os.path.join(proofs, d)):
+            dns[:] = sorted(x for x in dns if x != '.lake')
+            for f in sorted(x for x in fs if x.endswith('.lean')):
+                path = os.path.join(dp, f)
+                for k, line in enumerate(open(path, encoding='utf-8', errors='replace'), 1):
+                    if not ROW.match(line):
+                        continue
+                    m = ROW_PARTS.match(line.rstrip('\n'))
+                    loc = f'{os.path.relpath(path, proofs)}:{k}'
+                    yield (d, loc, *(m.groups() if m else (None, line.strip(), '', '')))
+
+if '--rows' in flags:
+    for proj, loc, f, fn, b, text in lean_rows():
+        if f:
+            print('\t'.join((f, fn, b, text.replace('\t', ' '), proj, loc)))
+    sys.exit(0)
+
+# ---- names that need no line number: the scopes (impl / trait / mod / fn) around each fn ----
+TOKEN = re.compile(r'''//[^\n]*|/\*.*?\*/|b?r(\#*)".*?"\1|b?c?"(?:\\.|[^"\\])*"|b?'(?:\\.[^']*|[^'\\\n])'|[A-Za-z_]\w*|.''', re.S)
+
+def drop_type_args(s):
+    out, d = '', 0
+    for i, ch in enumerate(s):
+        if ch == '<':
+            d += 1
+        elif ch == '>' and s[i - 1:i] != '-':
+            d -= 1
+        elif d == 0:
+            out += ch
+    return out.strip()
+
+def impl_scope(head):
+    """`impl<T> Tr for Ty<T> where ..` -> `<Ty<T> as Tr>`; `impl<T> Ty<T>` -> `Ty<T>`."""
+    h = head[4:].strip()
+    if h.startswith('<'):                       # the impl's own generics
+        d = 0
+        for i, ch in enumerate(h):
+            if ch == '<':
+                d += 1
+            elif ch == '>' and h[i - 1] != '-':
+                d -= 1
+                if d == 0:
+                    h = h[i + 1:]
+                    break
+    h = re.split(r'\bwhere\b', ' '.join(h.split()))[0].strip()
+    h = re.sub(r'<\s*>', '', re.sub(r"'\w+\s*,?\s*", '', h)).replace('crate::', '')   # no lifetimes
+    m = re.search(r'\sfor\s', h)
+    return f'<{h[m.end():].strip()} as {h[:m.start()].strip()}>' if m else h
+
+def qualified(text):
+    """{(line, name): (name with its scopes, declared in an extern block)} for a Rust file."""
+    stack, out = [], {}
+    head, prev, line, nest, fn = '', '', 1, 0, None
+    for m in TOKEN.finditer(text):
+        t, at = m[0], line
+        line += t.count('\n')
+        if t.startswith(('//', '/*')):
+            continue
+        if t.isspace():
+            head += ' '
+            continue
+        nest += (t in '([') - (t in ')]')
+        if prev == 'fn' and re.match(r'[A-Za-z_]\w*$', t):
+            out.setdefault((at, t), ('::'.join([c for c, _ in stack if c] + [t]), any(e for _, e in stack)))
+            fn = t
+        prev = t
+        if t == '{':
+            h = re.sub(r'#\[[^\]]*\]', '', head).strip()
+            h = re.sub(r'^(pub(\([^)]*\))?\s+|unsafe\s+|default\s+)*', '', h)
+            scope = ''
+            if fn is not None and nest == 0:
+                scope, fn = fn, None
+            elif re.match(r'impl\b', h):
+                scope = impl_scope(h)
+            elif k := re.match(r'(?:auto\s+)?trait\s+(\w+)|mod\s+(\w+)', h):
+                scope = k[1] or k[2]
+            stack.append((scope, bool(re.match(r'extern\s*("[^"]*"\s*)?$', h))))
+            head = ''
+        elif t == '}':
+            if stack:
+                stack.pop()
+            head = ''
+        elif t == ';' and nest == 0:
+            head, fn = '', None
+        else:
+            head += t
+    return out
+
+def short(q):
+    """The row name without type arguments; a trait impl keeps them (they tell impls apart)."""
+    return q if q.startswith('<') or '::<' in q else drop_type_args(q)
 
 # ---- 1. Rust functions (grep -n "fn "), each tagged test / prod ----
 rust = {}            # relpath -> {line: name}
+qual = {}            # relpath -> {line: name with its scopes}
+extern = set()       # (relpath, line) of fns declared in an `extern` block
 test_fns = set()     # (relpath, line) of test functions
 test_mod_files = set()
 files = []
@@ -110,7 +227,8 @@ def is_cfg_test(s):
 
 def scan(p):
     rel = os.path.relpath(p, repo)
-    lines = open(p, encoding='utf-8', errors='replace').read().split('\n')
+    text = open(p, encoding='utf-8', errors='replace').read()
+    lines = text.split('\n')
     found, tests = {}, set()
     in_test, depth, pending_cfg_test = False, 0, False
     whole = bool(TEST_FILES.search(os.path.basename(p)))
@@ -154,6 +272,9 @@ def scan(p):
             found[k] = m.group(1)
             if whole:
                 tests.add(k)
+    names = qualified(text)
+    qual[rel] = {k: names.get((k, n), (n, False))[0] for k, n in found.items()}
+    extern.update((rel, k) for k, n in found.items() if names.get((k, n), (n, False))[1])
     return rel, found, tests
 
 for p in files:
@@ -165,77 +286,57 @@ for rel in test_mod_files:          # out-of-line #[cfg(test)] module files
     for k in rust.get(rel, {}):
         test_fns.add((rel, k))
 
+def row_name(rel, ln):
+    """The shortest name that tells this fn from every other fn of its file."""
+    q = qual[rel][ln]
+    return short(q) if sum(short(x) == short(q) for x in set(qual[rel].values())) == 1 else q
+
 if FNS_FILE:
     rel = os.path.relpath(os.path.join(repo, FNS_FILE), repo)
     for ln, nm in sorted(rust.get(rel, {}).items()):
-        print(f"{ln}\t{nm}\t{'test' if (rel, ln) in test_fns else 'prod'}")
+        kind = 'test' if (rel, ln) in test_fns else 'extern' if (rel, ln) in extern else 'prod'
+        print(f"{ln}\t{nm}\t{kind}\t{row_name(rel, ln)}")
     sys.exit(0)
 
-by_base = defaultdict(list)
-for rel in rust:
-    by_base[os.path.basename(rel)].append(rel)
+def resolve(rel, name):
+    """(rel, line) of every fn a row names: one, or several `#[cfg]` variants with the same name."""
+    fns = qual.get(rel, {})
+    hits = [ln for ln, q in fns.items() if q == name] or [ln for ln, q in fns.items() if short(q) == name]
+    return [(rel, ln) for ln in hits] if len({fns[ln] for ln in hits}) == 1 else []
 
-def resolve(fpath, name, line):
-    """Map a TSV (file, function, line) to (relpath, line) of a real Rust fn."""
-    f = fpath.strip().lstrip('./')
-    cands = [r for r in rust if r == f or r.endswith('/' + f)] or by_base.get(os.path.basename(f), [])
-    short = name.strip().split('/')[0].split('::')[-1].split('.')[-1].split('(')[0].strip()
-    # exact line + name, then name within +-10 lines, then unique name in file
-    for r in cands:
-        if rust[r].get(line) == short:
-            return r, line
-    best = None
-    for r in cands:
-        for ln, nm in rust[r].items():
-            if nm == short and abs(ln - line) <= 10 and (best is None or abs(ln - line) < abs(best[1] - line)):
-                best = (r, ln)
-    if best:
-        return best
-    hits = [(r, ln) for r in cands for ln, nm in rust[r].items() if nm == short]
-    return hits[0] if len(hits) == 1 else None
-
-# ---- 2. COVERAGE.tsv rows ----
-tsvs = sorted(glob.glob(os.path.join(proofs, '*', 'COVERAGE.tsv')))
-projects = sorted(d for d in os.listdir(proofs)
-                  if os.path.isfile(os.path.join(proofs, d, 'lakefile.toml'))
-                  or os.path.isfile(os.path.join(proofs, d, 'lakefile.lean')))
-have = {os.path.basename(os.path.dirname(t)) for t in tsvs}
-missing = [p for p in projects if p not in have]
-
+# ---- 2. the coverage rows ----
 best = {}                       # (rel, line) -> bucket (BUCKETS or TEST)
 arms = defaultdict(list)        # (rel, line) -> buckets of its `fn/Arm` rows, all projects
-test_rows = {}                  # (rel, line) -> tsv location, for TEST-ONLY rows
-unmatched, bad_bucket, nrows = [], [], 0
-for t in tsvs:
-    proj = os.path.basename(os.path.dirname(t))
-    for k, raw in enumerate(open(t, encoding='utf-8', errors='replace'), 1):
-        cols = raw.rstrip('\n').split('\t')
-        if len(cols) < 4 or cols[0].strip().lower() == 'file' or not cols[0].strip() or raw.startswith('#'):
-            continue
-        nrows += 1
-        b = cols[3].strip().upper()
-        b = ALIASES.get(b.replace(' ', '_'), ALIASES.get(b, b))
-        reason = cols[4].strip() if len(cols) > 4 else ''
-        if b == 'NOT COVERED' and reason.upper().startswith('TEST-ONLY'):
-            b = TEST
-        if b not in RANK and b != TEST:
-            bad_bucket.append(f'{proj}/COVERAGE.tsv:{k}: bucket {cols[3]!r}')
-            continue
-        try:
-            line = int(cols[2].strip().split('-')[0] or 0)
-        except ValueError:
-            line = 0
-        hit = resolve(cols[0], cols[1], line)
-        if not hit:
-            unmatched.append(f'{proj}/COVERAGE.tsv:{k}: {cols[0]}\t{cols[1]}\t{cols[2]}')
-            continue
+test_rows = {}                  # (rel, line) -> row location, for TEST-ONLY rows
+unmatched, bad_bucket, nrows, row_projects = [], [], 0, set()
+for proj, loc, f, fn, b, reason in lean_rows():
+    nrows += 1
+    row_projects.add(proj)
+    if f is None:
+        unmatched.append(f'{loc}: not `-- RUST <file>.rs `<fn>` [<bucket>] ..`: {fn}')
+        continue
+    b = b.strip().upper()
+    b = ALIASES.get(b.replace(' ', '_'), ALIASES.get(b, b))
+    if b == 'NOT COVERED' and reason.upper().startswith('TEST-ONLY'):
+        b = TEST
+    if b not in RANK and b != TEST:
+        bad_bucket.append(f'{loc}: bucket {b!r}')
+        continue
+    name, _, arm = fn.partition('/')
+    hits = resolve(f, name)
+    if not hits:
+        unmatched.append(f'{loc}: {f}\t{fn}')
+        continue
+    for hit in hits:
         if b == TEST:
-            test_rows.setdefault(hit, f'{proj}/COVERAGE.tsv:{k}')
+            test_rows.setdefault(hit, loc)
             best.setdefault(hit, TEST)
-        elif '/' in cols[1].split('(')[0]:
+        elif arm:
             arms[hit].append(b)                  # merged below: capped by the worst arm
         elif hit not in best or best[hit] == TEST or RANK[b] < RANK[best[hit]]:
             best[hit] = b
+for hit in extern:                               # the C API bindings need no row
+    best.setdefault(hit, 'AXIOMATISED')
 
 for hit, bs in arms.items():
     worst = max(bs, key=RANK.get)                # the function's worst arm
@@ -299,10 +400,8 @@ print(f'non-test PROVEN {tot["PROVEN"]}/{tot_n} = {100.0 * tot["PROVEN"] / max(t
 print(f'non-FFI non-test CONDITIONAL {tot["CONDITIONAL"]}/{nonffi} (covered, not proven: rests on an '
       f'undischarged hypothesis about other Rust code); PROVEN+CONDITIONAL '
       f'{tot["PROVEN"] + tot["CONDITIONAL"]}/{nonffi}')
-print(f'{len(tsvs)} COVERAGE.tsv files, {nrows} rows, {len(best)} distinct fns matched, '
+print(f'{nrows} rows in {len(row_projects)} projects, {len(best)} distinct fns matched, '
       f'{len(unmatched)} rows unmatched, {len(bad_bucket)} bad buckets')
-if missing:
-    print(f'projects without COVERAGE.tsv ({len(missing)}): {" ".join(missing)}')
 for b in bad_bucket:
     print('  bad bucket:', b)
 if suspicious:

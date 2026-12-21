@@ -54,6 +54,12 @@ theorem ciPre_len (h : Hdr) (dv : List Nat) (hdv : dv.length = h.dc) :
     (header h.n h.min h.vw h.dc h.dw ++ dv.flatMap (le h.vw)).length = 14 + h.dc * h.vw := by
   simp [header_len, length_flatMap_const (le h.vw) h.vw (fun _ => le_length _ _), hdv]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::count` [PROVEN] Leaf.ciRead
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::index_offset` [PROVEN] Leaf.ciRead
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::key` [PROVEN] Leaf.ciRead
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::doc` [PROVEN] Leaf.ciRead
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::doc_layout` [PROVEN] Leaf.ciRead
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::distinct_count` [PROVEN] Leaf.ciRead
 /-- **PROVEN** (indexed page read-back): entry `i` is `(min + values[index[i]], docs[i])`. -/
 theorem ciRead (h : Hdr) (dv idx docs : List Nat) (ok : CIOk h dv idx docs) :
     ciCount (ciBytes h dv idx docs) = h.n ∧ ciDistinct (ciBytes h dv idx docs) = h.dc ∧
@@ -166,6 +172,7 @@ theorem ciDecode_eq (min : Nat) (dv idx docs : List Nat) (ps : List P) (hl : idx
   rw [getD_of_lt idx i 0 (by omega), getD_of_lt ps i (0, 0) h2] at this
   rw [this]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::build` [PROVEN] Leaf.ciBuild_roundtrip, runs_spec
 /-- **PROVEN** (`CompactIndexedLeaf::build` round trip): with at most 256 entries
 (so every slot fits the `u8` index; `LEAF_MAX <= 256` is a const assert) and
 the deltas fitting their widths, the built page reads back as `ps`. -/

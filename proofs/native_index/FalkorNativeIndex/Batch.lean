@@ -57,6 +57,10 @@ structure SE where
   since : Nat
 
 namespace SE
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::new` [PROVEN] FalkorDbIndex.new: new_empty
+-- RUST graph/src/index/falkordb/pending_writes.rs `IndexChanges::new` [PROVEN] IndexChanges.new: new_isEmpty
+-- RUST graph/src/index/falkordb/falkordb_index.rs `BuildCursor::new` [PROVEN] BuildCursor.new: new_cursor, kind_new
+-- RUST graph/src/index/falkordb/versioned.rs `IndexEntry::new` [PROVEN] IndexEntry.new: isBuilding_spec, cursor_spec (glue); #3566: also takes the generation, indexer_commits starts at 0: Batch.SE.new, new_commits
 def new (index : IndexColumn) (state : BuildState) (generation : Nat) : SE :=
   ⟨IndexEntry.new index state, generation, 0, 0⟩
 
@@ -64,6 +68,7 @@ def new (index : IndexColumn) (state : BuildState) (generation : Nat) : SE :=
 `0` for a `Ready` index (`versioned.rs`). -/
 def written (s : SE) : Nat := if s.en.isBuilding then s.since else 0
 
+-- RUST graph/src/index/falkordb/versioned.rs `IndexEntry::indexer_apply` [PROVEN] IndexEntry.indexerApply: indexerApply_idle (not Building: unchanged, false), indexerApply_building (adds the batch, cursor to next or Ready); #3566: also indexer_commits += 1: Batch.SE.indexerApply, indexerApply_building (commits+1), indexerApply_idle; #3567: also empties `since_last_indexer_step`: Rebase.EN.indexerApply: indexerApply_proj, indexerApply_clears_since; the `read` count: EN.indexerApply, indexerApply_read
 /-- `IndexEntry::indexer_apply`: as `IndexEntry.indexerApply`, and `indexer_commits += 1`. -/
 def indexerApply (s : SE) (work : EncodedTuples) (next : Option BuildCursor) : SE × EncodedTuples × Bool :=
   if s.en.isBuilding then
@@ -107,6 +112,7 @@ deriving DecidableEq, Repr
 /-- `REFRESH_COST` (`versioned.rs`): refreshing one entity costs as much as inserting ten tuples. -/
 def REFRESH_COST : Nat := 10
 
+-- RUST graph/src/index/falkordb/versioned.rs `catch_up_by` [PROVEN] Batch.catchUpBy: Rebase.catchUpBy_refresh_iff, catchUpBy_no_writes, catchUpBy_empty_batch, catchUpBy_many_writes, catchUpBy_saturating (u64 saturating_mul) (#3568)
 /-- `catch_up_by` (`versioned.rs`): refresh iff `written * REFRESH_COST < batch` (`u64::saturating_mul`,
 see `Rebase.catchUpBy_saturating`). -/
 def catchUpBy (written batch : Nat) : CatchUp :=
@@ -118,6 +124,7 @@ inductive IndexerCommit where
   | same | swap | catchUp (how : CatchUp) | discarded (why : Discarded)
 deriving DecidableEq, Repr
 
+-- RUST graph/src/index/falkordb/versioned.rs `IndexEntry::discarded_against` [PROVEN] Batch.discardedAgainst: discardedAgainst_none_iff (None iff the published copy has the same generation and one commit fewer; another generation or no copy = Gone, a different count = AnotherBatch)
 /-- `IndexEntry::discarded_against`: `ours` is a copy moved on by a batch, `pub` the published copy. -/
 def discardedAgainst (ours : SE) (pub : Option SE) : Option Discarded :=
   match pub with
@@ -146,6 +153,7 @@ variable {R : Type}
 
 /-- `Graph::new_version`: the data version moves on; counters and indexes are cloned. -/
 def newVersion (v : V R) : V R := { v with version := v.version + 1 }
+-- RUST graph/src/graph/graph.rs `Graph::new_build_version` [PROVEN] Batch.V.newBuildVersion: newBuildVersion_spec (new_version at the same data version), newVersion_version; commit_keeps_version, commit_not_stale (a batch never makes a writer's fork stale)
 /-- `Graph::new_build_version`: `new_version`, back at the same data version. -/
 def newBuildVersion (v : V R) : V R := { v.newVersion with version := v.version }
 
@@ -163,10 +171,12 @@ theorem createEntry_generation (v : V R) (i : IndexColumn) (st : BuildState) :
     (v.createEntry i st).entry.map (·.generation) = some (v.indexesCreated + 1) ∧
     (v.createEntry i st).indexesCreated = v.indexesCreated + 1 := ⟨rfl, rfl⟩
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::set_batches_published` [PROVEN] Batch.V.setBatchesPublished: setBatchesPublished_writer, setBatchesPublished_batch, commit_batches
 /-- `set_batches_published`: the published graph's count, plus one for a batch's version. -/
 def setBatchesPublished (v : V R) (pub : V R) (indexerBatch : Bool) : V R :=
   { v with batches := pub.batches + if indexerBatch then 1 else 0 }
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::batch_published_since` [PROVEN] Batch.V.batchPublishedSince: batchPublishedSince_after_batch, batchPublishedSince_same
 /-- `batch_published_since`: `pub.batch_published_since(older)`. -/
 def batchPublishedSince (pub older : V R) : Bool := pub.batches != older.batches
 
@@ -184,6 +194,8 @@ def applyBatch (v : V R) (work : EncodedTuples) (next : Option BuildCursor) : V 
   | none => (v, false)
   | some s => let r := s.indexerApply work next; ({ v with entry := some r.1 }, r.2.2)
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::with_batch_index` [PROVEN] Batch.V.withBatchIndex: commit_swap (rest, data version and created-count from the published version; only the batch's entry replaced)
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::take_index` [PROVEN] Batch.V.withBatchIndex (the replacement arm, both entries present): commit_swap
 /-- `with_batch_index`: a new build version of `pub` with the batch's index (`ours`) in place of its own,
 if both have one (`take_index`). -/
 def withBatchIndex (ours pub : V R) : V R :=
@@ -191,6 +203,7 @@ def withBatchIndex (ours pub : V R) : V R :=
   | some t, some _ => { pub.newBuildVersion with entry := some t }
   | _, _ => pub.newBuildVersion
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::insert_index` [PROVEN] Batch.V.insertedOnto: Rebase.insertedOnto_eq_caughtUpOnto, Batch.commit_catchUp_insert (published's copy with the batch inserted, the batch's state and commit count; same entry shape as the refresh catch-up); column: indexerInsert_mem; the path's invariant: Rebase.insert_inv (given Frame) (#3568)
 /-- `Graph::insert_index` (`versioned.rs`) on a `V`: `published`'s copy of the index (generation
 included) with the batch inserted (`g o p` is the column `indexer_insert` leaves), carrying the batch's state
 and commit count. An index that is no longer `Building` in `published` is left as it is. -/
@@ -210,6 +223,7 @@ def caughtUpOnto (ours pub : V R) (f : SE → SE → IndexColumn) : V R :=
   match ours.entry, pub.newBuildVersion.entry with
   | some o, some p => { pub.newBuildVersion with entry := some { o with en := { o.en with index := f o p } } }
   | _, _ => pub.newBuildVersion
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::caught_up_onto` [PROVEN] Batch.V.caughtUp (how): commit_catchUp (a new build version of the published one, only the batch index slot changed, either way), commit_catchUp_refresh (the batch's index caught up; state, generation and commit count the batch's), commit_catchUp_insert; #3568 `how`: Refresh = caughtUpOnto, Insert = Batch.V.insertedOnto, equal in shape (insertedOnto_eq_caughtUpOnto), so commit_catchUp covers both
 /-- `Graph::caught_up_onto` (`versioned.rs`) for the way `how` says: refresh the batch's copy, or insert the
 batch into the published one. `f how` is the column that way builds (`Rebase.lean`: `IndexColumn.refresh`,
 `IndexColumn.indexerInsert`). -/
@@ -219,6 +233,7 @@ def caughtUp (how : CatchUp) (ours pub : V R) (f : CatchUp → SE → SE → Ind
   | .insert => insertedOnto ours pub (f .insert)
 end V
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::batch_len` [PROVEN] Memory.IndexColumn.batchLen: batchLen_spec (= EncodedTuples::len)
 /-- `VersionedIndex::batch_len` for `IndexColumn` (`falkordb_index.rs`) = `EncodedTuples::len`. -/
 def IndexColumn.batchLen (b : EncodedTuples) : Nat := b.len
 
@@ -230,6 +245,8 @@ def catchUpWork (how : CatchUp) (written batchLen read : Nat) : Nat :=
   | .refresh => written
   | .insert => batchLen + min written read
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_fit` [PROVEN] Batch.indexerFit: fit_fresh (Same), fit_after_other_batch (Swap), fit_after_writer (CatchUp how since #3567; it was Discarded Writers), fit_after_writer_within / fit_after_writer_too_large (the catch-up limit, CatchUpTooLarge, #2355), fit_after_same_batch (AnotherBatch), fit_after_drop, fit_after_recreate (Gone), fit_same_version; #3568: the Refresh/Insert choice is in the fit: indexerFit returns CatchUp (catchUpBy since-count batch_len), the two read off the model: SE.written (the published copy's since_last_indexer_step.len(), 0 when Ready) and IndexColumn.batchLen work (batch_len(&work)); fit_catchUp_how, fit_after_writer; catchUpBy_refresh_iff, catchUpBy_saturating
+-- RUST graph/src/index/falkordb/versioned.rs `PreparedBatch::limit_catch_up` [PROVEN] stores the batch's catch-up limit: the `limit` argument of Batch.indexerFit (fit_after_writer_within, fit_after_writer_too_large)
 /-- `Graph::indexer_fit` (`versioned.rs`). `ours` is the batch's version, `pub` the published one, `work` the
 batch's tuples (`column.work`), `limit` its catch-up limit (`catch_up_limit`, `none` for a batch at the floor) and
 `read` what it read (`column.read`). The two numbers `catch_up_by` weighs when writers committed are read off them
@@ -258,6 +275,7 @@ def commitVersion {R : Type} (pub prepared : V R) (f : CatchUp → SE → SE →
 
 variable (work : EncodedTuples)
 
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::commit_indexer_batch` [PROVEN] Batch.commitIndexerBatch: commit_discarded (nothing published), commit_same, commit_swap, commit_catchUp (#3567), commit_invalid, commit_keeps_version, commit_not_stale, commit_batches (Graph::validate abstract; the shared tail of commit_version is not modelled); #3545 compare-and-swap: Batch.commitIndexerBatchE (the swap's pointer check as `unchanged`): commit_cas_current (nothing slipped in: the commit above), commit_cas_stale (another version slipped in: Stale, `now` stays published), commit_cas_invalid; search_concurrency Mvcc.swap_overtaken_publishes_nothing (the commit theorems hold for any catch-up limit, #2355)
 /-- `MvccGraph::commit_indexer_batch` (`valid` is `Graph::validate`): the new published version and what
 went in; `none` is the `Invalid` refusal, nothing published. `f` is the catch-up of the batch's index. -/
 def commitIndexerBatch {R : Type} (pub prepared : V R) (valid : V R → Bool) (f : CatchUp → SE → SE → IndexColumn)

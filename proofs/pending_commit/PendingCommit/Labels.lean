@@ -35,9 +35,12 @@ structure St where
   remL : List Nat
   deriving Repr
 
+-- RUST graph/src/runtime/pending.rs `Pending::set_node_labels` [PROVEN] Labels.stage
+-- RUST graph/src/runtime/pending.rs `Pending::set_nodes_labels` [PROVEN] Labels.stage per id
 def stage (s : St) (ls : List Nat) : St :=
   { setL := s.setL ++ ls, remL := s.remL.filter (fun l => !(ls.contains l)) }
 
+-- RUST graph/src/runtime/pending.rs `Pending::remove_node_labels` [PROVEN] Labels.removeOneC/removeLabelsC: removeLabels_closed, removeLabelsC_count (each label counted once, in staged_labels_removed or remove_labels), overlay_eq_ref, removeOp_committed; #3459 (fixes #3448): a removal of an only-staged label just cancels the add: StagedBugs.fixed3448_run_remL_committed, fixed3448_remove_of_staged_label
 /-- One iteration of the `for label in labels` loop in `remove_node_labels`
 (pending.rs), with `staged_labels_removed` as the `Nat`. `C` is the
 committed label set of the node: `g.node_has_label_id(id, l)`, and empty for a
@@ -66,6 +69,7 @@ def nodeHas (s : St) (l : Nat) : Option Bool :=
 def removeOp (C : Nat → Bool) (s : St) (ls : List Nat) : St :=
   removeLabels C s (ls.filter (overlay C s))
 
+-- RUST graph/src/runtime/pending.rs `Pending::staged_node_labels` [PROVEN] Labels.stagedNodeLabels (the two staged lists as they are); Labels.updateNodeLabels_eq_overlay, stagedLabelIds_eq_overlay
 /-- `Pending::staged_node_labels`: the lists as staged. -/
 def stagedNodeLabels (s : St) : List Nat × List Nat := (s.setL, s.remL)
 
@@ -255,6 +259,8 @@ theorem run_overlay_aux (C : Nat → Bool) (ops : List Op) (s : St) (b : Nat →
     simp only [List.foldl_cons]
     exact ih (step C s op) (fun l => refStep (b l) l op) (fun l => by rw [step_overlay, h l])
 
+-- RUST graph/src/runtime/pending.rs `Pending::stage_node_labels` [PROVEN] Labels.overlay_eq_ref, Labels.run_disjoint
+-- RUST graph/src/runtime/pending.rs `Pending::update_node_labels` [PROVEN] Labels.overlay_eq_ref, Labels.updateNodeLabels_eq_overlay (reads the staged lists through staged_node_labels since #3288)
 /-- **`overlay_eq_ref`**: after any sequence of `SET n:…` / `REMOVE n:…`
 clauses, what the query reads for a label is the last clause that mentioned
 it (`REMOVE n:L SET n:L` keeps `L`, `SET n:L REMOVE n:L` drops it), else the
@@ -282,6 +288,7 @@ theorem commit_eq_ref (C : Nat → Bool) (ops : List Op) (l : Nat) :
   cases h1 : (run C ops).remL.contains l <;> cases h2 : (run C ops).setL.contains l <;>
     cases C l <;> simp
 
+-- RUST graph/src/runtime/pending.rs `Pending::node_has_label` [PROVEN] Labels.nodeHas_eq_ref
 /-- **`nodeHas_eq_ref`**: `Runtime::node_has_label_id`'s pending-first answer,
 falling back to the committed matrix, is the reference answer. -/
 theorem nodeHas_eq_ref (C : Nat → Bool) (ops : List Op) (l : Nat) :
@@ -296,6 +303,7 @@ theorem updateNodeLabels_eq_overlay (C : Nat → Bool) (s : St) (l : Nat) :
   simp only [updateNodeLabels, stagedNodeLabels, overlay]
   cases h1 : s.remL.contains l <;> cases h2 : s.setL.contains l <;> cases C l <;> simp
 
+-- RUST graph/src/runtime/ops/delete.rs `Runtime::staged_label_ids` [PROVEN] Labels.stagedLabelIds_eq_overlay, stagedLabelIds_run, deleted_snapshot_examples (#3288: committed ids with the staged adds/removes applied = the live view; fixes W4-fn-1 / #3245)
 /-- **#3288 (fixes #3245, W4-fn-1): the deleted-node snapshot's label set is the query's view.**
 `staged_label_ids` equals `update_node_labels`/`node_has_label` over the committed set, so a node
 deleted after `SET n:C` keeps `C` and one deleted after `REMOVE n:A` does not keep `A`. -/

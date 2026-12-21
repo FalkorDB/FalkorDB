@@ -21,9 +21,6 @@
 //!  haversin(x)     haversin()   (1 - cos(x)) / 2
 //! ```
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_precision_loss)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
 
@@ -31,11 +28,11 @@ use crate::runtime::{runtime::Runtime, value::Value};
 fn apply_unary_float(
     args: &[Value],
     f: fn(f64) -> f64,
-) -> Result<Value, String> {
+) -> Value {
     match &args[0] {
-        Value::Int(n) => Ok(Value::Float(f(*n as f64))),
-        Value::Float(v) => Ok(Value::Float(f(*v))),
-        Value::Null => Ok(Value::Null),
+        Value::Int(n) => Value::Float(f(*n as f64)),
+        Value::Float(v) => Value::Float(f(*v)),
+        Value::Null => Value::Null,
         _ => unreachable!("trig functions expect Int, Float, or Null"),
     }
 }
@@ -44,45 +41,45 @@ pub fn register(funcs: &mut Functions) {
     cypher_fn!(funcs, "sin",
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
-        fn sin(_, args) { apply_unary_float(args, f64::sin) }
+        fn sin(_, args) { Ok(apply_unary_float(args, f64::sin)) }
     );
 
     cypher_fn!(funcs, "cos",
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
-        fn cos(_, args) { apply_unary_float(args, f64::cos) }
+        fn cos(_, args) { Ok(apply_unary_float(args, f64::cos)) }
     );
 
     cypher_fn!(funcs, "tan",
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
-        fn tan(_, args) { apply_unary_float(args, f64::tan) }
+        fn tan(_, args) { Ok(apply_unary_float(args, f64::tan)) }
     );
 
     cypher_fn!(funcs, "cot",
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
         fn cot(_, args) {
-            apply_unary_float(args, |x| x.cos() / x.sin())
+            Ok(apply_unary_float(args, |x| x.cos() / x.sin()))
         }
     );
 
     cypher_fn!(funcs, "asin",
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
-        fn asin(_, args) { apply_unary_float(args, f64::asin) }
+        fn asin(_, args) { Ok(apply_unary_float(args, f64::asin)) }
     );
 
     cypher_fn!(funcs, "acos",
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
-        fn acos(_, args) { apply_unary_float(args, f64::acos) }
+        fn acos(_, args) { Ok(apply_unary_float(args, f64::acos)) }
     );
 
     cypher_fn!(funcs, "atan",
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
-        fn atan(_, args) { apply_unary_float(args, f64::atan) }
+        fn atan(_, args) { Ok(apply_unary_float(args, f64::atan)) }
     );
 
     cypher_fn!(funcs, "atan2",
@@ -106,13 +103,13 @@ pub fn register(funcs: &mut Functions) {
     cypher_fn!(funcs, "degrees",
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
-        fn degrees(_, args) { apply_unary_float(args, f64::to_degrees) }
+        fn degrees(_, args) { Ok(apply_unary_float(args, f64::to_degrees)) }
     );
 
     cypher_fn!(funcs, "radians",
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
-        fn radians(_, args) { apply_unary_float(args, f64::to_radians) }
+        fn radians(_, args) { Ok(apply_unary_float(args, f64::to_radians)) }
     );
 
     cypher_fn!(funcs, "pi",
@@ -128,7 +125,7 @@ pub fn register(funcs: &mut Functions) {
         args: [Type::union([Type::Int, Type::Float, Type::Null])],
         ret: Type::union([Type::Float, Type::Null]),
         fn haversin(_, args) {
-            apply_unary_float(args, |x| (1.0 - x.cos()) / 2.0)
+            Ok(apply_unary_float(args, |x| (1.0 - x.cos()) / 2.0))
         }
     );
 }

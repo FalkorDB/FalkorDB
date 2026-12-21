@@ -124,6 +124,7 @@ theorem rustUpsert_eq (l : List Entry) (hs : Sorted l) (k : Nat) (v : Val) : rus
 /-- `lookup_sorted` (:144): the same binary search, returning the value. -/
 def lookupSorted (attrs : List Entry) (k : Nat) : Option Val := Content.spanGet attrs k
 
+-- RUST graph/src/runtime/pending.rs `lookup_sorted` [PROVEN] PA.lookupSorted_eq
 theorem lookupSorted_eq (attrs : List Entry) (h : Sorted attrs) (k : Nat) : lookupSorted attrs k = get attrs k :=
   Content.spanGet_eq attrs h k
 
@@ -137,6 +138,7 @@ inductive PV where
 
 def MAX_VALUE_NESTING : Nat := 4096
 
+-- RUST graph/src/runtime/pending.rs `is_valid_property` [PROVEN] PA.isValidP: validate_spec, validate_depth (lists moved to validate_list_property by #3339)
 /-- `is_valid_property` (:79): a non-list primitive, or NULL when allowed (#3339 moved the
 list arm into `validate_list_property`). -/
 def isValidP : PV → Bool → Bool
@@ -163,10 +165,14 @@ def validateItem : Nat → PV → Except PErr Unit
   | _, v => if isValidP v false then .ok () else .error .invalid
 end
 
+-- RUST graph/src/runtime/pending.rs `validate_list_property` [PROVEN] PA.validateListProperty/validateItems/validateItem: validateItem_ok (accepted ⇒ old-valid ∧ d + depth ≤ 4096), validateItems_nest, validate_nest (#3339 b080a44c1); save/load: value_math stored_roundtrip (for vectors that fit the u32 dimension, `VecsFit`: validation accepts vectors of any length)
 /-- `validate_list_property` (:108). -/
 def validateListProperty (items : List PV) (depth : Nat) : Except PErr Unit :=
   if depth > MAX_VALUE_NESTING then .error .nesting else validateItems depth items
 
+-- RUST graph/src/runtime/pending.rs `validate_property` [PROVEN] PA.validateProperty: validate_depth, validate_nest, validate_spec
+-- RUST graph/src/runtime/pending.rs `validate_node_property` [PROVEN] PA.validateProperty (= validate_property): validate_depth, validate_spec
+-- RUST graph/src/runtime/pending.rs `validate_relationship_property` [PROVEN] PA.validateProperty (= validate_property): validate_depth, validate_spec
 /-- `validate_property` (:125); `validate_node_property` (:134) and
 `validate_relationship_property` (:139) return it. -/
 def validateProperty : PV → Except PErr Unit
@@ -295,6 +301,7 @@ theorem validate_spec :
 def flatten (m : FMap (List Nat)) : List Nat × List Nat :=
   (m.flatMap (fun p => p.2.map (fun _ => p.1)), m.flatMap (fun p => p.2))
 
+-- RUST graph/src/runtime/pending.rs `flatten_label_map` [PROVEN] PA.flatten_spec
 /-- **`flatten_spec`**. -/
 theorem flatten_spec (m : FMap (List Nat)) :
     (flatten m).1.length = (m.map (·.2.length)).sum ∧ (flatten m).2.length = (m.map (·.2.length)).sum ∧

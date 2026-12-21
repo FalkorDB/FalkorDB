@@ -25,6 +25,9 @@ namespace GBWGlue
 inductive ElemTy | bool | u64 deriving DecidableEq
 inductive BinOp | anyBool | secondU64 deriving DecidableEq
 
+-- RUST graph/src/graph/graphblas/matrix.rs `EWiseAdd::add_op` [PROVEN] GBWGlue.addOp: addOp_u64_second, addOp_bool_true
+-- RUST graph/src/graph/graphblas/matrix.rs `<bool as EWiseAdd>::add_op` [PROVEN] GBWGlue.addOp .bool: addOp_bool_true
+-- RUST graph/src/graph/graphblas/matrix.rs `<u64 as EWiseAdd>::add_op` [PROVEN] GBWGlue.addOp .u64: addOp_u64_second
 def addOp : ElemTy → BinOp
   | .bool => .anyBool
   | .u64 => .secondU64
@@ -50,6 +53,9 @@ structure Mat where
   nrows : Nat
   ncols : Nat
 
+-- RUST graph/src/graph/graphblas/matrix.rs `MatrixType::new_matrix` [PROVEN] GBWGlue.newMatrix: newMatrix_spec
+-- RUST graph/src/graph/graphblas/matrix.rs `<bool as MatrixType>::new_matrix` [PROVEN] GBWGlue.newMatrix .bool: newMatrix_spec
+-- RUST graph/src/graph/graphblas/matrix.rs `<u64 as MatrixType>::new_matrix` [PROVEN] GBWGlue.newMatrix .u64: newMatrix_spec
 def newMatrix (ty : ElemTy) (r c : Nat) : Mat := ⟨ty, [], r, c⟩
 theorem newMatrix_spec (ty : ElemTy) (r c : Nat) :
     (newMatrix ty r c).ents = [] ∧ (newMatrix ty r c).nrows = r ∧ (newMatrix ty r c).ncols = c ∧
@@ -72,6 +78,7 @@ structure Flags where
   t1 : Bool
   deriving DecidableEq, Repr
 
+-- RUST graph/src/graph/graphblas/matrix.rs `<GrB_Descriptor as From<Descriptor>>::from` [PROVEN] GBWGlue.descOf: descOf_injective, descOf_nondefault, descOf_RC, allDesc_complete
 /-- `From<Descriptor>` (:323): each variant to the `GrB_DESC_` constant of the same name. -/
 def descOf : Desc → Flags
   | .T0 => ⟨false, false, false, true, false⟩ | .T1 => ⟨false, false, false, false, true⟩
@@ -114,12 +121,16 @@ structure MatH where
   handle : Nat
   hasPending : Bool
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::inner` [PROVEN] GBWGlue.MatH.inner: inner_eq (#3090: reads Arc<Handle>.0, no ownership transfer)
+-- RUST graph/src/graph/graphblas/matrix.rs `Iter::matrix` [PROVEN] Iter::matrix (#3090): private accessor returning self.m.0 (same read as Matrix::inner, GBWGlue.MatH.inner_eq); no free, no ownership transfer
 def MatH.inner (m : MatH) : Nat := m.handle
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::is_synced` [PROVEN] GBWGlue.MatH.isSynced: isSynced_iff
 def MatH.isSynced (m : MatH) : Bool := !m.hasPending
 theorem inner_eq (m : MatH) : m.inner = m.handle := rfl
 theorem isSynced_iff (m : MatH) : m.isSynced = true ↔ m.hasPending = false := by
   simp [MatH.isSynced]
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::sparsity_status` [PROVEN] GBWGlue.sparsityName: sparsityName_known, sparsityName_other
 /-- `GxB_HYPERSPARSE = 1`, `GxB_SPARSE = 2`, `GxB_BITMAP = 4`, `GxB_FULL = 8` (GraphBLAS.h). -/
 def sparsityName (code : Nat) : String :=
   if code = 1 then "hypersparse" else if code = 2 then "sparse"
@@ -132,7 +143,10 @@ theorem sparsityName_other (c : Nat) (h : c ≠ 1 ∧ c ≠ 2 ∧ c ≠ 4 ∧ c 
 
 /-! ## `IterExtract::pos` -/
 
+-- RUST graph/src/graph/graphblas/matrix.rs `IterExtract::pos` [PROVEN] GBWGlue.posB/posU: posB_eq, posU_eq
+-- RUST graph/src/graph/graphblas/matrix.rs `<BoolExtract as IterExtract>::pos` [PROVEN] GBWGlue.posB: posB_eq
 def posB (it : Nat × Nat) : Nat × Nat := it
+-- RUST graph/src/graph/graphblas/matrix.rs `<Uint64Extract as IterExtract>::pos` [PROVEN] GBWGlue.posU: posU_eq, posU_agrees
 def posU (it : Nat × Nat × Nat) : Nat × Nat := (it.1, it.2.1)
 theorem posB_eq (r c : Nat) : posB (r, c) = (r, c) := rfl
 /-- The value never takes part in merge order. -/
@@ -241,10 +255,14 @@ theorem decodeC_encodeM {M α : Type} (unload : M → Container α) (load : Cont
 structure VecH where
   v : Nat
 
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<bool> as From<GrB_Vector>>::from` [PROVEN] GBWGlue.vecFrom: ptr_vecFrom
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<u64> as From<GrB_Vector>>::from` [PROVEN] GBWGlue.vecFrom: ptr_vecFrom
 def vecFrom (h : Nat) : VecH := ⟨h⟩
+-- RUST graph/src/graph/graphblas/vector.rs `Vector<bool>::ptr` [PROVEN] GBWGlue.VecH.ptr: ptr_vecFrom
 def VecH.ptr (x : VecH) : Nat := x.v
 theorem ptr_vecFrom (h : Nat) : (vecFrom h).ptr = h := rfl
 
+-- RUST graph/src/graph/graphblas/vector.rs `Iter::new` [PROVEN] GBWGlue.vIterNew: vIterNew_depleted; UAF bug_vector_iter_outlives_vector
 /-- `Iter::new` (vector.rs): attach, `GxB_Vector_Iterator_seek(0)`;
 `depleted` iff the seek reported `GxB_EXHAUSTED`, which per the GraphBLAS
 spec happens iff the vector has no entry at position ≥ 0, i.e. is empty. -/

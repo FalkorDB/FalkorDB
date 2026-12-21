@@ -48,6 +48,7 @@ def relax (src dst minH maxH : Nat) (isCycle : Bool) (cur cd : Nat) (st : St)
         sd := if next == dst && minH ≤ nd then some nd else st.sd
         queue := if nd < maxH then st.queue ++ [next] else st.queue }
 
+-- RUST graph/src/runtime/ops/all_shortest_paths.rs `AllShortestPathsOp::expand_row` [PROVEN] ASP.bfs/relax/back/asp: asp_minimal (length = true shortest distance), asp_complete' (every shortest walk ≤ max_hops returned), asp_nodup (exactly once), fin_drained (BFS terminates), asp_sound; directed_cycle_walk_order + directed_cycle_is_a_walk + directed_cycle_reversed_order (#3112: cycles now walk order), undirected_cycle_repeats_edge (shared with C)
 def bfs (g : Graph) (b : Bool) (src dst minH maxH : Nat) (isCycle : Bool) :
     Nat → St → St
   | 0, st => st
@@ -237,6 +238,7 @@ def ends (g : Graph) (e : Nat) : Nat × Nat :=
   | some x => (x.src, x.dst)
   | none => (0, 0)
 
+-- RUST graph/src/runtime/ops/path_builder.rs `<PathBuilderOp as Iterator>::next` [PROVEN] ASP.buildNodes (Value::List branch): buildNodes_walk, pathbuilder_on_cycle (forward cycle list); Value::Path branch PathVlt.vltMain: revWalk_reconstructs, vltMain_follows_of_ne (right on non-cyclic walks), property PathFollowsPattern violated on cycles bug3451_main_violates, fix vltFix_follows
 /-- Nodes PathBuilder appends after `prev` for an edge list (`path_builder.rs`). -/
 def buildNodes (g : Graph) : Nat → List Nat → List Nat
   | _, [] => []

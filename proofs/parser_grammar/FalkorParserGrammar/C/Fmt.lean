@@ -63,6 +63,7 @@ def fmtRel (r : QRel Alias) : String :=
   else
     "(" ++ toString r.src.alias ++ ")-[" ++ toString r.alias ++ ":" ++ joinSep "|" (r.types.map toString) ++
       "]-" ++ dir ++ "(" ++ toString r.dst.alias ++ ")"
+-- RUST graph/src/parser/ast.rs `<QueryRelationship<T, L, TVar> as Display>::fmt` [PROVEN] C.Fmt fmtRel_untyped_undirected
 theorem fmtRel_untyped_undirected (r : QRel Alias) (ht : r.types = []) (hb : r.bidir = true) :
     fmtRel r = "(" ++ toString r.src.alias ++ ")-[" ++ toString r.alias ++ "]-(" ++ toString r.dst.alias ++ ")" := by
   simp [fmtRel, ht, hb, String.append_assoc]
@@ -99,6 +100,7 @@ theorem fmtIR_return (fe : ET → String) (p : Proj) (w : Bool) :
 
 /-! ## Parser glue -/
 
+-- RUST graph/src/parser/cypher.rs `Parser::add_pattern_node` [PROVEN] C.Fmt addPatNode_spec; PatternBugs fixed3303_anon_name_distinct (W4-parse-1 fixed by #3303: aliases are `Alias`, an unnamed one never equals a written name)
 /-- `add_pattern_node` (cypher.rs): a new alias is added; a
 repeated one is merged into the existing node in MATCH and ignored in
 CREATE / MERGE. -/
@@ -108,11 +110,13 @@ theorem addPatNode_spec (cl : CK) (g : QG Alias) (seen : List Alias) (n : QNode 
     (n.alias ∈ seen → cl ≠ .match_ → addPatNode cl (g, seen) n = (g, seen)) := by
   refine ⟨fun h => ?_, fun h hc => ?_, fun h hc => ?_⟩ <;> simp [addPatNode, *]
 
+-- RUST graph/src/parser/cypher.rs `Parser::match_dot_property_separator` [PROVEN] C.Fmt dotSep_spec; C.Index idxMore_sound
 /-- `match_dot_property_separator` (cypher.rs): consumes a `.`, fails otherwise. -/
 theorem dotSep_spec (s : PS) : (s.cur = .dot → tok .dot s = .ok () s.adv) ∧
     (s.cur ≠ .dot → tok .dot s = .err) := by
   constructor <;> intro h <;> simp [tok, h]
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_property_name` [PROVEN] C.Fmt propName_spec (= parse_ident)
 /-- `parse_property_name` (cypher.rs) reads exactly like `parse_ident`. -/
 theorem propName_spec : propName = ident := rfl
 

@@ -13,7 +13,7 @@ This project is the top of a stack:
 - [`../effects_codec`](../effects_codec) proves the records survive the trip through bytes;
 - [`../id_space`](../id_space) and [`../pending_commit`](../pending_commit) prove the id allocator and the master's commit.
 
-The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv). This README explains *what* is proven and *why it matters*.
+The Lean↔Rust map is the `-- RUST` comments in the Lean files. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -108,24 +108,21 @@ One open bug sits exactly in its assumptions: **W2-effects-1**, a write that onl
 | `FalkorReplication.lean` | A short header, the whole model (`GState`, `Pending`, `commit`, `emit`, `Record`, `applyRec`, `Batch.verify`), `emit_apply`, the stream and state-machine theorems, the `#guard` sanity checks, and the refinement theorems to `Faithful.lean` and `effects_emit_apply` |
 | `Faithful.lean` | Faithful copies of the engine steps the model abstracts: `intern`, `verify_id`, `apply_add_schema`, `IdSpace::reserve` on a fresh batch, and the `live`/`recycled` half of `IdSpace` |
 | `Guard.lean` | `src/divergence_guard.rs`: `is_replayed`, `on_failure`, `force_full_resync`, `master_address`, `log_payload`, `clip` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile requires [`../effects_emit_apply`](../effects_emit_apply) as a path dependency, so the grouping loop `FalkorEA.memoGroup` is imported rather than copied.
 
 ## Coverage
 
-`COVERAGE.tsv` has 60 rows: `emit.rs` (16), `apply.rs` (17), `format.rs` (8), `id_space.rs` (6), `divergence_guard.rs` (6), `graph.rs` (4), `commit.rs` (2), `pending.rs` (1).
+The project has 42 coverage rows: `emit.rs` (9), `apply.rs` (14), `format.rs` (5), `id_space.rs` (4), `divergence_guard.rs` (6), `graph.rs` (4).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 57 |
-| MODELLED | 2 |
-| NOT COVERED | 1 |
+| PROVEN | 42 |
 
-- **MODELLED:** `Pending::commit` and `CommitOp::next` are the abstract `commit` here. Their faithful models are PROVEN in `pending_commit`; the emit gate in `CommitOp::next` is covered by `effects_emit_apply` (`commitShips_eq_iff`).
-- **NOT COVERED:** `CommitOp::new`, an operator constructor, is outside this abstract model (PROVEN in `pending_commit`).
+`Pending::commit` and `CommitOp::next` are the abstract `commit` here; their faithful models are in `pending_commit` and the emit gate in `CommitOp::next` is covered by `effects_emit_apply` (`commitShips_eq_iff`). `Graph::delete_nodes` (#3751 moved its native-index staging, which touches no id-space state) keeps its id-space model `deleteOne` / `deleteOne_refines`.
 
-`bash proofs/coverage.sh` counts each function once, in its best bucket across projects, so these three are PROVEN repo-wide.
+`bash proofs/coverage.sh` counts each function once, in its best bucket across projects.
 
 ## What the model does not cover
 
@@ -136,7 +133,7 @@ The lakefile requires [`../effects_emit_apply`](../effects_emit_apply) as a path
 - **The master's own id check.** Since #2846 the master also verifies its id space at commit. That it never refuses a well-formed write is not proven here (the id-space half is in `id_space`).
 - **The id-space model.** `idsOf` models `IdSpace::reserve` on the first batch of a version, where `quarantined` is empty; `Faithful.reserveQ` is the full `reserve` (`reserveQ_nil`, `reserveQ_mem`: a later batch still issues only free or fresh ids). The replica never reserves. `deleteOne_refines_live` discharges `deleteOne_refines`' `1 ≤ live` premise for ids below the entry boundary, and `IdLink.deleteOne_refines_idspace` (Lake dependency on `proofs/id_space`) for every live id.
 - **A replica that attaches mid-query.** Whether to build effects is decided when the query starts; such a replica is covered by its full sync, not by this model.
-- **Faithfulness of `emit` and `applyRec` to the Rust.** The refinement theorems cover the steps listed above; the rest is a correspondence to review against the Rust, clause by clause, using `COVERAGE.tsv`.
+- **Faithfulness of `emit` and `applyRec` to the Rust.** The refinement theorems cover the steps listed above; the rest is a correspondence to review against the Rust, clause by clause, using the coverage rows.
 
 ## Build and check
 
@@ -148,7 +145,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `effects/v3/emit.rs`, `effects/v3/apply.rs`, `effects/v3/format.rs`, `id_space.rs`'s reserve/create/release/verify, or `src/divergence_guard.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

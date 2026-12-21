@@ -9,6 +9,7 @@ namespace RedisLayer.Telemetry
 
 def STR_MAX_LEN := 2048
 
+-- RUST src/telemetry.rs `truncate` [PROVEN] Telemetry.truncate: truncate_short, truncate_len, truncate_prefix
 /-- `truncate` / `truncate_arc`: at most `STR_MAX_LEN` chars, `"..."` appended if cut.
 (`char_indices().nth(N)` exists iff there are more than `N` chars.) -/
 def truncate (s : List Char) : List Char :=
@@ -30,6 +31,7 @@ theorem truncate_prefix (s : List Char) : (truncate s).take (min s.length STR_MA
   · rename_i h; have : min s.length STR_MAX_LEN = s.length := by rw [Nat.min_def]; split <;> omega
     rw [this, List.take_length, List.take_of_length_le (by omega)]
 
+-- RUST src/telemetry.rs `truncate_arc` [PROVEN] Telemetry.truncateArc: truncateArc_eq
 /-- `truncate_arc` is the same function (it only avoids the copy when nothing is cut). -/
 def truncateArc := truncate
 theorem truncateArc_eq : truncateArc = truncate := rfl
@@ -41,6 +43,7 @@ def upToNul : List Char → List Char
   | [] => []
   | c :: cs => if c = '\x00' then [] else c :: upToNul cs
 
+-- RUST src/telemetry.rs `stream_name` [PROVEN] Telemetry.streamName: streamName_key_name, streamName_inj, streamName_nul, stream_same_slot, stream_other_slot
 def streamName (g : List Char) : List Char := "telemetry{".toList ++ upToNul g ++ "}".toList
 
 theorem upToNul_idem (s : List Char) : upToNul (upToNul s) = upToNul s := by

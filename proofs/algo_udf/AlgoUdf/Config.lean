@@ -7,6 +7,7 @@ Line-by-line models of the config helpers in
 namespace AlgoUdf.Config
 open AlgoUdf
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `opt_string` [PROVEN] Config.optString (definition-level; used by strList proofs)
 def optString (v : Val) : Except String (Option String) :=
   match v with
   | .null => .ok none
@@ -88,6 +89,8 @@ theorem allStrings_spec (xs : List Val) (l : List String) :
         simp [ih l' ht]
     | _ => simp [allStrings] at h
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `extract_node_labels` [PROVEN] Config.strList_ok, allStrings_spec
+-- RUST graph/src/runtime/functions/algo_procedures.rs `extract_rel_types` [PROVEN] Config.strList_ok, allStrings_spec
 /-- `strList` accepts exactly absent/null/list-of-strings and returns those strings. -/
 theorem strList_ok (m : List (String × Val)) (k : String) (l : List String) :
     strList m k = .ok l →
@@ -104,6 +107,7 @@ theorem strList_ok (m : List (String × Val)) (k : String) (l : List String) :
     · intro h; cases h
   · intro h; cases h
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `validate_config_map` [PROVEN] Config.validate_ok
 theorem validate_ok (m : List (String × Val)) (allowed : List String) :
     validateConfigMap m allowed = .ok () → ∀ kv ∈ m, kv.1 ∈ allowed := by
   unfold validateConfigMap
@@ -118,6 +122,7 @@ positivity check and truncates to 0 iterations. -/
 theorem maxIterations_wraps_to_zero :
     maxIterations [("maxIterations", .int 4294967296)] = .ok 0 := rfl
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_betweenness::algo_betweenness` [PROVEN] Config.samplingSize_wraps, Compact.seed0_sources_lt, seed0_samples_deleted; LAGr_Betweenness AXIOMATISED; Betweenness.rustSources (seeded loop :1077-1098) — #3380 open: bug3380_default_size_16, bug3380_seedless_deterministic, bug3380_seeded_fewer_sources refute DefaultSizeMatchesC/SeedlessRunVaries/SourcesExact; also LagContract.projection_total, one_node_projection_ok (1-node projection, cacheTranspose :1069; #3349 fixed by #3572); Compact.checkKnown_ok_iff (unknown label/type errors, #3058)
 /-- `samplingSize: 4294967296` becomes 0 samples; `2147483648` becomes a huge
 usize (so "sample everything"). Shared with C (same scores on live servers). -/
 theorem samplingSize_wraps :

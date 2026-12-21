@@ -123,6 +123,7 @@ so the sequential loop and the simultaneous update below agree.) `up` is a rank'
 def ArcP (up : Nat → List Nat) (u v : Nat) : Prop :=
   u ≠ v ∧ ((u < v ∧ v ∈ up u) ∨ (v < u ∧ u ∈ up v))
 
+-- RUST graph/src/index/falkordb/cch/customize.rs `relax` [PROVEN] CchMetric.lean relaxA/relaxM, metricInv_step, customize_correct; CchSeq.lean relax_sequential: the sequential pair loop (`seqPair` over `pairsOf (up x)`) equals the simultaneous update, so the pair order is immaterial
 /-- The weights after the detours through `x`. -/
 def relaxA (up : Nat → List Nat) (x : Nat) (A : Nat → Nat → Wt) : Nat → Nat → Wt := fun y z =>
   if y ∈ up x ∧ z ∈ up x ∧ y ≠ z then wmin (A y z) (wadd (A y x) (A x z)) else A y z
@@ -135,6 +136,7 @@ def relaxM (up : Nat → List Nat) (x : Nat) (A : Nat → Nat → Wt) (M : Nat �
 def relaxStep (up : Nat → List Nat) (x : Nat) (st : (Nat → Nat → Wt) × (Nat → Nat → Option Nat)) :
     (Nat → Nat → Wt) × (Nat → Nat → Option Nat) := (relaxA up x st.1, relaxM up x st.1 st.2)
 
+-- RUST graph/src/index/falkordb/cch/customize.rs `seed` [MODELLED] CchMetric.lean seedA (every edge's weight, diagonal dropped, other arcs +inf): the pair-level result customize_correct starts from. NOT proven: the slot writes (distinct pairs => distinct slots, array chosen by rank order) and the NeedsRebuild return for an edge with no arc
 /-- The seed (`seed`, `customize.rs`): every original edge's weight, the diagonal dropped. -/
 def seedA (w : Nat → Nat → Wt) : Nat → Nat → Wt := fun u v => if u = v then none else w u v
 
@@ -288,6 +290,7 @@ theorem metricInv_init (up : Nat → List Nat) (w : Nat → Nat → Wt) :
   · intro e he
     exact .edge he
 
+-- RUST graph/src/index/falkordb/cch/customize.rs `customize` [PROVEN] CchMetric.lean customize_correct: over Nat weights (none = +inf), every arc {u,v} holds exactly the cheapest walk u->v through ranks below min(u,v) (IsMin), middles are lower ranks with A(u,v) = A(u,m) + A(m,v); pair-indexed arcs (slot = lower's first slot + position), weights inside the skeleton (CchInput contract); f64 left-fold structure and the NaN/negative validation are not modelled
 /-- **Customization is correct.** After the sweep over ranks `0 .. n-1`, for every arc `{u, v}` of the chordal
     supergraph, the weight `A u v` (`upward_weight` for `u < v`, `downward_weight` for `u > v`) is exactly the
     cheapest walk `u → v` in the original graph whose intermediate vertices all rank below `min u v`
@@ -358,6 +361,7 @@ theorem lastOr_append (a : Nat) (l1 l2 : List Nat) : lastOr a (l1 ++ l2) = lastO
   | nil => rfl
   | cons x xs ih => exact ih x
 
+-- RUST graph/src/index/falkordb/cch/query.rs `unpack` [PROVEN] CchMetric.lean unpack_correct (an arc of finite weight c unpacks to a walk of original edges of weight exactly c); CchRoute.lean unpack_fwd, unpack_bwd (the forward arcs, and the backward arcs flipped and reversed), unpackArcs_append; the explicit stack is modelled as recursion on fuel 2N+1
 /-- **Unpacking a customized arc gives a valid walk of the original graph with the arc's weight.** For an arc
     `a b` of finite weight `c` (and any fuel above `a + b`, which the Rust's explicit stack replaces), the
     expansion succeeds and is a walk `a → ... → b` over original edges of total weight exactly `c`. -/

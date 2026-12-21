@@ -22,6 +22,7 @@ def unfused (E : List (Nat × Nat)) (a : Nat) : List Nat :=
 def fused (E : List (Nat × Nat)) (a : Nat) : List Nat :=
   ((travCollapsed E a).flatMap (out E)).eraseDups
 
+-- RUST graph/src/planner/optimizer/fuse_anonymous_traverse.rs `Optimizer::fuse_anonymous_traverse` [PROVEN] Passes.fuse_same_support, fuse_changes_multiplicity; Helpers.canFuse_spec; References2.fuse_unread_sound
 /-- Fusion preserves the *set* of rows. -/
 theorem fuse_same_support (E : List (Nat × Nat)) (a c : Nat) :
     c ∈ fused E a ↔ c ∈ unfused E a := by
@@ -62,6 +63,7 @@ theorem get_pad (x : Row) (vs ws : List Var) (v : Var) :
   · rw [get_append_left _ _ _ h, get_append_left _ _ _ h]
   · rw [get_append_right _ _ _ h, get_append_right _ _ _ h, get_nulls, get_nulls]
 
+-- RUST graph/src/planner/optimizer/fuse_optional_traverse.rs `Optimizer::fuse_optional_traverse` [PROVEN] Passes.fuse_optional_correct
 /-- Fusion is exact on every column read, for the fusable shape (sub-plan is
 the traverse over `Argument`, `fusable_traverse` l.40-78): same rows, same
 order. Unbound reads as NULL, so which columns get padded is irrelevant. -/
@@ -150,6 +152,7 @@ theorem step_correct (lo hi c n : Int) (op : IdOp) :
   cases op <;> simp only [step, IdOp.holds] <;>
     apply Bool.eq_iff_iff.2 <;> simp only [decide_eq_true_eq, Bool.and_eq_true, Int.max_le, Int.le_min, beq_iff_eq] <;> omega
 
+-- RUST graph/src/planner/optimizer/utilize_node_by_id.rs `Optimizer::utilize_node_by_id` [PROVEN] Passes.idFilter_correct (every integer bound since #3017), step_correct, step_no_wrap, idFilter_nonint, id_gt_neg_all, id_le_neg_none, id_eq_null_empty (with runtime.rs evaluate_id_filter; floats in optimizer_scan IdSeek); Helpers.root_scan_has_no_parent (hazard: parent().unwrap() on a root scan; the W4-plan-4 repro is rejected by validation since #3297)
 /-- **evaluate_id_filter is correct for every integer bound** (PR #3017; it was only for bounds
 in `[0, 2^63)` while the bound was cast `as u64`): a node id `n` is in the seek range iff
 `n ≤ max` and every comparison holds. -/
@@ -218,9 +221,11 @@ structure NodeRec where
 
 def labelCount (g : List NodeRec) (l : String) : Nat := (g.filter (fun n => n.labels.contains l)).length
 
+-- RUST graph/src/planner/optimizer/reduce_count.rs `count_reduction` [PROVEN] Passes.reduceCount: reduce_count_correct, reduce_count_stale (the match split out of reduce_count in #3468; reduce_count rewrites the first BFS hit, as before)
 /-- The count is baked into a constant `Project` at plan time. -/
 def reduceCount (gPlan : List NodeRec) (l : String) : Nat := labelCount gPlan l
 
+-- RUST graph/src/planner/optimizer/reduce_count.rs `Optimizer::reduce_count` [PROVEN] Passes.reduce_count_correct, reduce_count_stale
 theorem reduce_count_correct (g : List NodeRec) (l : String) :
     reduceCount g l = (g.filter (fun n => n.labels.contains l)).length := rfl
 
@@ -258,6 +263,8 @@ def vhj {α β K} [BEq K] (kl : α → K) (kr : β → K) (xs : List α) (ys : L
 def cpEq {α β} (eqv : α → β → Bool) (xs : List α) (ys : List β) : List (α × β) :=
   (xs.flatMap (fun x => ys.map (fun y => (x, y)))).filter (fun p => eqv p.1 p.2)
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_hash_join.rs `Optimizer::replace_cartesian_with_hash_join` [PROVEN] Passes.vhj_correct, hash_join_drops_row; #3468 early return when no Filter sits on a CartesianProduct: Sequence.replaceHJ_eq (same result as the unconditional rebuild)
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_hash_join.rs `Optimizer::try_hash_join_rewrite` [PROVEN] Passes.vhj_correct (side selection is the coverage test of push_cp_left); #3335 rebuilds the filter with ExprIR::and_of: AndOf.flat_passes (same Filter verdict, errors included), flat_eval
 /-- **Hash join is exact** whenever key equality coincides with Cypher `=`. -/
 theorem vhj_correct {α β K} [BEq K] (kl : α → K) (kr : β → K) (eqv : α → β → Bool)
     (h : ∀ x y, (kl x == kr y) = eqv x y) (xs : List α) (ys : List β) :
@@ -336,6 +343,7 @@ theorem limit_skip_not_excluded :
     excludedChild .limit = false ∧ transparent .limit = false ∧
     excludedChild .skip = false ∧ transparent .skip = false := by decide
 
+-- RUST graph/src/planner/optimizer/mod.rs `Optimizer::collect_expr_variables` [PROVEN] Passes.routesIdOnly / id_only_routing_unsound (id-only unsound), routesScoped_sound
 /-- Routing test `conj_vars ⊆ child_vars` (push_filters_down.rs) over
 bare ids (`collect_expr_variables`, `collect_subtree_variables`, mod.rs). -/
 def routesIdOnly (conj : List Var) (child : List Var) : Bool :=

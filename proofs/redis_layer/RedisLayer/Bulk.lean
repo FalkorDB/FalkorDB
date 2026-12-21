@@ -55,6 +55,10 @@ def MAX_VALUE_NESTING : Nat := 4096
 
 variable (C : Codec)
 
+-- RUST src/commands/bulk_insert.rs `read_u32_ne` [PROVEN] Bulk.readNe (w = 4; from_ne_bytes = any total decoder): readNe_ok_iff, readNe_ok (slice has w bytes, no panic, cursor +w)
+-- RUST src/commands/bulk_insert.rs `read_u64_ne` [PROVEN] Bulk.readNe (w = 8; from_ne_bytes = any total decoder): readNe_ok_iff, readNe_ok (slice has w bytes, no panic, cursor +w), the Codec round trip readNe_enc8 is not counted here: it rests on the core law from_ne_bytes . to_ne_bytes = id (Codec.dec_enc8), a std guarantee kept as a structure field
+-- RUST src/commands/bulk_insert.rs `read_i64_ne` [PROVEN] Bulk.readNe (w = 8; from_ne_bytes = any total decoder): readNe_ok_iff, readNe_ok (slice has w bytes, no panic, cursor +w), the Codec round trip readNe_enc8 is not counted here: it rests on the core law from_ne_bytes . to_ne_bytes = id (Codec.dec_enc8), a std guarantee kept as a structure field
+-- RUST src/commands/bulk_insert.rs `read_f64_ne` [PROVEN] Bulk.readNe (w = 8; from_ne_bytes = any total decoder): readNe_ok_iff, readNe_ok (slice has w bytes, no panic, cursor +w), the Codec round trip readNe_enc8 is not counted here: it rests on the core law from_ne_bytes . to_ne_bytes = id (Codec.dec_enc8), a std guarantee kept as a structure field
 /-- `read_u32_ne` (`w = 4`), `read_u64_ne`/`read_i64_ne`/`read_f64_ne` (`w = 8`): bounds check `*idx + w > data.len()`, then `from_ne_bytes` of
 `data[*idx..*idx + w]` (`dec`: the core decoder, any total function) and `*idx += w`. -/
 def readNe {α : Type} (w : Nat) (dec : List Nat → α) (data : List Nat) (idx : Nat) :
@@ -89,6 +93,7 @@ theorem readNe_enc8 (pre r : List Nat) (i : Int) :
     rw [List.append_assoc, List.drop_left]
   rw [this, C.dec_enc8]
 
+-- RUST src/commands/bulk_insert.rs `read_cstring` [PROVEN] Bulk.cstr: cstr_enc, cstr_len
 /-- `read_cstring`: bytes up to the first NUL, which is consumed. -/
 def cstr : List Nat → Option (List Nat × List Nat)
   | [] => none
@@ -110,6 +115,7 @@ theorem cstr_len (r s r' : List Nat) (h : cstr r = some (s, r')) : r'.length < r
 abbrev Frame := List BV × Nat
 
 mutual
+-- RUST src/commands/bulk_insert.rs `read_property` [PROVEN] Bulk.go/attach: total (Lean termination proof), readProperty_enc (values within MAX_VALUE_NESTING), deep_refused (#3339 depth cap), enc_len_pos
 def go : List Nat → List Frame → Except BErr (BV × List Nat)
   | [], _ => .error .eof
   | t :: r, st =>
@@ -306,6 +312,7 @@ def readN : Nat → List Nat → Except BErr (List BV × List Nat)
       | .error e => .error e
       | .ok (vs, r'') => .ok (v :: vs, r'')
 
+-- RUST src/commands/bulk_insert.rs `process_node_token` [PROVEN] Bulk.records/readN: records_enc (imports exactly the encoded records); per-record values via PropColumns.readRecord (readRecord_enc, #3026); slot_len_truncates (set_span cast; unreachable from BULK since #3063: pending_commit Content.normResolved_fits)
 def records (P : Nat) (r : List Nat) (fuel : Nat) : Except BErr (List (List BV)) :=
   match fuel with
   | 0 => .ok []
@@ -371,6 +378,7 @@ theorem encRec_len (vs : List BV) : vs.length ≤ (encRec C vs).length := by
     have e : encRec C (v :: vs) = enc C v ++ encRec C vs := by simp [encRec]
     rw [e, List.length_append, List.length_cons]; omega
 
+-- RUST src/commands/bulk_insert.rs `max_records` [PROVEN] Bulk.ceiling_sound; phase-loop retry (#3559) = GraphCore.loopW: loopW_bounded, loopW_decided (never rejects honest payloads)
 /-- The `max_records` ceiling (`bulk_insert.rs`) never rejects an honest
 payload: `P` properties cost at least `P` bytes per record. -/
 theorem ceiling_sound (P : Nat) (rs : List (List BV)) (hlen : ∀ vs ∈ rs, vs.length = P) :
@@ -385,6 +393,7 @@ theorem ceiling_sound (P : Nat) (rs : List (List BV)) (hlen : ∀ vs ∈ rs, vs.
 
 /-! ## `parse_count` (`bulk_insert.rs`) -/
 
+-- RUST src/commands/bulk_insert.rs `parse_count` [PROVEN] Bulk.parseCount: parseCount_rejects (decide)
 def parseCount (s : List Nat) : Option Nat :=
   if s = [] then none
   else if !(s.all fun c => 48 ≤ c && c ≤ 57) then none
@@ -408,6 +417,7 @@ def getOrCreate (dict : List (List Nat)) (name : List Nat) : List (List Nat) × 
   | some i => (dict, i)
   | none => if dict.length ≥ 65535 then (dict, 65535) else (dict ++ [name], dict.length)
 
+-- RUST src/commands/bulk_insert.rs `parse_header` [PROVEN] Bulk.resolve: duplicate_header_ids (a repeated column resolves to one id; since #3063 import keeps the first column — pending_commit Content.normResolved_get); header byte parse via cstr
 /-- The attribute ids a header resolves to (`process_node_token`). -/
 def resolve : List (List Nat) → List (List Nat) → List Nat
   | _, [] => []
@@ -462,11 +472,13 @@ structure PropColumns where
   cols : List (Nat × Nat)
   filled : List Bool
 
+-- RUST src/commands/bulk_insert.rs `PropColumns::new` [PROVEN] Bulk.PropColumns.new/buildCols/slotOf (HashMap entry/or_insert(len) = insertion index): new_spec (col i = (ids[i], index among distinct attrs); filled = one false per slot), slot_inj (shared slot iff same attr; slot < filled.len, no index panic)
 /-- `PropColumns::new`: `filled = vec![false; slots.len()]`. -/
 def PropColumns.new (ids : List Nat) : PropColumns :=
   let (ks, cols) := buildCols [] ids
   ⟨cols, List.replicate ks.length false⟩
 
+-- RUST src/commands/bulk_insert.rs `PropColumns::is_empty` [PROVEN] Bulk.PropColumns.isEmpty: new_isEmpty (empty iff the header names no property)
 /-- `PropColumns::is_empty`: `self.cols.is_empty()`. -/
 def PropColumns.isEmpty (pc : PropColumns) : Bool := pc.cols.isEmpty
 
@@ -482,6 +494,7 @@ def recLoop : List (Nat × Nat) → List Bool → List (Nat × BV) → List Nat 
       if v.isNull || filled.getD s false then recLoop cs filled acc r'
       else recLoop cs (filled.set s true) (acc ++ [(a, v)]) r'
 
+-- RUST src/commands/bulk_insert.rs `PropColumns::read_record` [PROVEN] Bulk.PropColumns.readRecord/recLoop: readRecord_enc (any prior filled: fill(false) reset; reads keepFirst [] (ids.zip vs), leaves the bytes after the record), keepFirst_nodup, keepFirst_find (first non-null in header order), keepFirst_sublist, readRecord_plain/keepFirst_plain_of_nodup, keepFirst_plainRead (#3026)
 /-- `PropColumns::read_record`: `self.filled.fill(false)`, then the loop. Returns the entries,
 the updated columns (`&mut self`) and the remaining bytes (`*idx`). -/
 def PropColumns.readRecord (pc : PropColumns) (r : List Nat) :

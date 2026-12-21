@@ -11,6 +11,7 @@ import FalkorIdList.Wire
 -/
 namespace FalkorRuntimeDS.NarrowIntModel
 
+-- RUST graph/src/narrow_int.rs `width_for` [PROVEN] widthFor: widthFor_fits, widthFor_minimal, widthFor_mono, narrow_lossless
 /-- narrow_int.rs — the four match arms, in order. `runtime_ds` and `id_list` share one
 model, `IdListWire.widthFor` (`proofs/id_list`, which the id-list wire format also uses), so a
 threshold change cannot leave those two inconsistent. `proofs/index_layer` still has its own

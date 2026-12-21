@@ -1,6 +1,10 @@
 import os
+import subprocess
 import tempfile
+import time
 from common import *
+from infra.local import module_path, server_binary
+from infra.ports import reserve_port
 
 # Module-load arguments (`--loadmodule falkordb.so NAME VALUE ...`) are parsed
 # like C's `Config_Init`: names are case-insensitive, values go through the same
@@ -13,7 +17,7 @@ ACCEPTED = [
     ("cmd_info no",               "CMD_INFO",           0),
     ("DELAY_INDEXING YES",        "DELAY_INDEXING",     1),
     ("cache_size 10",             "CACHE_SIZE",         10),
-    ("CACHE_SIZE 5000",           "CACHE_SIZE",         5000),
+    ("CACHE_SIZE 1000",           "CACHE_SIZE",         1000),
     ("ASYNC_DELETE no",           "ASYNC_DELETE",       0),
     ("async_delete No",           "ASYNC_DELETE",       0),
     ("timeout_max 7",             "TIMEOUT_MAX",        7),
@@ -35,6 +39,15 @@ REFUSED = [
     ("JS_HEAP_SIZE 5",            "JS_HEAP_SIZE must be at least 1MB (1048576)"),
     ("INDEX_BUILD_THREAD_COUNT 0",    "Failed setting field 'INDEX_BUILD_THREAD_COUNT'"),
     ("INDEX_BUILD_THREAD_COUNT 1025", "Failed setting field 'INDEX_BUILD_THREAD_COUNT'"),
+    # Above the range Redis checks a config file's `graph.` lines against
+    # (#4046), which C does not have: C accepts these.
+    ("CACHE_SIZE 1001",           "Failed setting field 'CACHE_SIZE'"),
+    ("THREAD_COUNT 1025",         "Failed setting field 'THREAD_COUNT'"),
+    ("INDEX_WORKER_THREADS 1025", "Failed setting field 'INDEX_WORKER_THREADS'"),
+    ("NODE_CREATION_BUFFER 1073741825", "Failed setting field 'NODE_CREATION_BUFFER'"),
+    ("NODE_CREATION_BUFFER 4611686018427387905", "Failed setting field 'NODE_CREATION_BUFFER'"),
+    ("JS_HEAP_SIZE 4294967297",   "JS_HEAP_SIZE must be at most 4GB (4294967296)"),
+    ("JS_STACK_SIZE 4294967297",  "JS_STACK_SIZE must be at most 4GB (4294967296)"),
     ("FOO 1",                     "Encountered unknown configuration field 'FOO'"),
     ("CACHE_SIZE",                "FalkorDB received 1 arguments, all configurations should be key-value pairs"),
     ("CACHE_SIZE 10 THREAD_COUNT", "FalkorDB received 3 arguments, all configurations should be key-value pairs"),
@@ -69,6 +82,45 @@ DEFAULTS = {
 }
 
 
+# The largest value of each config registered with Redis that a module argument
+# can set. `CONFIG REWRITE` saves such a config as a `graph.` line, and the next
+# start checks that line against the registered range (#4046).
+REGISTERED_MAXIMA = [
+    ("CACHE_SIZE",           1000),
+    ("THREAD_COUNT",         1024),
+    # RediSearch takes at most 16 workers; above that the module reports 0,
+    # which is the default and is not saved.
+    ("INDEX_WORKER_THREADS", 16),
+    ("NODE_CREATION_BUFFER", 1073741824),
+    ("JS_HEAP_SIZE",         4294967296),
+    ("JS_STACK_SIZE",        4294967296),
+]
+
+
+def _serve_from_config(conf, port, log):
+    """Start a server from the config file `conf` and return (process,
+    connection), or raise with its log if it exits before answering."""
+    proc = subprocess.Popen([server_binary(), conf],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    conn = redis.Redis(port=port, decode_responses=True)
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            conn.ping()
+            return proc, conn
+        except redis.ConnectionError:
+            if proc.poll() is not None or time.monotonic() > deadline:
+                proc.kill()
+                proc.wait()
+                raise AssertionError(f"the server did not start: {read_log(log)}")
+            time.sleep(0.05)
+
+
+def _stop(proc, conn):
+    conn.shutdown(nosave=True)
+    assert wait_for_exit(proc, 30) is not None
+
+
 def _load_locally(module_args):
     """Start a server with the module and `module_args`, without listening
     on a port (so it exits right after loading the module), and return
@@ -79,19 +131,20 @@ def _load_locally(module_args):
 
 
 class testModuleArgs():
-    def __init__(self):
-        self.env, self.db = Env()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
 
     def test01_defaults(self):
         """No module arguments: every config keeps its default."""
         for name, expected in DEFAULTS.items():
-            self.env.assertEqual(self.db.config_get(name), expected, message=name)
+            assert self.db.config_get(name) == expected, name
 
     def test02_accepted(self):
         """Valid arguments take effect, whatever the case of their name."""
         for args, name, expected in ACCEPTED:
             env, db = Env(moduleArgs=args)
-            env.assertEqual(db.config_get(name), expected, message=args)
+            assert db.config_get(name) == expected, args
 
     def test03_refused(self):
         """Invalid arguments refuse the load, as in C."""
@@ -106,33 +159,32 @@ class testModuleArgs():
                 env.getConnection().ping()
             except Exception:
                 loaded = False
-            self.env.assertFalse(loaded, message=args)
+            assert not loaded, args
 
         # Locally, also check the server exits and logs why.
         if os.getenv("FALKORDB_TEST_IMAGE"):
             return
         for args, err in REFUSED:
             rc, log = _load_locally(args)
-            self.env.assertNotEqual(rc, None, message=args)
-            self.env.assertNotEqual(rc, 0, message=args)
-            self.env.assertContains(err, log, message=args)
-            self.env.assertContains("initialization failed. Module not loaded", log, message=args)
+            assert rc != None, args
+            assert rc != 0, args
+            assert err in log, args
+            assert "initialization failed. Module not loaded" in log, args
 
     def test04_ignored_configs_logged(self):
         """C configs this engine does not act on are accepted, stored, and
         logged as deprecated."""
         args = "ASYNC_DELETE no delay_indexing yes DELTA_MAX_PENDING_CHANGES 5 EFFECTS_THRESHOLD 7"
         env, db = Env(moduleArgs=args)
-        env.assertEqual(db.config_get("ASYNC_DELETE"), 0)
-        env.assertEqual(db.config_get("DELAY_INDEXING"), 1)
-        env.assertEqual(db.config_get("DELTA_MAX_PENDING_CHANGES"), 5)
-        env.assertEqual(db.config_get("EFFECTS_THRESHOLD"), 7)
+        assert db.config_get("ASYNC_DELETE") == 0
+        assert db.config_get("DELAY_INDEXING") == 1
+        assert db.config_get("DELTA_MAX_PENDING_CHANGES") == 5
+        assert db.config_get("EFFECTS_THRESHOLD") == 7
         if env.log_path is not None:
             with open(env.log_path) as f:
                 log = f.read()
             for name in IGNORED:
-                env.assertContains(
-                    f"configuration field '{name}' is deprecated and has no effect", log)
+                assert f"configuration field '{name}' is deprecated and has no effect" in log
 
     def test05_index_build_thread_count(self):
         """INDEX_BUILD_THREAD_COUNT, a load-time setting of this engine's own,
@@ -142,5 +194,41 @@ class testModuleArgs():
         conn = env.getConnection()
         reply = conn.config_get("graph.INDEX_BUILD_THREAD_COUNT")
         text = lambda s: s if isinstance(s, str) else s.decode()
-        env.assertEqual({text(k): text(v) for k, v in reply.items()},
-                        {"graph.INDEX_BUILD_THREAD_COUNT": "3"})
+        assert {text(k): text(v) for k, v in reply.items()} == {"graph.INDEX_BUILD_THREAD_COUNT": "3"}
+
+    def test06_rewritten_config_loads_again(self):
+        """The largest value a module argument can give a config registered
+        with Redis survives `CONFIG REWRITE` and a restart (#4046)."""
+        if os.getenv("FALKORDB_TEST_IMAGE"):
+            pytest.skip("starts a server of its own from a local config file")
+
+        args = " ".join(f"{name} {value}" for name, value in REGISTERED_MAXIMA)
+        with tempfile.TemporaryDirectory() as workdir:
+            conf = os.path.join(workdir, "server.conf")
+            log = os.path.join(workdir, "server.log")
+            reservation = reserve_port()
+            port = reservation.port
+            with open(conf, "w") as f:
+                f.write(f"port {port}\nbind 127.0.0.1\ndir {workdir}\nsave \"\"\n"
+                        f"logfile {log}\nloadmodule {module_path()} {args}\n")
+            reservation.release()
+
+            proc, conn = _serve_from_config(conf, port, log)
+            try:
+                conn.execute_command("CONFIG", "REWRITE")
+            finally:
+                _stop(proc, conn)
+
+            # Each value is now in the file twice: as a module argument, and as
+            # the `graph.` line Redis checks against the registered range.
+            with open(conf) as f:
+                rewritten = f.read().lower()
+            for name, value in REGISTERED_MAXIMA:
+                assert f"graph.{name.lower()} {value}" in rewritten, name
+
+            proc, conn = _serve_from_config(conf, port, log)
+            try:
+                for name, value in REGISTERED_MAXIMA:
+                    assert conn.execute_command("GRAPH.CONFIG", "GET", name) == [name, value], name
+            finally:
+                _stop(proc, conn)

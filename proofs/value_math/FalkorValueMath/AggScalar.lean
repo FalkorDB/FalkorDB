@@ -46,6 +46,7 @@ def num : AV F → F
 
 /-! ## collect (aggregation.rs) -/
 
+-- RUST graph/src/runtime/functions/aggregation.rs `register::collect` [PROVEN] AggScalar.collect: collect_fold
 def collect : AV F → AV F → Res (AV F)
   | a, .null => .ok (.list [a])
   | .null, .list l => .ok (.list l)
@@ -73,6 +74,7 @@ theorem collect_fold (vs : List (AV F)) :
 
 /-! ## count (aggregation.rs) -/
 
+-- RUST graph/src/runtime/functions/aggregation.rs `register::count` [PROVEN] AggScalar.count: count_fold
 def count : AV F → AV F → Res (AV F)
   | .null, s => .ok s
   | _, .int a => .ok (.int (a + 1))
@@ -88,6 +90,7 @@ theorem count_fold (vs : List (AV F)) :
 
 /-! ## sum (aggregation.rs) -/
 
+-- RUST graph/src/runtime/functions/aggregation.rs `register::sum` [PROVEN] AggScalar.sum (FM structure): sum_fold (unreachable arm dead)
 def sum : AV F → AV F → Res (AV F)
   | .null, acc => .ok acc
   | .int a, .float b => .ok (.float (M.add (M.ofInt a) b))
@@ -115,6 +118,7 @@ theorem sum_fold (vs : List (AV F)) (h : vs.all numOrNull) :
 
 /-! ## min (aggregation.rs) -/
 
+-- RUST graph/src/runtime/functions/aggregation.rs `register::min` [PROVEN] AggScalar.min (NaN comparisons ignored, #2917): min_step, min_from_null, min_nan_keeps
 /-- `b.compare_value(&a)` abstracted: ordering + `ComparedNull` flag + `NaN` flag. -/
 def min (cmp : AV F → AV F → Ordering × Bool × Bool) : AV F → AV F → Res (AV F)
   | a, b => let (o, cn, nan) := cmp b a; if (o = .gt && !nan) || cn then .ok a else .ok b
@@ -151,6 +155,7 @@ def avgStep (val : F) : F × Int × Bool → F × Int × Bool
       (M.add s2 (M.div val (M.ofInt c)), c, true)
     else (M.add s val, c, false)
 
+-- RUST graph/src/runtime/functions/aggregation.rs `register::avg` [PROVEN] AggScalar.avg/avgStep: avg_count, avgStep_plain
 def avg : AV F → AV F → Res (AV F)
   | .null, ctx => .ok ctx
   | v@(.int _), .list [.float s, .int c, .bool ov]
@@ -197,6 +202,7 @@ theorem avgStep_plain (val s : F) (c : Int) (h : aboutToOverflow M s val = false
 
 /-! ## percentile (aggregation.rs) and stdev (:286) -/
 
+-- RUST graph/src/runtime/functions/aggregation.rs `register::percentile` [PROVEN] AggScalar.percentile (#3007: stored only while nothing is collected): percentile_first_row (first non-null row's percentile, as C), percentile_keeps, percentile_collects (#2980 fixed)
 /-- `percentileDisc`/`percentileCont` step (since #3007): the percentile is stored
 only while nothing has been collected yet — the first non-null row's percentile is
 the aggregate's, as in C — and the value is pushed as a Float. -/
@@ -279,6 +285,7 @@ theorem percentile_first_row (rs : List (AV F × AV F)) :
       subst this
       simpa [foldPct, percentile_step_null, isNull, firstPct] using ih q
 
+-- RUST graph/src/runtime/functions/aggregation.rs `register::stdev` [PROVEN] AggScalar.stdev: stdev_collects
 /-- `stDev`/`stDevP` step on `[sum, values]`. -/
 def stdev : AV F → AV F → Res (AV F)
   | .null, ctx => .ok ctx
@@ -307,6 +314,7 @@ theorem stdev_collects (vs : List (AV F)) (h : vs.all numOrNull) :
 
 /-! ## modf (:669), finalize_stdev (:675), finalize_stdevp (:697) -/
 
+-- RUST graph/src/runtime/functions/aggregation.rs `modf` [PROVEN] AggScalar.modf: modf_recombine
 /-- `modf(x) = (x.fract(), x.trunc())` -/
 def modf (x : F) : F × F := (M.fract x, M.trunc x)
 
@@ -341,6 +349,7 @@ theorem finalize_divisors (s : F) (xs : List F) (h : 2 ≤ xs.length) :
 
 /-! ## register (aggregation.rs) -/
 
+-- RUST graph/src/runtime/functions/aggregation.rs `register` [PROVEN] AggScalar.aggRegistered: aggRegistered_nodup
 def aggRegistered : List String :=
   ["collect", "count", "sum", "max", "min", "avg", "percentileDisc", "percentileCont", "stDev", "stDevP"]
 
@@ -348,12 +357,14 @@ theorem aggRegistered_nodup : aggRegistered.Nodup := by decide
 
 /-! ## math.rs: register (:42), e (:77), rand (:186) -/
 
+-- RUST graph/src/runtime/functions/math.rs `register` [PROVEN] AggScalar.mathRegistered: mathRegistered_nodup
 def mathRegistered : List String :=
   ["abs", "ceil", "e", "exp", "floor", "log", "log10", "randomUUID", "pow", "rand", "round", "sign",
    "sqrt", "range", "coalesce"]
 
 theorem mathRegistered_nodup : mathRegistered.Nodup := by decide
 
+-- RUST graph/src/runtime/functions/math.rs `register::e` [PROVEN] AggScalar.eFn: eFn_spec
 /-- `e()`: the constant, no arguments. -/
 def eFn (args : List (AV F)) : Res (AV F) := if args = [] then .ok (.float M.e) else .unreachable
 
@@ -364,6 +375,7 @@ structure Rng (F : Type) (M : FM F) where
   draw : Nat → F
   in_range : ∀ s, M.le M.zero (draw s) = true ∧ M.le M.one (draw s) = false
 
+-- RUST graph/src/runtime/functions/math.rs `register::rand` [PROVEN] AggScalar.randFn (Rng structure, rand-crate contract): randFn_range
 def randFn (R : Rng F M) (seed : Nat) (args : List (AV F)) : Res (AV F) :=
   if args = [] then .ok (.float (R.draw seed)) else .unreachable
 

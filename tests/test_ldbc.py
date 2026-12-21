@@ -35,11 +35,11 @@ def setup_module(module):
     ]
     for file in files:
         download_ldbc_data(file)
-    common.start_redis(moduleEnvs=["IMPORT_FOLDER", "data/"])
+    common.start_server(moduleEnvs=["IMPORT_FOLDER", "data/"])
 
 
 def teardown_module(module):
-    common.shutdown_redis()
+    common.shutdown_server()
 
 
 def setup_function(function):

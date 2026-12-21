@@ -5,15 +5,17 @@ GRAPH_ID = "query_validation"
 
 class testQueryValidationFlow(FlowTestsBase):
 
-    def __init__(self):
-        self.env, self.db = Env()
-        self.redis_con = self.env.getConnection()
-        self.graph = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.redis_con = cls.env.getConnection()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
     
-    def populate_graph(self):
+    @classmethod
+    def populate_graph(cls):
         # Create a single graph.
-        self.graph.query("CREATE ({age:34})")
+        cls.graph.query("CREATE ({age:34})")
 
     def fresh_graph(self, name):
         # a run interrupted before its cleanup (e.g. by a server crash) can
@@ -27,7 +29,7 @@ class testQueryValidationFlow(FlowTestsBase):
         query = """MATCH (n) RETURN noneExistingFunc(n.age) AS cast"""
         try:
             self.graph.query(query)
-            self.env.assertTrue(False)
+            assert False
         except redis.ResponseError:
             # Expecting an error.
             pass
@@ -39,13 +41,13 @@ class testQueryValidationFlow(FlowTestsBase):
             self.graph.query(query)
         except redis.ResponseError:
             # function validation should be case insensitive.
-            self.env.assertTrue(False)
+            assert False
     
     def test03_edge_missing_relation_type(self):
         try:
             query = """CREATE (n:Person {age:32})-[]->(:person {age:30})"""
             self.graph.query(query)
-            self.env.assertTrue(False)
+            assert False
         except redis.ResponseError:
             # Expecting an error.
             pass
@@ -53,13 +55,13 @@ class testQueryValidationFlow(FlowTestsBase):
     def test04_escaped_quotes(self):
        query = r"CREATE (:escaped{prop1:'single \' char', prop2: 'double \" char', prop3: 'mixed \' and \" chars'})"
        actual_result = self.graph.query(query)
-       self.env.assertEqual(actual_result.nodes_created, 1)
-       self.env.assertEqual(actual_result.properties_set, 3)
+       assert actual_result.nodes_created == 1
+       assert actual_result.properties_set == 3
 
        query = r"MATCH (a:escaped) RETURN a.prop1, a.prop2, a.prop3"
        actual_result = self.graph.query(query)
        expected_result = [["single ' char", 'double " char', 'mixed \' and " chars']]
-       self.env.assertEqual(actual_result.result_set, expected_result)
+       assert actual_result.result_set == expected_result
 
     def test05_invalid_entity_references(self):
         try:
@@ -230,9 +232,9 @@ class testQueryValidationFlow(FlowTestsBase):
             for flags, err in bad:
                 try:
                     self.redis_con.execute_command(cmd, GRAPH_ID, "RETURN 1", *flags)
-                    self.env.assertTrue(False, message=f"{cmd} {flags}")
+                    assert False, f"{cmd} {flags}"
                 except redis.ResponseError as e:
-                    self.env.assertContains(err, str(e))
+                    assert err in str(e)
 
             # valid flags, unknown ones skipped
             for flags in [("TIMEOUT", "0"), ("timeout", "10"), ("a", "b", "c", "d", "e"),
@@ -246,7 +248,7 @@ class testQueryValidationFlow(FlowTestsBase):
         for cmd in ["GRAPH.QUERY", "GRAPH.RO_QUERY"]:
             res = self.redis_con.execute_command(cmd, GRAPH_ID, "RETURN 1", b"\xff", "--compact")
             # compact header: [[type, name]]
-            self.env.assertEqual(res[0], [[1, "1"]])
+            assert res[0] == [[1, "1"]]
 
     # Run queries in which compile-time variables are accessed but not defined.
     def test18_undefined_variable_access(self):
@@ -340,7 +342,7 @@ class testQueryValidationFlow(FlowTestsBase):
                    RETURN n.age /* Also a block comment*/"""
         actual_result = self.graph.query(query)
         expected_result = [[34]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
         query = """/* A block comment*/ MATCH (n)  // This is a comment
                 /* This is a block comment */
@@ -348,7 +350,7 @@ class testQueryValidationFlow(FlowTestsBase):
                 RETURN n.age /* Also a block comment*/"""
         actual_result = self.graph.query(query)
         expected_result = [[34]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
         query = """// This is a comment
                 MATCH (n)  // This is a comment
@@ -357,13 +359,13 @@ class testQueryValidationFlow(FlowTestsBase):
                 RETURN n.age /* Also a block comment*/"""
         actual_result = self.graph.query(query)
         expected_result = [[34]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
         query = """MATCH (n)  /* This is a block comment */ WHERE EXISTS(n.age)
                 RETURN n.age /* Also a block comment*/"""
         actual_result = self.graph.query(query)
         expected_result = [[34]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     # Validate procedure call refrences and definitions
     def test22_procedure_validations(self):
@@ -434,10 +436,10 @@ class testQueryValidationFlow(FlowTestsBase):
         for query in queries:
             try:
                 self.graph.query(query)
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError as e:
                 # Expecting an error.
-                self.env.assertContains("Expected boolean predicate", str(e))
+                assert "Expected boolean predicate" in str(e)
                 pass
 
     # The NOT operator does not compare left and right side expressions.
@@ -551,13 +553,13 @@ class testQueryValidationFlow(FlowTestsBase):
             assert(False)
         except redis.ResponseError as e:
             # Expecting an error.
-            self.env.assertContains("undefined attribute", str(e))
+            assert "undefined attribute" in str(e)
 
         # MATCH clauses should be able to use self-referential properties as existential filters.
         query = """MATCH (a {age: a.age}) RETURN a.age"""
         actual_result = self.graph.query(query)
         expected_result = [[34]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
         # A self-reference nested inside a comprehension is the same error, but
         # it used to reach evaluation and crash the server in GraphEntity_Keys.
@@ -588,19 +590,17 @@ class testQueryValidationFlow(FlowTestsBase):
                 self.graph.query(query)
                 assert(False)
             except redis.ResponseError as e:
-                self.env.assertContains(expected, str(e))
+                assert expected in str(e)
 
         # the rejected CREATEs must not have partially applied
-        self.env.assertEqual(
-                self.graph.query("MATCH (n) RETURN count(n)").result_set[0][0],
-                node_count)
+        assert self.graph.query("MATCH (n) RETURN count(n)").result_set[0][0] == node_count
 
     # Test a query that allocates a large buffer.
     def test35_large_query(self):
         retval = "abcdef" * 1_000
         query = "RETURN " + "\"" + retval + "\""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set[0][0], retval)
+        assert actual_result.result_set[0][0] == retval
 
     def test36_multiple_proc_calls(self):
         query = """MATCH (a)
@@ -609,7 +609,7 @@ class testQueryValidationFlow(FlowTestsBase):
                    CALL algo.BFS(b, 3, NULL) YIELD nodes as ns2
                    RETURN ns1"""
         plan = str(self.graph.explain(query))
-        self.env.assertTrue(plan.count("ProcedureCall") == 2)
+        assert plan.count("ProcedureCall") == 2
 
     def test37_list_comprehension_missuse(self):
         # all expect list comprehension,
@@ -640,7 +640,7 @@ class testQueryValidationFlow(FlowTestsBase):
                 self.graph.query(q)
                 assert(False)
             except redis.ResponseError as e:
-                self.env.assertContains("All sub queries in a UNION must have the same column names", str(e))
+                assert "All sub queries in a UNION must have the same column names" in str(e)
 
     def test39_non_single_statement_query(self):
         queries = [";",      # Error: could not parse query
@@ -660,7 +660,7 @@ class testQueryValidationFlow(FlowTestsBase):
                 self.graph.query(q)
                 assert(False)
             except redis.ResponseError as e:
-                self.env.assertContains("query with more than one statement is not supported", str(e))
+                assert "query with more than one statement is not supported" in str(e)
 
         queries = ["RETURN 1;",
                    "RETURN 1;;",
@@ -669,7 +669,7 @@ class testQueryValidationFlow(FlowTestsBase):
                    "RETURN 1; \n;"]
         for q in queries:
             res = self.graph.query(q)
-            self.env.assertEqual(res.result_set, [[1]])
+            assert res.result_set == [[1]]
 
     def test40_compile_time_errors_in_star_projections(self):
         # validate that parser errors are handled correctly
@@ -679,7 +679,7 @@ class testQueryValidationFlow(FlowTestsBase):
         for query in queries:
             try:
                 self.graph.query(query)
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError:
                 pass
 
@@ -694,7 +694,7 @@ class testQueryValidationFlow(FlowTestsBase):
         for query in queries:
             try:
                 self.graph.query(query)
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError:
                 pass
 
@@ -712,7 +712,7 @@ class testQueryValidationFlow(FlowTestsBase):
                 self.graph.query(q)
                 assert(False)
             except redis.ResponseError as e:
-                self.env.assertContains("Multiple result columns with the same name are not supported", str(e))
+                assert "Multiple result columns with the same name are not supported" in str(e)
 
     # Test fail with unknown function.
     def test42_unknown_function(self):
@@ -729,7 +729,7 @@ class testQueryValidationFlow(FlowTestsBase):
                 self.graph.query(q)
                 assert(False)
             except redis.ResponseError as e:
-                self.env.assertContains("Unknown function", str(e))
+                assert "Unknown function" in str(e)
     
     # Variable length edges are not allowed in CREATE or MERGE clauses.
     def test43_invalid_variable_length_edge_use(self):
@@ -742,9 +742,9 @@ class testQueryValidationFlow(FlowTestsBase):
         for q in queries:
             try:
                 self.graph.query(q)
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError as e:
-                self.env.assertContains("Variable length relationships cannot be used in", str(e))
+                assert "Variable length relationships cannot be used in" in str(e)
 
     def test44_undefined_variables(self):
         # invalid usage of undefined variables in a `WITH` clause
@@ -763,10 +763,10 @@ class testQueryValidationFlow(FlowTestsBase):
         for query in invalid_queries:
             try:
                 self.graph.query(query)
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError as e:
                 # Expecting an error.
-                self.env.assertContains("'a' not defined", str(e))
+                assert "'a' not defined" in str(e)
 
         # invalid usage of undefined variables in a `RETURN` clause
         invalid_queries = [
@@ -781,10 +781,10 @@ class testQueryValidationFlow(FlowTestsBase):
         for query in invalid_queries:
             try:
                 self.graph.query(query)
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError as e:
                 # Expecting an error.
-                self.env.assertContains("'a' not defined", str(e))
+                assert "'a' not defined" in str(e)
 
     def test45_union_scope(self):
         # make sure OPTIONAL MATCH followed by a MATCH clause in a different
@@ -812,10 +812,10 @@ class testQueryValidationFlow(FlowTestsBase):
             # https://github.com/FalkorDB/FalkorDB/issues/465
             try:
                 g.query("WITH NULL AS a0 MATCH ()-[a0]-()-[a0]-() RETURN 1")
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError as e:
                 # Expecting an error.
-                self.env.assertContains("same relationship variable", str(e))
+                assert "same relationship variable" in str(e)
 
             # referencing a bound relationship variable from a pattern
             # predicate is legal - each pattern uses it once - and used to be
@@ -824,7 +824,7 @@ class testQueryValidationFlow(FlowTestsBase):
             actual = g.query("""MATCH (n0)-[r0]->(n0)
                                 WHERE ()<-[r0]-(n0)
                                 RETURN n0.name""")
-            self.env.assertEqual(actual.result_set, [['A']])
+            assert actual.result_set == [['A']]
 
             # a relationship variable repeated inside a pattern predicate,
             # reached through WITH, used to segfault. Rejecting it and
@@ -845,15 +845,14 @@ class testQueryValidationFlow(FlowTestsBase):
 
             for q in queries:
                 try:
-                    self.env.assertEqual(g.query(q).result_set, [])
+                    assert g.query(q).result_set == []
                 except redis.ResponseError:
                     # a clean rejection is acceptable, a crash is not
                     pass
 
                 # the server must still answer - the crash used to arrive
                 # asynchronously, after the reply
-                self.env.assertEqual(
-                        g.query("MATCH (n:P) RETURN count(n)").result_set, [[3]])
+                assert g.query("MATCH (n:P) RETURN count(n)").result_set == [[3]]
         finally:
             g.delete()
 
@@ -885,11 +884,9 @@ class testQueryValidationFlow(FlowTestsBase):
             for q in queries:
                 try:
                     g.query(q)
-                    self.env.assertTrue(False)
+                    assert False
                 except redis.ResponseError as e:
-                    self.env.assertContains(
-                            "Encountered unhandled type in inlined properties",
-                            str(e))
+                    assert "Encountered unhandled type in inlined properties" in str(e)
 
             # inside a pattern predicate's properties it is rejected too; the
             # predicate parse falls back, so only require a clean error
@@ -900,7 +897,7 @@ class testQueryValidationFlow(FlowTestsBase):
                            RETURN 1""")
             except redis.ResponseError:
                 rejected = True
-            self.env.assertTrue(rejected)
+            assert rejected
 
             # index OPTIONS are evaluated once, with no input row to run a
             # sub-plan on
@@ -911,15 +908,15 @@ class testQueryValidationFlow(FlowTestsBase):
                          {language: head([(a)-->() | 'english'])}"""]:
                 try:
                     g.query(q)
-                    self.env.assertTrue(False)
+                    assert False
                 except redis.ResponseError as e:
-                    self.env.assertContains("not supported in index OPTIONS", str(e))
+                    assert "not supported in index OPTIONS" in str(e)
 
             # the server survived, and a pattern comprehension outside inline
             # properties, over a pattern with inline properties, still works
             actual = g.query("""MATCH (a)-[{k:1}]->()
                                 RETURN [(a)-[{k:1}]->(x) | x.k] AS r""")
-            self.env.assertEqual(actual.result_set, [[[1]]])
+            assert actual.result_set == [[[1]]]
         finally:
             g.delete()
 
@@ -979,7 +976,7 @@ class testQueryValidationFlow(FlowTestsBase):
             ]
             for write, read, expected in queries:
                 g.query(write)
-                self.env.assertEqual(g.query(read).result_set, expected)
+                assert g.query(read).result_set == expected
                 reset()
 
             # SET applies its items in order: a comprehension sees what the
@@ -989,11 +986,11 @@ class testQueryValidationFlow(FlowTestsBase):
                    SET n.p = 1, n.q = head([(n)-->() | n.p]), n.r = n.q + 1
                    SET n.s = head([(n)-->() | n.r]), n.p = 5
                    RETURN n.p, n.q, n.r, n.s"""
-            self.env.assertEqual(g.query(q).result_set, [[5, 1, 2, 2]])
+            assert g.query(q).result_set == [[5, 1, 2, 2]]
             q = """MATCH (n:A {name: 'a'})
                    SET n.t = head([(n)-->() | n.u]), n.u = 1
                    RETURN n.t, n.u"""
-            self.env.assertEqual(g.query(q).result_set, [[None, 1]])
+            assert g.query(q).result_set == [[None, 1]]
             reset()
 
             # a SET feeding a RETURN inside a UNION branch; the branch's
@@ -1003,7 +1000,7 @@ class testQueryValidationFlow(FlowTestsBase):
                    UNION
                    RETURN 'z' AS name, 9 AS p"""
             actual = sorted(g.query(q).result_set)
-            self.env.assertEqual(actual, [['a', 1], ['b', 0], ['z', 9]])
+            assert actual == [['a', 1], ['b', 0], ['z', 9]]
             reset()
 
             # procedure arguments and YIELD ... WHERE
@@ -1011,7 +1008,7 @@ class testQueryValidationFlow(FlowTestsBase):
                    CALL db.labels() YIELD label
                    WHERE size([(n)-->() | 1]) = 1
                    RETURN label"""
-            self.env.assertEqual(g.query(q).result_set, [['A']])
+            assert g.query(q).result_set == [['A']]
 
             g.query("CREATE FULLTEXT INDEX FOR (n:A) ON (n.name)")
             wait_for_indices_to_sync(g)
@@ -1019,20 +1016,20 @@ class testQueryValidationFlow(FlowTestsBase):
                    CALL db.idx.fulltext.queryNodes('A', head([(n)-->(y) | y.name]))
                    YIELD node
                    RETURN node.name"""
-            self.env.assertEqual(g.query(q).result_set, [['b']])
+            assert g.query(q).result_set == [['b']]
             q = """CALL db.idx.fulltext.queryNodes('A', 'a|b') YIELD node
                    WHERE size([(node)-->() | 1]) = 1
                    RETURN node.name"""
-            self.env.assertEqual(g.query(q).result_set, [['a']])
+            assert g.query(q).result_set == [['a']]
 
             # the index drop is planned with a label known up front, so a
             # computed one is rejected rather than tripping the planner
             try:
                 g.query("""MATCH (n:A {name: 'a'})
                            CALL db.idx.fulltext.drop(head([(n)-->() | 'A']))""")
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError as e:
-                self.env.assertContains("must be a string literal", str(e))
+                assert "must be a string literal" in str(e)
 
             # MERGE applies ON CREATE / ON MATCH itself, after matching, so
             # there is no place to run a sub-plan; rejected as in FalkorDB C
@@ -1040,13 +1037,12 @@ class testQueryValidationFlow(FlowTestsBase):
                       "MERGE (n:B) ON CREATE SET n.p = size([(x)-->() | 1])"]:
                 try:
                     g.query(q)
-                    self.env.assertTrue(False)
+                    assert False
                 except redis.ResponseError as e:
-                    self.env.assertContains("not supported in MERGE", str(e))
+                    assert "not supported in MERGE" in str(e)
 
             # the server is still up
-            self.env.assertEqual(
-                    g.query("MATCH (n:A) RETURN count(n)").result_set, [[2]])
+            assert g.query("MATCH (n:A) RETURN count(n)").result_set == [[2]]
         finally:
             g.delete()
 
@@ -1086,7 +1082,7 @@ class testQueryValidationFlow(FlowTestsBase):
                 if expected is None:
                     actual = [row[:1] for row in actual]
                     expected = [['b'], ['a'], ['c']]
-                self.env.assertEqual(actual, expected)
+                assert actual == expected
         finally:
             g.delete()
 
@@ -1099,29 +1095,28 @@ class testQueryValidationFlow(FlowTestsBase):
             g.query("CREATE (:A {name: 'a'}), (:A {name: 'b'})")
 
             q = "CALL { MATCH (n:A) SET n.p = 1 } RETURN 1 AS one"
-            self.env.assertEqual(g.query(q).result_set, [[1]])
+            assert g.query(q).result_set == [[1]]
 
             q = """CALL { MATCH (n:A) SET n.p = 2 }
                    MATCH (m:A) RETURN m.name, m.p ORDER BY m.name"""
-            self.env.assertEqual(g.query(q).result_set, [['a', 2], ['b', 2]])
+            assert g.query(q).result_set == [['a', 2], ['b', 2]]
 
             # a correlated body matching several rows per outer row
             q = """MATCH (n:A {name: 'a'})
                    CALL { WITH n MATCH (m:A) SET m.p = 3 }
                    RETURN n.name"""
-            self.env.assertEqual(g.query(q).result_set, [['a']])
+            assert g.query(q).result_set == [['a']]
 
             # a body producing no rows still keeps the outer row
             q = "CALL { MATCH (n:Missing) SET n.p = 1 } RETURN 1 AS one"
-            self.env.assertEqual(g.query(q).result_set, [[1]])
+            assert g.query(q).result_set == [[1]]
 
             # every row of the body still runs
             q = """UNWIND [1, 2] AS i
                    CALL { WITH i UNWIND range(1, i) AS j CREATE (:T {i: i, j: j}) }
                    RETURN i"""
-            self.env.assertEqual(g.query(q).result_set, [[1], [2]])
-            self.env.assertEqual(
-                    g.query("MATCH (t:T) RETURN count(t)").result_set, [[3]])
+            assert g.query(q).result_set == [[1], [2]]
+            assert g.query("MATCH (t:T) RETURN count(t)").result_set == [[3]]
         finally:
             g.delete()
 
@@ -1177,12 +1172,12 @@ class testQueryValidationFlow(FlowTestsBase):
                  [[False, True]]),
             ]
             for q, expected in queries:
-                self.env.assertEqual(g.query(q).result_set, expected)
+                assert g.query(q).result_set == expected
 
             # in a write clause
             g.query(ns + "FOREACH (x IN ns | SET x.c = size([(x)-->() | 1]))")
             actual = g.query("MATCH (n:N) RETURN n.name, n.c ORDER BY n.name").result_set
-            self.env.assertEqual(actual, [['a', 1], ['b', 0]])
+            assert actual == [['a', 1], ['b', 0]]
         finally:
             g.delete()
 
@@ -1196,9 +1191,9 @@ class testQueryValidationFlow(FlowTestsBase):
         for cmd in ("GRAPH.QUERY", "GRAPH.RO_QUERY", "GRAPH.EXPLAIN"):
             msg = assert_error_reply(self.env, con, cmd, GRAPH_ID,
                                      "MATCH (n:Person {name:'一'}) RETURN n +")
-            self.env.assertContains("'一'", msg)
+            assert "'一'" in msg
             msg = assert_error_reply(self.env, con, cmd, GRAPH_ID, "RETURN 'Ā中文' +")
-            self.env.assertContains("Ā中文", msg)
+            assert "Ā中文" in msg
 
     def test53_paren_update_targets_and_colon_joined_types(self):
         # a parenthesized SET/REMOVE target only opens a property lookup, and
@@ -1215,16 +1210,16 @@ class testQueryValidationFlow(FlowTestsBase):
                       "MATCH ()-[r:A:B]->() RETURN count(r)"]:
                 try:
                     g.query(q)
-                    self.env.assertTrue(False, message=q)
+                    assert False, q
                 except redis.ResponseError as e:
-                    self.env.assertContains("Invalid input", str(e))
+                    assert "Invalid input" in str(e)
             # nothing was written by the rejected updates
             res = g.query("MATCH (n:N) RETURN n.x, labels(n)").result_set
-            self.env.assertEqual(res, [[1, ['N']]])
+            assert res == [[1, ['N']]]
             # the valid spellings still work
             g.query("MATCH (n:N) SET (n).x = 2")
             res = g.query("MATCH (n:N)-[:A|:B]->() RETURN n.x").result_set
-            self.env.assertEqual(res, [[2]])
+            assert res == [[2]]
         finally:
             g.delete()
 
@@ -1244,16 +1239,16 @@ class testQueryValidationFlow(FlowTestsBase):
             for query in queries:
                 try:
                     g.query(query)
-                    self.env.assertTrue(False, message=query)
+                    assert False, query
                 except redis.ResponseError as e:
-                    self.env.assertContains("Query cannot conclude with WITH", str(e))
+                    assert "Query cannot conclude with WITH" in str(e)
 
             # the rejected CREATE did not run
-            self.env.assertEqual(g.query("MATCH (n) RETURN count(n)").result_set, [[0]])
+            assert g.query("MATCH (n) RETURN count(n)").result_set == [[0]]
 
             # WITH followed by a RETURN or an update clause is fine
-            self.env.assertEqual(g.query("WITH 1 AS x RETURN x").result_set, [[1]])
+            assert g.query("WITH 1 AS x RETURN x").result_set == [[1]]
             g.query("WITH 1 AS x CREATE (:N {x: x})")
-            self.env.assertEqual(g.query("MATCH (n:N) RETURN n.x").result_set, [[1]])
+            assert g.query("MATCH (n:N) RETURN n.x").result_set == [[1]]
         finally:
             g.delete()

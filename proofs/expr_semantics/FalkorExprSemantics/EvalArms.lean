@@ -160,7 +160,9 @@ theorem evalRev_ok : ∀ (cs : List (E V)) (vs : List V),
 /-! ## Function calls -/
 
 /-- The runtime is checked before any argument is evaluated: a call under the constant
-evaluator errors even when an argument would. -/
+evaluator errors even when an argument would. (`size(<list comprehension>)` is not an
+`E.func`: since #3437 it is counted without the runtime check, so `ExprEval::constant()` with
+`NO_ROW` errors "Variable not found" on it instead; both callers only test for `Ok(true)`.) -/
 theorem func_constant_errors (f : Fn V) (cs : List (E V)) :
     evalNode O Ev.constant c env (.func f cs) = .error "not a constant expression" := by
   simp [evalNode, Ev.constant, Ev.rt, bind, Except.bind]
@@ -208,6 +210,7 @@ def allEqLoop (cmp : V → V → Ordering × Flag) (null : V) (bool : Bool → V
     | (.eq, _) => allEqLoop cmp null bool prev ns
     | _ => .ok (bool false)
 
+-- RUST graph/src/runtime/eval.rs `all_equals` [PROVEN] EvalArms.allEquals (lazy iterator, prev = first element): allEquals_two, allEquals_stops; evalCmp Eq: vec_cmp_generic, evalCmp_eq_shape, int_float_eq_not_transitive; = columnar compare_values Eq (columnar CoreOps.allEq_rowCmp)
 def allEquals (cmp : V → V → Ordering × Flag) (null : V) (bool : Bool → V) :
     List (Unit → Except String V) → Except String V
   | [] => .error "Eq operator requires at least two arguments"
@@ -225,6 +228,7 @@ def allNeqLoop (cmp : V → V → Ordering × Flag) (null : V) (bool : Bool → 
     | (_, .nan) | (_, .disjoint) | (.lt, _) | (.gt, _) => allNeqLoop cmp null bool prev ns
     | (.eq, .none) => .ok (bool false)
 
+-- RUST graph/src/runtime/eval.rs `all_not_equals` [PROVEN] EvalArms.allNotEquals: allNotEquals_two; evalCmp Neq (#2917): vec_cmp_generic, neq_eq_not_eq; = columnar compare_values Neq (columnar CoreOps.allNeq_rowCmp)
 def allNotEquals (cmp : V → V → Ordering × Flag) (null : V) (bool : Bool → V) :
     List (Unit → Except String V) → Except String V
   | [] => .error "Eq operator requires at least two arguments"

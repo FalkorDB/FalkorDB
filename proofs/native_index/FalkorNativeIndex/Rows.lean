@@ -21,12 +21,22 @@ theorem ofKeys_filter_contains (ks : List Nat) (o : KeySet) (k : Nat) :
   by_cases h1 : k ∈ ks <;> by_cases h2 : o.contains k = true <;> simp [List.mem_filter, h1, h2]
 
 theorem keyset_and_contains (a b : KeySet) (k : Nat) : (a.and b).contains k = (a.contains k && b.contains k) := by
-  rcases a with _ | ka | ⟨lo, hi⟩ | ks <;> rcases b with _ | kb | ⟨lo', hi'⟩ | ks'
+  have pt : ∀ (o : KeySet) (kk : Nat), (if o.contains kk = true then KeySet.point kk else KeySet.empty).contains k =
+      ((kk == k) && o.contains k) := by
+    intro o kk; rw [ctn_ite]
+    by_cases h : kk = k
+    · subst h; simp [KeySet.contains]
+    · simp [KeySet.contains, beq_false_of_ne h]
+  have win : ∀ x y : KeySet, (KeySet.ofWindows (overlaps x.windowsOf y.windowsOf)).contains k =
+      ((KeySet.windows x.windowsOf).contains k && (KeySet.windows y.windowsOf).contains k) := by
+    intro x y; rw [ofWindows_contains, overlaps_contains]
+  rcases a with _ | ka | ⟨lo, hi⟩ | ks | wa <;> rcases b with _ | kb | ⟨lo', hi'⟩ | ks' | wb
   -- a = empty
   · simp [KeySet.and, KeySet.contains]
   · simp only [KeySet.and]; rw [ctn_ite]; simp [KeySet.contains]
   · simp [KeySet.and, KeySet.contains]
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp [KeySet.contains]
+  · simp [KeySet.and, KeySet.contains]
   -- a = point
   · simp only [KeySet.and]; rw [ctn_ite]; simp [KeySet.contains]
   · simp only [KeySet.and]; rw [ctn_ite]
@@ -34,20 +44,12 @@ theorem keyset_and_contains (a b : KeySet) (k : Nat) : (a.and b).contains k = (a
     · subst h
       by_cases h2 : kb = ka <;> simp [KeySet.contains, h2]
     · simp [KeySet.contains, beq_false_of_ne h]
-  · simp only [KeySet.and]; rw [ctn_ite]
-    by_cases h : ka = k
-    · subst h; simp [KeySet.contains]
-    · simp [KeySet.contains, beq_false_of_ne h]
-  · simp only [KeySet.and]; rw [ctn_ite]
-    by_cases h : ka = k
-    · subst h; simp [KeySet.contains]
-    · simp [KeySet.contains, beq_false_of_ne h]
+  · simp only [KeySet.and]; rw [pt]; rfl
+  · simp only [KeySet.and]; rw [pt]; rfl
+  · simp only [KeySet.and]; rw [pt]; rfl
   -- a = range
   · simp [KeySet.and, KeySet.contains]
-  · simp only [KeySet.and]; rw [ctn_ite]
-    by_cases h : kb = k
-    · subst h; simp [KeySet.contains]
-    · simp [KeySet.contains, beq_false_of_ne h]
+  · simp only [KeySet.and]; rw [pt, Bool.and_comm]; rfl
   · simp only [KeySet.and]
     by_cases hc : max lo lo' ≤ min hi hi'
     · rw [if_pos hc, Bool.eq_iff_iff]
@@ -58,14 +60,19 @@ theorem keyset_and_contains (a b : KeySet) (k : Nat) : (a.and b).contains k = (a
       · intro h; exact h.elim
       · rintro ⟨⟨h1, h2⟩, h3, h4⟩; omega
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp only [KeySet.contains]; rw [Bool.and_comm]
+  · simp only [KeySet.and]; rw [win]; simp [KeySet.windowsOf, KeySet.contains]
   -- a = keys
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp [KeySet.contains]
-  · simp only [KeySet.and]; rw [ctn_ite]
-    by_cases h : kb = k
-    · subst h; simp [KeySet.contains]
-    · simp [KeySet.contains, beq_false_of_ne h]
+  · simp only [KeySet.and]; rw [pt, Bool.and_comm]; rfl
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp [KeySet.contains]
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp [KeySet.contains]
+  · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp [KeySet.contains]
+  -- a = windows (#2527)
+  · simp [KeySet.and, KeySet.contains]
+  · simp only [KeySet.and]; rw [pt, Bool.and_comm]; rfl
+  · simp only [KeySet.and]; rw [win]; simp [KeySet.windowsOf, KeySet.contains]
+  · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp only [KeySet.contains]; rw [Bool.and_comm]
+  · simp only [KeySet.and]; rw [win]; simp [KeySet.windowsOf]
 
 /-! ## `atoms` (`range.rs`) -/
 
@@ -124,7 +131,7 @@ theorem atoms_same : ∀ (m : IndexQuery) (b : Bool) (as : List IndexQuery), sam
   | .range .., b, as, hs, h => by simp [sameCombinator] at hs
   | .inList .., b, as, hs, h => by simp [sameCombinator] at hs
   | .arrayContains .., b, as, hs, h => by simp [sameCombinator] at hs
-  | .point _, b, as, hs, h => by simp [sameCombinator] at hs
+  | .point .., b, as, hs, h => by simp [sameCombinator] at hs
 end
 
 /-- **No atom of an `AND` is itself an `AND`** (`conjunction`'s `debug_assert!`, `range.rs`): the
@@ -189,6 +196,7 @@ theorem selection_and_matches (a b : Selection) (v : Value) :
 The streams of a union across attributes, read one after another, each doc yielded once. State: the
 streams not started, the rest of the current stream, the docs yielded so far. -/
 
+-- RUST graph/src/index/falkordb/docs.rs `<DistinctIter as Iterator>::next` [PROVEN] Rows.lean distinctGo/distinctRem: distinctGo_spec, distinctIter_next_spec (yields the first not-yet-yielded doc and leaves the rest; None only when nothing is left); drained = distinctDocs (Query.lean distinctDocs_mem); #3738 dedupe flag (DistinctDisjoint.lean distinctGoD): distinctGoD_true (dedupe on = distinctGo), distinctGoD_false_spec (dedupe off: the chained streams, nothing remembered), chainRem_disjoint
 /-- `DistinctIter::next`'s loop (`numeric.rs`), with a fuel that every iteration spends (each one
     consumes a doc of the current stream or starts a stream, so it terminates). -/
 def distinctGo : Nat → List Nat → List (List Nat) → List Nat →
@@ -273,6 +281,7 @@ theorem distinctIter_next_spec (seen : List Nat) (streams : List (List Nat)) (cu
     (Nat.lt_succ_self _)
   exact ⟨fun d st cu se h => (h1 d st cu se h).2, h2⟩
 
+-- RUST graph/src/index/falkordb/docs.rs `DistinctIter::new` [PROVEN] cross-attribute union (#3737): the streams in order, nothing yielded: Rows.lean distinctRem_initial (distinctRem [] streams [] = distinctDocs streams); #3738 dedupe = true: distinctGoD_true
 /-- Started from nothing, the iterator's remaining output is the union `distinctDocs`. -/
 theorem distinctRem_initial (streams : List (List Nat)) : distinctRem [] [] [] = [] ∧
     distinctRem [] streams [] = distinctDocs streams := by
@@ -284,9 +293,11 @@ theorem distinctRem_initial (streams : List (List Nat)) : distinctRem [] [] [] =
 
 /-! ## What the builder asks of a version (`versioned.rs`) -/
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::index_generation` [PROVEN] Rows.lean indexGeneration (the entry's generation and whether it is Building)
 /-- `Graph::index_generation` (`versioned.rs`): the entry's generation and whether it is `Building`. -/
 def indexGeneration (en : Option EN) : Option (Nat × Bool) := en.map (fun e => (e.generation, e.isBuilding))
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::building_since` [PROVEN] Rows.lean buildingSince: buildingSince_iff (Building here, absent or another generation in `older`)
 /-- `Graph::building_since` (`versioned.rs`): the generation of an entry that is `Building` here and,
     in `older`, absent or another generation. -/
 def buildingSince (ours older : Option EN) : Option Nat :=
@@ -305,6 +316,7 @@ theorem buildingSince_iff (ours older : Option EN) (g : Nat) :
       by_cases hb : o.isBuilding = true <;> by_cases hg : t.generation = o.generation <;>
         simp [Option.filter, hb, hg] <;> omega
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexes_to_build_since` [PROVEN] Rows.lean indexesToBuildSince: mem_indexesToBuildSince, indexesToBuildSince_idle
 /-- `Graph::indexes_to_build_since` (`versioned.rs`): the indexes `ours` holds `Building` that `older`
     does not hold as the same index, with their generations. -/
 def indexesToBuildSince {α : Type} (names : List α) (ours older : α → Option EN) : List (α × Nat) :=
@@ -328,6 +340,8 @@ theorem indexesToBuildSince_idle {α : Type} (names : List α) (ours older : α 
 
 /-! ## The accessors of the managed index and the builder's sizing -/
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::is_ready` [PROVEN] FalkorDbIndex.isReady (Rows.lean): isReady_iff, isReady_readyNumeric
+-- RUST graph/src/graph/graph.rs `Graph::native_column_ready` [PROVEN] FalkorDbIndex.isReady (Rows.lean, returns is_ready; the BuildingIndexPlan record is a counter no theorem reads, #4133): isReady_iff, isReady_readyNumeric
 /-- `FalkorDbIndex::is_ready` (`falkordb_index.rs`): the column exists and is not `Building`. -/
 def FalkorDbIndex.isReady (x : FalkorDbIndex) (e : EntityType) (l a : String) : Bool :=
   (x.entry e l a).any (fun en => !en.isBuilding)
@@ -345,6 +359,7 @@ theorem isReady_readyNumeric (x : FalkorDbIndex) (e : EntityType) (l a : String)
   | none => simp
   | some en => cases hb : en.isBuilding <;> simp [hb]
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::has_building_columns` [PROVEN] FalkorDbIndex.hasBuildingColumns (Rows.lean): hasBuildingColumns_iff
 /-- `FalkorDbIndex::has_building_columns` (`falkordb_index.rs`): some column of either kind is
     `Building`. -/
 def FalkorDbIndex.hasBuildingColumns (x : FalkorDbIndex) : Bool :=
@@ -355,11 +370,13 @@ theorem hasBuildingColumns_iff (x : FalkorDbIndex) :
       (∃ p ∈ x.nodeColumns, p.2.isBuilding = true) ∨ (∃ p ∈ x.edgeColumns, p.2.isBuilding = true) := by
   simp [FalkorDbIndex.hasBuildingColumns, List.any_eq_true]
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::column` [PROVEN] reaches the RangeIndex of the entry: column_is_numeric (FalkorDbIndex.numeric)
 /-- `FalkorDbIndex::column` / `column_mut` (`falkordb_index.rs`) reach the `RangeIndex` of the
     entry (`IndexColumn::Range`, the only variant): the model's `numeric`/`setNumeric`. -/
 theorem column_is_numeric (x : FalkorDbIndex) (e : EntityType) (l a : String) :
     x.numeric e l a = (x.entry e l a).map (fun en => en.index.ix) := rfl
 
+-- RUST graph/src/index/falkordb/online_build.rs `Sizing::batch` [PROVEN] Rows.lean sizingBatch: sizingBatch_spec (read, between floor and limit)
 /-- `Sizing::batch` (`online_build.rs`): `read`, between `floor` and `limit`. -/
 def sizingBatch (floor read limit : Nat) : Nat := max (min read limit) floor
 
@@ -369,6 +386,7 @@ theorem sizingBatch_spec (floor read limit : Nat) :
   unfold sizingBatch
   refine ⟨by omega, by omega, by intro h1 h2; omega⟩
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::query` [PROVEN] NumericIndex.queryRange: queryRange_isSome_iff | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `RangeIndex::query` (`range.rs`): `Selection::of(query).map(|s| self.lookup(s))`. -/
 def NumericIndex.queryRange (ix : NumericIndex) (q : IndexQuery) : Option (List Nat) :=
   (Selection.of q).map ix.lookupSel

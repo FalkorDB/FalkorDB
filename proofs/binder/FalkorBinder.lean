@@ -3,7 +3,7 @@
 
 The binder's scopes: what a variable id refers to and when ids collide. Models
 `graph/src/planner/binder.rs` and the id-minting side of `graph/src/planner/mod.rs`.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 import FalkorBinder.Table
 import FalkorBinder.Resolve

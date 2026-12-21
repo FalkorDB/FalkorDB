@@ -112,13 +112,16 @@
 //! (`Resident ⇄ Cold` is cache state over identical bytes, and must be mutable
 //! from outside the versioned tree) — not for versioned state.
 
+use arcstr::ArcStr;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
 
-use super::graphblas::serialization::{Decode, Encode, Reader, Writer};
+use super::graphblas::serialization::{
+    Decode, Encode, Reader, Writer, check_count_fits, vec_for_entries,
+};
 use super::schema::NameMap;
 use crate::runtime::value::Value;
 
@@ -142,7 +145,7 @@ impl AttrNameMap {
     #[must_use]
     pub fn get_index_of(
         &self,
-        name: &Arc<String>,
+        name: &ArcStr,
     ) -> Option<usize> {
         self.id_of(name)
     }
@@ -154,7 +157,7 @@ impl AttrNameMap {
     /// `get_or_create` and compare against [`ATTRIBUTE_ID_NONE`].
     pub fn insert(
         &mut self,
-        name: &Arc<String>,
+        name: &ArcStr,
     ) {
         self.get_or_insert(name);
     }
@@ -181,7 +184,7 @@ impl AttrNameMap {
     /// list's capacity, which [`NameMap::get_or_insert`] enforces.
     pub fn get_or_create(
         &mut self,
-        name: &Arc<String>,
+        name: &ArcStr,
     ) -> u16 {
         self.get_or_insert(name)
             .and_then(|id| u16::try_from(id).ok())
@@ -1085,12 +1088,27 @@ impl DataBlock {
 pub struct AttributeStore {
     /// Block-allocated per-entity attribute spans (COW across MVCC versions).
     data: DataBlock,
+    /// One past the highest entity id a decode may store, when set. A restore
+    /// payload names the entity of every span it carries, and the directory
+    /// grows to reach it, so an id the header's counts cannot account for is
+    /// refused before it sizes anything.
+    id_bound: Option<u64>,
 }
 
 impl AttributeStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty store for decoding a payload whose entity ids are all below
+    /// `id_bound` (see [`AttributeStore::id_bound`]).
+    #[must_use]
+    pub fn with_id_bound(id_bound: u64) -> Self {
+        Self {
+            id_bound: Some(id_bound),
+            ..Self::default()
+        }
     }
 
     /// Cheap snapshot clone for a new MVCC version: one root `Arc` bump, which
@@ -1114,6 +1132,45 @@ impl AttributeStore {
         attr_idx: u16,
     ) -> Option<Value> {
         self.data.get(key)?.get(attr_idx)
+    }
+
+    /// Integer-lane variant of [`Self::get_attrs_by_idx_batch_into`]: pushes
+    /// one `i64` per key into `out`, calling `on_null(i)` (and pushing a `0`
+    /// placeholder) where key `i` has no value or a null one. Reads the packed
+    /// payload directly, so no `Value` is built, classified or dropped per key.
+    ///
+    /// Returns `false` at the first value that is neither an integer nor null;
+    /// `out` then holds a partial result the caller discards.
+    pub fn get_int_attrs_by_idx_batch_into(
+        &self,
+        keys: &[u64],
+        attr_idx: u16,
+        out: &mut Vec<i64>,
+        mut on_null: impl FnMut(usize),
+    ) -> bool {
+        out.reserve(keys.len());
+        for (i, &key) in keys.iter().enumerate() {
+            let entry = self.data.get(key).and_then(|span| {
+                let entries = span.entries();
+                entries
+                    .binary_search_by_key(&attr_idx, |attr| attr.id)
+                    .ok()
+                    .map(|pos| entries[pos])
+            });
+            match entry {
+                Some(PackedAttr {
+                    tag: Tag::Int,
+                    payload,
+                    ..
+                }) => out.push(i64::from_le_bytes(payload)),
+                None | Some(PackedAttr { tag: Tag::Null, .. }) => {
+                    on_null(i);
+                    out.push(0);
+                }
+                Some(_) => return false,
+            }
+        }
+        true
     }
 
     /// Batch variant of `get_attr_by_idx` for a list of keys with the same
@@ -1460,11 +1517,34 @@ impl Decode<19> for AttributeStore {
         count: u64,
         attr_limit: usize,
     ) -> Result<(), String> {
+        // An entity is an id and an attribute count: 16 bytes in C's layout (8 a word), 18 in
+        // the tagged one. A C payload ending in entities without attributes holds exactly 16
+        // bytes for each, so 16 is the bound.
+        check_count_fits(r, "entity", count, 16)?;
         for _ in 0..count {
             let entity_id = r.read_unsigned()?;
+            if let Some(bound) = self.id_bound
+                && entity_id >= bound
+            {
+                return Err(format!(
+                    "entity id {entity_id} is out of range: the graph has {bound} ids"
+                ));
+            }
             let attr_count = r.read_unsigned()?;
+            // A span's length is a u16 (`set_span`): past MAX_ATTRIBUTES entries it
+            // would be truncated to zero and the restore would silently lose the
+            // entity's attributes. This is checked before the ids are read, so a
+            // huge count is refused without decoding its entries; a repeated id is
+            // refused below.
+            if attr_count > MAX_ATTRIBUTES as u64 {
+                return Err(format!(
+                    "entity {entity_id} declares {attr_count} attributes, more than the {MAX_ATTRIBUTES} allowed"
+                ));
+            }
 
-            let mut entries: Vec<(u16, Value)> = Vec::with_capacity(attr_count as usize);
+            // Reserved for the attributes the entity says it has, so a load does not regrow this
+            // once per entity; refused first when the payload cannot hold that many.
+            let mut entries: Vec<(u16, Value)> = vec_for_entries(r, "attribute", attr_count, 16)?;
             for _ in 0..attr_count {
                 // Narrow with `try_from`, not `as`: the id is a u64 on the wire, and
                 // truncating first would turn an encoded 65_536 into 0, which then
@@ -1486,6 +1566,12 @@ impl Decode<19> for AttributeStore {
 
             if !entries.is_empty() {
                 entries.sort_by_key(|(idx, _)| *idx);
+                // The encoder writes each id once. A repeated one would be stored
+                // twice, so lookups are ambiguous, and a later SET merging into the
+                // span can push it past u16::MAX entries and wrap its length to 0.
+                if let Some(w) = entries.windows(2).find(|w| w[0].0 == w[1].0) {
+                    return Err(format!("entity {entity_id} repeats attribute {}", w[0].0));
+                }
                 self.data.set_span(entity_id, &mut entries);
             }
         }
@@ -1498,8 +1584,8 @@ mod tests {
     use super::*;
     use crate::graph::schema::NameList;
 
-    fn name(s: &str) -> Arc<String> {
-        Arc::new(s.to_string())
+    fn name(s: &str) -> ArcStr {
+        ArcStr::from(s)
     }
 
     /// A store paired with the attribute dictionary that now lives on `Graph`.
@@ -1533,14 +1619,14 @@ mod tests {
 
         fn get_or_create_attr_id(
             &mut self,
-            attr: &Arc<String>,
+            attr: &ArcStr,
         ) -> u16 {
             self.names.get_or_create(attr)
         }
 
         fn get_attr_id(
             &self,
-            attr: &Arc<String>,
+            attr: &ArcStr,
         ) -> Option<usize> {
             self.names.get_index_of(attr)
         }
@@ -1548,7 +1634,7 @@ mod tests {
         fn get_attr(
             &self,
             key: u64,
-            attr: &Arc<String>,
+            attr: &ArcStr,
         ) -> Option<Value> {
             let idx = self.names.get_index_of(attr)? as u16;
             self.store.get_attr_by_idx(key, idx)
@@ -1557,7 +1643,7 @@ mod tests {
         fn get_all_attrs(
             &self,
             key: u64,
-        ) -> impl Iterator<Item = (Arc<String>, Value)> + '_ {
+        ) -> impl Iterator<Item = (ArcStr, Value)> + '_ {
             self.store
                 .get_all_attrs_by_id(key)
                 .filter_map(|(id, value)| self.names.get(id as usize).map(|n| (n.clone(), value)))
@@ -1621,9 +1707,9 @@ mod tests {
             Value::Date(19_723),
             Value::Time(-1),
             Value::Duration(i64::MAX),
-            Value::String(Arc::new("hello".to_string())),
+            Value::String(ArcStr::from("hello")),
             Value::List(Arc::new(
-                [Value::Int(1), Value::String(Arc::new("x".to_string()))]
+                [Value::Int(1), Value::String(ArcStr::from("x"))]
                     .into_iter()
                     .collect(),
             )),
@@ -1682,8 +1768,8 @@ mod tests {
 
     #[test]
     fn mixed_scalar_and_heap_interleaved() {
-        let s1 = Value::String(Arc::new("first".to_string()));
-        let s2 = Value::String(Arc::new("second".to_string()));
+        let s1 = Value::String(ArcStr::from("first"));
+        let s2 = Value::String(ArcStr::from("second"));
         let store = store_with(&[(
             1,
             &[
@@ -1702,15 +1788,15 @@ mod tests {
 
     #[test]
     fn heap_free_list_reuse_on_overwrite() {
-        let mut store = store_with(&[(1, &[("s", Value::String(Arc::new("old".to_string())))])]);
+        let mut store = store_with(&[(1, &[("s", Value::String(ArcStr::from("old")))])]);
         let s = store.get_or_create_attr_id(&name("s"));
         let mut attrs = FxHashMap::default();
-        attrs.insert(1u64, vec![(s, Value::String(Arc::new("new".to_string())))]);
+        attrs.insert(1u64, vec![(s, Value::String(ArcStr::from("new")))]);
         store.insert_attrs(&attrs).unwrap();
 
         assert_eq!(
             store.get_attr(1, &name("s")),
-            Some(Value::String(Arc::new("new".to_string())))
+            Some(Value::String(ArcStr::from("new")))
         );
         // The old string's heap slot must be recycled, not leaked.
         let block = store.data.block(0).unwrap();
@@ -1809,21 +1895,21 @@ mod tests {
 
     #[test]
     fn snapshot_isolation_heap_values() {
-        let v1 = store_with(&[(1, &[("s", Value::String(Arc::new("v1".to_string())))])]);
+        let v1 = store_with(&[(1, &[("s", Value::String(ArcStr::from("v1")))])]);
         let mut v2 = v1.new_version();
 
         let s = v2.get_or_create_attr_id(&name("s"));
         let mut attrs = FxHashMap::default();
-        attrs.insert(1u64, vec![(s, Value::String(Arc::new("v2".to_string())))]);
+        attrs.insert(1u64, vec![(s, Value::String(ArcStr::from("v2")))]);
         v2.insert_attrs(&attrs).unwrap();
 
         assert_eq!(
             v1.get_attr(1, &name("s")),
-            Some(Value::String(Arc::new("v1".to_string())))
+            Some(Value::String(ArcStr::from("v1")))
         );
         assert_eq!(
             v2.get_attr(1, &name("s")),
-            Some(Value::String(Arc::new("v2".to_string())))
+            Some(Value::String(ArcStr::from("v2")))
         );
     }
 
@@ -1861,6 +1947,32 @@ mod tests {
         let mut out = Vec::new();
         store.get_attrs_by_idx_batch_into(&[1, 2, 3], idx, &Value::Null, &mut out);
         assert_eq!(out, vec![Value::Int(1), Value::Null, Value::Null]);
+    }
+
+    #[test]
+    fn batch_get_ints_reports_nulls_and_stops_at_a_non_int() {
+        let store = store_with(&[
+            (1, &[("a", Value::Int(7))]),
+            (2, &[("a", Value::Null)]),
+            (3, &[("b", Value::Int(2))]),
+            (4, &[("a", Value::Int(-9))]),
+            (5, &[("a", Value::Float(1.5))]),
+        ]);
+        let idx = store.get_attr_id(&name("a")).unwrap() as u16;
+
+        // An integer run, a null value, a missing attribute and an absent key:
+        // each of the last three calls `on_null` and leaves a 0 placeholder.
+        let (mut out, mut nulls) = (Vec::new(), Vec::new());
+        assert!(
+            store.get_int_attrs_by_idx_batch_into(&[1, 2, 3, 4, 99], idx, &mut out, |i| nulls
+                .push(i))
+        );
+        assert_eq!(out, vec![7, 0, 0, -9, 0]);
+        assert_eq!(nulls, vec![1, 2, 4]);
+
+        // A value that is neither an integer nor null ends the batch.
+        let mut out = Vec::new();
+        assert!(!store.get_int_attrs_by_idx_batch_into(&[1, 5, 4], idx, &mut out, |_| {}));
     }
 
     /// First id of block `block_idx` under the default grain.
@@ -2065,6 +2177,88 @@ mod tests {
         }
     }
 
+    /// A list-valued property's length is read before its elements: from a reader that cannot
+    /// say what is left (an RDB's), it reserves no more than the cap, and the missing element is
+    /// the error. Reserved as it stands, a length of `u64::MAX` would panic in
+    /// `ThinVec::with_capacity`.
+    #[test]
+    fn decode_with_count_refuses_a_list_length_the_stream_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(1); // one attribute
+        rec.write_unsigned(0); // attribute id
+        rec.write_unsigned(crate::graph::graphblas::serialization::si_type::T_ARRAY);
+        rec.write_unsigned(u64::MAX); // elements, and none follow
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        assert_eq!(
+            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
+            "replay: end"
+        );
+    }
+
+    /// A vector property carries its dimension in the first four bytes of its buffer, read before
+    /// the elements: one that the buffer cannot back has to be refused, not reserved for.
+    #[test]
+    fn decode_with_count_refuses_a_vector_dimension_the_buffer_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(1); // one attribute
+        rec.write_unsigned(0); // attribute id
+        rec.write_unsigned(crate::graph::graphblas::serialization::si_type::T_VECTOR_F32);
+        rec.write_buffer(&u32::MAX.to_le_bytes()); // dimension, and no element follows
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        assert_eq!(
+            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
+            "vector dim 4294967295 exceeds its buffer"
+        );
+    }
+
+    #[test]
+    fn decode_with_count_rejects_more_attributes_than_ids_exist() {
+        let mut store = AttributeStore::default();
+        // 65_536 entries for one valid id: the span length is a u16, so storing
+        // them would wrap it to zero and silently drop the entity's attributes.
+        let attrs: Vec<(u64, Value)> = (0..=MAX_ATTRIBUTES as u64)
+            .map(|_| (0, Value::Int(1)))
+            .collect();
+        let mut r = raw_span_stream(3, &attrs);
+        let err = store
+            .decode_with_count(&mut r, 1, MAX_ATTRIBUTES)
+            .expect_err("an entity with more attributes than ids was accepted");
+        assert!(err.contains("attributes"), "{err}");
+    }
+
+    #[test]
+    fn decode_with_count_rejects_a_repeated_attribute_id() {
+        // 65_535 copies of attribute 0 pass the count cap. Stored as they are, a
+        // later SET of attribute 1 merges them into a 65_536-entry span, whose
+        // u16 length wraps to zero and loses every property of the entity.
+        let attrs: Vec<(u64, Value)> = (0..MAX_ATTRIBUTES as u64)
+            .map(|_| (0, Value::Int(1)))
+            .collect();
+        let mut store = AttributeStore::default();
+        let mut r = raw_span_stream(3, &attrs);
+        let err = store
+            .decode_with_count(&mut r, 1, MAX_ATTRIBUTES)
+            .expect_err("a span repeating one attribute id was accepted");
+        assert!(err.contains("repeats attribute"), "{err}");
+
+        // Two copies are refused too: a well-formed encoder writes each id once.
+        let mut store = AttributeStore::default();
+        let mut r = raw_span_stream(3, &[(0, Value::Int(1)), (0, Value::Int(2))]);
+        assert!(store.decode_with_count(&mut r, 1, 2).is_err());
+    }
+
     #[test]
     fn decode_with_count_rejects_ids_too_large_for_u16() {
         let mut store = AttributeStore::default();
@@ -2081,7 +2275,7 @@ mod tests {
         );
 
         let mut dict = AttrNameMap::PropertyKeys(NameList::default());
-        dict.insert(&Arc::new("a".to_string()));
+        dict.insert(&ArcStr::from("a"));
         store.decode_with_count(&mut r, 1, dict.len()).unwrap();
 
         assert_eq!(
@@ -2135,12 +2329,12 @@ mod tests {
         // Fill the dictionary to capacity, then ask for one more name.
         let mut dict = AttrNameMap::PropertyKeys(NameList::default());
         for i in 0..MAX_ATTRIBUTES {
-            dict.insert(&Arc::new(format!("a{i}")));
+            dict.insert(&ArcStr::from(format!("a{i}")));
         }
         assert_eq!(dict.len(), MAX_ATTRIBUTES);
 
         let first = dict.get(0).cloned().expect("attribute 0 exists");
-        let overflow = Arc::new("one_too_many".to_string());
+        let overflow = ArcStr::from("one_too_many");
 
         assert_eq!(
             dict.get_or_create(&overflow),
@@ -2173,6 +2367,25 @@ mod tests {
         );
     }
 
+    /// The entity id names a directory slot, and the directory grows to reach
+    /// it: 2^64 - 1 asked for an allocation of 2^55 bytes and aborted the
+    /// server. A store told how many ids the graph has refuses one outside.
+    #[test]
+    fn decode_with_count_refuses_an_entity_id_past_the_bound() {
+        let attrs = [(0, Value::Int(1))];
+        for id in [8, 1 << 40, u64::MAX] {
+            let mut store = AttributeStore::with_id_bound(8);
+            let err = store
+                .decode_with_count(&mut span_stream(id, &attrs), 1, 1)
+                .expect_err("an id past the bound was stored");
+            assert!(err.contains("out of range"), "unexpected error: {err}");
+        }
+        let mut store = AttributeStore::with_id_bound(8);
+        store
+            .decode_with_count(&mut span_stream(7, &attrs), 1, 1)
+            .unwrap();
+    }
+
     #[test]
     fn decode_with_count_drops_ids_beyond_the_dictionary() {
         let mut store = AttributeStore::default();
@@ -2180,7 +2393,7 @@ mod tests {
 
         // A dictionary holding a single name: id 0 is real, id 5 resolves to nothing.
         let mut dict = AttrNameMap::PropertyKeys(NameList::default());
-        dict.insert(&Arc::new("a".to_string()));
+        dict.insert(&ArcStr::from("a"));
         store.decode_with_count(&mut r, 1, dict.len()).unwrap();
 
         assert_eq!(
@@ -2190,7 +2403,7 @@ mod tests {
         );
         assert_eq!(
             dict.get(0).cloned(),
-            Some(Arc::new("a".to_string())),
+            Some(ArcStr::from("a")),
             "and that id must be the one the dictionary resolves to a name"
         );
         assert_eq!(

@@ -62,6 +62,51 @@ inductive Disposition where
   | propagate
 deriving DecidableEq, Repr
 
+-- RUST graph/src/graph/graphblas/matrix.rs `set_nthreads` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `burble` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `pin_sparse` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::into_hyper` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::hyper_vector_count` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::transpose` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::intersection_nvals` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::pending` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::wait` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::memory_usage` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::clear` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::remove_all` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release) (#3471: descriptor GrB_DESC_RSCT0 = replace, structural complemented mask, transposed first input; `self = self - struct(b)`)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::select` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release) (#3471: descriptor GrB_DESC_RSCT0, `self<!struct(mask), replace> = a`; the name is a misnomer, it is a set difference)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::element_wise_add` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release) (#3471/#3787: mask and operand selection written with `Matrix::inner` paths; callers pass the structural S/RSC descriptors)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::element_wise_multiply` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release) (#3471/#3787: mask and operand selection written with `Matrix::inner` paths; callers pass the structural S descriptor)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::set_pattern` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release) (#3787: mask selection written with `Matrix::inner`)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::lmxm` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::rmxm` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::nrows` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::ncols` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::resize` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::nvals` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::remove` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::print` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix<u64>::set` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix<bool>::set` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `IterExtract::extract` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `<BoolExtract as IterExtract>::extract` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/matrix.rs `<Uint64Extract as IterExtract>::extract` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Vector::clear` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Vector<bool>::new` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Vector<bool>::set` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Vector::wait` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<u64> as Encode<19>>::encode` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<bool> as Encode<19>>::encode` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Vector<u64>::new` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Vector<u64>::set` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Size::size` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Size::resize` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Set::set` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `Remove::remove` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<bool> as Size<bool>>::size` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<bool> as Size<bool>>::resize` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<bool> as Set<bool>>::set` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<bool> as Remove<bool>>::remove` [AXIOMATISED] thin wrapper over one GrB/GxB call; C spec axiomatised; Info disposition debugAssert (GrbInfo.Disposition.run: swallowed in release)
 /-- What a disposition does with a code: `none` = the wrapper panics (only `assertPanic` on
 a non-success code yields it), `some b` = execution continues, with `b = true` iff the code
 was success. `debugAssert` never yields `none`: it models the *release* build, where the
@@ -79,6 +124,7 @@ process. Only `propagate` (and `debugAssert`, which merely swallows) are safe;
 def Disposition.safeOn (d : Disposition) (i : Info) : Prop :=
   d = .propagate ∨ d = .debugAssert ∨ i.ok = true
 
+-- RUST graph/src/graph/graphblas/matrix.rs `init` [PROVEN] GrbInfo.propagate_safe: all three init codes mapped to Err (Disposition.propagate)
 theorem propagate_safe (i : Info) : Disposition.safeOn .propagate i := Or.inl rfl
 
 theorem assertPanic_safe_iff (i : Info) :

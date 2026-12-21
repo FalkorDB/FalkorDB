@@ -82,6 +82,7 @@ def isLogical : TK → Bool
   | _ => false
 
 mutual
+-- RUST graph/src/planner/binder.rs `Binder::validate_boolean_operands_impl` [PROVEN] Types.validate (recursive), validate_logical/nonlogical
 /-- `validate_boolean_operands_impl`: `true` = `Ok(())`. -/
 def validate : TE → Bool
   | .node k cs => (!isLogical k || mayBoolAll cs) && validateAll cs
@@ -129,6 +130,7 @@ def noLossyAll : List TE → Bool
 end
 
 mutual
+-- RUST graph/src/planner/binder.rs `Binder::expr_may_return_boolean` [PROVEN] Types.mayBool_sound_except; getElement_accepted, getElement_and_validates (#3270: GetElement is runtime-typed), negate_rejected, arith_accepted; Paren arm is unreachable! since #3335 (bound trees have none: BindExpr.bind_paren, TK has no paren)
 /-- Sound away from the four lossy variants. -/
 theorem mayBool_sound_except : ∀ e, noLossy e = true → canBN e = true → mayBool e = true
   | .node k cs, hl, hc => by
@@ -179,6 +181,7 @@ theorem validate_iff_aux : ∀ e, validate e = true ↔
   | .node k cs => by simp [validate]
 end
 
+-- RUST graph/src/planner/binder.rs `Binder::validate_boolean_operands` [PROVEN] Types.validate_logical, validate_nonlogical
 /-- Accepted iff every logical node's operands may return a boolean, recursively. -/
 theorem validate_logical (k : TK) (cs : List TE) (hk : isLogical k = true) :
     validate (.node k cs) = (mayBoolAll cs && validateAll cs) := by
@@ -204,6 +207,7 @@ def canEnt : TE → Bool
     | _ => false
 end
 
+-- RUST graph/src/planner/binder.rs `Binder::expr_may_return_entity` [PROVEN] Types.mayEntity_eq (= reference canEnt); Paren arm unreachable! since #3335 (TK has no paren)
 /-- `expr_may_return_entity` coincides with the reference. -/
 theorem mayEntity_eq : ∀ e, mayEntity e = canEnt e
   | .node k cs => by

@@ -204,6 +204,7 @@ theorem mergeL_cases (b : CB) (i : Nat) (pairs : List Entry) :
     · exact .inr (.inl ⟨hB.1, hB.2, by rw [ite_eq_right hA, ite_eq_left hB]⟩)
     · exact .inr (.inr (by rw [ite_eq_right hA, ite_eq_right hB]))
 
+-- RUST graph/src/graph/attribute_store.rs `Block::merge_span` [PROVEN] Content.mergeSpanC_ok + Span.mergeSpan_correct + Arena.mergeSpan_ok
 /-- **`mergeSpanC_ok`**: `merge_span` leaves slot `i` reading the merged list
 `Span.mergeSpan` computes, returns its counts, keeps every other slot and
 `CInv`. Needs the merged span to fit the `u16` length. -/

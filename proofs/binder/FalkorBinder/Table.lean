@@ -50,37 +50,46 @@ instance : Coe Name Key := ⟨Key.nm⟩
 
 @[simp] theorem Key.beq_eq (a b : Key) : (a == b) = decide (a = b) := rfl
 
+-- RUST graph/src/planner/binder.rs `Scope::len` [PROVEN] Table.Env (List.length counts named + unnamed); Env.values_length, Env.pushUnnamed_length
 /-- One scope table (`Scope`). -/
 abbrev Env := List (Key × Var)
 
 namespace Env
 
+-- RUST graph/src/planner/binder.rs `Scope::get` [PROVEN] Table.Env.find? (named entries only); Env.pushUnnamed_find, Env.has_iff_find
 /-- `Scope::get` (binder.rs): the named map only. -/
 def find? (e : Env) (k : Name) : Option Var := e.lookup (.nm k)
 
+-- RUST graph/src/planner/binder.rs `Scope::contains_key` [PROVEN] Table.Env.has; Env.has_iff_find
 /-- `Scope::contains_key` (binder.rs). -/
 def has (e : Env) (k : Name) : Bool := e.any (·.1 == .nm k)
 
+-- RUST graph/src/planner/binder.rs `Scope::insert` [PROVEN] Table.Env.insert; Env.insert_new_eq, Env.insert_new_length, Env.insert_old_length
 /-- `Scope::insert` (binder.rs), `HashMap::insert` on `named`. -/
 def insert (e : Env) (k : Name) (v : Var) : Env :=
   if e.has k then e.map (fun p => if p.1 == .nm k then (.nm k, v) else p) else e ++ [(.nm k, v)]
 
+-- RUST graph/src/planner/binder.rs `Scope::remove` [PROVEN] Table.Env.erase; Env.erase_find, erase_length_le
 /-- `Scope::remove` (binder.rs). -/
 def erase (e : Env) (k : Name) : Env := e.filter (fun p => p.1 != .nm k)
 
+-- RUST graph/src/planner/binder.rs `Scope::retain` [PROVEN] Table.Env.retain; Env.retain_keeps_unnamed; Scopes.comprehension_cleanup_breaks
 /-- `Scope::retain` (binder.rs): filters the named entries; unnamed ones always stay. -/
 def retain (e : Env) (keep : Name → Bool) : Env := e.filter (fun p => match p.1 with
   | .nm n => keep n
   | .un => true)
 
+-- RUST graph/src/planner/binder.rs `Scope::push_unnamed` [PROVEN] Table.Env.pushUnnamed; Env.pushUnnamed_length, Env.pushUnnamed_find, Env.pushUnnamed_views, pushUnnamed_covers
 /-- `Scope::push_unnamed` (binder.rs). -/
 def pushUnnamed (e : Env) (v : Var) : Env := e ++ [(.un, v)]
 
+-- RUST graph/src/planner/binder.rs `Scope::keys` [PROVEN] Table.Env.keys; Env.keys_named, Env.pushUnnamed_views
 /-- `Scope::keys` (binder.rs): the names; unnamed entries have none. -/
 def keys (e : Env) : List Name := e.filterMap (fun p => match p.1 with
   | .nm n => some n
   | .un => none)
 
+-- RUST graph/src/planner/binder.rs `Scope::iter` [PROVEN] Table.Env.named; Env.keys_named, Env.pushUnnamed_views
 /-- `Scope::iter` (binder.rs): the named entries. -/
 def named (e : Env) : List (Name × Var) := e.filterMap (fun p => match p.1 with
   | .nm n => some (n, p.2)
@@ -91,10 +100,13 @@ def unnamed (e : Env) : List Var := e.filterMap (fun p => match p.1 with
   | .un => some p.2
   | .nm _ => none)
 
+-- RUST graph/src/planner/binder.rs `Scope::lookup_anon` [PROVEN] Table.Env.lookupAnon (find? over the unnamed list): Env.lookupAnon_spec, lookupAnon_pushUnnamed_self, lookupAnon_pushUnnamed_other, lookupAnon_insert, lookupAnon_retain
 /-- `Scope::lookup_anon` (binder.rs): the unnamed variable the parser numbered `k`
 (`find` over `unnamed`, so the first). -/
 def lookupAnon (e : Env) (k : Nat) : Option Var := e.unnamed.find? (fun v => v.anon == some k)
 
+-- RUST graph/src/planner/binder.rs `Scope::values` [PROVEN] Table.Env.values; Env.values_length, Env.pushUnnamed_views
+-- RUST graph/src/planner/binder.rs `Scope::into_values` [PROVEN] Table.Env.values; Env.values_length; Scopes.foreachRestore_covers
 /-- `Scope::values` (binder.rs) / `into_values` (binder.rs): every variable. -/
 def values (e : Env) : List Var := e.map (·.2)
 
@@ -105,6 +117,7 @@ def Covers (e : Env) : Prop := ∀ i ∈ e.ids, i < e.length
 
 end Env
 
+-- RUST graph/src/planner/binder.rs `Binder::fresh_var` [PROVEN] Table.freshVar, freshAnon: fresh_not_used, mint_new_covers, pushUnnamed_covers, defineAlias_anon_fresh
 /-- `Binder::fresh_var` (binder.rs): the id is the table's size. -/
 def freshVar (e : Env) (name : Name) (ty : Ty) (scope : Nat) : Var :=
   { name := some name, id := e.length, scope, ty }

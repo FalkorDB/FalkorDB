@@ -30,6 +30,7 @@ def isSignNeg : F → Bool
 /-- The key `sort_cmp_f64` orders by: the numeric position, NaN above all. -/
 def fkey (f : F) : Nat × Int × Nat := f.nkey.getD (3, 0, 0)
 
+-- RUST graph/src/runtime/value.rs `sort_cmp_f64` [PROVEN] SC.scF64: SC.scF64_key (NaN on top, -0.0 = 0.0), SC.scF64_lw, SC.scF64_refl
 /-- `sort_cmp_f64` (value.rs): `partial_cmp`, else `a.is_nan().cmp(&b.is_nan())`. -/
 def scF64 (a b : F) : Ordering :=
   match fpcmp a b with
@@ -60,6 +61,7 @@ def fracCmp : Ordering → Ordering
   | .lt => .gt
   | .eq => .eq
 
+-- RUST graph/src/runtime/value.rs `sort_cmp_int_float` [PROVEN] SC.scIntFloat: SC.scIntFloat_key (exact, no rounding, every i64)
 /-- `sort_cmp_int_float` (value.rs). -/
 def scIntFloat (i : Int) (f : F) : Ordering :=
   if isNaN f || fge f (.num P63) then .lt
@@ -213,6 +215,8 @@ theorem scIntFloat_key (i : Int) (lo : I64MIN ≤ i) (hi : i ≤ I64MAX) (f : F)
 /-! ## `Value::sort_cmp` -/
 
 mutual
+-- RUST graph/src/runtime/value.rs `Value::sort_cmp` [PROVEN] SC.sc (generic in sort_cmp_f32) = Main.scMain: Main.scMain_total (total preorder on every wf value, nested lists/maps/vectors/points); the Arc::ptr_eq arms answer Equal for a value against itself, which is what the walk gives: Main.scMain_ptr_eq_arm, Main.scMain_fixes_2891, SC.sc_laws
+-- RUST graph/src/runtime/value.rs `Value::sort_cmp_map` [PROVEN] SC.sc map arm (len, sorted keys, values; mapC): SC.map_swap, SC.map_trans, Main.scMain_total, Main.main_hash_consistent
 /-- `Value::sort_cmp` (value.rs), arm by arm; `c32` is `sort_cmp_f32`. -/
 def sc (c32 : F → F → Ordering) : V → V → Ordering
   | .bool a, .bool b => cmpB a b

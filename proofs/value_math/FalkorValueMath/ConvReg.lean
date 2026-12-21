@@ -43,6 +43,7 @@ inductive Body where
 
 def strL : Ty := .union [.list .any, .null]
 
+-- RUST graph/src/runtime/functions/conversion.rs `register` [PROVEN] ConvReg convSigs: convSigs_lower_nodup, orNull_aliases, orNull_accepts
 /-- `register` (:40): `(name, args, ret, body)` for each `cypher_fn!` / `funcs.add`. -/
 def convSigs : List (String × List Ty × Ty × Body) :=
   [("tointeger", [.union [.string, .bool, .int, .float, .null]], .union [.int, .null], .toInteger),
@@ -81,6 +82,7 @@ theorem orNull_accepts (v : V F) : validateArgsType (.fixed [.any]) [v] = none :
 
 theorem toFloat_unsupported (b : Bool) : toFloat c (.bool b) = .null ∧ toFloat c (.list []) = .null := ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::value_to_float` [PROVEN] ConvReg toFloat_ret, toFloat_arms, toFloatArgs_spec, toFloat_unsupported (f64 parse = ConvOps.parseF parameter)
 /-- `value_to_float`: total (no panic, never `Err`); the result is a Float or Null —
 exactly the registered `ret` — and an Integer is promoted with `as f64`. -/
 theorem toFloat_ret (v : V F) : Accepts (toFloat c v) (.union [.float, .null]) := by
@@ -100,6 +102,7 @@ theorem toFloat_arms (i : Int) (x : F) (s : String) :
 /-- The wrapper never panics, and the empty-slice arm is unreachable (arity exactly 1). -/
 theorem toFloatArgs_spec (v : V F) (rest : List (V F)) : toFloatArgs c (v :: rest) = toFloat c v := rfl
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::value_to_string` [PROVEN] ConvReg toStr_no_panic, arity_one, toStr_ret, toStr_unsupported (float arm = ConvOps.display = float_to_string: FloatToString.toStr_float)
 /-- `value_to_string`: no panic on any non-empty slice; `None` is dead since
 `validate (.fixed [t]) 0 = false`; result is String or Null. -/
 theorem toStr_no_panic (args : List (V F)) (h : args ≠ []) : (toStrArgs c args).isSome := by
@@ -120,6 +123,7 @@ theorem toStr_ret (v : V F) : Accepts (toStr c v) (.union [.string, .null]) := b
 theorem toStr_unsupported (l : List (V F)) (n : Nat) :
     toStr c (.list l) = .null ∧ toStr c (.node n) = .null := ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/functions/conversion.rs `register::to_json` [PROVEN] ConvReg toJson_spec, toJson_ret (to_json_string = parameter)
 /-- `to_json`: always a String for one argument (never Null, never `Err`). -/
 theorem toJson_spec (js : V F → String) (v : V F) (rest : List (V F)) :
     toJsonArgs js (v :: rest) = some (.str (js v)) ∧ toJsonArgs (F := F) js [] = none := ⟨rfl, rfl⟩

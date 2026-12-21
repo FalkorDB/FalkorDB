@@ -5,141 +5,142 @@ from index_utils import *
 GRAPH_ID = "merge_1"
 
 class testGraphMergeFlow():
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
     # Create a single node without any labels or properties.
     def test01_single_node_with_label(self):
         query = """MERGE (robert:Critic)"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 1)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.labels_added == 1
+        assert result.nodes_created == 1
+        assert result.properties_set == 0
 
     # Retry to create an existing entity.
     def test02_existing_single_node_with_label(self):
         query = """MERGE (robert:Critic)"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 0
 
     # Create a single node with two properties and no labels.
     def test03_single_node_with_properties(self):
         query = """MERGE (charlie { name: 'Charlie Sheen', age: 10 })"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 2)
+        assert result.labels_added == 0
+        assert result.nodes_created == 1
+        assert result.properties_set == 2
 
     # Retry to create an existing entity.
     def test04_existing_single_node_with_properties(self):
         query = """MERGE (charlie { name: 'Charlie Sheen', age: 10 })"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 0
 
     # Create a single node with both label and property.
     def test05_single_node_both_label_and_property(self):
         query = """MERGE (michael:Person { name: 'Michael Douglas' })"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 1)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 1)
+        assert result.labels_added == 1
+        assert result.nodes_created == 1
+        assert result.properties_set == 1
 
     # Retry to create an existing entity.
     def test06_existing_single_node_both_label_and_property(self):
         query = """MERGE (michael:Person { name: 'Michael Douglas' })"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 0
 
     # Create a single edge and additional two nodes.
     def test07_merge_on_relationship(self):
         query = """MERGE (charlie:ACTOR)-[r:ACTED_IN]->(wallStreet:MOVIE)"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 2)
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.relationships_created, 1)
+        assert result.labels_added == 2
+        assert result.nodes_created == 2
+        assert result.properties_set == 0
+        assert result.relationships_created == 1
 
     # Retry to create a single edge and additional two nodes.
     def test08_existing_merge_on_relationship(self):
         query = """MERGE (charlie:ACTOR)-[r:ACTED_IN]->(wallStreet:MOVIE)"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.relationships_created, 0)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 0
+        assert result.relationships_created == 0
 
     # Update existing entity
     def test09_update_existing_node(self):
         query = """MERGE (charlie { name: 'Charlie Sheen' }) SET charlie.age = 11, charlie.lastname='Sheen' """
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 2)
-        self.env.assertEqual(result.relationships_created, 0)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 2
+        assert result.relationships_created == 0
 
         query = """MATCH (charlie { name: 'Charlie Sheen' }) RETURN charlie.age, charlie.name, charlie.lastname"""
         actual_result = self.graph.query(query)
         expected_result = [[11, 'Charlie Sheen', 'Sheen']]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     # Update new entity
     def test10_update_new_node(self):
         query = """MERGE (tamara:ACTOR { name: 'tamara tunie' }) SET tamara.age = 59, tamara.name = 'Tamara Tunie' """
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 2)
-        self.env.assertEqual(result.relationships_created, 0)
+        assert result.labels_added == 0
+        assert result.nodes_created == 1
+        assert result.properties_set == 2
+        assert result.relationships_created == 0
 
         query = """MATCH (tamara:ACTOR { name: 'Tamara Tunie' }) RETURN tamara.name, tamara.age"""
         actual_result = self.graph.query(query)
         expected_result = [['Tamara Tunie', 59]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     # Create a single edge and additional two nodes.
     def test11_update_new_relationship(self):
         query = """MERGE (franklin:ACTOR { name: 'Franklin Cover' })-[r:ACTED_IN {rate:5.7}]->(almostHeroes:MOVIE) SET r.date=1998, r.rate=5.8"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.properties_set, 3)
-        self.env.assertEqual(result.relationships_created, 1)
+        assert result.labels_added == 0
+        assert result.nodes_created == 2
+        assert result.properties_set == 3
+        assert result.relationships_created == 1
 
     # Update existing relation
     def test12_update_existing_edge(self):
         query = """MERGE (franklin:ACTOR { name: 'Franklin Cover' })-[r:ACTED_IN {rate:5.8, date:1998}]->(almostHeroes:MOVIE) SET r.date=1998, r.rate=5.9"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 1)
-        self.env.assertEqual(result.properties_removed, 1)
-        self.env.assertEqual(result.relationships_created, 0)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 1
+        assert result.properties_removed == 1
+        assert result.relationships_created == 0
 
         query = """MATCH (franklin:ACTOR { name: 'Franklin Cover' })-[r:ACTED_IN {rate:5.9, date:1998}]->(almostHeroes:MOVIE) RETURN franklin.name, franklin.age, r.rate, r.date"""
         actual_result = self.graph.query(query)
         expected_result = [['Franklin Cover', None, 5.9, 1998]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     # Update multiple nodes
     def test13_update_multiple_nodes(self):
         query = """CREATE (:person {age:31}),(:person {age:31}),(:person {age:31}),(:person {age:31})"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 1)
-        self.env.assertEqual(result.nodes_created, 4)
-        self.env.assertEqual(result.properties_set, 4)
+        assert result.labels_added == 1
+        assert result.nodes_created == 4
+        assert result.properties_set == 4
 
         query = """MERGE (p:person {age:31}) SET p.newprop=100"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 4)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 4
 
         query = """MATCH (p:person) RETURN p.age, p.newprop"""
         actual_result = self.graph.query(query)
@@ -147,16 +148,16 @@ class testGraphMergeFlow():
                            [31, 100],
                            [31, 100],
                            [31, 100]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     # Update multiple nodes
     def test14_merge_unbounded_pattern(self):
         query = """MERGE (p:person {age:31})-[:owns]->(d:dog {name:'max'})"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 1)
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.properties_set, 2)
-        self.env.assertEqual(result.relationships_created, 1)
+        assert result.labels_added == 1
+        assert result.nodes_created == 2
+        assert result.properties_set == 2
+        assert result.relationships_created == 1
 
         # Although person with age 31 and dog with the name max exists,
         # specified pattern doesn't exists, as a result the entire pattern
@@ -165,10 +166,10 @@ class testGraphMergeFlow():
         # bounded and won't be duplicated.
         query = """MERGE (p:person {age:31})-[:owns]->(d:dog {name:'max'})-[:eats]->(f:food {name:'Royal Canin'})"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 1)
-        self.env.assertEqual(result.nodes_created, 3)
-        self.env.assertEqual(result.properties_set, 3)
-        self.env.assertEqual(result.relationships_created, 2)
+        assert result.labels_added == 1
+        assert result.nodes_created == 3
+        assert result.properties_set == 3
+        assert result.relationships_created == 2
 
     # Add node that matches pre-existing index
     def test15_merge_indexed_entity(self):
@@ -182,21 +183,21 @@ class testGraphMergeFlow():
         # Add one new person
         merge_query = """MERGE (p:person {age:40})"""
         result = self.graph.query(merge_query)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 1)
+        assert result.nodes_created == 1
+        assert result.properties_set == 1
         # Verify that one indexed node has been added
         result = self.graph.query(count_query)
         updated_count = result.result_set[0][0]
-        self.env.assertEqual(updated_count, original_count+1)
+        assert updated_count == original_count+1
 
         # Perform another merge that does not create an entity
         result = self.graph.query(merge_query)
-        self.env.assertEqual(result.nodes_created, 0)
+        assert result.nodes_created == 0
 
         # Verify that indexed node count is unchanged
         result = self.graph.query(count_query)
         updated_count = result.result_set[0][0]
-        self.env.assertEqual(updated_count, original_count+1)
+        assert updated_count == original_count+1
 
     # Update nodes based on non-constant inlined properties
     def test16_merge_dynamic_properties(self):
@@ -205,25 +206,25 @@ class testGraphMergeFlow():
         expected = [['ABCDE']]
 
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 1)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 1)
+        assert result.labels_added == 1
+        assert result.nodes_created == 1
+        assert result.properties_set == 1
 
-        self.env.assertEqual(result.result_set, expected)
+        assert result.result_set == expected
 
         # Repeat the query and verify that no changes were introduced
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 0
 
         # Verify that MATCH...MERGE on the same entity does not introduce changes
         query = """MATCH (q {name: 'ABCDE'}) MERGE (r {name: q.name}) RETURN r.name"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.result_set, expected)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 0
+        assert result.result_set == expected
 
     def test17_complex_merge_queries(self):
         self.graph.delete()
@@ -234,48 +235,48 @@ class testGraphMergeFlow():
         expected = [['a', 1, 'b']]
 
         # Verify the results
-        self.env.assertEqual(result.labels_added, 1)
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.relationships_created, 1)
-        self.env.assertEqual(result.properties_set, 3)
-        self.env.assertEqual(result.result_set, expected)
+        assert result.labels_added == 1
+        assert result.nodes_created == 2
+        assert result.relationships_created == 1
+        assert result.properties_set == 3
+        assert result.result_set == expected
 
         # Repeat the query and verify that no changes were introduced
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.result_set, expected)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
+        assert result.result_set == expected
 
         # Verify that these entities are accessed properly with MATCH...MERGE queries
         query = """MATCH (a:Person {name: 'a'}), (b:Person {name: 'b'}) MERGE (a)-[e:FRIEND {val: 1}]->(b) RETURN a.name, e.val, b.name"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.result_set, expected)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
+        assert result.result_set == expected
 
         # Verify that we can bind entities properly in variable-length traversals
         query = """MATCH (a)-[*]->(b) MERGE (a)-[e:FRIEND {val: 1}]->(b) RETURN a.name, e.val, b.name"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.result_set, expected)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
+        assert result.result_set == expected
 
         # Verify UNWIND...MERGE does not recreate existing entities
         query = """UNWIND ['a', 'b'] AS names MERGE (a:Person {name: names}) RETURN a.name"""
         expected = [['a'], ['b']]
 
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.result_set, expected)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
+        assert result.result_set == expected
 
         # Merging entities from an UNWIND list
         query = """UNWIND ['a', 'b', 'c'] AS names MERGE (a:Person {name: names}) ON MATCH SET a.set_by = 'match' ON CREATE SET a.set_by = 'create' RETURN a.name, a.set_by ORDER BY a.name"""
@@ -284,10 +285,10 @@ class testGraphMergeFlow():
                     ['c', 'create']]
 
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 4)
-        self.env.assertEqual(result.result_set, expected)
+        assert result.labels_added == 0
+        assert result.nodes_created == 1
+        assert result.properties_set == 4
+        assert result.result_set == expected
 
         # Connect 'c' to both 'a' and 'b' via a Friend relation
         # One thing to note here is that both `c` and `x` are bounded, which means
@@ -295,31 +296,31 @@ class testGraphMergeFlow():
         # nodes! as such the first created edge is different from the second one (due to changes in the destination node).
         query = """MATCH (c:Person {name: 'c'}) MATCH (x:Person) WHERE x.name in ['a', 'b'] WITH c, x MERGE(c)-[:FRIEND]->(x)"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.relationships_created, 2)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.properties_set == 0
+        assert result.relationships_created == 2
 
         # Verify function calls in MERGE do not recreate existing entities
         query = """UNWIND ['A', 'B'] AS names MERGE (a:Person {name: toLower(names)}) RETURN a.name"""
         expected = [['a'], ['b']]
 
         result = self.graph.query(query)
-        self.env.assertEqual(result.labels_added, 0)
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.result_set, expected)
+        assert result.labels_added == 0
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
+        assert result.result_set == expected
 
         query = """MERGE (a:Person {name: 'a'}) ON MATCH SET a.set_by = 'match' ON CREATE SET a.set_by = 'create' MERGE (b:Clone {name: a.name + '_clone'}) ON MATCH SET b.set_by = 'match' ON CREATE SET b.set_by = 'create' RETURN a.name, a.set_by, b.name, b.set_by"""
         result = self.graph.query(query)
         expected = [['a', 'match', 'a_clone', 'create']]
 
         # Verify the results
-        self.env.assertEqual(result.labels_added, 1)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 2)
-        self.env.assertEqual(result.result_set, expected)
+        assert result.labels_added == 1
+        assert result.nodes_created == 1
+        assert result.properties_set == 2
+        assert result.result_set == expected
 
     def test18_merge_unique_creations(self):
         # Create a new pattern with non-unique entities.
@@ -327,17 +328,17 @@ class testGraphMergeFlow():
         result = self.graph.query(query)
 
         # Verify that every entity was created in both executions.
-        self.env.assertEqual(result.nodes_created, 4)
-        self.env.assertEqual(result.relationships_created, 2)
-        self.env.assertEqual(result.properties_set, 4)
+        assert result.nodes_created == 4
+        assert result.relationships_created == 2
+        assert result.properties_set == 4
 
         # Repeat the query.
         result = self.graph.query(query)
 
         # Verify that no data was modified.
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
 
     def test19_merge_dependency(self):
         self.graph.delete()
@@ -348,17 +349,17 @@ class testGraphMergeFlow():
         result = self.graph.query(query)
 
         # Verify that every entity was created.
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.relationships_created, 2)
-        self.env.assertEqual(result.properties_set, 2)
+        assert result.nodes_created == 2
+        assert result.relationships_created == 2
+        assert result.properties_set == 2
 
         # Repeat the query.
         result = self.graph.query(query)
 
         # Verify that no data was modified.
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
 
     def test20_merge_edge_dependency(self):
         self.graph.delete()
@@ -369,17 +370,17 @@ class testGraphMergeFlow():
         result = self.graph.query(query)
 
         # Verify that every entity was created.
-        self.env.assertEqual(result.nodes_created, 5)
-        self.env.assertEqual(result.relationships_created, 3)
-        self.env.assertEqual(result.properties_set, 2)
+        assert result.nodes_created == 5
+        assert result.relationships_created == 3
+        assert result.properties_set == 2
 
         # Repeat the query.
         result = self.graph.query(query)
 
         # Verify that no data was modified.
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
 
     def test21_merge_scan(self):
         # Starting with an empty graph.
@@ -389,9 +390,9 @@ class testGraphMergeFlow():
         result = self.graph.query(query)
 
         # Verify that every entity was created.
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.relationships_created, 1)
-        self.env.assertEqual(result.properties_set, 1)
+        assert result.nodes_created == 2
+        assert result.relationships_created == 1
+        assert result.properties_set == 1
 
         # Starting with an empty graph.
         # Label scan should see created nodes.
@@ -400,9 +401,9 @@ class testGraphMergeFlow():
         result = self.graph.query(query)
 
         # Verify that every entity was created.
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.relationships_created, 1)
-        self.env.assertEqual(result.properties_set, 1)
+        assert result.nodes_created == 2
+        assert result.relationships_created == 1
+        assert result.properties_set == 1
 
     def test22_merge_label_scan(self):
         # Starting with an empty graph.
@@ -412,17 +413,17 @@ class testGraphMergeFlow():
         result = self.graph.query(query)
 
         # Verify that every entity was created.
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.relationships_created, 2)
-        self.env.assertEqual(result.properties_set, 2)
+        assert result.nodes_created == 2
+        assert result.relationships_created == 2
+        assert result.properties_set == 2
 
         # Repeat the query.
         result = self.graph.query(query)
 
         # Verify that no data was modified.
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
 
     def test23_merge_var_traverse(self):
         # Starting with an empty graph.
@@ -432,17 +433,17 @@ class testGraphMergeFlow():
         result = self.graph.query(query)
 
         # Verify that every entity was created.
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.relationships_created, 2)
-        self.env.assertEqual(result.properties_set, 2)
+        assert result.nodes_created == 2
+        assert result.relationships_created == 2
+        assert result.properties_set == 2
 
         # Repeat the query.
         result = self.graph.query(query)
 
         # Verify that no data was modified.
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.relationships_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.nodes_created == 0
+        assert result.relationships_created == 0
+        assert result.properties_set == 0
 
     def test24_merge_merge_delete(self):
         # Merge followed by an additional merge and ending with a deletion
@@ -453,17 +454,17 @@ class testGraphMergeFlow():
         result = self.graph.query(query)
 
         # Verify that every entity was created.
-        self.env.assertEqual(result.nodes_created, 4)
-        self.env.assertEqual(result.properties_set, 4)
-        self.env.assertEqual(result.relationships_created, 3)
+        assert result.nodes_created == 4
+        assert result.properties_set == 4
+        assert result.relationships_created == 3
 
         # Repeat the query.
         result = self.graph.query(query)
 
         # Verify that no data was modified.
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.relationships_created, 0)
+        assert result.nodes_created == 0
+        assert result.properties_set == 0
+        assert result.relationships_created == 0
 
     def test25_merge_with_where(self):
         # Index the "L:prop) combination so that the MERGE tree will not have a filter op.
@@ -474,21 +475,21 @@ class testGraphMergeFlow():
         plan = str(self.graph.explain(query))
 
         # Verify that the Filter op follows a Project op.
-        self.env.assertTrue(re.search('Project\s+Filter', plan))
+        assert re.search('Project\s+Filter', plan)
 
         # Verify that there is no Filter op after the Merge op.
-        self.env.assertFalse(re.search('Merge\s+Filter', plan))
+        assert not re.search('Merge\s+Filter', plan)
 
         # Verify that the entity was created and no results were returned.
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 1)
+        assert result.nodes_created == 1
+        assert result.properties_set == 1
 
         # Repeat the query.
         result = self.graph.query(query)
 
         # Verify that no data was modified and no results were returned.
-        self.env.assertEqual(result.nodes_created, 0)
-        self.env.assertEqual(result.properties_set, 0)
+        assert result.nodes_created == 0
+        assert result.properties_set == 0
 
     def test26_merge_set_invalid_property(self):
         self.graph.delete()
@@ -497,8 +498,8 @@ class testGraphMergeFlow():
             self.graph.query(query)
             assert(False)
         except redis.ResponseError as e:
-            self.env.assertContains("Type mismatch", str(e))
-            self.env.assertContains("Path", str(e))
+            assert "Type mismatch" in str(e)
+            assert "Path" in str(e)
 
     def test27_merge_create_invalid_entity(self):
         try:
@@ -508,13 +509,13 @@ class testGraphMergeFlow():
             assert(False)
         except redis.ResponseError as e:
             # Expecting an error.
-            self.env.assertContains("Cannot merge node using null property value", str(e))
+            assert "Cannot merge node using null property value" in str(e)
             pass
 
         # Verify that no entities were created.
         query = """MATCH (a) RETURN a"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, [])
+        assert result.result_set == []
 
         try:
             # Try to merge a node with a self-referential property.
@@ -523,7 +524,7 @@ class testGraphMergeFlow():
             assert(False)
         except redis.ResponseError as e:
             # Expecting an error.
-            self.env.assertContains("'a' not defined", str(e))
+            assert "'a' not defined" in str(e)
 
     def test28_merge_reset_label_scan(self):
         # Starting with an empty graph.
@@ -533,15 +534,15 @@ class testGraphMergeFlow():
         result = self.graph.query(query)
 
         # Verify that every entity was created.
-        self.env.assertEqual(result.nodes_created, 2)
-        self.env.assertEqual(result.relationships_created, 1)
-        self.env.assertEqual(result.properties_set, 2)
+        assert result.nodes_created == 2
+        assert result.relationships_created == 1
+        assert result.properties_set == 2
 
         # Issue a query that forces a Cartesian Product to reset a Node by Label Scan
         # after a Merge operation has freed that scan once.
         query = """MERGE (a:Person {name: 'a'})-[:FRIEND]->() WITH NULL AS a MATCH (n1:Person), (n2:Person) MERGE (:NEW)"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.nodes_created, 1)
+        assert result.nodes_created == 1
 
     def test29_merge_resue(self):
         query = """
@@ -563,9 +564,9 @@ class testGraphMergeFlow():
         RETURN m.v, u.v, n.v"""
 
         res = self.graph.query(query)
-        self.env.assertEqual(res.nodes_created, 0)
-        self.env.assertEqual(res.relationships_created, 2)
-        self.env.assertEqual(res.result_set, [['abcd', 'x', 'y'],['abcd', 'x', 'y']])
+        assert res.nodes_created == 0
+        assert res.relationships_created == 2
+        assert res.result_set == [['abcd', 'x', 'y'],['abcd', 'x', 'y']]
 
     def test30_record_clone_under_merge(self):
         # the following operations
@@ -590,7 +591,7 @@ class testGraphMergeFlow():
                    MERGE (m)-[:R]->(i)
                    RETURN x"""
         res = self.graph.query(query)
-        self.env.assertEqual(res.result_set[0][0], expected)
+        assert res.result_set[0][0] == expected
 
         # all node scan under merge
         query = """UNWIND [{name: "A", id: "C"}] AS x
@@ -600,7 +601,7 @@ class testGraphMergeFlow():
                    MERGE (m)-[:R]->(i)
                    RETURN x"""
         res = self.graph.query(query)
-        self.env.assertEqual(res.result_set[0][0], expected)
+        assert res.result_set[0][0] == expected
 
         # node by id seek under merge
         query = """UNWIND [{name: "A", id: "C"}] AS x
@@ -611,7 +612,7 @@ class testGraphMergeFlow():
                    MERGE (m)-[:R]->(i)
                    RETURN x"""
         res = self.graph.query(query)
-        self.env.assertEqual(res.result_set[0][0], expected)
+        assert res.result_set[0][0] == expected
 
     def test31_alias_multiple_definition(self):
         # Redefinition of an alias by depicting L2 as a label of a
@@ -630,27 +631,27 @@ class testGraphMergeFlow():
                       "MERGE p=(a)-[r:R]->(b)-[r:R]->(c) RETURN p"]:
             try:
                 self.graph.query(query)
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError as e:
-                self.env.assertContains("The bound variable 'r' can't be redeclared in a MERGE clause", str(e))
+                assert "The bound variable 'r' can't be redeclared in a MERGE clause" in str(e)
 
     def test32_reset_op(self):
         # MERGE operation register a reset function validate that it works as expected
         res = self.graph.query("CREATE (a:A), (b:B)")
-        self.env.assertEqual(res.nodes_created, 2)
+        assert res.nodes_created == 2
 
         res = self.graph.query("MATCH (a:A), (b:B) SET a:X MERGE (c:C) MERGE (d:D)")
-        self.env.assertEqual(res.nodes_created, 2)
+        assert res.nodes_created == 2
     
     def test33_merge_create_reserve_id(self):
         # MERGE and CREATE node id reservation should be done only if new node is created
         # ensure that only 21 nodes are created
         res = self.graph.query("UNWIND range(0, 10) AS i CREATE (:A {id: i}) MERGE (:B {id: i % 10})")
-        self.env.assertEqual(res.nodes_created, 21)
+        assert res.nodes_created == 21
 
         # ensure that only 11 nodes are created and no crash
         res = self.graph.query("UNWIND range(0, 10) AS i CREATE (:A {id: i}) MERGE (:B {id: i % 10})")
-        self.env.assertEqual(res.nodes_created, 11)
+        assert res.nodes_created == 11
 
     def test34_merge_handle_duplicates(self):
         # duplicates scheduled for creation should be matched
@@ -672,11 +673,11 @@ class testGraphMergeFlow():
                RETURN n.v, n.created, n.matched"""
 
         res = self.graph.query(q).result_set
-        self.env.assertEqual(len(res), 3)
+        assert len(res) == 3
         for row in res:
-            self.env.assertEqual(row[0], 1)
-            self.env.assertEqual(row[1], True)
-            self.env.assertEqual(row[2], True)
+            assert row[0] == 1
+            assert row[1] == True
+            assert row[2] == True
 
     def test35_inquery_rel_intro(self):
         # make sure relationship types introduced within a query
@@ -697,7 +698,7 @@ class testGraphMergeFlow():
                RETURN count(1)"""
 
         res = self.graph.query(q).result_set[0][0]
-        self.env.assertEqual(res, 2)
+        assert res == 2
 
         # clear the graph
         self.graph.delete()
@@ -710,7 +711,7 @@ class testGraphMergeFlow():
                RETURN count(1)"""
 
         res = self.graph.query(q).result_set[0][0]
-        self.env.assertEqual(res, 2)
+        assert res == 2
 
     def test36_reset_index(self):
         self.graph.delete()
@@ -721,7 +722,7 @@ class testGraphMergeFlow():
                             MERGE (cv:N {v: toString(x % 2)})
                             ON CREATE SET
                               cv.x = x""")
-        self.env.assertEqual(res.nodes_created, 2)
+        assert res.nodes_created == 2
 
     def test37_updated_schema_awareness(self):
         """
@@ -756,12 +757,12 @@ class testGraphMergeFlow():
 
         params = {'relationships': [1, 2]}
         res = self.graph.query(q, params).result_set
-        self.env.assertEqual(len(res), 2)
-        self.env.assertEqual(res[0][0], res[1][0])
+        assert len(res) == 2
+        assert res[0][0] == res[1][0]
 
         edge = res[0][0]
-        self.env.assertEqual(edge.properties['created'], True)
-        self.env.assertEqual(edge.properties['matched'], True)
+        assert edge.properties['created'] == True
+        assert edge.properties['matched'] == True
 
         # run a similar query only this time the merge pattern matching operation
         # is going to be 'ConditionalTraverse' instead of 'ExpandInto'
@@ -785,12 +786,12 @@ class testGraphMergeFlow():
 
         params = {'relationships': [1, 2]}
         res = self.graph.query(q, params).result_set
-        self.env.assertEqual(len(res), 2)
-        self.env.assertEqual(res[0][0], res[1][0])
+        assert len(res) == 2
+        assert res[0][0] == res[1][0]
 
         edge = res[0][0]
-        self.env.assertEqual(edge.properties['created'], True)
-        self.env.assertEqual(edge.properties['matched'], True)
+        assert edge.properties['created'] == True
+        assert edge.properties['matched'] == True
 
     def test38_merge_referencing_deleted_entity(self):
         """
@@ -815,14 +816,14 @@ class testGraphMergeFlow():
 
             try:
                 self.graph.query(q)
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError as e:
                 # Expecting an error.
-                self.env.assertContains("endpoint was not found", str(e))
+                assert "endpoint was not found" in str(e)
 
             # no relationship may have been created either way
             actual = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-            self.env.assertEqual(actual.result_set, [[0]])
+            assert actual.result_set == [[0]]
 
         # ON CREATE SET must not write a property through a deleted edge, with
         # or without an intervening WITH *
@@ -847,12 +848,12 @@ class testGraphMergeFlow():
             self.graph.delete()
 
             # no edge carries the property, the deleted edge must not be written
-            self.env.assertEqual(self.graph.query(q).result_set, [[0]])
+            assert self.graph.query(q).result_set == [[0]]
 
             # the MERGE itself must still have run - without this the count
             # above would also be satisfied by the pattern being skipped
             actual = self.graph.query("MATCH ()-[r:C]->() RETURN count(r)")
-            self.env.assertEqual(actual.result_set, [[1]])
+            assert actual.result_set == [[1]]
 
     def test39_equal_patterns_in_separate_merge_clauses(self):
         # The created-pattern cache was shared by every MERGE clause, so a
@@ -863,15 +864,15 @@ class testGraphMergeFlow():
         res = g.query("""MERGE (a:M {v: 1}) ON CREATE SET a.v = 2
                                   MERGE (b:M {v: 1})
                                   RETURN a.v, b.v""")
-        self.env.assertEqual(res.result_set, [[2, 1]])
-        self.env.assertEqual(res.nodes_created, 2)
+        assert res.result_set == [[2, 1]]
+        assert res.nodes_created == 2
 
         g.delete()
         res = g.query("""MERGE (a:U {v: 1}) ON CREATE SET a.v = 2 RETURN a.v AS v
                                   UNION ALL
                                   MERGE (b:U {v: 1}) RETURN b.v AS v""")
-        self.env.assertEqual(res.result_set, [[2], [1]])
-        self.env.assertEqual(res.nodes_created, 2)
+        assert res.result_set == [[2], [1]]
+        assert res.nodes_created == 2
         g.delete()
 
     def test41_merge_result_does_not_depend_on_batch_boundaries(self):
@@ -884,15 +885,15 @@ class testGraphMergeFlow():
             res = g.query(f"""UNWIND range(1, {last}) AS x WITH x WHERE x = 1 OR x = {last}
                               MERGE (n:L {{v: CASE x WHEN 1 THEN 1 ELSE 2 END}})
                               ON CREATE SET n.v = 2""")
-            self.env.assertEqual(res.nodes_created, 2)
+            assert res.nodes_created == 2
             g.delete()
 
         # duplicates across batches still resolve to one node per pattern
         res = g.query("""UNWIND range(1, 3000) AS x
                          MERGE (n:Q {v: x % 7}) ON CREATE SET n.c = x
                          RETURN count(*), count(DISTINCT n)""")
-        self.env.assertEqual(res.result_set, [[3000, 7]])
-        self.env.assertEqual(res.nodes_created, 7)
+        assert res.result_set == [[3000, 7]]
+        assert res.nodes_created == 7
         g.delete()
 
     def test42_merge_edge_of_detach_deleted_node(self):
@@ -918,12 +919,12 @@ class testGraphMergeFlow():
             self.graph.query("CREATE (:A)-[:R]->(:B)")
 
             msg = assert_error_reply(self.env, con, "GRAPH.QUERY", GRAPH_ID, q)
-            self.env.assertContains("endpoint was not found", msg or "")
+            assert "endpoint was not found" in (msg or "")
 
             # the failed query left the graph as it was
             actual = self.graph.query("""MATCH (a:A)-[r:R]->(b:B)
                                          RETURN count(r)""")
-            self.env.assertEqual(actual.result_set, [[1]])
+            assert actual.result_set == [[1]]
 
     def test43_merge_sees_labels_set_earlier_in_the_query(self):
         # #3453: MERGE's node scan pairs the committed graph with this query's
@@ -934,9 +935,9 @@ class testGraphMergeFlow():
         # A node given a label and then deleted is not a match: MERGE creates.
         g.query("CREATE (:A)")
         res = g.query("MATCH (n:A) SET n:B DELETE n MERGE (m:B) RETURN id(m) <> id(n)")
-        self.env.assertEqual(res.result_set, [[True]])
-        self.env.assertEqual(res.nodes_created, 1)
-        self.env.assertEqual(g.query("MATCH (n) RETURN labels(n)").result_set, [[["B"]]])
+        assert res.result_set == [[True]]
+        assert res.nodes_created == 1
+        assert g.query("MATCH (n) RETURN labels(n)").result_set == [[["B"]]]
 
         # Re-setting a label the node already has does not match it twice.
         g.delete()
@@ -944,25 +945,25 @@ class testGraphMergeFlow():
         res = g.query("""MATCH (n:A) SET n:A
                          MERGE (m:A) ON MATCH SET m.hits = coalesce(m.hits, 0) + 1
                          RETURN m.hits""")
-        self.env.assertEqual(res.result_set, [[1]])
-        self.env.assertEqual(res.nodes_created, 0)
+        assert res.result_set == [[1]]
+        assert res.nodes_created == 0
 
         # A node whose pattern labels are split between committed (A) and
         # staged (B) matches.
         g.delete()
         g.query("CREATE (:A)")
         res = g.query("MATCH (n:A) SET n:B MERGE (m:A:B) RETURN id(m) = id(n)")
-        self.env.assertEqual(res.result_set, [[True]])
-        self.env.assertEqual(res.nodes_created, 0)
-        self.env.assertEqual(g.query("MATCH (n) RETURN count(n)").result_set, [[1]])
+        assert res.result_set == [[True]]
+        assert res.nodes_created == 0
+        assert g.query("MATCH (n) RETURN count(n)").result_set == [[1]]
 
         # A label removed earlier in the query is not matched, even if another
         # pattern label was staged.
         g.delete()
         g.query("CREATE (:A)")
         res = g.query("MATCH (n:A) SET n:B REMOVE n:A MERGE (m:A:B) RETURN id(m) = id(n)")
-        self.env.assertEqual(res.result_set, [[False]])
-        self.env.assertEqual(res.nodes_created, 1)
+        assert res.result_set == [[False]]
+        assert res.nodes_created == 1
 
         # With an index on the pattern label, a node that gains a pattern label
         # is returned once, not by both the index scan and the pending
@@ -971,10 +972,10 @@ class testGraphMergeFlow():
         create_node_range_index(g, "A", "v", sync=True)
         g.query("CREATE (:A {v: 1})")
         q = "MATCH (n:A) SET n:B MERGE (m:A:B {v: 1}) RETURN id(m) = id(n)"
-        self.env.assertContains("Node By Index Scan", str(g.explain(q)))
+        assert "Node By Index Scan" in str(g.explain(q))
         res = g.query(q)
-        self.env.assertEqual(res.result_set, [[True]])
-        self.env.assertEqual(res.nodes_created, 0)
+        assert res.result_set == [[True]]
+        assert res.nodes_created == 0
 
         # Re-setting labels a node already has leaves it on the indexed path:
         # one match per correlated row, not a candidate-by-row product.
@@ -982,10 +983,10 @@ class testGraphMergeFlow():
         create_node_range_index(g, "A", "v", sync=True)
         g.query("UNWIND range(1, 5) AS i CREATE (:A:B {v: i})")
         q = "MATCH (n:A:B) SET n:B MERGE (m:A:B {v: n.v}) RETURN count(*)"
-        self.env.assertContains("Node By Index Scan", str(g.explain(q)))
+        assert "Node By Index Scan" in str(g.explain(q))
         res = g.query(q)
-        self.env.assertEqual(res.result_set, [[5]])
-        self.env.assertEqual(res.nodes_created, 0)
+        assert res.result_set == [[5]]
+        assert res.nodes_created == 0
         g.delete()
 
     def test40_merge_path_over_bound_endpoints_keeps_every_match(self):
@@ -998,15 +999,15 @@ class testGraphMergeFlow():
         g.query("CREATE (a:A), (b:B), (a)-[:R {k: 1}]->(b), (a)-[:R {k: 2}]->(b)")
         res = g.query("""MATCH (a:A), (b:B) MERGE p = (a)-[:R]->(b)
                          RETURN [r IN relationships(p) | r.k][0] AS k ORDER BY k""")
-        self.env.assertEqual(res.result_set, [[1], [2]])
-        self.env.assertEqual(res.relationships_created, 0)
+        assert res.result_set == [[1], [2]]
+        assert res.relationships_created == 0
         # without a path variable one row is still enough
         res = g.query("MATCH (a:A), (b:B) MERGE (a)-[:R]->(b) RETURN count(*)")
-        self.env.assertEqual(res.result_set, [[1]])
+        assert res.result_set == [[1]]
         # a path without relationships cannot tell the matches apart either
         res = g.query("MATCH (a:A) MERGE p = (a) RETURN count(p)")
-        self.env.assertEqual(res.result_set, [[1]])
+        assert res.result_set == [[1]]
         # a named relationship is part of the output, path or not
         res = g.query("MATCH (a:A), (b:B) MERGE p = (a)-[r:R]->(b) RETURN r.k ORDER BY r.k")
-        self.env.assertEqual(res.result_set, [[1], [2]])
+        assert res.result_set == [[1], [2]]
         g.delete()

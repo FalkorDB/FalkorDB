@@ -44,12 +44,14 @@ structure G.Fits (g : G) : Prop where
   nodes : ∀ label lm, g.labelNodes label = some lm → lm.length ≤ usizeMax
   edges : ∀ label t, g.typeEdges label = some t → t.length ≤ usizeMax
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `build_in_one_batch` [PROVEN] buildInOneBatch: buildInOneBatch_entry (the column exists, is Ready, its index = from_entries of the live pairs; others untouched), scan_all
 /-- `build_in_one_batch` (`graph_writes.rs`): create the column `Building`, then one indexer
     batch with no limit on its size, which reaches the end and flips it `Ready`. -/
 def buildInOneBatch (g : G) (e : EntityType) (label attr : String) : G :=
   let g := { g with idx := g.idx.createBuilding e label attr }
   (g.indexerPrepare (.column e (label, attr)) usizeMax).1
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `create_index` [PROVEN] createIndex (each column created Building for the background builder, #2355): createIndex_entry, createIndex_not_ready, createIndex_nonrange, createIndex_fields
 /-- `create_index` (`graph_writes.rs`): each listed attribute's column created `Building`, its cursor at
     the start, for the background builder to fill (`online_build.rs`, the online build, #2355). -/
 def createIndex (g : G) (t : FalkorDbIndex.IndexType) (e : EntityType) (label : String) (attrs : List String) : G :=
@@ -65,6 +67,7 @@ def buildColumns (g : G) (e : EntityType) (label : String) (attrs : List String)
 structure Field where
   ty : FalkorDbIndex.IndexType
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `populate` [PROVEN] populate: populate_builds (= buildInOneBatch), populate_skips; populate_eq_buildColumns (= buildColumns of the Range fields' attributes), so buildColumns_builds / _ready / _nodeScan_agrees hold for it
 /-- `populate` (`graph_writes.rs`). -/
 def populate (g : G) (e : EntityType) (label : String) (fields : List (String × List Field)) : G :=
   fields.foldl (fun g af => if af.2.any (fun f => f.ty == .range) then buildInOneBatch g e label af.1 else g) g
@@ -537,6 +540,7 @@ def applyIndexWrites (g : G) (docs : IndexDocs) : G × IndexDocs :=
     (`commit_index` / `commit_edge_index`: the RediSearch C API, AXIOMATISED in index_layer). -/
 def commitIndexDocs (g : G) (docs : IndexDocs) : G × IndexDocs := applyIndexWrites g docs
 
+-- RUST graph/src/graph/graph.rs `Graph::apply_index_writes` [PROVEN] applyIndexWrites_spec (Ddl.lean)
 theorem applyIndexWrites_spec (g : G) (docs : IndexDocs) :
     (applyIndexWrites g docs).1.idx = (g.idx.apply docs.native g.place).1 ∧
       (applyIndexWrites g docs).2.native.isEmpty = true :=
@@ -545,11 +549,13 @@ theorem applyIndexWrites_spec (g : G) (docs : IndexDocs) :
 theorem commitIndexDocs_native (g : G) (docs : IndexDocs) :
     commitIndexDocs g docs = applyIndexWrites g docs := rfl
 
+-- RUST graph/src/graph/graph.rs `Graph::query_index_nodes` [PROVEN] queryIndexNumericNodes (raw docs mapped to NodeId, identity): queryIndexNumericNodes_spec, nodeScan_building_agrees
 /-- `Graph::query_index_numeric_nodes` (`graph.rs`): `query_numeric`'s three-way answer,
     raw docs mapped to `NodeId` (the map is the identity here). -/
 def queryIndexNumericNodes (g : G) (label : String) (q : IndexQuery) : Option (Except (ScanFilter String) (List Nat)) :=
   (g.idx.queryColumn .node label q).map (fun a => a.map (fun rows => rows.map id))
 
+-- RUST graph/src/graph/graph.rs `Graph::query_index_edges` [PROVEN] queryIndexNumericEdges (endpoints from the edge_id reverse index; an unknown id skipped; a ScanFilter passes through): queryIndexNumericEdges_scan/_none, edgeScan_building_agrees
 /-- `Graph::query_index_numeric_edges` (`graph.rs`): endpoints from the `edge_id → (src, dst)`
     reverse index; an id it does not know (a deleted, not reused edge) is skipped. The map runs on
     `Ok` only, so a `ScanFilter` passes through untouched. -/
@@ -591,38 +597,6 @@ theorem queryIndexNumericEdges_scan (g : G) (ep : Nat → Option (Nat × Nat)) (
 theorem queryIndexNumericEdges_none (g : G) (ep : Nat → Option (Nat × Nat)) (t : String) (q : IndexQuery) :
     queryIndexNumericEdges g ep t q = none ↔ g.idx.queryColumn .relationship t q = none := by
   unfold queryIndexNumericEdges; cases g.idx.queryColumn .relationship t q <;> simp
-
-/-! ## The scan ops (`node_by_index_scan.rs`, `edge_by_index_scan.rs`)
-
-Under `index-falkordb` the index branch of `next` is: `can_utilize_index(q)` false → scan (the planner
-kept a filter); else the three-way answer: rows, or the scan the `ScanFilter` describes, or the error
-`unsupported_by_native_index`. There is no RediSearch branch. -/
-
-/-- The index branch of `NodeByIndexScanOp::next` / `EdgeByIndexScanOp::next`. `none` is the
-    `Err(unsupported_by_native_index(..))` the op returns; `scanAll` is the op's plain scan (the label,
-    or the type's cached edge list); `filtered f` is the scan standing in for a building column. -/
-def scanOp {α} (utilize : Bool) (answer : Option (Except (ScanFilter String) (List α))) (scanAll : List α)
-    (filtered : ScanFilter String → List α) : Option (List α) :=
-  if utilize then
-    match answer with
-    | some (.ok rows) => some rows
-    | some (.error f) => some (filtered f)
-    | none => none
-  else some scanAll
-
-/-- **No fallthrough**: an index-shaped predicate is served by rows or by the filtered scan, and fails
-    exactly when the native index declines it. -/
-theorem scanOp_spec {α} (answer : Option (Except (ScanFilter String) (List α))) (all : List α) (filt : ScanFilter String → List α) :
-    scanOp false answer all filt = some all ∧
-    (∀ rows, scanOp true (some (.ok rows)) all filt = some rows) ∧
-    (∀ f, scanOp true (some (.error f)) all filt = some (filt f)) ∧
-    scanOp true none all filt = none := ⟨rfl, fun _ => rfl, fun _ => rfl, rfl⟩
-
-theorem scanOp_none_iff {α} (answer : Option (Except (ScanFilter String) (List α))) (all : List α) (filt : ScanFilter String → List α) :
-    scanOp true answer all filt = none ↔ answer = none := by
-  cases answer with
-  | none => simp [scanOp]
-  | some a => cases a <;> simp [scanOp]
 
 /-- **Node index scan ≡ label scan + filter on the native route**: a numeric `Range` on a column built
     from a label's `(value, id)` pairs (no `Bool` values) returns exactly the ids the Filter keeps. -/

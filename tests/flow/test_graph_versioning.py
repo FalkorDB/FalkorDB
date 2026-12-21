@@ -6,13 +6,14 @@ GRAPH_ID = "GraphVersion"
 
 
 class testGraphVersioning(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env(env='oss', useSlaves=True, enableDebugCommand=True)
-        self.master = self.env.getConnection()
-        self.replica = self.env.getSlaveConnection()
-        self.master_graph = Graph(self.master, GRAPH_ID)
-        self.replica_graph = Graph(self.replica, GRAPH_ID)
-        self.master.wait(1, 0)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(env='oss', useSlaves=True, enableDebugCommand=True)
+        cls.master = cls.env.getConnection()
+        cls.replica = cls.env.getSlaveConnection()
+        cls.master_graph = Graph(cls.master, GRAPH_ID)
+        cls.replica_graph = Graph(cls.replica, GRAPH_ID)
+        cls.master.wait(1, 0)
 
     # Make sure graph version changes once a new label is created
     def test01_version_update_on_label_creation(self):
@@ -23,16 +24,16 @@ class testGraphVersioning(FlowTestsBase):
         # Adding a node without a label shouldn't update graph version.
         q = """CREATE ()"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
         # Adding a labeled node should update graph version.
         q = """CREATE (:L)"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
         q = """RETURN 1"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertTrue(isinstance(res[0], ResponseError))
+        assert isinstance(res[0], ResponseError)
 
         # Update version
         VERSION = int(res[1])
@@ -40,11 +41,11 @@ class testGraphVersioning(FlowTestsBase):
         # Adding a node with an existing label shouldn't update graph version
         q = """CREATE (:L)"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
         q = """RETURN 1"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
     # Make sure graph version changes once a new relationship type is created
     def test02_version_update_on_relation_creation(self):
@@ -54,11 +55,11 @@ class testGraphVersioning(FlowTestsBase):
         # Adding edge with a new relationship type should update graph version
         q = """CREATE ()-[:R]->()"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
         q = """RETURN 1"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertTrue(isinstance(res[0], ResponseError))
+        assert isinstance(res[0], ResponseError)
 
         # Update version
         VERSION = int(res[1])
@@ -66,11 +67,11 @@ class testGraphVersioning(FlowTestsBase):
         # Adding edge with existing relationship type shouldn't update graph version
         q = """CREATE ()-[:R]->()"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
         q = """RETURN 1"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
     # Make sure graph version changes once a new attribute is created
     def test03_version_update_on_attribute_creation(self):
@@ -80,11 +81,11 @@ class testGraphVersioning(FlowTestsBase):
         # Adding a new attribute should update graph version
         q = """CREATE ({v:1})"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
         q = """RETURN 1"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertTrue(isinstance(res[0], ResponseError))
+        assert isinstance(res[0], ResponseError)
 
         # Update version
         VERSION = int(res[1])
@@ -92,16 +93,16 @@ class testGraphVersioning(FlowTestsBase):
         # Adding a new node with existing attribute shouldn't update graph version
         q = """CREATE ({v:1})"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
         # Adding a new edge with a new attribute should update graph version
         q = """CREATE ()-[:R {q:1}]->()"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
         q = """RETURN 1"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertTrue(isinstance(res[0], ResponseError))
+        assert isinstance(res[0], ResponseError)
 
         # Update version
         VERSION = int(res[1])
@@ -109,7 +110,7 @@ class testGraphVersioning(FlowTestsBase):
         # Adding a new edge with existing attribute shouldn't update graph version
         q = """CREATE ()-[:R {v:1}]->()"""
         res = con.execute_command("GRAPH.QUERY", GRAPH_ID, q, "version", VERSION)
-        self.env.assertFalse(isinstance(res[0], ResponseError))
+        assert not isinstance(res[0], ResponseError)
 
     # make sure the graph version on the replica matches the one on the master
     # after each schema-changing operation (new label, relation type, attribute).
@@ -133,7 +134,7 @@ class testGraphVersioning(FlowTestsBase):
 
         master_version  = get_version(self.master)
         replica_version = get_version(self.replica)
-        self.env.assertEqual(master_version, replica_version)
+        assert master_version == replica_version
         VERSION = master_version
 
         # ------------------------------------------------------------------ #
@@ -145,7 +146,7 @@ class testGraphVersioning(FlowTestsBase):
 
         master_version  = get_version(self.master)
         replica_version = get_version(self.replica)
-        self.env.assertEqual(master_version, replica_version)
+        assert master_version == replica_version
         VERSION = master_version
 
         # ------------------------------------------------------------------ #
@@ -157,7 +158,7 @@ class testGraphVersioning(FlowTestsBase):
 
         master_version  = get_version(self.master)
         replica_version = get_version(self.replica)
-        self.env.assertEqual(master_version, replica_version)
+        assert master_version == replica_version
         VERSION = master_version
 
         # ------------------------------------------------------------------ #
@@ -169,7 +170,7 @@ class testGraphVersioning(FlowTestsBase):
 
         master_version  = get_version(self.master)
         replica_version = get_version(self.replica)
-        self.env.assertEqual(master_version, replica_version)
+        assert master_version == replica_version
         VERSION = master_version
 
     # ---------------------------------------------------------------------- #
@@ -196,7 +197,7 @@ class testGraphVersioning(FlowTestsBase):
     def _as_map(self, element):
         """The schema element of a RESP2 reply as a dict: RESP2 has no map
         type, so a map arrives as a flat [key, value, ...] array."""
-        self.env.assertTrue(isinstance(element, list) and len(element) % 2 == 0)
+        assert isinstance(element, list) and len(element) % 2 == 0
         return dict(zip(element[::2], element[1::2]))
 
     def _schema(self, con, key, h, q="RETURN 1", cmd="GRAPH.RO_QUERY"):
@@ -219,23 +220,22 @@ class testGraphVersioning(FlowTestsBase):
         # A query creates the graph: an empty schema hashes to 0, so h = 0 is current.
         res = con.execute_command("GRAPH.QUERY", key, "RETURN 1", "--compact",
                                   "SCHEMA_HASH", 0)
-        self.env.assertEqual(len(res), 4)
-        self.env.assertEqual(res[-1], ["hash", 0])
+        assert len(res) == 4
+        assert res[-1] == ["hash", 0]
         # Any other h gets the hash and three empty lists.
-        self.env.assertEqual(self._schema(con, key, 5),
-                             {"hash": 0, "labels": [], "relationshipTypes": [],
-                              "propertyKeys": []})
+        assert self._schema(con, key, 5) == {"hash": 0, "labels": [], "relationshipTypes": [],
+                              "propertyKeys": []}
 
         # A write without RETURN: [stats, schema], with the names it added itself.
         res = con.execute_command("GRAPH.QUERY", key, "CREATE (:L {k: 1})-[:R]->()",
                                   "--compact", "SCHEMA_HASH", 0)
-        self.env.assertEqual(len(res), 2)
-        self.env.assertTrue(all(isinstance(line, str) for line in res[0]))
+        assert len(res) == 2
+        assert all(isinstance(line, str) for line in res[0])
         schema = self._as_map(res[1])
         s = schema.pop("hash")
-        self.env.assertNotEqual(s, 0)
-        self.env.assertEqual(schema, {"labels": ["L"], "relationshipTypes": ["R"],
-                                      "propertyKeys": ["k"]})
+        assert s != 0
+        assert schema == {"labels": ["L"], "relationshipTypes": ["R"],
+                                      "propertyKeys": ["k"]}
 
         # h = S: the hash alone, on both query commands, with --compact anywhere.
         for cmd in ["GRAPH.QUERY", "GRAPH.RO_QUERY"]:
@@ -243,42 +243,42 @@ class testGraphVersioning(FlowTestsBase):
                           ("--compact", "TIMEOUT", "1000", "SCHEMA_HASH", s),
                           ("SCHEMA_HASH", s, "TIMEOUT", "1000", "--compact")]:
                 res = con.execute_command(cmd, key, "MATCH (n:L) RETURN n.k", *flags)
-                self.env.assertEqual(len(res), 4)
-                self.env.assertEqual(res[1], [[[3, 1]]])
-                self.env.assertEqual(res[-1], ["hash", s])
+                assert len(res) == 4
+                assert res[1] == [[[3, 1]]]
+                assert res[-1] == ["hash", s]
         # (Without --compact the argument is refused: test_query_validation test17b.)
 
         # RESP3 has maps, and gets a real one.
         resp3 = self._client(self.master, 3)
         res = resp3.execute_command("GRAPH.RO_QUERY", key, "RETURN 1", "--compact",
                                     "SCHEMA_HASH", s)
-        self.env.assertEqual(res[-1], {"hash": s})
+        assert res[-1] == {"hash": s}
         res = resp3.execute_command("GRAPH.QUERY", key, "CREATE ()", "--compact",
                                     "SCHEMA_HASH", 0)
-        self.env.assertEqual(res[-1], {"hash": s, "labels": ["L"],
-                                       "relationshipTypes": ["R"], "propertyKeys": ["k"]})
+        assert res[-1] == {"hash": s, "labels": ["L"],
+                                       "relationshipTypes": ["R"], "propertyKeys": ["k"]}
         resp3.close()
 
         # Without SCHEMA_HASH, the reply is what it was before the argument existed.
         res = con.execute_command("GRAPH.QUERY", key, "MATCH (n:L) RETURN n.k")
-        self.env.assertEqual(len(res), 3)
-        self.env.assertEqual(res[1], [[1]])
-        self.env.assertTrue(all(isinstance(line, str) for line in res[2]))
+        assert len(res) == 3
+        assert res[1] == [[1]]
+        assert all(isinstance(line, str) for line in res[2])
         res = con.execute_command("GRAPH.QUERY", key, "CREATE ()")
-        self.env.assertEqual(len(res), 1)
-        self.env.assertTrue(all(isinstance(line, str) for line in res[0]))
+        assert len(res) == 1
+        assert all(isinstance(line, str) for line in res[0])
         res = con.execute_command("GRAPH.QUERY", key, "MATCH (n:L) RETURN n.k", "--compact")
-        self.env.assertEqual(len(res), 3)
-        self.env.assertEqual(res[1], [[[3, 1]]])
-        self.env.assertTrue(all(isinstance(line, str) for line in res[2]))
+        assert len(res) == 3
+        assert res[1] == [[[3, 1]]]
+        assert all(isinstance(line, str) for line in res[2])
         res = con.execute_command("GRAPH.QUERY", key, "CREATE ()", "--compact")
-        self.env.assertEqual(len(res), 1)
-        self.env.assertTrue(all(isinstance(line, str) for line in res[0]))
+        assert len(res) == 1
+        assert all(isinstance(line, str) for line in res[0])
 
         # EXPLAIN and PROFILE take the argument and ignore it.
         for cmd in ["GRAPH.EXPLAIN", "GRAPH.PROFILE"]:
             res = con.execute_command(cmd, key, "RETURN 1", "--compact", "SCHEMA_HASH", 0)
-            self.env.assertTrue(all(isinstance(line, str) for line in res))
+            assert all(isinstance(line, str) for line in res)
 
         # A write that returns rows, on both write paths to the reply: inline inside
         # MULTI, and queued for the write thread outside it. The rows stay compact.
@@ -286,14 +286,14 @@ class testGraphVersioning(FlowTestsBase):
         pipe.execute_command("GRAPH.QUERY", key, "CREATE (:M) RETURN 1", "--compact",
                              "SCHEMA_HASH", s)
         res = pipe.execute()[0]
-        self.env.assertEqual(len(res), 4)
-        self.env.assertEqual(res[1], [[[3, 1]]])
-        self.env.assertEqual(self._as_map(res[-1])["labels"], ["L", "M"])
+        assert len(res) == 4
+        assert res[1] == [[[3, 1]]]
+        assert self._as_map(res[-1])["labels"] == ["L", "M"]
         res = con.execute_command("GRAPH.QUERY", key, "CREATE (:N) RETURN 1", "--compact",
                                   "SCHEMA_HASH", s)
-        self.env.assertEqual(len(res), 4)
-        self.env.assertEqual(res[1], [[[3, 1]]])
-        self.env.assertEqual(self._as_map(res[-1])["labels"], ["L", "M", "N"])
+        assert len(res) == 4
+        assert res[1] == [[[3, 1]]]
+        assert self._as_map(res[-1])["labels"] == ["L", "M", "N"]
         con.close()
 
     def test06_schema_hash_value_round_trip(self):
@@ -301,14 +301,14 @@ class testGraphVersioning(FlowTestsBase):
         self._build_golden(key)
         con = self.master
 
-        self.env.assertEqual(self._schema(con, key, 0), self.GOLDEN_MAP)
+        assert self._schema(con, key, 0) == self.GOLDEN_MAP
         # Echoed back as the signed integer it arrived as, or as its unsigned bits.
         current = {"hash": self.GOLDEN_SIGNED}
-        self.env.assertEqual(self._schema(con, key, self.GOLDEN_SIGNED), current)
-        self.env.assertEqual(self._schema(con, key, self.GOLDEN), current)
+        assert self._schema(con, key, self.GOLDEN_SIGNED) == current
+        assert self._schema(con, key, self.GOLDEN) == current
         # Both ends of both ranges are valid values that don't match.
         for h in [2**64 - 1, -2**63, 2**63 - 1, 2**63]:
-            self.env.assertEqual(self._schema(con, key, h), self.GOLDEN_MAP)
+            assert self._schema(con, key, h) == self.GOLDEN_MAP
 
     def test07_schema_hash_drop_and_recreate(self):
         key = "schema_recreate"
@@ -316,22 +316,21 @@ class testGraphVersioning(FlowTestsBase):
 
         con.execute_command("GRAPH.QUERY", key, "CREATE (:A {x: 1})")
         before = self._schema(con, key, 0)
-        self.env.assertEqual(before, {"hash": before["hash"], "labels": ["A"],
-                                      "relationshipTypes": [], "propertyKeys": ["x"]})
+        assert before == {"hash": before["hash"], "labels": ["A"],
+                                      "relationshipTypes": [], "propertyKeys": ["x"]}
 
         # Same ids, other names: a client holding the old S gets the new names.
         con.delete(key)
         con.execute_command("GRAPH.QUERY", key, "CREATE (:B {y: 1})")
         after = self._schema(con, key, before["hash"])
-        self.env.assertNotEqual(after["hash"], before["hash"])
-        self.env.assertEqual(after, {"hash": after["hash"], "labels": ["B"],
-                                     "relationshipTypes": [], "propertyKeys": ["y"]})
+        assert after["hash"] != before["hash"]
+        assert after == {"hash": after["hash"], "labels": ["B"],
+                                     "relationshipTypes": [], "propertyKeys": ["y"]}
 
         # S depends on the names alone: recreating the first schema gives its S back.
         con.delete(key)
         con.execute_command("GRAPH.QUERY", key, "CREATE (:A {x: 2})")
-        self.env.assertEqual(self._schema(con, key, before["hash"]),
-                             {"hash": before["hash"]})
+        assert self._schema(con, key, before["hash"]) == {"hash": before["hash"]}
 
     def test08_schema_hash_replica_copy_and_reload(self):
         key = "schema_replica"
@@ -339,15 +338,13 @@ class testGraphVersioning(FlowTestsBase):
         self.master.wait(1, 0)
 
         # Replayed from effects on the replica.
-        self.env.assertEqual(self._schema(self.replica, key, 0), self.GOLDEN_MAP)
+        assert self._schema(self.replica, key, 0) == self.GOLDEN_MAP
 
         # Loaded from a dump by GRAPH.COPY.
         self.master.execute_command("GRAPH.COPY", key, "schema_replica_copy")
-        self.env.assertEqual(self._schema(self.master, "schema_replica_copy", 0),
-                             self.GOLDEN_MAP)
+        assert self._schema(self.master, "schema_replica_copy", 0) == self.GOLDEN_MAP
 
         # Rebuilt by an RDB load.
         self.master.execute_command("DEBUG", "RELOAD")
-        self.env.assertEqual(self._schema(self.master, key, 0), self.GOLDEN_MAP)
-        self.env.assertEqual(self._schema(self.master, "schema_replica_copy", 0),
-                             self.GOLDEN_MAP)
+        assert self._schema(self.master, key, 0) == self.GOLDEN_MAP
+        assert self._schema(self.master, "schema_replica_copy", 0) == self.GOLDEN_MAP

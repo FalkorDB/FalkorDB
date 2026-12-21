@@ -26,7 +26,7 @@ def bytesOf (s : String) : List UInt8 := s.toList.flatMap String.utf8EncodeChar
 theorem bytesOf_toUTF8 (s : String) : (bytesOf s).toByteArray = s.toUTF8 := by
   have h := String.toByteArray_ofList (l := s.toList)
   rw [String.ofList_toList] at h
-  rw [String.toUTF8_eq_toByteArray, h]; rfl
+  rw [String.toUTF8_eq_toByteArray, h, List.utf8Encode_eq_toByteArray]; rfl
 
 /-- One byte of `str_as_legal_resp_string` on main: `b'\r' | b'\n' | 0 => b' '`, else `b`. -/
 def scrub (b : UInt8) : UInt8 := if b = 13 ∨ b = 10 ∨ b = 0 then 32 else b

@@ -19,3 +19,9 @@ path = "../runtime_core"
 [[require]]
 name = "falkor-graph-persist"
 path = "../graph_persist"
+
+# ops_apply's SET/REMOVE model (`SetRemove.setAttrItem`, `removeItem`), whose deleted-entity guard
+# `AttrLive` links to `AttrAlloc.exLive_stageEx` (ops_apply requires nothing: no cycle).
+[[require]]
+name = "falkor-ops-apply"
+path = "../ops_apply"

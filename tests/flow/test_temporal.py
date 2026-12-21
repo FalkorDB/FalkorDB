@@ -5,9 +5,10 @@ from dateutil.relativedelta import relativedelta
 GRAPH_ID = "temporal_test"
 
 class testTemporalLocalTime(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
     # test localtime construction from individual components
     def test_localtime_component_construction(self):
@@ -26,7 +27,7 @@ class testTemporalLocalTime(FlowTestsBase):
             # Construct the map string for the Cypher query
             result = self.graph.query(query, {'time': map_input})
             actual = str(result.result_set[0][0])
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
     def test_localtime_from_string(self):
         test_cases = [
@@ -43,7 +44,7 @@ class testTemporalLocalTime(FlowTestsBase):
             query = f"RETURN localtime($str)"
             result = self.graph.query(query, {'str': str_input})
             actual = str(result.result_set[0][0])
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
     def test_localtime_components(self):
         q = """WITH localtime({hour: 12, minute: 31, second: 14, nanosecond: 645876123}) AS d
@@ -54,9 +55,9 @@ class testTemporalLocalTime(FlowTestsBase):
         actual_minute = res[0][1]
         actual_second = res[0][2]
 
-        self.env.assertEqual(actual_hour, 12)
-        self.env.assertEqual(actual_minute, 31)
-        self.env.assertEqual(actual_second, 14)
+        assert actual_hour == 12
+        assert actual_minute == 31
+        assert actual_second == 14
 
     def test_localtime_to_from_string(self):
         q = """WITH localtime({hour: 12, minute: 31, second: 14}) AS d
@@ -66,8 +67,8 @@ class testTemporalLocalTime(FlowTestsBase):
         ts = res[0][0]
         b  = res[0][1]
 
-        self.env.assertTrue(b)
-        self.env.assertEqual(str(ts), '12:31:14')
+        assert b
+        assert str(ts) == '12:31:14'
 
     def test_localtime_compare(self):
         q = """WITH localtime({hour: 10, minute: 35}) AS x,
@@ -81,16 +82,17 @@ class testTemporalLocalTime(FlowTestsBase):
         le = res[0][3]
         e  = res[0][4]
 
-        self.env.assertFalse(gt)
-        self.env.assertTrue(lt)
-        self.env.assertFalse(ge)
-        self.env.assertTrue(le)
-        self.env.assertFalse(e)
+        assert not gt
+        assert lt
+        assert not ge
+        assert le
+        assert not e
 
 class testTemporalDate(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
     # test date construction from individual components
     def test_date_component_construction(self):
@@ -110,7 +112,7 @@ class testTemporalDate(FlowTestsBase):
             # Construct the map string for the Cypher query
             result = self.graph.query(query, {'date': map_input})
             actual = str(result.result_set[0][0])
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
     def test_date_from_string(self):
         test_cases = [
@@ -131,7 +133,7 @@ class testTemporalDate(FlowTestsBase):
             query = f"RETURN date($str)"
             result = self.graph.query(query, {'str': str_input})
             actual = str(result.result_set[0][0])
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
     def test_date_components(self):
         q = """WITH date({year: 1984, month:10, day:21}) AS d
@@ -149,14 +151,14 @@ class testTemporalDate(FlowTestsBase):
         dayOfQuarter = res[0][6]
         ordinalDay   = res[0][7]
 
-        self.env.assertEqual(year, 1984)
-        self.env.assertEqual(quarter, 4)
-        self.env.assertEqual(month, 10)
-        self.env.assertEqual(week, 42)
-        self.env.assertEqual(day, 21)
-        self.env.assertEqual(dayOfWeek, 0)
-        self.env.assertEqual(dayOfQuarter, 21)
-        self.env.assertEqual(ordinalDay, 295)
+        assert year == 1984
+        assert quarter == 4
+        assert month == 10
+        assert week == 42
+        assert day == 21
+        assert dayOfWeek == 0
+        assert dayOfQuarter == 21
+        assert ordinalDay == 295
 
     # years outside 0..9999 keep all their digits and their sign
     def test_date_to_string_extended_years(self):
@@ -167,9 +169,9 @@ class testTemporalDate(FlowTestsBase):
                       toString(localdatetime('2020-01-01T10:20:30') + duration({years: 300000})),
                       toString(localdatetime({year: -5, month: 3, day: 4, hour: 5}))"""
         actual = self.graph.query(q).result_set[0]
-        self.env.assertEqual(actual, ['12345-01-01', '12020-01-01', '-0005-01-01',
+        assert actual == ['12345-01-01', '12020-01-01', '-0005-01-01',
                                       '0005-01-01', '302020-01-01T10:20:30',
-                                      '-0005-03-04T05:00:00'])
+                                      '-0005-03-04T05:00:00']
 
     def test_date_to_from_string(self):
         test_cases = [
@@ -192,8 +194,8 @@ class testTemporalDate(FlowTestsBase):
             ts  = res[0][0]
             b   = res[0][1]
 
-            self.env.assertTrue(b)
-            self.env.assertEqual(ts, expected)
+            assert b
+            assert ts == expected
 
     # out-of-range components and malformed week strings used to panic inside
     # chrono and crash the server; they must be rejected with an error
@@ -212,21 +214,21 @@ class testTemporalDate(FlowTestsBase):
         for q, msg in queries:
             try:
                 self.graph.query(q)
-                self.env.assertFalse(True)
+                assert not True
             except ResponseError as e:
-                self.env.assertIn(msg, str(e))
+                assert msg in str(e)
 
         # the server is still up and in-range components still work
         q = """RETURN toString(date({year: 1984, week: 53})),
                       toString(date({year: 1984, quarter: 4, dayOfQuarter: 92}))"""
         res = self.graph.query(q)
-        self.env.assertEqual(res.result_set[0], ['1984-12-31', '1984-12-31'])
+        assert res.result_set[0] == ['1984-12-31', '1984-12-31']
 
         # dayOfWeek is ISO 1..7 with 7 = Sunday, like the string form
         q = """RETURN toString(date({year: 2021, week: 1, dayOfWeek: 7})),
                       toString(date('2021-W01-7'))"""
         res = self.graph.query(q)
-        self.env.assertEqual(res.result_set[0], ['2021-01-10', '2021-01-10'])
+        assert res.result_set[0] == ['2021-01-10', '2021-01-10']
 
     def test_date_compare(self):
         q = """WITH date({year: 1980, month: 12, day: 24}) AS x,
@@ -240,11 +242,11 @@ class testTemporalDate(FlowTestsBase):
         le = res[0][3]
         e  = res[0][4]
 
-        self.env.assertFalse(gt)
-        self.env.assertTrue(lt)
-        self.env.assertFalse(ge)
-        self.env.assertTrue(le)
-        self.env.assertFalse(e)
+        assert not gt
+        assert lt
+        assert not ge
+        assert le
+        assert not e
 
         q = """WITH date({year: 1984, month: 10, day: 11}) AS x,
                     date({year: 1984, month: 10, day: 11}) AS d
@@ -257,16 +259,17 @@ class testTemporalDate(FlowTestsBase):
         le = res[0][3]
         e  = res[0][4]
 
-        self.env.assertFalse(gt)
-        self.env.assertFalse(lt)
-        self.env.assertTrue(ge)
-        self.env.assertTrue(le)
-        self.env.assertTrue(e)
+        assert not gt
+        assert not lt
+        assert ge
+        assert le
+        assert e
 
 class testTemporalLocalDateTime(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
     def test_localdatetime_component_construction(self):
         test_cases = [
@@ -308,7 +311,7 @@ class testTemporalLocalDateTime(FlowTestsBase):
             # Construct the map string for the Cypher query
             result = self.graph.query(query, {'date': map_input})
             actual = str(result.result_set[0][0]).replace("+00:00", "")
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
     def test_localdatetime_week_construction(self):
         test_cases = [
@@ -331,7 +334,7 @@ class testTemporalLocalDateTime(FlowTestsBase):
             # Construct the map string for the Cypher query
             result = self.graph.query(query, {'date': map_input})
             actual = str(result.result_set[0][0]).replace("+00:00", "")
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
     def test_localdatetime_components(self):
         q = """WITH localdatetime({year: 1984, month:10, day:21, hour:10, minute:31, second:46}) AS d
@@ -352,17 +355,17 @@ class testTemporalLocalDateTime(FlowTestsBase):
         minute       = res[0][9]
         second       = res[0][10]
 
-        self.env.assertEqual(year, 1984)
-        self.env.assertEqual(quarter, 4)
-        self.env.assertEqual(month, 10)
-        self.env.assertEqual(week, 42)
-        self.env.assertEqual(day, 21)
-        self.env.assertEqual(dayOfWeek, 0)
+        assert year == 1984
+        assert quarter == 4
+        assert month == 10
+        assert week == 42
+        assert day == 21
+        assert dayOfWeek == 0
         #self.env.assertEqual(dayOfQuarter, 21)
-        self.env.assertEqual(ordinalDay, 295)
-        self.env.assertEqual(hour, 10)
-        self.env.assertEqual(minute, 31)
-        self.env.assertEqual(second, 46)
+        assert ordinalDay == 295
+        assert hour == 10
+        assert minute == 31
+        assert second == 46
 
     def test_localdatetime_from_string(self):
         test_cases = [
@@ -383,7 +386,7 @@ class testTemporalLocalDateTime(FlowTestsBase):
         for str_input, expected in test_cases:
             result = self.graph.query(query, {'str': str_input})
             actual = result.result_set[0][0]
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
     def test_localdatetime_to_from_string(self):
         query = """WITH localdatetime({year: 1984, month: 10, day: 11, hour: 12, minute: 31, second: 14, nanosecond: 645876123}) AS d
@@ -394,8 +397,8 @@ class testTemporalLocalDateTime(FlowTestsBase):
         ts  = res[0][0]
         b   = res[0][1]
 
-        self.env.assertTrue(b)
-        self.env.assertEqual(ts, expected)
+        assert b
+        assert ts == expected
 
     def test_localdatetime_compare(self):
         q = """WITH localdatetime({year: 1980, month: 12, day: 11, hour: 12, minute: 31, second: 14}) AS x,
@@ -409,11 +412,11 @@ class testTemporalLocalDateTime(FlowTestsBase):
         le = res[0][3]
         e  = res[0][4]
 
-        self.env.assertFalse(gt)
-        self.env.assertTrue(lt)
-        self.env.assertFalse(ge)
-        self.env.assertTrue(le)
-        self.env.assertFalse(e)
+        assert not gt
+        assert lt
+        assert not ge
+        assert le
+        assert not e
 
         q = """WITH localdatetime({year: 1984, month: 10, day: 11, hour: 12, minute: 31, second: 14, nanosecond: 645876123}) AS x,
                     localdatetime({year: 1984, month: 10, day: 11, hour: 12, minute: 31, second: 14, nanosecond: 645876123}) AS d
@@ -426,11 +429,11 @@ class testTemporalLocalDateTime(FlowTestsBase):
         le = res[0][3]
         e  = res[0][4]
 
-        self.env.assertFalse(gt)
-        self.env.assertFalse(lt)
-        self.env.assertTrue(ge)
-        self.env.assertTrue(le)
-        self.env.assertTrue(e)
+        assert not gt
+        assert not lt
+        assert ge
+        assert le
+        assert e
 
     def test_date_arithmetic_year_above_9999(self):
         # a year past 9999 keeps every digit, as in C (%Y); it used to lose the
@@ -443,12 +446,12 @@ class testTemporalLocalDateTime(FlowTestsBase):
         for expr, expected in cases:
             # toString only: the Python client cannot decode years above 9999
             res = self.graph.query(f"RETURN toString({expr})")
-            self.env.assertEqual(res.result_set[0][0], expected)
+            assert res.result_set[0][0] == expected
 
         # a leap-day-aware bound: this one still fits the i32 year
         res = self.graph.query(
             "RETURN toString(date('1970-01-01') + duration({days: 783831531156}))")
-        self.env.assertEqual(res.result_set[0][0], '2146059811-06-15')
+        assert res.result_set[0][0] == '2146059811-06-15'
 
         # the endpoints: an intermediate year just past the range is fine when
         # the days that follow bring the date back inside it
@@ -459,7 +462,7 @@ class testTemporalLocalDateTime(FlowTestsBase):
              '-2147481647-01-01'),
         ]:
             res = self.graph.query(f"RETURN toString({expr})")
-            self.env.assertEqual(res.result_set[0][0], expected)
+            assert res.result_set[0][0] == expected
 
         # beyond what the year can hold is an error, not a wrapped date --
         # also when it is reached by repeated addition or subtraction
@@ -473,14 +476,15 @@ class testTemporalLocalDateTime(FlowTestsBase):
         ]:
             try:
                 self.graph.query(f"RETURN toString({expr})")
-                self.env.assertFalse(True)
+                assert not True
             except ResponseError as e:
-                self.env.assertIn("out of range", str(e))
+                assert "out of range" in str(e)
 
 class testTemporalDuration(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
     def test_duration_component_construction(self):
         test_cases = [
@@ -519,7 +523,7 @@ class testTemporalDuration(FlowTestsBase):
             query = f"RETURN duration($d)"
             result = self.graph.query(query, {'d': map_input})
             actual = result.result_set[0][0]
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
     def test_duration_from_string(self):
         test_cases = [
@@ -536,19 +540,19 @@ class testTemporalDuration(FlowTestsBase):
         for str_input, expected in test_cases:
             result = self.graph.query(query, {'str': str_input})
             actual = result.result_set[0][0]
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
         result = self.graph.query("RETURN toString(duration('P1M')) AS s")
-        self.env.assertEqual(result.result_set[0], ["P1M"])
+        assert result.result_set[0] == ["P1M"]
 
         # huge week/day counts are an overflow error, not a silently wrapped
         # duration (2635249153387078803 * 7 wraps to 5 in i64)
         for s in ['P2635249153387078803W', 'P1W9223372036854775807D']:
             try:
                 self.graph.query(f"RETURN duration('{s}')")
-                self.env.assertFalse(True)
+                assert not True
             except ResponseError as e:
-                self.env.assertIn("overflow", str(e))
+                assert "overflow" in str(e)
 
     def test_duration_trailing_number_is_error(self):
         # a number with no unit is not a duration: an error (it used to be
@@ -556,20 +560,20 @@ class testTemporalDuration(FlowTestsBase):
         for s in ['P5', 'P-', 'P1Y5', 'P1M2', 'PT4H5', 'PT1M5', 'PT-', 'P1Y-', 'P1Y5T1H', 'PT1.5']:
             try:
                 self.graph.query("RETURN duration($s)", {'s': s})
-                self.env.assertFalse(True)
+                assert not True
             except ResponseError as e:
-                self.env.assertIn("has no unit", str(e))
+                assert "has no unit" in str(e)
 
         # a bad component or an overflow is still an error with a trailing number
         for s in ['P5T5Q', 'P1Y5T5Q', 'PT5Q5', 'PT9223372036854775807H5']:
             try:
                 self.graph.query("RETURN duration($s)", {'s': s})
-                self.env.assertFalse(True)
+                assert not True
             except ResponseError:
                 pass
 
         res = self.graph.query("RETURN toString(duration('P1Y5M')), toString(duration('PT4H5M'))")
-        self.env.assertEqual(res.result_set[0], ['P1Y5M', 'PT4H5M'])
+        assert res.result_set[0] == ['P1Y5M', 'PT4H5M']
 
     def test_month_end_duration_arithmetic(self):
         result = self.graph.query(
@@ -578,7 +582,7 @@ class testTemporalDuration(FlowTestsBase):
                    toString(localdatetime('2024-01-31T00:00:00') + duration('P1M')) AS l
             """
         )
-        self.env.assertEqual(result.result_set[0], ["2024-03-02", "2024-03-02T00:00:00"])
+        assert result.result_set[0] == ["2024-03-02", "2024-03-02T00:00:00"]
 
         # subtraction rolls over the same way (C timegm normalisation), so
         # d - dur = d + (-dur)
@@ -589,7 +593,7 @@ class testTemporalDuration(FlowTestsBase):
                    toString(localdatetime('2020-03-31T10:00:00') - duration({months: 1})) AS c
             """
         )
-        self.env.assertEqual(result.result_set[0], ["2020-03-02", "2020-03-02", "2020-03-02T10:00:00"])
+        assert result.result_set[0] == ["2020-03-02", "2020-03-02", "2020-03-02T10:00:00"]
 
     def test_duration_components(self):
         q = """WITH duration({years: 2, months:3, weeks:1, days:4, hours:5, minutes:22, seconds:7}) AS d
@@ -605,13 +609,13 @@ class testTemporalDuration(FlowTestsBase):
         minutes = res[0][5]
         seconds = res[0][6]
 
-        self.env.assertEqual(years,   2)
-        self.env.assertEqual(months,  3)
-        self.env.assertEqual(weeks,   0)  # weeks seems to move to days
-        self.env.assertEqual(days,    11)
-        self.env.assertEqual(hours,   5)
-        self.env.assertEqual(minutes, 22)
-        self.env.assertEqual(seconds, 7)
+        assert years == 2
+        assert months == 3
+        assert weeks == 0  # weeks seems to move to days
+        assert days == 11
+        assert hours == 5
+        assert minutes == 22
+        assert seconds == 7
 
     def test_duration_compare(self):
         q = """WITH duration({years: 1, months: 11, days: 11, hours: 12, minutes: 31, seconds: 14}) AS x,
@@ -625,11 +629,11 @@ class testTemporalDuration(FlowTestsBase):
         le = res[0][3]
         e  = res[0][4]
 
-        self.env.assertTrue(gt)
-        self.env.assertFalse(lt)
-        self.env.assertTrue(ge)
-        self.env.assertFalse(le)
-        self.env.assertFalse(e)
+        assert gt
+        assert not lt
+        assert ge
+        assert not le
+        assert not e
 
         q = """WITH localdatetime({year: 1, month: 10, day: 11, hour: 12, minute: 31, second: 14}) AS x,
                     localdatetime({year: 1, month: 10, day: 11, hour: 12, minute: 31, second: 14}) AS d
@@ -642,11 +646,11 @@ class testTemporalDuration(FlowTestsBase):
         le = res[0][3]
         e  = res[0][4]
 
-        self.env.assertFalse(gt)
-        self.env.assertFalse(lt)
-        self.env.assertTrue(ge)
-        self.env.assertTrue(le)
-        self.env.assertTrue(e)
+        assert not gt
+        assert not lt
+        assert ge
+        assert le
+        assert e
 
     def test_duration_add(self):
         #-----------------------------------------------------------------------
@@ -659,10 +663,10 @@ class testTemporalDuration(FlowTestsBase):
         expected = relativedelta(years=3, months=3, days=24, hours=4, minutes=6, seconds=22)
 
         actual = self.graph.query(q).result_set[0][0]
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         actual = self.graph.query(q).result_set[0][1]
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         #-----------------------------------------------------------------------
         # duration - duration
@@ -673,7 +677,7 @@ class testTemporalDuration(FlowTestsBase):
                       duration({years:1, months:1, weeks:1, days:1, hours:1, minutes:32, seconds:10})"""
         actual = self.graph.query(q).result_set[0][0]
         expected = relativedelta(years=1, months=1, days=8, hours=1, minutes=2, seconds=2)
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         #-----------------------------------------------------------------------
         # date + duration
@@ -685,10 +689,10 @@ class testTemporalDuration(FlowTestsBase):
         expected = date(year=1985, month=11, day=22)
 
         actual = self.graph.query(q).result_set[0][0]
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         actual = self.graph.query(q).result_set[0][1]
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         #-----------------------------------------------------------------------
         # date - duration
@@ -705,7 +709,7 @@ class testTemporalDuration(FlowTestsBase):
                    date({year:1984, month:10, day:21})"""
 
             self.graph.query(q)
-            self.env.assertFalse(True)
+            assert not True
         except Exception:
             pass
 
@@ -719,10 +723,10 @@ class testTemporalDuration(FlowTestsBase):
         expected = time(hour=4, minute=10, second=7)
 
         actual = self.graph.query(q).result_set[0][0]
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         actual = self.graph.query(q).result_set[0][1]
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         #-----------------------------------------------------------------------
         # time - duration
@@ -733,7 +737,7 @@ class testTemporalDuration(FlowTestsBase):
                duration({hours:2, minutes:40, seconds:30})"""
         actual = self.graph.query(q).result_set[0][0]
         expected = time(hour=7, minute=49, second=40)
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         # a time keeps only its time of day: days/months in the duration
         # vanish and the clock wraps around midnight (openCypher, C)
@@ -743,14 +747,14 @@ class testTemporalDuration(FlowTestsBase):
                       localtime('23:00') + duration({hours: 2}) = localtime('01:00'),
                       localtime('01:00') - duration({hours: 2}) = localtime('23:00')"""
         actual = self.graph.query(q).result_set[0]
-        self.env.assertEqual(actual, [True, True, True, True, True])
+        assert actual == [True, True, True, True, True]
 
         try:
             q = """RETURN duration({hours:2, minutes:40, seconds:30})
                    -
                    localtime({hour:10, minute: 30, second:10})"""
             self.graph.query(q)
-            self.env.assertFalse(True)
+            assert not True
         except Exception:
             pass
 
@@ -764,10 +768,10 @@ class testTemporalDuration(FlowTestsBase):
         expected = datetime(year=1985, month=11, day=22, hour=6, minute=31, second=11, tzinfo=timezone.utc)
 
         actual = self.graph.query(q).result_set[0][0]
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         actual = self.graph.query(q).result_set[0][1]
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         #-----------------------------------------------------------------------
         # datetime - duration
@@ -778,13 +782,13 @@ class testTemporalDuration(FlowTestsBase):
                duration({years:1, months:1, days:1, hours:1, minutes:1, seconds:1})"""
         actual = self.graph.query(q).result_set[0][0]
         expected = datetime(year=1983, month=9, day=20, hour=4, minute=29, second=9, tzinfo=timezone.utc)
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         try:
             q = """RETURN duration({years:1, months:1, days:1, hours:1, minutes:1, seconds:1})
                    -
                    localdatetime({year:1984, month:10, day:21, hour:5, minute:30, second:10})"""
             self.graph.query(q)
-            self.env.assertFalse(True)
+            assert not True
         except Exception:
             pass

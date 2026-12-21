@@ -220,6 +220,7 @@ theorem nthLive_drop (r : RSet) (maxId n s : Nat)
   have hlen : ((List.range s).filter (fun i => !decide (i ∈ r.elems))).length = n := hc
   rw [← hlen, List.drop_left]
 
+-- RUST graph/src/graph/attribute_store.rs `nth_live_id` [PROVEN] SaveNthLive.nthLive_spec (n-th live id of 0..=max_id or None), nthLive_drop, nthLive_empty_deleted, nthLive_past_end, bsearch_spec, mid_bounds (no u64 overflow), rank_le / liveThrough_no_overflow (no u128 under/overflow); RSet.rank (SaveRoaring)
 /-- **`nthLive_spec`**: `nth_live_id` returns the `n`-th live id of `0..=max_id`,
 or `None` when there are not that many. -/
 theorem nthLive_spec (r : RSet) (maxId n : Nat) :

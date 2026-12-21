@@ -18,8 +18,11 @@ variable {α : Type}
 def cowNew (H : Heap α) (x : α) : Heap α × Cow :=
   (⟨fun k => if k = H.fresh then x else H.mem k, H.fresh + 1⟩, ⟨H.fresh, false⟩)
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `<Delta<T> as Deref>::deref` [PROVEN] VMDelta.deref: deref_eq
+-- RUST graph/src/graph/cow.rs `<Cow<T> as Deref>::deref` [PROVEN] VMCow.deref: deref_view
 def deref (H : Heap α) (c : Cow) : α := H.mem c.h
 
+-- RUST graph/src/graph/cow.rs `Cow::new` [PROVEN] VMCow.cowWrap (aliasing modelled): cowWrap_private_iff (private iff the handle is unpublished), cowWrap_shared_leaks, cowWrap_private_write_isolated, cowWrap_newVersion_isolated; every in-tree caller allocates then wraps (cowNew_eq, cowNew_spec), listed in CowGlue.lean
 /-- `Cow::new` over a handle that already exists: no allocation, no flag, the heap is untouched. -/
 def cowWrap (h : Nat) : Cow := ⟨h, false⟩
 
@@ -74,6 +77,8 @@ theorem cowNew_spec (H : Heap α) (x : α) (Pub : Nat → Prop) (hp : ∀ h, Pub
 
 theorem deref_view (H : Heap α) (V : Version) (i : Nat) : deref H (V i) = view H V i := rfl
 
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::new` [PROVEN] VMCow.mvccNew: mvccNew_ready
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::from_graph` [PROVEN] VMCow.mvccNew: mvccNew_ready
 /-- `MvccGraph::new` / `from_graph`: the given graph published, nothing in flight. -/
 def mvccNew (H : Heap α) (V : Version) : Sys α := ⟨H, ⟨V⟩, none⟩
 
@@ -81,6 +86,7 @@ theorem mvccNew_ready (valid : Version → Bool) (H : Heap α) (V : Version) :
     (sstep valid (mvccNew H V) .begin).W = some V.newVersion ∧
     (sstep valid (mvccNew H V) .begin).g.committed = V := ⟨rfl, rfl⟩
 
+-- RUST graph/src/graph/mvcc_graph.rs `<MvccGraph as Drop>::drop` [PROVEN] VMCow.dropG: dropG_spec
 /-- `Drop`: `cancel_indexing` on the committed graph; the model records that
 the committed version's indexers were cancelled and nothing else changes. -/
 def dropG (S : Sys α) : Sys α × Version := (S, S.g.committed)

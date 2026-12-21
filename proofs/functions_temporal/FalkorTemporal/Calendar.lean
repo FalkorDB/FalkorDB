@@ -19,10 +19,12 @@ sub-expressions of those functions, named so that the finite era check in
 
 namespace FalkorTemporal
 
+-- RUST graph/src/runtime/value.rs `is_leap` [PROVEN] isLeap: isLeap_tmod, isLeap_add400
 /-- `is_leap` (`value.rs`). Rust `%` on i32 is truncating; divisibility tests
 do not care about the sign convention, which `isLeap_tmod` records. -/
 def isLeap (y : Int) : Bool := (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 
+-- RUST graph/src/runtime/value.rs `days_in_month` [PROVEN] daysInMonth: dim_link, civil_valid
 /-- `days_in_month` (`value.rs`). Only called with `1 ≤ m ≤ 12`. -/
 def daysInMonth (y m : Int) : Int :=
   if m = 2 then (if isLeap y then 29 else 28)
@@ -32,6 +34,7 @@ def daysInMonth (y m : Int) : Int :=
 chrono's ±262143-year limit, see `chronoYearOk`). -/
 def ValidDate (y m d : Int) : Prop := 1 ≤ m ∧ m ≤ 12 ∧ 1 ≤ d ∧ d ≤ daysInMonth y m
 
+-- RUST graph/src/runtime/value.rs `days_from_civil` [PROVEN] daysFromCivil: dfc_civil, civil_dfc, dfc_injective, daysFromCivil_day
 /-- `days_from_civil` (`value.rs`). -/
 def daysFromCivil (y m d : Int) : Int :=
   let y := if m ≤ 2 then y - 1 else y
@@ -67,6 +70,7 @@ def dimMarch (yoe mp : Int) : Int :=
   if mp = 11 then (if isLeap (yoe + 1) then 29 else 28)
   else if mp = 1 ∨ mp = 3 ∨ mp = 6 ∨ mp = 8 then 30 else 31
 
+-- RUST graph/src/runtime/value.rs `civil_from_days_wide` [PROVEN] civilFromDaysI (the same Hinnant arithmetic with the i64 year, no `as i32`): dfc_civil, civil_valid, civil_dfc; civilFromDays_exact/_trunc relate the two; civilFromDaysW (every i64 op checked, Wide.lean): civilFromDaysW_eq / civilFromDaysW_callers, no op overflows for any day = ts.div_euclid(86400) of an i64
 /-- `civil_from_days` (`value.rs`, via `civil_from_days_wide` `value.rs`) before the final `as i32` truncation. -/
 def civilFromDaysI (z : Int) : Int × Int × Int :=
   let z := z + 719468
@@ -85,6 +89,7 @@ def toI32 (x : Int) : Int := (x + 2 ^ 31) % 2 ^ 32 - 2 ^ 31
 def I32 (x : Int) : Prop := -2 ^ 31 ≤ x ∧ x < 2 ^ 31
 def I64 (x : Int) : Prop := -2 ^ 63 ≤ x ∧ x < 2 ^ 63
 
+-- RUST graph/src/runtime/value.rs `civil_from_days` [PROVEN] civilFromDays: dfc_civil, civil_valid, civil_dfc, civilFromDays_exact, civilFromDays_trunc
 /-- `civil_from_days` exactly as Rust returns it: `(y as i32, m as u32, d as u32)`. -/
 def civilFromDays (z : Int) : Int × Int × Int :=
   let r := civilFromDaysI z
@@ -108,6 +113,7 @@ theorem dfcEra_of (doe : Int) : dfcEra (yoeOf doe) (mpOf doe) (dOf doe) = doe :=
   generalize yoeOf doe / 100 = c
   omega
 
+-- RUST graph/src/runtime/functions/temporal.rs `days_from_civil` [PROVEN] daysFromCivilT_eq
 /-- The two copies of `days_from_civil` agree on every month `1..12`
 (the truncating-division era trick in `temporal.rs` is floor division). -/
 theorem daysFromCivilT_eq (y m d : Int) :

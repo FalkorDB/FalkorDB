@@ -22,6 +22,8 @@ structure Hdr where
 
 def Hdr.ok (h : Hdr) : Prop := h.n < 2 ^ 16 ∧ h.dc < 2 ^ 16 ∧ U64 h.min ∧ W h.vw ∧ W h.dw
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `read_u16` [PROVEN] Leaf.header_read (readU16)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `write_compact_header` [PROVEN] Leaf.header_read, header_len
 theorem header_read (h : Hdr) (hok : h.ok) (B : List Nat) :
     let b := header h.n h.min h.vw h.dc h.dw ++ B
     readU16 b 0 = h.n ∧ readU64 b 2 = h.min ∧ byteAt b 10 = h.vw ∧ readU16 b 11 = h.dc ∧
@@ -65,6 +67,11 @@ def cPairs (b : List Nat) : List P := pairsOf (cCount b) (cKey b) (cDoc b)
 def CFits (min vw dw : Nat) (ps : List P) : Prop :=
   ∀ p ∈ ps, min ≤ p.1 ∧ p.1 - min < 256 ^ vw ∧ p.2 < 256 ^ dw
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `CompactLeaf::count` [PROVEN] Leaf.cBytes_read, cBuild_roundtrip
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `CompactLeaf::key` [PROVEN] Leaf.cBytes_read, cBuild_roundtrip
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `CompactLeaf::doc` [PROVEN] Leaf.cBytes_read, cBuild_roundtrip
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `CompactLeaf::doc_layout` [PROVEN] Leaf.cBytes_read, cBuild_roundtrip
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `CompactLeaf::build` [PROVEN] Leaf.cBytes_read, cBuild_roundtrip
 theorem cBytes_read (h : Hdr) (hok : h.ok) (ds os : List Nat) (hlen : ds.length = h.n) (hlo : os.length = h.n)
     (hdl : ∀ d ∈ ds, d < 256 ^ h.vw) (hol : ∀ d ∈ os, d < 256 ^ h.dw) :
     cCount (cBytes h ds os) = h.n ∧
@@ -124,6 +131,7 @@ def packingFits (b : List Nat) (key doc : Nat) : Bool :=
   decide (readU64 b 2 ≤ key) && decide (widthFor (key - readU64 b 2) ≤ byteAt b 10) &&
     decide (widthFor doc ≤ byteAt b 13)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `packing_fits` [PROVEN] Leaf.packingFits_spec
 theorem packingFits_spec (b : List Nat) (key doc : Nat) (hk : U64 key) (hd : U64 doc)
     (hw : W (byteAt b 10)) (hw' : W (byteAt b 13)) (h : packingFits b key doc = true) :
     readU64 b 2 ≤ key ∧ key - readU64 b 2 < 256 ^ byteAt b 10 ∧ doc < 256 ^ byteAt b 13 := by
@@ -185,11 +193,14 @@ theorem cBytes_hdr (h : Hdr) (hok : h.ok) (ds os : List Nat) :
   have := header_read h hok (ds.flatMap (le h.vw) ++ os.flatMap (le h.dw))
   unfold cBytes; rw [List.append_assoc]; exact this
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `CompactLayout::read` [PROVEN] Leaf.cLayout, ciLayout (CompactLayout::read)
 theorem cLayout (h : Hdr) (hok : h.ok) (ds os : List Nat) (hdc : h.dc = h.n) :
     (layout (cBytes h ds os)).2 = 14 + h.n * h.vw := by
   obtain ⟨r1, -, r3, r4, -⟩ := cBytes_hdr h hok ds os
   simp only [layout, r1, r3, r4, hdc]; simp
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `append_spliced_docs` [PROVEN] Leaf.cInsert_spec, ciInsert_spec (docs splice)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `CompactLeaf::splice_insert` [PROVEN] Leaf.cInsert_spec
 /-- **PROVEN** (`splice_insert` = insert into the columns): the spliced bytes are
 exactly the page whose columns have `(key - min, doc)` inserted at `pos`. -/
 theorem cInsert_spec (h : Hdr) (hok : h.ok) (ds os : List Nat) (hlen : ds.length = h.n) (hlo : os.length = h.n)
@@ -212,6 +223,7 @@ theorem cInsert_spec (h : Hdr) (hok : h.ok) (ds os : List Nat) (hlen : ds.length
   rw [flatMap_insAt, flatMap_insAt]
   simp [List.append_assoc]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `CompactLeaf::splice_remove` [PROVEN] Leaf.cRemove_spec
 /-- **PROVEN** (`splice_remove` = delete from the columns). -/
 theorem cRemove_spec (h : Hdr) (hok : h.ok) (ds os : List Nat) (hlen : ds.length = h.n) (hlo : os.length = h.n)
     (hdc : h.dc = h.n) (pos : Nat) (hpos : pos < h.n) :
@@ -253,6 +265,7 @@ theorem slice_one {α : Type} (f : α → List Nat) (l : List α) (i : Nat) (hi 
     ((l.drop i).take (i + 1 - i)).flatMap f = f l[i] := by
   rw [show i + 1 - i = 1 by omega, List.drop_eq_getElem_cons hi, List.take_succ_cons, List.take_zero]; simp
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact.rs `CompactLeaf::merge` [PROVEN] Leaf.cMerge_spec
 /-- **PROVEN** (`CompactLeaf::merge` = merge of the entry lists): merging a batch
 whose entries fit the page's widths into a compact page gives the compact page
 of `merge_sorted(leaf, batch)`. -/

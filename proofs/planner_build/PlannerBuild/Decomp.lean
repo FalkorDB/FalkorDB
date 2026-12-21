@@ -132,6 +132,7 @@ def notPat : List Ex → Option QG
   | _ => none
 
 mutual
+-- RUST graph/src/planner/mod.rs `Planner::collect_patterns_and_rebuild` [PROVEN] E.collect (Decomp.lean): E.collect_value (exact rebuild, 3VL), collect_passes (extracted conjuncts), collect_inv/good_final/fresh_final (inline ids distinct, fresh), collect_wf; the minted variable has `alias: None` (E.mint)
 def collect (st : CSt) (ce : Bool) : Ex → Ex × CSt
   | .node d cs => match d with
     | .pat g =>

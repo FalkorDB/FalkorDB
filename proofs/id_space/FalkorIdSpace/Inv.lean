@@ -56,6 +56,7 @@ theorem cnt_ins (N : Nat) (s : IdSet) (id : Nat) (h : id < N) :
 theorem eb_lt {N : Nat} {sp : IdSpace} (h : Inv N sp) : sp.eb < N := by
   have := ((checked_ok_iff N sp).mp h.checked).1; omega
 
+-- RUST graph/src/graph/id_space.rs `IdSpace::live` [PROVEN] IdSpace.live field: live_eq (= number of live ids in a reachable state)
 /-- **`live` counts the live ids.** -/
 theorem live_eq (N : Nat) (sp : IdSpace) (h : Inv N sp) : sp.live = cnt N (liveSet sp) := by
   have ⟨_, hc⟩ := (checked_ok_iff N sp).mp h.checked

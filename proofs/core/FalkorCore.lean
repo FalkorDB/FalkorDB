@@ -7,5 +7,5 @@ import FalkorCore.Range
 /-!
 # FalkorCore: shared foundations (orderings, float model, i64, `Value`, `range`) used by other projects.
 
-No Rust file of its own. See README.md for the theorems and modules; COVERAGE.tsv for the per-fn map.
+No Rust file of its own. See README.md for the theorems and modules; the `-- RUST` comments for the per-fn map.
 -/

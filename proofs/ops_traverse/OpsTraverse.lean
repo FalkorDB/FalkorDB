@@ -6,6 +6,7 @@ import OpsTraverse.ShortestPaths
 import OpsTraverse.Scans
 import OpsTraverse.Drive
 import OpsTraverse.IndexScan
+import OpsTraverse.SearchRadius
 import OpsTraverse.VarLenGlue
 import OpsTraverse.CTGlue
 import OpsTraverse.ASPFold
@@ -31,7 +32,9 @@ import OpsTraverse.DijkstraNat
 import OpsTraverse.Enum
 import OpsTraverse.EnumSpec
 import OpsTraverse.BidirBfs
+import OpsTraverse.BfsSingle
 import OpsTraverse.AlgoSearch
+import OpsTraverse.BfsGraph
 import OpsTraverse.BspWire
 
 /-
@@ -41,5 +44,5 @@ A Lean 4 model of FalkorDB-rs's pattern-matching operators (`graph/src/runtime/o
 `expand_into.rs`, `cond_var_len_traverse.rs`, `all_shortest_paths.rs`, `path_builder.rs`, the scans,
 `algo_procedures.rs`), checked against openCypher's semantics and against C. The GraphBLAS matrix
 product enters only as a hypothesis (`CondTraverse.MxmSpec`).
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/

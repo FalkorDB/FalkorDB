@@ -43,9 +43,9 @@ name = "falkordb"
 
 [dependencies]
 thiserror = "2"
+arcstr = "1.2.0"
 crossfire = "3.1.19"
 graph = { path = "graph", version = "0.1.0" }
-lazy_static = "1.5.0"
 libc = "0.2"
 parking_lot = { version = "0.13.0", features = ["arc_lock"] }
 valkey-module = { version = "0.2.0", features = ["use-redismodule-api"] }
@@ -93,9 +93,6 @@ strip = false
 
 [features]
 fuzz = []
-# Pass-through for graph's native numeric index. Enables `index::falkordb` in the
-# shipped `.so`; off by default. See graph/Cargo.toml for the full contract.
-index-falkordb = ["graph/index-falkordb"]
 # Drive GraphBLAS at GxB_JIT_ON (full JIT including compile-on-demand) so the
 # JIT cache populates as we exercise the test suite. Consumed by graph's
 # matrix.rs and forwarded by `native-deps prejit`; never enable in shipped builds —
