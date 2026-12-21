@@ -12,7 +12,6 @@
 //! defaults to `BY_SCORE` ordering, which the graph index layer preserves.
 
 use arcstr::ArcStr;
-use std::sync::Arc;
 
 use crate::graph::graph::NodeId;
 use crate::parser::ast::{QueryExpr, Variable};
@@ -21,10 +20,9 @@ use crate::runtime::eval::ExprEval;
 use crate::runtime::{
     batch::{Batch, BatchOp, BatchRow},
     runtime::Runtime,
-    value::Value,
+    value::{SharedVector, Value},
 };
 use orx_tree::{Dyn, NodeIdx, NodeRef};
-use thin_vec::ThinVec;
 
 use super::batched_result_emitter::{BatchedResultEmitter, RowIter, ScoredColumn};
 
@@ -88,7 +86,7 @@ impl<'a> Iterator for NodeByVectorScanOp<'a> {
             // next child batch.
             match self.emitter.emit_lazy(|b, row| {
                 let view = BatchRow::new(b, row);
-                let (label_str, attr_str, k_val, vec_arc) = eval_vector_args(
+                let (label_str, attr_str, k_val, query_vector) = eval_vector_args(
                     self.runtime,
                     self.label,
                     self.attr,
@@ -98,8 +96,9 @@ impl<'a> Iterator for NodeByVectorScanOp<'a> {
                     "db.idx.vector.queryNodes",
                 )?;
                 let g = self.runtime.graph();
-                let iter = Box::new(g.vector_query_nodes(&label_str, &attr_str, vec_arc, k_val)?)
-                    as Box<dyn Iterator<Item = (NodeId, f64)>>;
+                let iter =
+                    Box::new(g.vector_query_nodes(&label_str, &attr_str, query_vector, k_val)?)
+                        as Box<dyn Iterator<Item = (NodeId, f64)>>;
                 Ok(Some(RowIter::many(iter)))
             }) {
                 Ok(Some(out)) => return Some(Ok(out)),
@@ -126,7 +125,7 @@ pub(crate) fn eval_vector_args<'a, R: crate::runtime::row::RowView + ?Sized>(
     vector: &QueryExpr<Variable>,
     vars: &R,
     procedure: &str,
-) -> Result<(ArcStr, ArcStr, usize, Arc<ThinVec<f32>>), String> {
+) -> Result<(ArcStr, ArcStr, usize, SharedVector), String> {
     let invalid = || format!("Invalid arguments for procedure '{procedure}'");
 
     let label_str =
@@ -146,11 +145,11 @@ pub(crate) fn eval_vector_args<'a, R: crate::runtime::row::RowView + ?Sized>(
         Ok(_) => return Err(invalid()),
         Err(e) => return Err(e),
     };
-    let vec_arc =
+    let query_vector =
         match ExprEval::from_runtime(runtime).eval(vector, vector.root().idx(), Some(vars), None) {
             Ok(Value::VecF32(v)) => v,
             Ok(_) => return Err(invalid()),
             Err(e) => return Err(e),
         };
-    Ok((label_str, attr_str, k_val, vec_arc))
+    Ok((label_str, attr_str, k_val, query_vector))
 }

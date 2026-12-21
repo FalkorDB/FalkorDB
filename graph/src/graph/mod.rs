@@ -70,3 +70,4 @@ pub mod id_space;
 pub mod mvcc_graph;
 pub mod schema;
 pub mod schema_hash;
+pub(crate) mod shared_vector;

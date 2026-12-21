@@ -432,7 +432,7 @@ pub fn register(funcs: &mut Functions) {
 #[cfg(test)]
 mod tests {
     use super::{DEDUP_HASH_LIMIT, DEDUP_LINEAR_LIMIT, distinct_from, remove_span};
-    use crate::runtime::value::Value;
+    use crate::runtime::value::{SharedVector, Value};
     use std::sync::Arc;
     use thin_vec::thin_vec;
 
@@ -463,7 +463,7 @@ mod tests {
     fn dedup_agrees_with_grouping_equality() {
         let int = 1_i64 << 53;
         let list = |value| Value::List(Arc::new(thin_vec![value]));
-        let vector = |value| Value::VecF32(Arc::new(thin_vec![value]));
+        let vector = |value| Value::VecF32(SharedVector::new(&[value]));
         let map = |a, b| {
             Value::Map(Arc::new(
                 [("a".into(), a), ("b".into(), b)].into_iter().collect(),

@@ -80,7 +80,7 @@ impl<'a> Iterator for EdgeByVectorScanOp<'a> {
             // and seed the next child batch.
             match self.emitter.emit_lazy(|b, row| {
                 let view = BatchRow::new(b, row);
-                let (label_str, attr_str, k_val, vec_arc) = eval_vector_args(
+                let (label_str, attr_str, k_val, query_vector) = eval_vector_args(
                     self.runtime,
                     self.label,
                     self.attr,
@@ -91,7 +91,7 @@ impl<'a> Iterator for EdgeByVectorScanOp<'a> {
                 )?;
                 let g = self.runtime.graph();
                 let iter = Box::new(
-                    g.vector_query_edges(&label_str, &attr_str, vec_arc, k_val)?
+                    g.vector_query_edges(&label_str, &attr_str, query_vector, k_val)?
                         .map(|(_src, _dst, edge_id, score)| (edge_id, score)),
                 ) as Box<dyn Iterator<Item = (RelationshipId, f64)>>;
                 Ok(Some(RowIter::many(iter)))
