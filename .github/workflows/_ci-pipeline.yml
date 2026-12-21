@@ -111,7 +111,10 @@ jobs:
 
       # Changes coverage cannot see run every file: the toolchain and images
       # (build/, deps/, native-deps/), the workflows the flow tests run in,
-      # the flow harness and its list, and Cargo manifests. So does any file
+      # the flow harness and its list, and Cargo manifests. So does the
+      # `vector-index` feature's ledger (tests/ledger/): coverage never sees
+      # the code the feature gates, so a pull request that changes the ledger
+      # runs every file the ledger could name. So does any file
       # under tests/flow/ that flow_tests_done.txt doesn't list (a helper,
       # fixture, data file, or test_matrix_split.py), and a shared helper at the
       # top of tests/ (conftest.py, record.py...). A changed listed test file is
@@ -121,7 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
-          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|flow_tests_done\.txt$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
+          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/ledger/|tests/requirements[^/]*\.txt$|flow\.sh$|flow_tests_done\.txt$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
           sed -e '/^[[:space:]]*$/d' -e 's/\.py$//' -e 's/$/.py/' flow_tests_done.txt > "$RUNNER_TEMP/flow-files.txt"
           hit=$( { grep -E "$FORCE" "$RUNNER_TEMP/changed.txt" || true
                    grep -E '^tests/flow/' "$RUNNER_TEMP/changed.txt" | grep -vxFf "$RUNNER_TEMP/flow-files.txt" || true
@@ -387,3 +390,153 @@ jobs:
       spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
       build_image: ${{ inputs.build_image }}
       sanitizer_env: address
+
+  # The native vector index's cargo feature, `vector-index` (#4030), is off by default, so nothing
+  # above compiles it. Its suites run here: the release build runs every flow file and the root
+  # suites, the debug build its unit tests and the root suites, with debug_assert! live. A path
+  # that is not wired yet fails under the feature, and tests/ledger/vector_index.txt lists those
+  # tests: vector-index-ledger fails the run on a failure the ledger does not list and on a
+  # ledgered test that passes. Artifacts rather than images, so a fork runs them too; amd64 and
+  # Valkey only. Its lint is rust-pr.yml's vector-index-lint; /perf's image, vector-index-image.
+  #
+  # Both build the commit the image legs do, so that /perf's feature image (rust-pr.yml,
+  # vector-index-image) differs from rc-<key>-valkey in the feature alone. A fork has no image
+  # legs, and builds the merge commit.
+  build-engine-vector-index:
+    uses: ./.github/workflows/_build-engine.yml
+    permissions:
+      contents: read
+    with:
+      build_image: ${{ inputs.build_image }}
+      ref: ${{ inputs.use_image && inputs.commit_sha || '' }}
+      features: vector-index
+      # Not build-engine's key: a cache restored on an exact key is not saved again, and this
+      # build compiles no test dependencies.
+      cache_key: vector-index-release
+      artifact_name: vector-index-release-binary
+
+  build-engine-vector-index-debug:
+    uses: ./.github/workflows/_build-engine.yml
+    permissions:
+      contents: read
+    with:
+      build_image: ${{ inputs.build_image }}
+      ref: ${{ inputs.use_image && inputs.commit_sha || '' }}
+      profile: debug
+      features: vector-index
+      cache_key: vector-index-debug
+      artifact_name: vector-index-debug-binary
+      unit_tests: true
+
+  # The flow files the default build runs (select-tests' selection on a pull request, every file in
+  # the queue), each run to its end and reconciled against the ledger on its own.
+  vector-index-flow:
+    needs: [build-engine-vector-index, flow-test-matrix]
+    if: ${{ !cancelled() && needs.build-engine-vector-index.result == 'success' && needs.flow-test-matrix.result == 'success' }}
+    uses: ./.github/workflows/_flow-artifact.yml
+    permissions:
+      contents: read
+    with:
+      flavour: vector-index
+      server: valkey
+      archs: '["amd64"]'
+      test_files: ${{ needs.flow-test-matrix.outputs.test_files }}
+      build_image: ${{ inputs.build_image }}
+      artifact_name: vector-index-release-binary
+      ledger: tests/ledger/vector_index.txt
+
+  # The `test` job's suites, under the feature, in both builds. First the builder check: the
+  # module the root crate's feature built starts the index builder (its threads exist, and an
+  # async build finishes), which a module built with only graph/'s feature once did not.
+  vector-index-test:
+    needs: [build-engine-vector-index, build-engine-vector-index-debug]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: ${{ inputs.build_image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [release, debug]
+    env:
+      TARGET_DIR: target/${{ matrix.profile }}
+      # test_mvcc.py finds the module by RELEASE alone.
+      RELEASE: ${{ matrix.profile == 'release' && '1' || '0' }}
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the engine
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vector-index-${{ matrix.profile }}-binary
+          path: target/${{ matrix.profile }}
+      - run: chmod +x target/${{ matrix.profile }}/libfalkordb.so
+      - name: The module starts the index builder
+        run: |
+          . /data/venv/bin/activate
+          python3 tests/ledger/check_index_builder.py --module "$TARGET_DIR/libfalkordb.so"
+      - name: Run the root suites against the ledger
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          . /data/venv/bin/activate
+          mkdir -p ledger-results
+          suite() {
+            local name=$1 status=0; shift
+            PYTEST_ADDOPTS="--junitxml=ledger-results/$PROFILE-$name.xml" "$@" || status=$?
+            printf '{"suite": "%s", "exit": %d}\n' "$PROFILE:$name" "$status" > "ledger-results/$PROFILE-$name.json"
+            echo "$PROFILE:$name" >> "$RUNNER_TEMP/suites.txt"
+          }
+          suite root pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
+          suite tck env TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          python3 tests/ledger/check_ledger.py --ledger tests/ledger/vector_index.txt --results ledger-results \
+            --expect "$RUNNER_TEMP/suites.txt" --partial
+      - name: Upload the results for the ledger
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vector-index-results-root-${{ matrix.profile }}
+          path: ledger-results/
+          if-no-files-found: error
+          overwrite: true
+
+  # The gate over every run above: each was reconciled on its own, and this reconciles them
+  # together, in both directions. Its expected suites are every flow file the cells were given and
+  # the root suites of both builds, so a cell or a build that reported nothing fails it too. On a
+  # selection, a ledgered test in a file it did not select is not counted as one that did not run.
+  vector-index-ledger:
+    needs: [flow-test-matrix, vector-index-flow, vector-index-test]
+    if: ${{ !cancelled() && needs.flow-test-matrix.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: ${{ inputs.build_image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the results
+        # A run with none is still reconciled: the check reports every suite missing.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: vector-index-results-*
+          path: ledger-results
+          merge-multiple: true
+      - name: The checker's own tests
+        run: |
+          . /data/venv/bin/activate
+          python3 -m pytest -q -p no:randomly tests/ledger
+      - name: Reconcile against the ledger
+        env:
+          FLOW_FILES: ${{ needs.flow-test-matrix.outputs.test_files }}
+          SCOPE: ${{ needs.flow-test-matrix.outputs.scope }}
+        run: |
+          . /data/venv/bin/activate
+          mkdir -p ledger-results
+          python3 -c 'import json, os; print(*json.loads(os.environ["FLOW_FILES"]), sep="\n")' > "$RUNNER_TEMP/suites.txt"
+          printf '%s\n' release:root release:tck debug:root debug:tck >> "$RUNNER_TEMP/suites.txt"
+          set -- --ledger tests/ledger/vector_index.txt --results ledger-results --expect "$RUNNER_TEMP/suites.txt"
+          if [ "$SCOPE" = selected ]; then set -- "$@" --partial; fi
+          python3 tests/ledger/check_ledger.py "$@"
