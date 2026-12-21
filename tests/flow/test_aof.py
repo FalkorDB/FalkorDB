@@ -73,3 +73,40 @@ class testAOFReplay():
         # rather than skipped.
         result = graph.query("MATCH (n) RETURN count(n)")
         assert result.result_set[0][0] == 2
+
+    def test02_schema_only_write_leaves_no_trace(self):
+        # `OPTIONAL MATCH (n:Nope) SET n:L6` changes no data; it only resolves
+        # (and so registers) `L6`. It is not committed: the primary does not
+        # keep `L6`, and nothing goes to the AOF. It used to be committed on
+        # the primary and still put nothing in the AOF, so the replay numbered
+        # `B` differently than the payload of the next write did, refused it,
+        # and shut the server down (#2946).
+        self.conn.flushall()
+        self.conn.config_set("appendonly", "no")
+        self.conn.config_set("appendonly", "yes")
+        self._wait_for_aof_rewrite()
+
+        graph = self.db.select_graph(GRAPH_ID)
+        graph.query("CREATE (a:A {p:1}) DELETE a")
+        graph.query("OPTIONAL MATCH (n:Nope) SET n:L6")
+        result = graph.query("CALL db.labels() YIELD label RETURN collect(label)")
+        assert result.result_set == [[["A"]]]
+        graph.query("CREATE (:B {q:2})")
+        # A schema-only first segment of a query that then writes: committed,
+        # `L7` included, and its payload has to carry `L7` too.
+        graph.query("OPTIONAL MATCH (n:Nope) SET n:L7 WITH 1 AS x CREATE (:C)")
+        # And after: `L8` is committed with `D`, so its payload carries it.
+        graph.query("CREATE (:D) WITH 1 AS x OPTIONAL MATCH (n:Nope) SET n:L8")
+        graph.query("CREATE (:E)")
+
+        self.conn.execute_command("DEBUG", "LOADAOF")
+
+        assert self.conn.ping()
+        result = graph.query("MATCH (n) RETURN id(n), labels(n), n.q ORDER BY id(n)")
+        assert result.result_set == [
+            [0, ["B"], 2], [1, ["C"], None], [2, ["D"], None], [3, ["E"], None]]
+        result = graph.query("CALL db.labels() YIELD label RETURN collect(label)")
+        assert result.result_set == [[["A", "B", "L7", "C", "D", "L8", "E"]]]
+        result = graph.query(
+            "CALL db.propertyKeys() YIELD propertyKey RETURN collect(propertyKey)")
+        assert result.result_set == [[["p", "q"]]]

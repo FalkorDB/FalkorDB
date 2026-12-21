@@ -214,3 +214,163 @@ class testEffects_03_UpdateThenDelete(_EffectsBase):
             assert g.ro_query("MATCH ()-[e:UDR]->() RETURN count(e)").result_set[0][0] == 0
             for label in ("UDb", "UDc", "UDd"):
                 assert g.ro_query(f"MATCH (n:{label}) RETURN count(n)").result_set[0][0] == 0
+
+
+class testEffects_04_SchemaOnlyWrite(_EffectsBase):
+    """A write that changes no data and only registers names is not committed.
+
+    `OPTIONAL MATCH (n:Nope) SET n:L6` touches no entity, but resolving `L6`
+    registers it in the query's private version. That version used to be
+    published, so the primary's dictionary grew, while the write built no
+    payload (it reported `Labels added: 1` and changed no entity), so nothing
+    reached the replica or the AOF. The next payload's `ADD_SCHEMA` then
+    numbered its label past the one the replica never saw, and the replica
+    refused it and forced a full resync (#2946). Such a write now publishes
+    nothing and reports no label added, so both sides keep the dictionary they
+    had.
+
+    Writes that create and then delete in the same query (`CREATE (a:A) DELETE
+    a`) are not schema-only: they move the id space and report created and
+    deleted entities, so they still commit and replicate.
+    """
+
+    GRAPH_ID = "effects_schema_only"
+
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT')
+        cls.monitor_mark()
+
+    def dictionaries(self, graph):
+        return (
+            graph.ro_query("CALL db.labels() YIELD label "
+                           "RETURN collect(label)").result_set,
+            graph.ro_query("CALL db.propertyKeys() YIELD propertyKey "
+                           "RETURN collect(propertyKey)").result_set,
+            graph.ro_query("CALL db.relationshipTypes() YIELD relationshipType "
+                           "RETURN collect(relationshipType)").result_set,
+        )
+
+    def graph_version(self, command, q):
+        """The `Graph version` statistic of `command q` on the primary."""
+        stats = self.master.execute_command(command, self.GRAPH_ID, q)[-1]
+        for line in stats:
+            line = line.decode() if isinstance(line, bytes) else line
+            if line.startswith("Graph version: "):
+                return int(line.split(": ")[1])
+        raise AssertionError(f"no Graph version in {stats}")
+
+    def test01_schema_only_write_commits_nothing(self):
+        full_before = self.master.info()["sync_full"]
+        diverged_before = self.replica_log_diverged()
+        failures_before = self.effect_failures()
+
+        # A cancelled write: commits and replicates (`A`, `p`, id 0 recycled).
+        self.query_and_sync("CREATE (a:A {p:1}) DELETE a")
+        self.assert_effect_emitted(count=1)
+        before = self.dictionaries(self.master_graph)
+
+        # Each registers labels and changes nothing else.
+        schema_only = [
+            "OPTIONAL MATCH (n:Nope) SET n:L6",
+            "OPTIONAL MATCH (n:Nope) SET n:L8:L9",
+        ]
+        for q in schema_only:
+            # No new version: the write reports the one it read, and it is
+            # still the committed one afterwards.
+            committed = self.graph_version("GRAPH.RO_QUERY", "RETURN 1")
+            assert self.graph_version("GRAPH.QUERY", q) == committed
+            assert self.graph_version("GRAPH.RO_QUERY", "RETURN 1") == committed
+            res = self.query_and_sync(q)
+            assert res.labels_added == 0
+            # Nothing shipped, and the primary kept no trace of the names.
+            self.assert_effect_emitted(count=0)
+            assert self.dictionaries(self.master_graph) == before
+
+        # A write that changes nothing at all, schema included, is published
+        # as before (a new version of the same data) and ships nothing.
+        no_op = [
+            "OPTIONAL MATCH (n:Nope) SET n.p6 = 1",
+            "MATCH (n:Nope) CREATE (:X {px: 1})",
+        ]
+        for q in no_op:
+            committed = self.graph_version("GRAPH.RO_QUERY", "RETURN 1")
+            assert self.graph_version("GRAPH.QUERY", q) == committed + 1
+            self.wait_for_replica_offset()
+            self.assert_effect_emitted(count=0)
+            assert self.dictionaries(self.master_graph) == before
+
+        queries = [
+            "MERGE (a:M1 {p5:1}) DELETE a",
+            "CREATE (a)-[:T1 {p4:1}]->(b) DELETE a, b",
+            "CREATE (:B {q:2})",
+            "CREATE (:K4)-[:T2]->()",
+        ]
+        for q in queries:
+            self.query_and_sync(q)
+
+        # The replica applied every payload: no refusal, no resync.
+        assert self.effect_failures() == failures_before
+        assert self.master.info()["sync_full"] == full_before
+        diverged = self.replica_log_diverged()
+        if diverged is not None:
+            assert diverged == diverged_before
+
+        self.assert_graph_eq()
+        self.assert_agree(
+            "MATCH (n) RETURN id(n), labels(n), properties(n) ORDER BY id(n)",
+            [[0, ["B"], {"q": 2}], [1, ["K4"], {}], [2, [], {}]])
+        self.assert_agree(
+            "CALL db.labels() YIELD label RETURN collect(label)",
+            [[["A", "M1", "B", "K4"]]])
+        self.assert_agree(
+            "CALL db.propertyKeys() YIELD propertyKey RETURN collect(propertyKey)",
+            [[["p", "p5", "p4", "q"]]])
+        self.assert_agree(
+            "CALL db.relationshipTypes() YIELD relationshipType "
+            "RETURN collect(relationshipType)",
+            [[["T1", "T2"]]])
+
+    def test02_schema_only_segment_before_a_write(self):
+        # The same name registration in the first segment of a query whose
+        # later segment does write. The query commits, `L7` with it, so its
+        # payload has to announce `L7` as well as `C`: the first segment built
+        # no payload, and must not move the schema baseline past `L7`.
+        self.monitor_mark()     # drop the earlier test's payloads
+        full_before = self.master.info()["sync_full"]
+        failures_before = self.effect_failures()
+
+        self.query_and_sync(
+            "OPTIONAL MATCH (n:Nope) SET n:L7 WITH 1 AS x CREATE (:C {r:1})")
+        self.assert_effect_emitted(count=1)
+        self.query_and_sync("CREATE (:D)")
+
+        assert self.effect_failures() == failures_before
+        assert self.master.info()["sync_full"] == full_before
+        self.assert_graph_eq()
+        self.assert_agree(
+            "CALL db.labels() YIELD label RETURN collect(label)",
+            [[["A", "M1", "B", "K4", "L7", "C", "D"]]])
+        self.assert_agree(
+            "MATCH (n:C) RETURN id(n), n.r", [[3, 1]])
+
+    def test03_schema_only_segment_after_a_write(self):
+        # The mirror of test02: the names come in the last segment, after the
+        # one that wrote. That segment has no effect of its own, but the query
+        # commits with `L10`, so the payload has to announce it as well.
+        self.monitor_mark()     # drop the earlier test's payloads
+        full_before = self.master.info()["sync_full"]
+        failures_before = self.effect_failures()
+
+        self.query_and_sync(
+            "CREATE (:E) WITH 1 AS x OPTIONAL MATCH (n:Nope) SET n:L10")
+        self.assert_effect_emitted(count=1)
+        self.query_and_sync("CREATE (:F)")
+
+        assert self.effect_failures() == failures_before
+        assert self.master.info()["sync_full"] == full_before
+        self.assert_graph_eq()
+        self.assert_agree(
+            "CALL db.labels() YIELD label RETURN collect(label)",
+            [[["A", "M1", "B", "K4", "L7", "C", "D", "E", "L10", "F"]]])

@@ -104,12 +104,25 @@ impl<'a> Iterator for CommitOp<'a> {
             // `resync_published_indexes`, C's undo-log guarantee.
             self.runtime.commit_deferred_indexes();
             // Commit succeeded — build effects buffer from pending data, then clear.
-            {
+            //
+            // `announced`: whether this commit announced the names registered
+            // since the schema baseline. Naming a label registers it even where
+            // no entity gets it (`OPTIONAL MATCH (n:Nope) SET n:L`), so a segment
+            // can hold new names and no effect (#2946).
+            // - Before any payload, such a segment builds nothing: if the query
+            //   writes nothing else it is not published at all, and if a later
+            //   segment does write, that one's payload announces the names. So
+            //   the baseline must not move past them here.
+            // - Once an earlier segment built a payload, the query will be
+            //   published with every name it registers, so this segment builds
+            //   too, if only to announce them
+            //   (`CREATE (:C) WITH 1 AS x OPTIONAL MATCH (n:Nope) SET n:L`).
+            let announced = {
                 let pending = self.runtime.pending.borrow();
                 let estimated = pending.effects_count();
-                if estimated > 0 {
-                    if self.runtime.build_effects.get() {
-                        let mut buf_ref = self.runtime.effects_buffer.borrow_mut();
+                if self.runtime.build_effects.get() {
+                    let mut buf_ref = self.runtime.effects_buffer.borrow_mut();
+                    if estimated > 0 || buf_ref.is_some() {
                         let buf = buf_ref.get_or_insert_with(EffectsBuffer::new);
                         // A refusal here means the emitter built a record this
                         // buffer cannot carry. Failing the write is the point:
@@ -122,15 +135,19 @@ impl<'a> Iterator for CommitOp<'a> {
                         self.runtime
                             .effects_count
                             .set(self.runtime.effects_count.get() + n_effects);
+                        true
                     } else {
-                        // Keep the count accurate for `modified` bookkeeping
-                        // even when the buffer itself is not needed.
-                        self.runtime
-                            .effects_count
-                            .set(self.runtime.effects_count.get() + estimated);
+                        false
                     }
+                } else {
+                    // Keep the count accurate for `modified` bookkeeping
+                    // even when the buffer itself is not needed.
+                    self.runtime
+                        .effects_count
+                        .set(self.runtime.effects_count.get() + estimated);
+                    estimated > 0
                 }
-            }
+            };
             // Ends the segment in both senses: this `Pending`'s accumulated
             // mutations and the graph's id batches, which move together or the
             // next segment allocates against a stale boundary.
@@ -144,10 +161,12 @@ impl<'a> Iterator for CommitOp<'a> {
             }
             // Update schema baseline so the next commit in this query only
             // emits newly added schema entries.
-            self.runtime
-                .pending
-                .borrow_mut()
-                .set_schema_baseline(&self.runtime.graph());
+            if announced {
+                self.runtime
+                    .pending
+                    .borrow_mut()
+                    .set_schema_baseline(&self.runtime.graph());
+            }
             // Reverse once so we can pop from the end in O(1) while preserving order.
             self.results.reverse();
         }
