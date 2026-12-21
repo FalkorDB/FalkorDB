@@ -400,19 +400,25 @@ structure Stats where
   idxCreated : Nat
   idxDropped : Nat
 
--- RUST src/graph_core.rs `WriteQueryOk::new` [PROVEN] GraphCore.modified: modified_zero, modified_replicates_or_warns
-/-- `WriteQueryOk::new`'s `modified`. -/
+-- RUST src/graph_core.rs `WriteQueryOk::new` [PROVEN] GraphCore.modified: modified_zero, modified_replicates_or_warns; #4383 not `labels_added` (a label named but given to no entity, #2946): modified_ignores_labelsAdded
+/-- `WriteQueryOk::new`'s `modified`. Since #4383 not `labels_added`: it counts labels new to
+the schema, which naming one registers even when no entity gets it; a label that reached an
+entity is counted by `effects`. -/
 def modified (s : Stats) (effects : Nat) : Bool :=
   s.nodesCreated > 0 || s.nodesDeleted > 0 || s.relsCreated > 0 || s.relsDeleted > 0
-  || s.propsSet > 0 || s.propsRemoved > 0 || s.labelsAdded > 0 || s.labelsRemoved > 0
+  || s.propsSet > 0 || s.propsRemoved > 0 || s.labelsRemoved > 0
   || s.idxCreated > 0 || s.idxDropped > 0 || effects > 0
 
 theorem modified_zero : modified ⟨0,0,0,0,0,0,0,0,0,0⟩ 0 = false := rfl
 
+/-- **#4383**: a write that only registered labels is not `modified`. -/
+theorem modified_ignores_labelsAdded (s : Stats) (n e : Nat) :
+    modified { s with labelsAdded := n } e = modified s e := rfl
+
 inductive Step | commit | signal | replicate | warnNoEffects | resync | release | reply
   deriving DecidableEq, Repr
 
--- RUST src/graph_core.rs `commit_and_replicate` [PROVEN] GraphCore.commitSteps: modified_replicates_or_warns, unmodified_silent; replicated key bytes = KeyName::as_bytes, the exact key (#2653 fixed by #3424): KeyName.replicated_key_is_stored, KeyName.asBytes_new; #4133 returns Result, concurrent stale refusal before commit (the Fulltext/Vector-index refusal is publish_concurrent's, before this): GraphCore.commitStepsC: commitStepsC_writer (= commitStepsV when not concurrent), commitStepsC_stale; publish via MvccGraph::commit_concurrent: commitConcurrent_commitStepsC
+-- RUST src/graph_core.rs `commit_and_replicate` [PROVEN] GraphCore.commitAndReplicate (#4383: an unmodified write whose current fork registered names is discarded, `Ok(true)`, nothing committed, signalled or replicated: car_discard, car_publish, car_modified, fixed2946_schema_only_discarded) over GraphCore.commitSteps: modified_replicates_or_warns, unmodified_silent; replicated key bytes = KeyName::as_bytes, the exact key (#2653 fixed by #3424): KeyName.replicated_key_is_stored, KeyName.asBytes_new; #4133 returns Result, concurrent stale refusal before commit (the Fulltext/Vector-index refusal is publish_concurrent's, before this): GraphCore.commitStepsC: commitStepsC_writer (= commitStepsV when not concurrent), commitStepsC_stale; publish via MvccGraph::commit_concurrent: commitConcurrent_commitStepsC
 /-- `commit_and_replicate`. -/
 def commitSteps (mod : Bool) (hasBuf : Bool) : List Step :=
   [.commit, .signal] ++ (if !mod then [] else if hasBuf then [.replicate] else [.warnNoEffects])
@@ -430,6 +436,30 @@ def commitStepsV (valid mod hasBuf : Bool) : Option (List Step) :=
 theorem commitStepsV_valid (mod buf : Bool) : commitStepsV true mod buf = some (commitSteps mod buf) := rfl
 theorem commitStepsV_refused (mod buf : Bool) : commitStepsV false mod buf = none := rfl
 
+/-! ### Writes that only registered names (#2946, fixed by #4383)
+
+`commit_and_replicate` now first asks whether an unmodified write registered names: its fork
+is not stale and its schema hash differs from the committed version's (`named`; names are only
+ever added). Such a write is not published: the runtime takes the committed version back
+(`runtime.publish(|_| Ok(committed))`), nothing is committed, signalled or replicated, and it
+returns `Ok(true)` ("discarded"). A stale fork is left to `commit_concurrent` to refuse. -/
+
+/-- The discard test: `!wq.modified && !is_stale(fork) && hash(fork) != hash(committed)`. -/
+def discards (stale mod named : Bool) : Bool := !mod && !stale && named
+
+/-- `commit_and_replicate`'s steps once a non-concurrent publish succeeded or a write was
+discarded (`disc`). -/
+def commitStepsN (disc mod hasBuf : Bool) : List Step := if disc then [] else commitSteps mod hasBuf
+
+/-- `finish_write` after the publish: `if discarded { stats.labels_added = 0 }`. -/
+def finishStats (s : Stats) (disc : Bool) : Stats := if disc then { s with labelsAdded := 0 } else s
+
+theorem finishStats_discarded (s : Stats) : (finishStats s true).labelsAdded = 0 := rfl
+theorem finishStats_kept (s : Stats) : finishStats s false = s := rfl
+/-- The reset changes nothing `modified` reads. -/
+theorem finishStats_modified (s : Stats) (d : Bool) (e : Nat) :
+    modified (finishStats s d) e = modified s e := by cases d <;> rfl
+
 -- RUST src/graph_core.rs `abandon_write` [PROVEN] GraphCore.abandonSteps (resync only if version_is_current, nothing to release, #3657): failed_no_commit, stale_run_silent
 /-- `abandon_write` since #3657: resync the index only if the session's version is
 current (`version_is_current`: a version still matching, stale or refused at escalation
@@ -438,49 +468,77 @@ is no slot to release and nothing to roll back. -/
 def abandonSteps (cur : Bool) : List Step := if cur then [.resync] else []
 
 -- RUST src/graph_core.rs `try_query_write` [PROVEN] GraphCore.writeSteps/abandonSteps (#3657 infallible write_version, Stale on abandon; #3850/#3851 refused finish_write abandons and fails; #3559 one timeout for all runs: a run past it fails before forking, no write step): reply_after_commit, reply_only_after_commit, failed_no_commit, unkeyed_refused, stale_run_silent, unregistered_not_stale; GraphCore.resolveT/runBudget (#3559): resolveT_kept, runBudget_le, runBudget_unlimited; #4133 allow_concurrent_write off the GIL without index DDL, a Stale publish re-runs: GraphCore.writeStepsConc/concAttempt: conc_stale_silent, conc_refused_no_commit; a NeedsWriteLock publish (Fulltext/Vector index at publish) re-runs like Stale: conc_rs_reruns, conc_rs_no_commit; allow_concurrent_write also on the main thread (#4133): QuerySession.allowQueryWrite: allow_no_ddl, allowQueryWrite_gil_worker, allowQueryWrite_main
--- RUST src/graph_core.rs `finish_write` [PROVEN] GraphCore.writeSteps (commit if escalated, else nothing: the version drops with the runtime, #3657; escalated: published under GraphCore.keyOfWrite's key, or refused, #3850/#3851): reply_after_commit, reply_only_after_commit, unkeyed_refused, unescalated_silent; #4133 concurrent writer through publish_concurrent: GraphCore.writeStepsConc: conc_reply_only_after_commit, conc_ok_eq_writer, conc_refused_no_commit, conc_reply_only_after_commit_rs, conc_rs_no_commit (publish_concurrent refuses NeedsWriteLock before key_of_write: QuerySession.publishConcurrent_rs)
+-- RUST src/graph_core.rs `finish_write` [PROVEN] GraphCore.writeSteps (commit if escalated, else nothing: the version drops with the runtime, #3657; escalated: published under GraphCore.keyOfWrite's key, or refused, #3850/#3851): reply_after_commit, reply_only_after_commit, unkeyed_refused, unescalated_silent; #4133 concurrent writer through publish_concurrent: GraphCore.writeStepsConc: conc_reply_only_after_commit, conc_ok_eq_writer, conc_refused_no_commit, conc_reply_only_after_commit_rs, conc_rs_no_commit (publish_concurrent refuses NeedsWriteLock before key_of_write: QuerySession.publishConcurrent_rs); #4383 an unmodified write that registered names is discarded (commitAndReplicate's Ok(true): GraphCore.commitStepsN/discards, car_writer) and reports labels_added = 0 (GraphCore.finishStats): fixed2946_schema_only_discarded, reply_only_after_commit_modified, unnamed_published, finishStats_discarded, finishStats_modified
 /-- `try_query_write` from `runtime.query()` on: abandon on error; else `finish_write`
 (`commit_and_replicate` if the session escalated; otherwise nothing, the version drops with
 the runtime), release locks, then reply. Since #3850/#3851 an escalated `finish_write` first
 asks `key_of_write` (`keyed` = `keyOfWrite … ≠ none`); refused, nothing is published and the
 caller abandons the write (`abandon_write`) and returns `WriteAttempt::Failed`. A session still
-in reader mode skips the check (`with_graph_mut` … `.unwrap_or(Ok(()))`). `record_mut` takes
-the same two paths. -/
-def writeSteps (ok writer keyed cur mod hasBuf : Bool) : List Step :=
+in reader mode skips the check (`with_graph_mut` … `.unwrap_or(Ok(false))`). `record_mut` takes
+the same two paths. Since #4383 `named` = the write's fork registered names: an unmodified
+such write is discarded (`commitStepsN`, `discards`; a writer's fork is never stale,
+`QuerySession.writer_never_stale`). -/
+def writeSteps (ok writer keyed cur mod hasBuf named : Bool) : List Step :=
   if !ok then abandonSteps cur
   else if writer && !keyed then abandonSteps cur
-  else (if writer then commitSteps mod hasBuf else []) ++ [.release, .reply]
+  else (if writer then commitStepsN (discards false mod named) mod hasBuf else []) ++ [.release, .reply]
 
-/-- The client is answered only after the commit is published and the locks are gone. -/
-theorem reply_after_commit (h mod buf : Bool) :
-    writeSteps true true true h mod buf = commitSteps mod buf ++ [.release, .reply] := by
+/-- The client is answered only after the commit is published (or the write discarded) and
+the locks are gone. -/
+theorem reply_after_commit (h mod buf n : Bool) :
+    writeSteps true true true h mod buf n =
+      commitStepsN (discards false mod n) mod buf ++ [.release, .reply] := by
   simp [writeSteps]
 
-/-- The same, for every input: an escalated write that replies has committed first. -/
-theorem reply_only_after_commit (ok k h mod buf : Bool)
-    (hr : .reply ∈ writeSteps ok true k h mod buf) :
-    writeSteps ok true k h mod buf = commitSteps mod buf ++ [.release, .reply] := by
+/-- The same, for every input: an escalated write that replies has committed first, or was
+discarded. -/
+theorem reply_only_after_commit (ok k h mod buf n : Bool)
+    (hr : .reply ∈ writeSteps ok true k h mod buf n) :
+    writeSteps ok true k h mod buf n =
+      commitStepsN (discards false mod n) mod buf ++ [.release, .reply] := by
   cases ok <;> cases k <;> cases h <;> simp_all [writeSteps, abandonSteps]
+
+/-- A write that changed data and replies has committed first (the pre-#4383 statement). -/
+theorem reply_only_after_commit_modified (ok k h buf n : Bool)
+    (hr : .reply ∈ writeSteps ok true k h true buf n) :
+    writeSteps ok true k h true buf n = commitSteps true buf ++ [.release, .reply] := by
+  rw [reply_only_after_commit ok k h true buf n hr]; simp [commitStepsN, discards]
+
+/-- **#2946 fixed by #4383**: `OPTIONAL MATCH (n:Nope) SET n:L6` (unmodified, names
+registered) is answered without a commit, a WATCH signal or a `GRAPH.EFFECT`: the primary's
+dictionary never holds a name the replica and the AOF were not told
+(effects_emit_apply `Emit.next_payload_accepted`), and it reports no label added. -/
+theorem fixed2946_schema_only_discarded (h b : Bool) (s : Stats) :
+    writeSteps true true true h false b true = [.release, .reply] ∧
+    .commit ∉ writeSteps true true true h false b true ∧
+    .replicate ∉ writeSteps true true true h false b true ∧
+    (finishStats s (discards false false true)).labelsAdded = 0 := by
+  simp [writeSteps, commitStepsN, discards, finishStats]
+
+/-- A write that registered no name is published as before, even if it changed nothing. -/
+theorem unnamed_published (h m b : Bool) :
+    writeSteps true true true h m b false = commitSteps m b ++ [.release, .reply] := by
+  simp [writeSteps, commitStepsN, discards]
 
 /-- A failed write never commits and never replies here (the caller sends the error, or
 re-runs a stale one); it resyncs the index only for a current version. -/
-theorem failed_no_commit (w k h m b : Bool) :
-    .commit ∉ writeSteps false w k h m b ∧ .reply ∉ writeSteps false w k h m b ∧
-    (.resync ∈ writeSteps false w k h m b ↔ h = true) := by
+theorem failed_no_commit (w k h m b n : Bool) :
+    .commit ∉ writeSteps false w k h m b n ∧ .reply ∉ writeSteps false w k h m b n ∧
+    (.resync ∈ writeSteps false w k h m b n ↔ h = true) := by
   cases h <;> simp [writeSteps, abandonSteps]
 
 /-- **#3850/#3851**: an escalated write whose graph no key holds is undone like a failed
 one: no commit, no `GRAPH.EFFECT`, no reply here (the caller sends `GraphUnregistered`). -/
-theorem unkeyed_refused (h m b : Bool) :
-    writeSteps true true false h m b = abandonSteps h ∧
-    .commit ∉ writeSteps true true false h m b ∧ .replicate ∉ writeSteps true true false h m b ∧
-    .reply ∉ writeSteps true true false h m b := by
+theorem unkeyed_refused (h m b n : Bool) :
+    writeSteps true true false h m b n = abandonSteps h ∧
+    .commit ∉ writeSteps true true false h m b n ∧ .replicate ∉ writeSteps true true false h m b n ∧
+    .reply ∉ writeSteps true true false h m b n := by
   cases h <;> simp [writeSteps, abandonSteps]
 
 /-- A write that never escalated (`LIMIT 0` short-circuits above `Commit`) publishes and
 replicates nothing: the session answers and the version is dropped. -/
-theorem unescalated_silent (k h m b : Bool) :
-    writeSteps true false k h m b = [.release, .reply] := by simp [writeSteps]
+theorem unescalated_silent (k h m b n : Bool) :
+    writeSteps true false k h m b n = [.release, .reply] := by simp [writeSteps]
 
 /-! ### `execute_query_write`'s retry (#3290)
 
@@ -513,8 +571,8 @@ theorem executeWrite_first (k : Nat) (a : Attempt) (rest : List Attempt) (h : a 
 
 /-- A stale run took no write step a client could see: it is not `current`, so it resyncs
 nothing, and it committed and replied nothing. -/
-theorem stale_run_silent (w k m b : Bool) :
-    writeSteps false w k false m b = [] := by simp [writeSteps, abandonSteps]
+theorem stale_run_silent (w k m b n : Bool) :
+    writeSteps false w k false m b n = [] := by simp [writeSteps, abandonSteps]
 
 /-! ### Concurrent writers (#4133)
 
@@ -537,6 +595,36 @@ theorem commitStepsC_writer (st v m b : Bool) :
 
 /-- A concurrent writer's stale version is refused before the commit (nothing published). -/
 theorem commitStepsC_stale (v m b : Bool) : commitStepsC true true v m b = some (.error ()) := rfl
+
+/-- `commit_and_replicate` since #4383 (`discards` above): `.ok (steps, discarded)`, `.error ()` = `Err(WriteAbort::Stale)`,
+`none` the panic. -/
+def commitAndReplicate (conc stale valid mod hasBuf named : Bool) :
+    Option (Except Unit (List Step × Bool)) :=
+  if discards stale mod named then some (.ok ([], true))
+  else (commitStepsC conc stale valid mod hasBuf).map (Except.map (·, false))
+
+/-- A discarded write takes no step and reports `true`. -/
+theorem car_discard (c st v m b n : Bool) (h : discards st m n = true) :
+    commitAndReplicate c st v m b n = some (.ok ([], true)) := by
+  simp [commitAndReplicate, h]
+
+/-- Otherwise it is the publish as before (`commitStepsC`), reporting `false`. -/
+theorem car_publish (c st v m b n : Bool) (h : discards st m n = false) :
+    commitAndReplicate c st v m b n = (commitStepsC c st v m b).map (Except.map (·, false)) := by
+  simp [commitAndReplicate, h]
+
+/-- A write that changed data is never discarded. -/
+theorem car_modified (c st v b n : Bool) :
+    commitAndReplicate c st v true b n = (commitStepsC c st v true b).map (Except.map (·, false)) :=
+  car_publish c st v true b n (by simp [discards])
+
+/-- The escalated writer (never stale, a valid batch): its steps are `commitStepsN`, and it
+reports `discards`, which `finish_write` passes to `finishStats`. -/
+theorem car_writer (v m b n : Bool) (hv : v = true) :
+    commitAndReplicate false false v m b n =
+      some (.ok (commitStepsN (discards false m n) m b, discards false m n)) := by
+  subst hv; cases m <;> cases n <;> simp [commitAndReplicate, commitStepsC, commitStepsV, commitStepsN,
+    discards, Except.map]
 
 -- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::commit_concurrent` [PROVEN] GraphCore.commitConcurrent (#4133: refused Stale only when the graph moved since the fork, else validate + commit like commit_and_replicate; the Fulltext/Vector check is the caller's: QuerySession.publishConcurrent_rs, effectCmd2 rs): commitConcurrent_refused, commitConcurrent_commit, commitConcurrent_commitStepsC
 /-- `MvccGraph::commit_concurrent` (`mvcc_graph.rs`, #4133): refused as `Stale` when the fork is
@@ -572,9 +660,10 @@ passed under the publish's GIL, `rs` = the graph had a Fulltext or Vector index 
 (`NeedsWriteLock`, checked before `key_of_write`), `keyed` = `key_of_write` found the key,
 `stale` as above. Every refusal abandons (`abandon_write`); a stale or `NeedsWriteLock` one
 returns `WriteAttempt::Stale` and is re-run. -/
-def writeStepsConc (ok auth keyed stale cur mod hasBuf : Bool) (rs : Bool := false) : List Step :=
+def writeStepsConc (ok auth keyed stale cur mod hasBuf named : Bool) (rs : Bool := false) :
+    List Step :=
   if !ok || !auth || rs || !keyed || stale then abandonSteps cur
-  else commitSteps mod hasBuf ++ [.release, .reply]
+  else commitStepsN (discards false mod named) mod hasBuf ++ [.release, .reply]
 
 /-- `try_query_write`'s outcome for a concurrent writer that ran (`ok`): a stale publish, or one
 refused as `NeedsWriteLock` (`rs`), is `Stale` (re-run), another refusal `Failed`. -/
@@ -583,27 +672,28 @@ def concAttempt (auth keyed stale : Bool) (rs : Bool := false) : Attempt :=
   else if !keyed then .failed "refused" else if stale then .stale else .ok
 
 /-- **A concurrent writer replies only after committing**, as an escalated one does. -/
-theorem conc_reply_only_after_commit (ok a k st h m b : Bool)
-    (hr : .reply ∈ writeStepsConc ok a k st h m b) :
-    writeStepsConc ok a k st h m b = commitSteps m b ++ [.release, .reply] := by
+theorem conc_reply_only_after_commit (ok a k st h m b n : Bool)
+    (hr : .reply ∈ writeStepsConc ok a k st h m b n) :
+    writeStepsConc ok a k st h m b n = commitStepsN (discards false m n) m b ++ [.release, .reply] := by
   cases ok <;> cases a <;> cases k <;> cases st <;> cases h <;> simp_all [writeStepsConc, abandonSteps]
 
 /-- The same with any `rs`. -/
-theorem conc_reply_only_after_commit_rs (ok a k st h m b rs : Bool)
-    (hr : .reply ∈ writeStepsConc ok a k st h m b rs) :
-    writeStepsConc ok a k st h m b rs = commitSteps m b ++ [.release, .reply] := by
+theorem conc_reply_only_after_commit_rs (ok a k st h m b n rs : Bool)
+    (hr : .reply ∈ writeStepsConc ok a k st h m b n rs) :
+    writeStepsConc ok a k st h m b n rs =
+      commitStepsN (discards false m n) m b ++ [.release, .reply] := by
   cases ok <;> cases a <;> cases k <;> cases st <;> cases h <;> cases rs <;>
     simp_all [writeStepsConc, abandonSteps]
 
 /-- Its successful publish takes the same steps as an escalated writer's. -/
-theorem conc_ok_eq_writer (h m b : Bool) :
-    writeStepsConc true true true false h m b = writeSteps true true true h m b := by
+theorem conc_ok_eq_writer (h m b n : Bool) :
+    writeStepsConc true true true false h m b n = writeSteps true true true h m b n := by
   simp [writeStepsConc, writeSteps]
 
 /-- **A stale concurrent run is invisible** (its version is not `current`: nothing resynced,
 committed or replied) and is re-run (`executeWrite` skips it). -/
-theorem conc_stale_silent (a k m b : Bool) :
-    writeStepsConc true a k true false m b = [] ∧
+theorem conc_stale_silent (a k m b n : Bool) :
+    writeStepsConc true a k true false m b n = [] ∧
     (a = true → k = true → concAttempt a k true = .stale) := by
   refine ⟨by simp [writeStepsConc, abandonSteps], fun ha hk => by simp [concAttempt, ha, hk]⟩
 
@@ -611,18 +701,18 @@ theorem conc_stale_silent (a k m b : Bool) :
 concurrent run is invisible and re-run (`WriteAttempt::Stale`), whatever `key_of_write` and the
 stale check would say; the re-run's `become_concurrent_writer` then declines
 (`QuerySession.becomeConcurrent_rs`) and it takes the write lock. -/
-theorem conc_rs_reruns (k st m b : Bool) :
-    writeStepsConc true true k st false m b true = [] ∧ concAttempt true k st true = .stale := by
+theorem conc_rs_reruns (k st m b n : Bool) :
+    writeStepsConc true true k st false m b n true = [] ∧ concAttempt true k st true = .stale := by
   simp [writeStepsConc, abandonSteps, concAttempt]
 
 /-- A concurrent writer that is refused never commits or replies here. -/
-theorem conc_refused_no_commit (ok a k st h m b : Bool) (hf : ok = false ∨ a = false ∨ k = false ∨ st = true) :
-    .commit ∉ writeStepsConc ok a k st h m b ∧ .reply ∉ writeStepsConc ok a k st h m b := by
+theorem conc_refused_no_commit (ok a k st h m b n : Bool) (hf : ok = false ∨ a = false ∨ k = false ∨ st = true) :
+    .commit ∉ writeStepsConc ok a k st h m b n ∧ .reply ∉ writeStepsConc ok a k st h m b n := by
   rcases hf with rfl | rfl | rfl | rfl <;> cases h <;> simp [writeStepsConc, abandonSteps]
 
 /-- Nor one refused as `NeedsWriteLock`. -/
-theorem conc_rs_no_commit (ok a k st h m b : Bool) :
-    .commit ∉ writeStepsConc ok a k st h m b true ∧ .reply ∉ writeStepsConc ok a k st h m b true := by
+theorem conc_rs_no_commit (ok a k st h m b n : Bool) :
+    .commit ∉ writeStepsConc ok a k st h m b n true ∧ .reply ∉ writeStepsConc ok a k st h m b n true := by
   cases h <;> simp [writeStepsConc, abandonSteps]
 
 /-! ### The bounded retry (#3559)

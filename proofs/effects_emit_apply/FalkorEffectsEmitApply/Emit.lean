@@ -232,7 +232,7 @@ structure Pending where
   stagedLabelsRemoved : Nat := 0
 deriving Repr
 
--- RUST graph/src/runtime/pending.rs `Pending::effects_count` [PROVEN] Emit.effectsCount (one term per staged relationship: the id-list lengths of `createdRelTypes` = `created_rel_types.len()`, effectsCount_per_relationship; counts 2 per cancelled node/relationship since #3461), Emit.gate_zero_stream, Emit.gate_ships_of_cancelled, Emit.gate_ships_cancelled, Emit.cancelled_edge_attr_ships, Emit.gate_keeps_staged_removal (#3459: + staged_labels_removed), Emit.gate_drops_schema_only (BUG W2-effects-1: the cancelled half fixed by #3461; schema-only writes still dropped)
+-- RUST graph/src/runtime/pending.rs `Pending::effects_count` [PROVEN] Emit.effectsCount (one term per staged relationship: the id-list lengths of `createdRelTypes` = `created_rel_types.len()`, effectsCount_per_relationship; counts 2 per cancelled node/relationship since #3461), Emit.gate_zero_stream, Emit.gate_ships_of_cancelled, Emit.gate_ships_cancelled, Emit.cancelled_edge_attr_ships, Emit.gate_keeps_staged_removal (#3459: + staged_labels_removed), Emit.fixed2946_schema_only_no_payload (W2-effects-1: the cancelled half fixed by #3461; #2946, schema-only writes, fixed by #4383: not counted here, they keep the baseline and are not published)
 /-- `Pending::effects_count` (`runtime/pending.rs`), term for term (`created_rel_types.len()` is the
     number of staged relationships: the sum of the id-list lengths of `createdRelTypes`).
     Since #3461 (f203972c5) a cancelled node or relationship counts twice (its
@@ -294,10 +294,36 @@ def forEachRecord (p : Pending) (g : Schema) : List Rec :=
   ++ (if p.deletedNodes.isEmpty then [] else [Rec.deleteNode p.deletedNodes []])
   ++ digestCancelled p g
 
--- RUST graph/src/runtime/ops/commit.rs `<CommitOp as Iterator>::next` [PROVEN] Emit.commitShips, Emit.commitShips_eq_iff (W2-effects-1: fixed by #3461/#3459, the gate now counts cancelled entities and staged_labels_removed: gate_ships_of_cancelled, gate_keeps_staged_removal)
-/-- `CommitOp` (`runtime/ops/commit.rs`): `if estimated > 0 { buf.build(..) }`. -/
-def commitShips (p : Pending) (g : Schema) : List Rec :=
-  if effectsCount p > 0 then forEachRecord p g else []
+-- RUST graph/src/runtime/ops/commit.rs `<CommitOp as Iterator>::next` [PROVEN] Emit.commitShips/commitAnnounced/commitNext/runSegs, Emit.commitShips_eq_iff, commitShips_eq_iff_buf, commitShips_after_payload (W2-effects-1: fixed by #3461/#3459, the gate counts cancelled entities and staged_labels_removed: gate_ships_of_cancelled, gate_keeps_staged_removal; #2946 fixed by #4383, a segment with no payload yet keeps the schema baseline and a later payload announces its names: fixed2946_schema_only_no_payload, fixed2946_run_schema_only, fixed2946_first_payload_announces, fixed2946_later_segment_announces)
+/-- `CommitOp` (`runtime/ops/commit.rs`) with `build_effects` set: build when
+    `estimated > 0 || buf_ref.is_some()` (#4383: once an earlier segment, or index DDL,
+    built a payload, every later segment builds too, if only to announce names).
+    `hasBuf` = the query's effects buffer already exists. -/
+def commitShips (p : Pending) (g : Schema) (hasBuf : Bool) : List Rec :=
+  if effectsCount p > 0 || hasBuf then forEachRecord p g else []
+
+/-- `announced` (`CommitOp::next`, #4383): with `build_effects` it is whether this segment
+    built; without, `estimated > 0` (the count is kept for `modified`, nothing is built). -/
+def commitAnnounced (build : Bool) (p : Pending) (hasBuf : Bool) : Bool :=
+  if build then effectsCount p > 0 || hasBuf else effectsCount p > 0
+
+/-- One `CommitOp::next` commit, with `build_effects` set: the segment's records, the
+    schema baseline for the next segment (`set_schema_baseline` only `if announced`),
+    and whether the buffer exists afterwards (`get_or_insert_with` only when building). -/
+def commitNext (b : Schema) (hasBuf : Bool) (p : Pending) (g : Schema) :
+    List Rec × Schema × Bool :=
+  let p' := { p with baseline := b }
+  (commitShips p' g hasBuf, if commitAnnounced true p' hasBuf then g else b,
+   hasBuf || effectsCount p' > 0)
+
+/-- A query's segments in order (each with the schema its commit sees): the records
+    built, the final baseline, and whether a buffer exists. -/
+def runSegs : Schema → Bool → List (Pending × Schema) → List Rec × Schema × Bool
+  | b, h, []            => ([], b, h)
+  | b, h, (p, g) :: ss  =>
+    let r := commitNext b h p g
+    let rest := runSegs r.2.1 r.2.2 ss
+    (r.1 ++ rest.1, rest.2)
 
 /-! ## What the gate drops -/
 
@@ -320,7 +346,7 @@ theorem filter_nil_of_sub {α} (p : α → Bool) (l : List α) (h : l = []) : l.
 /-- **The gate is complete for everything it counts, and blind to exactly two
     things.** When `effects_count` is zero, the stream the emitter *would* have
     written consists of the schema additions and the cancelled pairs, nothing
-    else. So `commitShips` drops a non-empty payload precisely when the query
+    else. So `commitShips` (with no buffer yet) skips a non-empty stream precisely when the query
     registered a name or cancelled an entity and did nothing `effects_count`
     sees. -/
 theorem gate_zero_stream (p : Pending) (g : Schema) (h : effectsCount p = 0) :
@@ -345,16 +371,31 @@ theorem gate_zero_stream (p : Pending) (g : Schema) (h : effectsCount p = 0) :
   simp [forEachRecord, h1, hc, h3, h4, h6, h8, hr]
   exact fun a b hm => h9 (a, b) hm
 
-/-- Soundness of the gate, stated the way a fix would need it: the commit ships
-    what the emitter would write **iff** the count is positive or the would-be
-    stream is empty. -/
+/-- The gate before any payload: the commit builds what the emitter would write
+    **iff** the count is positive or the would-be stream is empty. -/
 theorem commitShips_eq_iff (p : Pending) (g : Schema) :
-    commitShips p g = forEachRecord p g ↔ effectsCount p > 0 ∨ forEachRecord p g = [] := by
+    commitShips p g false = forEachRecord p g ↔ effectsCount p > 0 ∨ forEachRecord p g = [] := by
   unfold commitShips
   by_cases h : effectsCount p > 0
   · simp [h]
-  · simp only [h, ↓reduceIte, false_or]
+  · simp only [h, Bool.or_false, decide_false, Bool.false_eq_true, ↓reduceIte, false_or]
     exact ⟨fun e => e.symm, fun e => e.symm⟩
+
+/-- The gate in general (#4383): it builds the whole stream iff the count is positive, a
+    payload already exists, or the stream is empty. -/
+theorem commitShips_eq_iff_buf (p : Pending) (g : Schema) (hasBuf : Bool) :
+    commitShips p g hasBuf = forEachRecord p g ↔
+      effectsCount p > 0 ∨ hasBuf = true ∨ forEachRecord p g = [] := by
+  cases hasBuf
+  · simpa using commitShips_eq_iff p g
+  · simp [commitShips]
+
+/-- **#4383**: once the query has a payload, every later segment builds its whole stream,
+    so the names it registers are announced (`CREATE (:C) WITH 1 AS x OPTIONAL MATCH (n:Nope)
+    SET n:L`). -/
+theorem commitShips_after_payload (p : Pending) (g : Schema) :
+    commitShips p g true = forEachRecord p g := by
+  simp [commitShips]
 
 /-! ### Counterexamples (both reproduced against the real code)
 
@@ -375,14 +416,15 @@ def gCancelled : Schema := ⟨["A"], [], ["p"]⟩
 /-- **#3461**: the same write now ships its whole stream. -/
 theorem gate_ships_cancelled :
     effectsCount pCancelled = 2 ∧
-    commitShips pCancelled gCancelled =
+    commitShips pCancelled gCancelled false =
       [.addLabel 0 "A", .addAttribute 0 "p", .createNode [0] [], .deleteNode [0] []] := by
   decide
 
 /-- **#3461**: any segment that cancelled a node or a relationship passes the
     gate, so its cancelled pairs (and the schema it registered) ship. -/
 theorem gate_ships_of_cancelled (p : Pending) (g : Schema)
-    (h : p.cancelledNodes ≠ [] ∨ p.cancelledRels ≠ []) : commitShips p g = forEachRecord p g := by
+    (hasBuf : Bool) (h : p.cancelledNodes ≠ [] ∨ p.cancelledRels ≠ []) :
+    commitShips p g hasBuf = forEachRecord p g := by
   have hpos : effectsCount p > 0 := by
     unfold effectsCount
     rcases h with h | h
@@ -394,11 +436,61 @@ theorem gate_ships_of_cancelled (p : Pending) (g : Schema)
 def pSchemaOnly : Pending := { pCancelled with cancelledNodes := [] }
 def gSchemaOnly : Schema := ⟨["L6"], [], []⟩
 
-theorem gate_drops_schema_only :
-    effectsCount pSchemaOnly = 0 ∧
-    forEachRecord pSchemaOnly gSchemaOnly = [.addLabel 0 "L6"] ∧
-    commitShips pSchemaOnly gSchemaOnly = [] := by
-  refine ⟨rfl, ?_, rfl⟩
+/-- **#2946 (W2-effects-1) fixed by #4383**, the commit half: a segment that only registered
+    names, with no payload yet, builds nothing, creates no buffer and leaves the schema
+    baseline where it was, so its names are still "new" to whichever segment ships next.
+    (A write that ends with no payload and changed no data is then not published at all:
+    redis_layer `GraphCore.fixed2946_schema_only_discarded`.) -/
+theorem fixed2946_schema_only_no_payload (p : Pending) (b g : Schema) (h : effectsCount p = 0) :
+    commitNext b false p g = ([], b, false) := by
+  have h' : effectsCount { p with baseline := b } = 0 := by simpa [effectsCount] using h
+  simp [commitNext, commitShips, commitAnnounced, h']
+
+/-- Any run of such segments: no records, no buffer, the baseline unmoved. -/
+theorem fixed2946_run_schema_only (b g0 : Schema) (ss : List (Pending × Schema))
+    (h : ∀ q ∈ ss, effectsCount q.1 = 0) : runSegs b false ss = ([], b, false) := by
+  induction ss with
+  | nil => rfl
+  | cons s ss ih =>
+    obtain ⟨p, g⟩ := s
+    have hp : effectsCount p = 0 := h (p, g) (List.mem_cons_self)
+    have ih' := ih (fun q hq => h q (List.mem_cons_of_mem _ hq))
+    simp only [runSegs, fixed2946_schema_only_no_payload p b g hp, ih', List.nil_append]
+
+/-- A schema-only segment before any payload leaves the rest of the run as if it were not there. -/
+theorem runSegs_cons_schema_only (b : Schema) (q : Pending) (gq : Schema)
+    (ss : List (Pending × Schema)) (hq : effectsCount q = 0) :
+    runSegs b false ((q, gq) :: ss) = runSegs b false ss := by
+  simp only [runSegs, fixed2946_schema_only_no_payload q b gq hq, List.nil_append]
+
+/-- So the first segment that does build announces every name since the query's
+    baseline, including those the schema-only segments before it registered. -/
+theorem fixed2946_first_payload_announces (b : Schema) (ss : List (Pending × Schema))
+    (hs : ∀ q ∈ ss, effectsCount q.1 = 0) (p : Pending) (g : Schema) (rest : List (Pending × Schema))
+    (hp : effectsCount { p with baseline := b } > 0) :
+    ∃ tail, (runSegs b false (ss ++ (p, g) :: rest)).1 =
+      schemaAdditions g b ++ tail := by
+  have hrun : runSegs b false (ss ++ (p, g) :: rest) = runSegs b false ((p, g) :: rest) := by
+    induction ss with
+    | nil => rfl
+    | cons s ss ih =>
+      obtain ⟨q, gq⟩ := s
+      rw [List.cons_append, runSegs_cons_schema_only b q gq _ (hs (q, gq) List.mem_cons_self)]
+      exact ih (fun x hx => hs x (List.mem_cons_of_mem _ hx))
+  have hs1 : commitShips { p with baseline := b } g false = forEachRecord { p with baseline := b } g := by
+    simp [commitShips, hp]
+  rw [hrun]
+  simp only [runSegs, commitNext, hs1, forEachRecord, List.append_assoc]
+  exact ⟨_, rfl⟩
+
+/-- The repro of #2946, `OPTIONAL MATCH (n:Nope) SET n:L6` as one segment then
+    `CREATE (:K6)` as the next (in one query): the payload announces `L6` at id 0 and `K6`
+    at id 1. Before #4383 the first commit moved the baseline past `L6`, so this payload
+    said only `ADD_SCHEMA 1 "K6"`. -/
+theorem fixed2946_later_segment_announces :
+    let pK6 : Pending := { pSchemaOnly with createdNodes := [0] }
+    (runSegs ⟨[], [], []⟩ false [(pSchemaOnly, gSchemaOnly), (pK6, ⟨["L6", "K6"], [], []⟩)]).1 =
+      [.addLabel 0 "L6", .addLabel 1 "K6", .createNode [0] []] := by
   decide
 
 /-- `created_rel_types` maps each staged relationship id to its type, so the count has one term
@@ -406,11 +498,11 @@ per relationship, not per type: two relationships of one type count 2. -/
 theorem effectsCount_per_relationship :
     effectsCount { pSchemaOnly with createdRelTypes := [("T0", [0, 1])] } = 2 := by decide
 
-/-! ### Why a dropped payload is a divergence and not a no-op
+/-! ### Why a registration must reach the replica or not happen
 
     The replica checks every `ADD_SCHEMA` id against the id its own dictionary
     assigns (`apply_add_schema`, `apply.rs`; `verify_id`, `apply.rs`).
-    One dropped registration shifts every later id by one. -/
+    A registration the primary keeps but never ships shifts every later id by one. -/
 
 /-- `get_label_id_mut` then `verify_id`: get-or-create, and the id must match. -/
 def applyAddName (dict : List Name) (id : Nat) (n : Name) : Option (List Name) :=
@@ -418,10 +510,13 @@ def applyAddName (dict : List Name) (id : Nat) (n : Name) : Option (List Name) :
   | some i => if i = id then some dict else none
   | none   => if dict.length = id then some (dict ++ [n]) else none
 
-/-- The next query, `CREATE (:K6)`, ships `ADD_SCHEMA 1 "K6"` (the master's
-    dictionary is `[L6, K6]`); the replica never saw `L6` and assigns `0`. -/
-theorem next_payload_refused :
-    applyAddName [] 1 "K6" = none ∧ applyAddName ["L6"] 1 "K6" = some ["L6", "K6"] := by
+/-- **#2946 fixed by #4383**: `OPTIONAL MATCH (n:Nope) SET n:L6` alone is not published
+    (`fixed2946_schema_only_no_payload`; redis_layer `GraphCore.fixed2946_schema_only_discarded`),
+    so the primary's dictionary stays `[]`; the next query, `CREATE (:K6)`, ships
+    `ADD_SCHEMA 0 "K6"`, which the replica accepts with the same id. -/
+theorem next_payload_accepted :
+    schemaAdditions ⟨["K6"], [], []⟩ ⟨[], [], []⟩ = [.addLabel 0 "K6"] ∧
+    applyAddName [] 0 "K6" = some ["K6"] := by
   decide
 
 /-- **#3461**: the same write, with `T1` now registered at commit, ships `T1`,
@@ -430,7 +525,7 @@ theorem cancelled_edge_attr_ships :
     let p : Pending := { pCancelled with cancelledNodes := [0, 1], cancelledRels := [("T1", 0)] }
     let g : Schema := ⟨[], ["T1"], ["p4"]⟩
     effectsCount p = 6 ∧
-    commitShips p g = [.addRelType 0 "T1", .addAttribute 0 "p4", .createNode [0, 1] [],
+    commitShips p g false = [.addRelType 0 "T1", .addAttribute 0 "p4", .createNode [0, 1] [],
       .createEdge [0] 0, .deleteEdge [0], .deleteNode [0, 1] []] := by
   decide
 
@@ -439,7 +534,7 @@ on a committed node without `L6` (nothing else staged, `L6` newly registered) st
 registration. -/
 theorem gate_keeps_staged_removal :
     let p : Pending := { pSchemaOnly with stagedLabelsRemoved := 1 }
-    effectsCount p = 1 ∧ commitShips p gSchemaOnly = [.addLabel 0 "L6"] := by
+    effectsCount p = 1 ∧ commitShips p gSchemaOnly false = [.addLabel 0 "L6"] := by
   refine ⟨rfl, ?_⟩
   decide
 

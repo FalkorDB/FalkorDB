@@ -214,7 +214,7 @@ commit ships `AddLabel Foo, CreateNode [0], DeleteNode [0]` with no `RemoveLabel
 applies it (`ReplayApplies`). -/
 theorem fixed3448_replay_applies :
     effectsCount p3459 = 3 ∧
-    commitShips p3459 g3448 = [.addLabel 0 "Foo", .createNode [0] [], .deleteNode [0] []] ∧
+    commitShips p3459 g3448 false = [.addLabel 0 "Foo", .createNode [0] [], .deleteNode [0] []] ∧
     ReplayApplies (fun _ => (0, 0)) rEmpty p3459 g3448 := by
   refine ⟨rfl, by decide, ?_⟩
   have h : Live.okDangling (Live.applyAll rEmpty

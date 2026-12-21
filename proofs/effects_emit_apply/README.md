@@ -15,15 +15,12 @@ The full Lean↔Rust mapping is in the header of [`FalkorEffectsEmitApply.lean`]
 
 **1. Does every write that changes the master ship a payload?**
 
-**No, and this is still open (W2-effects-1).** `commit.rs` calls the emitter only when `Pending::effects_count()` is positive. That count does not include labels, types and attribute names registered by the query. But the emitter would ship something for them:
+**Yes** (W2-effects-1 / #2946 fixed by #4383). `commit.rs` builds a segment's records when `Pending::effects_count()` is positive or the query already has a payload. The count does not include labels, types and attribute names registered by the query:
 
 - `gate_zero_stream`: when the count is 0, the records the emitter would write are exactly the schema additions plus the cancelled create/delete pairs;
-- `commitShips_eq_iff`: the gate is correct exactly when that residue is empty.
+- `commitShips_eq_iff` (no payload yet) and `commitShips_eq_iff_buf`: the gate builds the whole stream exactly when the count is positive, a payload exists, or that residue is empty; `commitShips_after_payload`: once a payload exists, every later segment builds.
 
-The counterexamples are concrete queries:
-
-- `OPTIONAL MATCH (n:Nope) SET n:L6` registers `L6` and ships nothing (`gate_drops_schema_only`);
-- the next write's `ADD_SCHEMA 1 "K6"` is then refused by the replica, which would assign id 0 (`next_payload_refused`). That forces a full resync, and during AOF load the server exits;
+A segment that only registered names, before any payload, builds nothing and leaves the schema baseline where it was (`fixed2946_schema_only_no_payload`, `fixed2946_run_schema_only`), so the first segment that builds announces those names too (`fixed2946_first_payload_announces`, `fixed2946_later_segment_announces`). A write that ends that way changed no data and is not published at all (redis_layer `GraphCore.fixed2946_schema_only_discarded`), so `OPTIONAL MATCH (n:Nope) SET n:L6` leaves the dictionary empty and the next write's `ADD_SCHEMA 0 "K6"` is accepted (`next_payload_accepted`).
 
 **2. Can a payload that the replica accepts leave its graph broken?**
 
@@ -79,7 +76,6 @@ All were reproduced in Rust and against a live server (see [`../FINDINGS.md`](..
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
-| W2-effects-1 | `gate_drops_schema_only`, `next_payload_refused` | A write that only registers a name ships nothing. The next payload is refused (full resync; AOF load exits). 134 of 200 random seeds diverge | **Open** (schema-only writes are still dropped: `gate_drops_schema_only`) |
 | W2-effects-4 | none (the model has no indexes) | A refused buffer's `CREATE_INDEX` is not rolled back, because the `Indexer` is shared by `Arc` across versions | **Open** (PR #3235) |
 
 One smaller observation, not filed:
@@ -93,7 +89,7 @@ One smaller observation, not filed:
 |---|---|
 | `FalkorEffectsEmitApply.lean` | Root: imports and a short header |
 | `Basic.lean` | The values the emitter moves around, canonical label sets (`sortDedup`), first-appearance `groupBy`, the memo loop and `memoGroup_eq_groupBy` |
-| `Emit.lean` | `gather_rows` (`mergeRow`, `gatherRows`), the record stream `forEachRecord`, `effectsCount`, the commit gate `commitShips`; the W2-effects-1 counterexample (`gate_drops_schema_only`) |
+| `Emit.lean` | `gather_rows` (`mergeRow`, `gatherRows`), the record stream `forEachRecord`, `effectsCount`, the commit gate `commitShips` and a query's segments `runSegs` (#2946 fix: `fixed2946_*`) |
 | `Digests.lean` | `digest_created_edges`, `digest_deleted_edges`, `digest_updates`, `digest_labels`, `digest_cancelled`, column by column |
 | `EmitDDL.lean` | Schema additions (`replayNames_suffix`), `encode_all`, index/constraint DDL buffers and their verification |
 | `Apply.lean` | The apply arms over a simple replica (`Apply.RG`), its well-formedness, and counterexamples for the pre-liveness-check arms |
@@ -139,4 +135,4 @@ bash proofs/coverage.sh                       # repo-wide coverage report
 2. Update its Lean model to match.
 3. Re-run the build.
 
-A fix for W2-effects-1 should replace `gate_drops_schema_only` and prove that the new gate ships whenever `forEachRecord` is non-empty (the right-hand side of `commitShips_eq_iff`). If a theorem stops holding, either the change introduced a bug or the theorem needs a new hypothesis. Either way, say which in the PR.
+If a theorem stops holding, either the change introduced a bug or the theorem needs a new hypothesis. Either way, say which in the PR.
