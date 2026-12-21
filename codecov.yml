@@ -9,6 +9,17 @@ coverage:
         # Require at least 70% of new lines to be covered
         target: 70%
 
+# A pull request runs only the flow test files its change needs (rust-pr.yml,
+# select-tests). Runs of every file (the merge queue, pushes to main, pull
+# requests that run them all) upload under flow-coverage, and a selection
+# under flow-coverage-selected. A commit with no flow-coverage upload of its
+# own takes the parent commit's, so the files a pull request skipped keep
+# their coverage instead of counting as a drop.
+flag_management:
+  individual_flags:
+    - name: flow-coverage
+      carryforward: true
+
 ignore:
   # Build tooling, not the module: it runs inside cargo build and the Docker
   # dep stages, and its unit tests live in its own workspace, which the
