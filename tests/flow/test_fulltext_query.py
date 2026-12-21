@@ -440,23 +440,20 @@ class testFulltextIndexQuery():
                 p.execute_command("GRAPH.QUERY", key, f"CREATE FULLTEXT INDEX FOR {pattern} ON (e.t)")
                 p.execute_command("GRAPH.RO_QUERY", key, q)
                 created, answer = p.execute(raise_on_error=False)
-                self.env.assertFalse(isinstance(created, Exception), message=str(created))
+                assert not isinstance(created, Exception), str(created)
                 if isinstance(answer, Exception):
-                    self.env.assertContains(f"The fulltext index on '{label}' is under construction",
-                                            str(answer))
+                    assert f"The fulltext index on '{label}' is under construction" in str(answer)
                     refused += 1
                 else:
                     partial += answer[1] != [[n]]
-                    self.env.assertEqual(answer[1], [[n]],
-                                         message=f"{label} attempt {attempt}: partial answer {answer}")
+                    assert answer[1] == [[n]], f"{label} attempt {attempt}: partial answer {answer}"
 
                 # once OPERATIONAL the query answers in full (bounded poll, no sleep)
                 deadline = time.monotonic() + 120
                 while g.ro_query(status_q).result_set != [["OPERATIONAL"]]:
                     if time.monotonic() > deadline:
-                        self.env.assertTrue(False, message=f"{label}: still under construction after 120s")
-                        return True
-                self.env.assertEqual(g.ro_query(q).result_set, [[n]])
+                        raise AssertionError(f"{label}: still under construction after 120s")
+                assert g.ro_query(q).result_set == [[n]]
                 if refused:
                     break
             # a partial answer also hit the half-built index (and failed above)
@@ -472,7 +469,5 @@ class testFulltextIndexQuery():
         }
         missed = [label for label, seen in exercised.items() if not seen]
         if missed:
-            self.env.debugPrint(f"{', '.join(missed)}: the index finished building before every query "
-                                "in 5 fresh builds, so the under-construction guard was not exercised",
-                                force=True)
-            self.env.skip()
+            self.env.skip(f"{', '.join(missed)}: the index finished building before every query "
+                          "in 5 fresh builds, so the under-construction guard was not exercised")
