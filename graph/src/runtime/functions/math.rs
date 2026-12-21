@@ -25,8 +25,9 @@
 //!  coalesce(...)    coalesce()     first non-Null arg
 //! ```
 //!
-//! `apply_pow` is the only `pub` item (re-exported from `mod.rs`) because
-//! the runtime expression evaluator uses it directly for the `^` operator.
+//! `apply_pow` and `rand_column` are `pub` (re-exported from `mod.rs`) because
+//! the expression evaluators use them directly: the first for the `^` operator,
+//! the second for a `rand()` over a whole batch.
 
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
@@ -47,6 +48,12 @@ thread_local! {
 /// One `rand()`: uniform over `[0, 1)`.
 fn draw(rng: &mut SmallRng) -> f64 {
     rng.random_range(0.0..1.0)
+}
+
+/// `rand()` evaluated over `len` rows.
+#[must_use]
+pub fn rand_column(len: usize) -> Vec<f64> {
+    RAND.with_borrow_mut(|rng| (0..len).map(|_| draw(rng)).collect())
 }
 
 pub fn register(funcs: &mut Functions) {
