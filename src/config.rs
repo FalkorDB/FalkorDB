@@ -139,6 +139,24 @@ pub static BOLT_PORT: AtomicI64 = AtomicI64::new(65535);
 /// clamped rather than rejected, matching C's `Config_cmd_info_max_queries_set`.
 pub const MAX_INFO_QUERIES_CAP: i64 = 1000;
 
+// ── Registered maxima ──
+//
+// The upper end of each config's range as registered with Redis, which checks
+// it on `CONFIG SET graph.<name>` and on every `graph.<name>` line of the config
+// file. `CONFIG REWRITE` saves the current value as such a line, so the module
+// argument and `GRAPH.CONFIG SET` refuse anything above the maximum too:
+// otherwise the next start refuses the line and the server does not come up.
+// C has no maximum here, and writes no `graph.` lines.
+
+/// Highest `CACHE_SIZE`.
+pub const CACHE_SIZE_MAX: i64 = 1000;
+/// Highest `THREAD_COUNT`, `INDEX_WORKER_THREADS` and `INDEX_BUILD_THREAD_COUNT`.
+pub const THREAD_COUNT_MAX: i64 = 1024;
+/// Highest `NODE_CREATION_BUFFER`, 2^30.
+pub const NODE_CREATION_BUFFER_MAX: i64 = 1 << 30;
+/// Highest `JS_HEAP_SIZE` and `JS_STACK_SIZE`, 4GB.
+pub const JS_SIZE_MAX: i64 = 1 << 32;
+
 pub fn get_thread_count(ctx: &Context) -> i64 {
     let val = *CONFIGURATION_THREAD_COUNT.lock(ctx);
     if val > 0 {
@@ -240,19 +258,29 @@ fn validate_load_only(
 ) -> Option<Result<LoadArg, String>> {
     // C's `_Config_ParsePositiveInteger` / `_Config_ParseNonNegativeInteger`:
     // a decimal `long long` (so `-0` is 0 and 2^63 is out of range), then a sign
-    // check.
+    // check. Configs registered with Redis are also held to their registered
+    // maximum, which C does not have (see "Registered maxima" above).
     let int = value.parse::<i64>().ok();
     let positive = int.filter(|v| v.is_positive());
     let non_negative = int.filter(|v| !v.is_negative());
     let checked = match name {
-        "CACHE_SIZE" => positive.map(LoadArg::CacheSize),
-        "THREAD_COUNT" => positive.map(LoadArg::ThreadCount),
+        "CACHE_SIZE" => positive
+            .filter(|&v| v <= CACHE_SIZE_MAX)
+            .map(LoadArg::CacheSize),
+        "THREAD_COUNT" => positive
+            .filter(|&v| v <= THREAD_COUNT_MAX)
+            .map(LoadArg::ThreadCount),
+        // Not registered with Redis, so never saved by `CONFIG REWRITE`.
         "OMP_THREAD_COUNT" => positive.map(LoadArg::OmpThreadCount),
-        "NODE_CREATION_BUFFER" => non_negative.map(LoadArg::NodeCreationBuffer),
-        "INDEX_WORKER_THREADS" => non_negative.map(LoadArg::IndexWorkerThreads),
-        // This engine's own: the native index's build pool, 1 to 1024 workers as registered.
+        "NODE_CREATION_BUFFER" => non_negative
+            .filter(|&v| v <= NODE_CREATION_BUFFER_MAX)
+            .map(LoadArg::NodeCreationBuffer),
+        "INDEX_WORKER_THREADS" => non_negative
+            .filter(|&v| v <= THREAD_COUNT_MAX)
+            .map(LoadArg::IndexWorkerThreads),
+        // This engine's own: the native index's build pool.
         "INDEX_BUILD_THREAD_COUNT" => positive
-            .filter(|&v| v <= 1024)
+            .filter(|&v| v <= THREAD_COUNT_MAX)
             .map(LoadArg::IndexBuildThreadCount),
         "IMPORT_FOLDER" => Some(LoadArg::ImportFolder(value.to_string())),
         "TEMP_FOLDER" => {
