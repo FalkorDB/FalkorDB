@@ -289,10 +289,13 @@ jobs:
           path: |
             tests/flow/logs/
           if-no-files-found: ignore
+      # Under the merge queue's flag: every file ran, so pull requests can carry
+      # this commit's flow coverage forward (codecov.yml), queued or not.
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          flags: flow-coverage
 
   # Auryn test impact (FalkorDB/auryn-test-impact): move the code graph pull
   # requests select from (rust-pr.yml, select-tests) to this commit, and record
