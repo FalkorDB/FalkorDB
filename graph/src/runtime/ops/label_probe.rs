@@ -136,3 +136,47 @@ impl LabelProbe {
         self.bitmap = Some(bitmap);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use roaring::RoaringTreemap;
+
+    use super::{CHECKS_PER_LOOK, LabelProbe};
+    use crate::{
+        graph::{graph::Graph, graphblas::test_init::ensure_init},
+        index::index_docs::IndexDocs,
+    };
+
+    #[test]
+    fn a_bitmap_read_before_a_label_went_is_dropped_in_the_next_epoch() {
+        ensure_init();
+        let mut g = Graph::new(64, 64, 0, 0, "label_probe");
+        let ids = g
+            .node_id_space()
+            .reserve(64, &RoaringTreemap::new())
+            .expect("reserved");
+        g.create_nodes(&ids.iter().copied().collect())
+            .expect("created");
+        let label = g.get_label_id_mut("L");
+        let column = u64::try_from(label.0).expect("a small label id");
+        let nodes: Vec<u64> = (0..64).collect();
+        let mut docs = IndexDocs::default();
+        g.set_nodes_labels_bulk(&nodes, &[column; 64], &mut docs, true);
+
+        let mut probe = LabelProbe::new(vec![label], 0);
+        for i in 0..=CHECKS_PER_LOOK {
+            assert!(probe.test(&g, (i % 64).into()));
+        }
+        assert!(probe.bitmap.is_some(), "the checks paid for the bitmap");
+
+        g.remove_nodes_labels(&[7], &[column], &mut docs);
+        assert!(!g.node_has_label_id(7.into(), label));
+        // Still in the epoch it was read in, the bitmap answers from before.
+        assert!(probe.test(&g, 7.into()));
+
+        probe.at_epoch(1);
+        assert!(probe.bitmap.is_none());
+        assert!(!probe.test(&g, 7.into()));
+        assert!(probe.test(&g, 8.into()));
+    }
+}
