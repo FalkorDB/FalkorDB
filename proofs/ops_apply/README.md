@@ -73,7 +73,7 @@ Yes:
 | `setFrom_replace`, `setAttrItem_replace_shapes` | `SET e = src` leaves exactly the source's keys (all six shapes) | `SetRemove.lean` |
 | `allTuples_length`, `orbit_valid` | A cartesian product has ∏ lengths rows and visits only valid combinations | `CartVhj.lean` |
 | `applyBatchedW_eq_ref_of_readIndep` | Batched Apply over a writing sub-plan equals per-row Apply when the sub-plan's reads ignore its own writes (the condition a fix for #2738 must meet) | `RowWrites.lean` |
-| `KeyFromBoundNodeOnly`, `MergeBindsOwnNode`, `fixed_binds_own_node` | MERGE over a real row (values + bound bits): the pattern hash reads a value-only slot as the variable's value, the cache hit re-inserts another clause's ids; the fixed key binds each row's own node | `MergeSlot.lean` |
+| `KeyFromBoundNodeOnly`, `MergeBindsOwnNode`, `rust_binds_own_node`, `rustKey_eq_fixKey` | MERGE over a real row (values + bound bits): before #4377 the pattern hash read a value-only slot as the variable's value and the cache hit re-inserted another clause's ids (#3368, #4072); the hash now never reads a pattern node's slot, so the Rust key is the fixed key and binds each row's own node | `MergeSlot.lean` |
 
 ### How `applyBatched_eq_ref` is proved
 
@@ -117,7 +117,7 @@ Six rows rest on one undischarged hypothesis about other Rust code: that the sub
 | `DeleteCancel.lean` | The fallible DELETE proven equal to `Delete.lean` on success |
 | `SetRemove.lean` | Every function of `set.rs` and `remove.rs` over a committed + pending attribute store |
 | `CartVhj.lean` | CartesianProduct (the odometer) and ValueHashJoin (hash table, integer promotion, matching) |
-| `MergeSlot.lean` | MERGE over a real row (values + bound bits): the pattern hash reads a value-only slot as the variable's value, the cache hit re-inserts another clause's ids; `KeyFromBoundNodeOnly`, `MergeBindsOwnNode` and the fixed key (#3368's leftover slot is gone since #3579) |
+| `MergeSlot.lean` | MERGE over a real row (values + bound bits): the pattern hash no longer reads a pattern node's slot (#4377); `KeyFromBoundNodeOnly`, `MergeBindsOwnNode` hold for the Rust key (`rustKey_eq_fixKey`) |
 | `RowWrites.lean` | Writing sub-plans under Apply (graph state, queued writes, Commit): batched vs per-row write visibility, the batch-split dependence of streaming CREATE/DELETE (#2738, #2729) |
 | `Ctors.lean` | Constructors: `MergeOp::new`, its `OnceCell` resolvers and pattern hash, SemiApply, OR-apply, FOREACH, `UnionOp::store_argument_batch` |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
