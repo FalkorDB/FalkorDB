@@ -109,6 +109,7 @@ structure Arms (Val C : Type) where
   case : (Node Val → List Nat → Except String C) → Bool → Node Val → List Nat → Except String C
   compare : C → C → CmpOp → Nat → C
   hasLabels : Node Val → List Nat → Option C
+  randCol : Node Val → Nat → Except String C
   evalFunction : (Node Val → List Nat → Except String C) → Node Val → List Nat → Except String C
 
 variable {C : Type} (A : Arms Val C)
@@ -163,6 +164,7 @@ noncomputable def eval : Node Val → List Nat → Except String C
           (match A.hasLabels n rows with
            | some col => .ok col
            | none => A.evalFunction sub n rows)
+        else if name = "rand" ∧ cs = [] then A.randCol n len
         else A.evalFunction sub n rows
       else A.perRow n rows
     | k' =>
@@ -217,6 +219,7 @@ structure Lawful : Prop where
   compare : ∀ k op l r rows x y, fromExprIR k = some op → Sound S l rows x → Sound S r rows y →
     Sound S (.mk k [l, r]) rows (A.compare x y op rows.length)
   hasLabels : ∀ n rows col, A.hasLabels n rows = some col → Sound S n rows col
+  randCol : ∀ n rows col, A.randCol n rows.length = .ok col → Sound S n rows col
   func : ∀ ev n rows col, SubSound S n ev → A.evalFunction ev n rows = .ok col → Sound S n rows col
 
 theorem bind_ok {α β} {x : Except String α} {f : α → Except String β} {b : β}
@@ -273,7 +276,9 @@ theorem eval_sound (L : Lawful A S) : ∀ (n : Node Val) (rows : List Nat) (col 
         · split at h
           · rename_i c hc; simp only [Except.ok.injEq] at h; subst h; exact L.hasLabels _ rows _ hc
           · exact L.func _ _ rows col sub_sound h
-        · exact L.func _ _ rows col sub_sound h
+        · split at h
+          · exact L.randCol _ rows col h
+          · exact L.func _ _ rows col sub_sound h
       · exact L.perRow _ rows col h
     | map | list =>
       simp only at h

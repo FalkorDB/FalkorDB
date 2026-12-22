@@ -12,7 +12,7 @@ what `eval_per_row` runs, vector_expr.rs). **`lawful`** proves every field of
 `VecEval.Lawful` from the lane theorems: `evalVariable_agree`, `propertyValues` +
 `classifyExact_exact`, `evalAndOr_sound`, `negate_agree` (with `notRow_eq`),
 `arithmetic_agree`, `evalCase_sound`, `compareColumns_agree` (with `allEq_rowCmp`,
-`allNeq_rowCmp`, `cmpResult_rowCmp`), `hasLabelsLane_sound`, `evalFunction_sound`.
+`allNeq_rowCmp`, `cmpResult_rowCmp`), `hasLabelsLane_sound`, `randLane_sound`, `evalFunction_sound`.
 **`vec_sound`**: whenever `VectorEval::eval` returns a column over valid rows, entry `i` is
 `ExprEval::eval_node` of the tree on row `rows[i]`.
 
@@ -169,6 +169,7 @@ def armsOf : Arms (V F) (EC F) where
   case ev s arms els rows := CaseLane.evalCase rt ev rows s arms els
   compare x y op len := compareColumns (CoreOps.ocC rt) x y op len
   hasLabels := FuncLane.hasLabelsLane rt b.column
+  randCol := FuncLane.randLane
   evalFunction := FuncLane.evalFunction
 end
 
@@ -341,6 +342,10 @@ theorem lawful (hwf : b.WF) (hp : PropReads rt) :
     simp only [VecEval.fnGuard, Bool.and_eq_true, Option.isNone_iff_eq_none, Bool.not_eq_true'] at hg
     have := FuncLane.hasLabelsLane_sound rt c b hwf f cs rows col hl hg.1.1 hg.1.2
       (fun r hr' => Batch.active_lt hwf r (hr r hr')) h
+    exact ⟨this.1, this.2⟩
+  rand f rows col hg _ h := by
+    simp only [VecEval.fnGuard, Bool.and_eq_true, Option.isNone_iff_eq_none, Bool.not_eq_true'] at hg
+    have := FuncLane.randLane_sound rt c (env b) f rows col hg.1.1 hg.1.2 h
     exact ⟨this.1, this.2⟩
   func ev f cs rows col hg hk hr h := by
     simp only [VecEval.fnGuard, Bool.and_eq_true, Option.isNone_iff_eq_none, Bool.not_eq_true'] at hg

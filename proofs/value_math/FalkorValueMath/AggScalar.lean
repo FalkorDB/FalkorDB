@@ -355,7 +355,7 @@ def aggRegistered : List String :=
 
 theorem aggRegistered_nodup : aggRegistered.Nodup := by decide
 
-/-! ## math.rs: register (:42), e (:77), rand (:186) -/
+/-! ## math.rs: register, e, draw, rand_column, rand -/
 
 -- RUST graph/src/runtime/functions/math.rs `register` [PROVEN] AggScalar.mathRegistered: mathRegistered_nodup
 def mathRegistered : List String :=
@@ -375,12 +375,35 @@ structure Rng (F : Type) (M : FM F) where
   draw : Nat → F
   in_range : ∀ s, M.le M.zero (draw s) = true ∧ M.le M.one (draw s) = false
 
--- RUST graph/src/runtime/functions/math.rs `register::rand` [PROVEN] AggScalar.randFn (Rng structure, rand-crate contract): randFn_range
+-- RUST graph/src/runtime/functions/math.rs `draw` [PROVEN] AggScalar.drawFn (Rng structure: the thread-local SmallRng, rand-crate contract): drawFn_range
+/-- `draw`: one `rng.random_range(0.0..1.0)` from the thread-local generator, state `seed`. -/
+def drawFn (R : Rng F M) (seed : Nat) : F := R.draw seed
+
+theorem drawFn_range (R : Rng F M) (seed : Nat) :
+    M.le M.zero (drawFn M R seed) = true ∧ M.le M.one (drawFn M R seed) = false :=
+  R.in_range seed
+
+-- RUST graph/src/runtime/functions/math.rs `rand_column` [PROVEN] AggScalar.randColumn (one draw per row, generator state advancing): randColumn_length, randColumn_range
+/-- `rand_column(len)`: `len` successive draws. -/
+def randColumn (R : Rng F M) (seed len : Nat) : List F :=
+  (List.range len).map fun i => drawFn M R (seed + i)
+
+theorem randColumn_length (R : Rng F M) (seed len : Nat) : (randColumn M R seed len).length = len := by
+  simp [randColumn]
+
+theorem randColumn_range (R : Rng F M) (seed len : Nat) :
+    ∀ x ∈ randColumn M R seed len, M.le M.zero x = true ∧ M.le M.one x = false := by
+  intro x hx
+  simp only [randColumn, List.mem_map] at hx
+  obtain ⟨i, _, rfl⟩ := hx
+  exact drawFn_range M R (seed + i)
+
+-- RUST graph/src/runtime/functions/math.rs `register::rand` [PROVEN] AggScalar.randFn (Rng structure, rand-crate contract; one drawFn from the thread-local SmallRng): randFn_range
 def randFn (R : Rng F M) (seed : Nat) (args : List (AV F)) : Res (AV F) :=
-  if args = [] then .ok (.float (R.draw seed)) else .unreachable
+  if args = [] then .ok (.float (drawFn M R seed)) else .unreachable
 
 theorem randFn_range (R : Rng F M) (seed : Nat) :
     ∃ x, randFn M R seed [] = .ok (.float x) ∧ M.le M.zero x = true ∧ M.le M.one x = false :=
-  ⟨R.draw seed, rfl, R.in_range seed⟩
+  ⟨drawFn M R seed, rfl, drawFn_range M R seed⟩
 
 end ValueMath.Agg
