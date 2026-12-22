@@ -309,13 +309,11 @@ mod scalar {
         q: &[f32],
         c: [&[f32]; N],
     ) -> [f32; N] {
-        c.map(|c| {
-            if l2 {
-                sum(q, c, |a, b| (a - b) * (a - b))
-            } else {
-                sum(q, c, |a, b| a * b)
-            }
-        })
+        if l2 {
+            c.map(|c| sum(q, c, |a, b| (a - b) * (a - b)))
+        } else {
+            c.map(|c| sum(q, c, |a, b| a * b))
+        }
     }
 
     /// Σ term(q[i], c[i]): `LANES` running sums, added in order, then the remainder.
