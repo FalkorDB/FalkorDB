@@ -350,13 +350,20 @@ class testEffects_04_OnlyDataIsCommitted(_EffectsBase):
     def test02_only_names_in_use_are_committed(self):
         full_before = self.master.info()["sync_full"]
         failures_before = self.effect_failures()
-        # With no relationship type at all there is none to send a cancelled
-        # edge's id under, so both kinds of graph.
-        for setup in ("CREATE (:B {b:1})-[:E]->()", "CREATE (:B {b:1})"):
+        setups = {
+            "edge": ["CREATE (:B {b:1})-[:E]->()"],
+            # No relationship type at all.
+            "node": ["CREATE (:B {b:1})"],
+            # The first edge id taken is a freed one, the next is new.
+            "freed": ["CREATE (:B {b:1})-[:E]->(), ()-[:E {b:2}]->()",
+                      "MATCH ()-[e:E {b:2}]->() DELETE e"],
+        }
+        for setup, queries in setups.items():
             for i, (q, labels, types, keys) in enumerate(self.MIXED):
-                name = f"effects_mixed_{'edge' if ':E' in setup else 'node'}_{i}"
+                name = f"effects_mixed_{setup}_{i}"
                 m, r = Graph(self.master, name), Graph(self.replica, name)
-                m.query(setup)
+                for setup_query in queries:
+                    m.query(setup_query)
                 before = self.dictionaries(m)
                 m.query(q)
                 after = self.dictionaries(m)
@@ -376,7 +383,48 @@ class testEffects_04_OnlyDataIsCommitted(_EffectsBase):
         assert self.effect_failures() == failures_before
         assert self.master.info()["sync_full"] == full_before
 
-    def test03_a_deleted_entity_is_returned_without_its_names(self):
+    # `{n}` rows of writes that name `U` and `u`, which nothing keeps, before the
+    # names they do use: every commit moves those down. The operators resolve them
+    # to ids once and go on with them for later rows.
+    RENUMBERED = [
+        # In a body that runs, and commits, once per batch of rows.
+        "UNWIND range(1, {n}) AS i CALL {{ WITH i MERGE (a:U {{u:i}}) MERGE (x:C1 {{c:i}}) "
+        "ON CREATE SET x:C2, x.d = i DELETE a RETURN x }} RETURN count(x)",
+        "UNWIND range(1, {n}) AS i CALL {{ WITH i CREATE (a:U {{u:i}})-[:T1 {{u:i}}]->"
+        "(x:C1:C2 {{c:i, d:i}}) DETACH DELETE a RETURN x }} RETURN count(x)",
+        # Above such a body: the operator lives on while the body's commit
+        # commits what it has staged so far.
+        "UNWIND range(1, {n}) AS i CALL {{ WITH i CREATE (:X {{x:i}}) RETURN 1 AS one }} "
+        "CREATE (a:U {{u:i}}), (x:C1:C2 {{c:i, d:i}}) DELETE a",
+        "UNWIND range(1, {n}) AS i CALL {{ WITH i CREATE (:X {{x:i}}) RETURN 1 AS one }} "
+        "CREATE (x:C1 {{c:i}}) SET x:U:C2, x.u = null, x.d = i REMOVE x:U",
+        "UNWIND range(1, {n}) AS i CALL {{ WITH i CREATE (:X {{x:i}}) RETURN 1 AS one }} "
+        "MERGE (x:C1 {{c:i}}) ON CREATE SET x:U:C2, x.u = null, x.d = i REMOVE x:U",
+        "UNWIND range(1, {n}) AS i FOREACH (j IN [i] | CREATE (:X {{x:j}})) "
+        "CREATE (a:U {{u:i}}), (x:C1:C2 {{c:i, d:i}}) DELETE a",
+    ]
+
+    def test03_ids_resolved_before_a_commit_are_not_used_after_it(self):
+        failures_before = self.effect_failures()
+        # More rows than two batches (of 1024) hold.
+        n = 3000
+        for i, q in enumerate(self.RENUMBERED):
+            name = f"effects_renumbered_{i}"
+            m, r = Graph(self.master, name), Graph(self.replica, name)
+            m.query("CREATE (:B)")
+            m.query(q.format(n=n))
+            total = n * (n + 1) // 2
+            for g in (m, r):
+                if g is r:
+                    self.wait_for_replica_offset()
+                res = g.ro_query("MATCH (x:C1:C2) WHERE x.c = x.d AND size(keys(x)) = 2 "
+                                 "RETURN count(x), sum(x.c)").result_set
+                assert res == [[n, total]], (q, res)
+                names = self.dictionaries(g)
+                assert "U" not in names[0][0][0] and "u" not in names[1][0][0], (q, names)
+        assert self.effect_failures() == failures_before
+
+    def test04_a_deleted_entity_is_returned_without_its_names(self):
         # The compact reply names a label, a type and a key by its schema id, and
         # these have none: only deleted entities had them.
         g = Graph(self.master, "effects_return_deleted")
