@@ -127,6 +127,7 @@ Every bug was reproduced against a live server and compared with C before it was
 | `PathVlt.lean` | PathBuilder's `Value::Path` branch (splicing a var-length segment, reversed for `<-`); property `PathFollowsPattern` and the #3451 counterexample |
 | `ExpandIntoPending.lean` | ExpandInto with pending deletes; property `LiveExpandInto`, proved for main |
 | `SlotFeed.lean` | How an Aggregate output row feeds a later CondTraverse across `WITH`: binder slot ids, the Aggregate row, the endpoint reads; property `ScopedRow`, met since #3579 (`aggRow_scoped`), and the #3372 query re-checked (`fixed3579_*`) |
+| `LabelProbe.lean` | `LabelProbe` (#4381), the cached endpoint label check CondTraverse uses, and `Graph::label_node_ids`: the answer is the all-labels check, a bitmap survives only within one `mutation_epoch` |
 | `Drive.lean` | The emitter-driven `next` loops and LIMIT propagation |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
@@ -136,11 +137,14 @@ The project imports `proofs/graphblas_wrappers` and `proofs/versioned_matrix` (t
 
 Line numbers are pinned to main add693e1a. Since the last pin #3751 changed the index scans (the native Range index is the default and serves points: `canUse_point`, `canUse_pt`; the scan falls back to the `holds` filter when the index declines: `scanRow_spec`, `edgeBase_spec`), `search_radius` moved to `index/mod.rs` and is shared with the geo kind (`SearchRadius.lean`), and `IN [date, 2]` no longer drops the non-scalar member (W2-index-3 fixed: `canUse_inListItems`). #4013's bidirectional BFS rows were already proven.
 
-The project has 88 coverage rows:
+The project has 94 coverage rows:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 88 |
+| PROVEN | 91 |
+| CONDITIONAL | 3 |
+
+- **CONDITIONAL (#4381):** `LabelProbe::{test,lookup,build_if_worth_it}` answer exactly `all(node_has_label_id)` (`LabelProbe.test_spec`, `test_total`) under `Sync`: the per-label matrices agree with the node-labels matrix and labelled ids are below `node_cap`, which graph.rs's label writers keep and nothing here proves. Without a bitmap the answer is exact unconditionally (`test_noBitmap`).
 
 Every operator file under `runtime/ops/` in scope is fully PROVEN (no FFI rows are left since #3492: `delta_lmxm_into` and the iterator builders are modelled). The rest:
 
@@ -153,7 +157,7 @@ Every operator file under `runtime/ops/` in scope is fully PROVEN (no FFI rows a
 
 ## What the model does not cover
 
-- **Labels and WHERE edge filters** are pure filters and are abstracted away; relationship types are a pre-filtered edge list. A variable-length walk still prunes on its edge's own attributes; the model treats that like the WHERE filter.
+- **Labels and WHERE edge filters** are pure filters and are abstracted away (CondTraverse's label check through `LabelProbe` is proved equal to the plain one in `LabelProbe.lean`); relationship types are a pre-filtered edge list. A variable-length walk still prunes on its edge's own attributes; the model treats that like the WHERE filter.
 - **ExpandInto's `synthetic_label` branch** (`expand_into.rs:162-173`) reads committed labels only and is not modelled: no valid Cypher reaches it with pending label changes. Pending *deletes* are modelled (`ExpandIntoPending.lean`).
 - **Emission order.** Iterator `seek` is modelled as a filter of the full pair list, and the order rows come out in (stack vs recursion, `swap_remove`) is not modelled. The theorems are about which rows come out and how many.
 - **`get_nodes`** (label-matrix intersection) is assumed to return ids in ascending order.

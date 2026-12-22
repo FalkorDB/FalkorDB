@@ -86,6 +86,6 @@ theorem published_read_no_borrow {G : Type} (rt : RuntimeCore.QG.Rt G) (g : G) (
 theorem hold_after_publish_panics {G : Type} (rt : RuntimeCore.QG.Rt G) (h : rt.fork = none) :
     RuntimeCore.QG.graphMut rt = .panic := by
   unfold RuntimeCore.QG.graphMut
-  cases borrowMut rt.forkB <;> simp [h]
+  cases hb : borrowMut rt.forkB <;> simp [hb, h]
 
 end PendingCommit.Hold
