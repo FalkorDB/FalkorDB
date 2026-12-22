@@ -31,10 +31,10 @@ theorem heapSize_list (items : List HV) (cap rc : Nat) :
 theorem heapSize_vec (len cap rc : Nat) : heapSize (.vec len cap rc) = 4 * len := by
   simp [heapSize, Nat.mul_comm]
 
-/-- A vector held once is charged its whole capacity, four bytes per float, and the 16-byte
-`Arc` header. -/
-theorem amortized_vec_unshared (len cap : Nat) : amortized (.vec len cap 1) = 16 + 4 * cap := by
-  simp [amortized, ARC_HDR, Nat.mul_comm]
+/-- A vector is charged its whole allocation, a 64-byte header line and four bytes per float,
+however many others hold it. -/
+theorem amortized_vec (len cap rc : Nat) : amortized (.vec len cap rc) = 64 + 4 * len := by
+  simp [amortized, VEC_HDR, Nat.mul_comm]
 
 /-- Null, booleans, numbers and nodes are stored inline: they cost no heap either way. -/
 theorem scalar_free : heapSize .scalar = 0 ∧ amortized .scalar = 0 := by

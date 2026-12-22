@@ -22,11 +22,11 @@ theorem primary_booleans (pe : List Tok → Out) (fuel : Nat) (s : Nat) (r : Lis
     primary pe fuel (.kwAs .false_ s :: r) = .ok (lf (.bool false), false) r :=
   ⟨rfl, rfl, rfl, rfl⟩
 
-/-- A list comprehension without `WHERE` filters with `true`. -/
-theorem listComp_no_where (pe : List Tok → Out) (v : Nat) (ts : List Tok) (l : RT)
-    (h : pe ts = .ok l []) :
-    listComp pe v ts = listCompTail v l (.ok (lf (.bool true)) []) := by
-  simp [listComp, h]
+/-- A list comprehension without `WHERE` parses, with `true` as its filter. -/
+theorem listComp_no_where (pe : List Tok → Out) (v : Nat) (ts r : List Tok) (l : RT)
+    (h : pe ts = .ok l (.rbrack :: r)) :
+    listComp pe v ts = .ok (.node (.listComp v) [l, lf (.bool true), lf (.var v)], false) r := by
+  simp [listComp, listCompTail, h]
 
 /-- `x IS NOT NULL` and `x IS NULL` differ in the flag of `IsNull`. -/
 theorem isLoop_null (res : RT) (a b c : Nat) :
