@@ -34,4 +34,7 @@ pub mod tuples;
 
 pub mod unique;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4320"))]
+pub(crate) mod vector;
+
 pub mod versioned;
