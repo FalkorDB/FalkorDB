@@ -27,6 +27,7 @@ use crate::parser::ast::{ExprIR, QueryExpr, Variable};
 use crate::planner::IR;
 use crate::runtime::eval::ExprEval;
 use crate::runtime::ordermap::OrderMap;
+use crate::runtime::orderset::OrderSet;
 use crate::runtime::{
     batch::{Batch, BatchOp, BatchRow},
     runtime::Runtime,
@@ -34,7 +35,13 @@ use crate::runtime::{
 };
 use arcstr::ArcStr;
 use orx_tree::{Dyn, DynTree, NodeIdx, NodeRef};
-use std::collections::HashSet;
+
+fn label_names(
+    g: &Graph,
+    ids: &OrderSet<LabelId>,
+) -> OrderSet<ArcStr> {
+    ids.iter().map(|&id| g.get_label_by_id(id)).collect()
+}
 
 fn node_attrs_to_map(
     g: &Graph,
@@ -189,23 +196,18 @@ impl Runtime<'_> {
         Ok(())
     }
 
-    /// A committed node's label ids as this query sees them: the label matrix
+    /// A committed node's labels as this query sees them: the label matrix
     /// with the query's staged `SET`/`REMOVE` applied, the same view
     /// [`Runtime::get_node_labels`] gives a live node. A deleted node keeps
     /// the labels it had at the `DELETE`, not the ones last committed.
-    fn staged_label_ids(
+    fn staged_labels(
         &self,
         g: &Graph,
         id: NodeId,
-    ) -> HashSet<LabelId> {
-        let mut labels: HashSet<LabelId> = g.get_node_label_ids(id).collect();
-        let pending = self.pending.borrow();
-        let (added, removed) = pending.staged_node_labels(id);
-        labels.extend(added.iter().map(|&l| LabelId(l as usize)));
-        for &l in removed {
-            labels.remove(&LabelId(l as usize));
-        }
-        labels
+    ) -> OrderSet<ArcStr> {
+        let mut labels: OrderSet<LabelId> = g.get_node_label_ids(id).collect();
+        self.pending.borrow().update_node_labels(id, &mut labels);
+        label_names(g, &labels)
     }
 
     /// Bulk delete committed nodes — avoids per-node iterator creation for
@@ -303,7 +305,7 @@ impl Runtime<'_> {
             deleted_nodes.reserve(committed.len());
             let g = self.graph();
             for &id in &committed {
-                let labels = self.staged_label_ids(&g, id);
+                let labels = self.staged_labels(&g, id);
                 let mut actual =
                     crate::runtime::ordermap::OrderMap::from_unique_keys(g.get_node_all_attrs(id));
                 self.pending.borrow().update_node_attrs(id, &mut actual, &g);
@@ -425,7 +427,7 @@ impl Runtime<'_> {
                     self.deleted_nodes.borrow_mut().insert(
                         id,
                         DeletedNode::new(
-                            label_ids.into_iter().collect(),
+                            label_names(&self.graph(), &label_ids),
                             node_attrs_to_map(&self.graph(), attrs),
                         ),
                     );
@@ -462,7 +464,7 @@ impl Runtime<'_> {
                     // Mark as implicit — edge cleanup deferred to commit time
                     self.pending.borrow_mut().deleted_node(id);
                     if snapshot {
-                        let labels = self.staged_label_ids(&self.graph(), id);
+                        let labels = self.staged_labels(&self.graph(), id);
                         let attrs = self.get_node_attrs(id);
                         self.deleted_nodes
                             .borrow_mut()

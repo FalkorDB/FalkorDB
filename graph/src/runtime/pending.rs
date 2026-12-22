@@ -65,6 +65,49 @@ fn flatten_label_map(map: &FxHashMap<u64, Vec<u64>>) -> (Vec<u64>, Vec<u64>) {
     (rows, cols)
 }
 
+/// Where each id from `from` up goes once those `keep` says no to are taken out:
+/// `None` for the ones taken out. By position from `from`.
+fn moved_ids(
+    from: usize,
+    keep: &[bool],
+) -> Vec<Option<usize>> {
+    let mut next = from;
+    keep.iter()
+        .map(|&keep| {
+            let id = keep.then_some(next);
+            next += usize::from(keep);
+            id
+        })
+        .collect()
+}
+
+/// Give `id` its place in `moved` ([`moved_ids`]); `false` if it was taken out. An id
+/// below `from`, or past the end (`ATTRIBUTE_ID_NONE`), stands as it is.
+fn renumber<T>(
+    id: &mut T,
+    from: usize,
+    moved: &[Option<usize>],
+) -> bool
+where
+    T: Copy + TryInto<usize> + TryFrom<usize>,
+{
+    let at = (*id)
+        .try_into()
+        .ok()
+        .and_then(|id: usize| id.checked_sub(from));
+    match at.and_then(|at| moved.get(at)) {
+        None => true,
+        Some(None) => false,
+        Some(&Some(to)) => {
+            // Only ever down, so it fits wherever the old id did.
+            if let Ok(to) = T::try_from(to) {
+                *id = to;
+            }
+            true
+        }
+    }
+}
+
 const INVALID_PROPERTY_MSG: &str =
     "Property values can only be of primitive types or arrays of primitive types";
 
@@ -311,7 +354,8 @@ pub struct Pending {
     /// applied and immediately undone. [`Self::cancelled_relationships`] keeps
     /// more only because `CreateEdge` has no form without a type and endpoints.
     pub(crate) cancelled_nodes: RoaringTreemap,
-    /// Relationships cascaded away by a cancelled node, in the same commit.
+    /// Relationships created and deleted in the same commit, by a cancelled node's
+    /// cascade or on their own ([`Self::drop_unused`]).
     ///
     /// Their ids were reserved and returned exactly as a cancelled node's is —
     /// `cancel_relationship_id` puts them in the recycle bin — so a buffer that
@@ -913,21 +957,13 @@ impl Pending {
             }
         }
 
-        // A cancelled edge still registers its type and reaches the replica as
-        // a create/delete pair, so its type must fit the endpoint index's type
-        // column exactly as a committed edge's does. Checked as a group, since
-        // each new type takes the next id, and before anything is undone, so a
-        // refusal leaves both sides as they were.
-        g.relationship_types_fit(rels.iter().map(|(_, _, _, t)| t.as_str()))?;
-
         let mut result = Vec::with_capacity(rels.len());
         for (rel_id, from, to, type_name) in rels {
             self.created_rel_types.remove(&rel_id);
             if let Some(entries) = self.created_rels_by_type.get_mut(&type_name) {
                 entries.retain(|(rid, _, _)| *rid != rel_id);
-                // And drop the group once it is empty, so commit creates no
-                // edges for it. The type itself is still registered at commit,
-                // from `cancelled_relationships`.
+                // And drop the group once it is empty, so commit neither creates
+                // edges for it nor registers its type.
                 if entries.is_empty() {
                     self.created_rels_by_type.remove(&type_name);
                 }
@@ -941,13 +977,6 @@ impl Pending {
             // The graph's half of the same event. Paired here so a caller cannot
             // unwind the pending side and leave the id unreturned.
             g.cancel_relationship_id(rel_id)?;
-            // The id stays held back for the rest of the query, so a later
-            // relationship takes the next one. The replica is told about the
-            // cancelled id as a create/delete pair of its type, which needs the
-            // type to exist: a type whose every edge was cancelled would
-            // otherwise never be registered and the pair skipped, leaving a
-            // hole before the next id that the replica refuses.
-            g.get_type_id_mut(&type_name);
             // The one durable record that this id was ever handed out, the same
             // role `cancelled_nodes` plays for the node above.
             self.cancelled_relationships.push(CancelledRelationship {
@@ -1370,6 +1399,210 @@ impl Pending {
             .count()
     }
 
+    /// Reduce this segment to what it leaves behind, just before [`Self::commit`]
+    /// applies it, so that only data gets into the graph (#2946):
+    ///
+    /// - a relationship created and then deleted is cancelled, as a node already is
+    ///   at its `DELETE`;
+    /// - a label or property key the segment added to the schema that no surviving
+    ///   entity uses is taken back. The query named it while running
+    ///   (`OPTIONAL MATCH (n:Nope) SET n:L`, `CREATE (a:A {p: 1}) DELETE a`), which
+    ///   gives it an id at once because the staged changes are kept by id.
+    ///
+    /// Relationship types need nothing: they are staged by name, and `commit`
+    /// registers the type of an edge as it creates it.
+    ///
+    /// Returns whether ids of names the query may still hold have changed. The names
+    /// kept move down over the ones taken back; `self` is renumbered here, and the
+    /// caller has whatever else it resolved looked up again.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeOpError`] if returning an id left the graph's id space contradicting
+    /// itself.
+    pub fn drop_unused(
+        &mut self,
+        g: &mut Graph,
+        stats: &RefCell<QueryStatistics>,
+    ) -> Result<bool, NodeOpError> {
+        self.cancel_deleted_relationships(g, stats)?;
+
+        let labels_from = self.schema_label_count;
+        let keys_from = self.schema_node_attr_count;
+        let mut labels = vec![false; g.get_labels().len() - labels_from];
+        let mut keys = vec![false; g.get_node_attribute_names().len() - keys_from];
+        self.mark_used_labels(labels_from, &mut labels);
+        self.mark_used_keys(keys_from, &mut keys, g);
+
+        let drop_labels = labels.contains(&false);
+        let drop_keys = keys.contains(&false);
+        if drop_labels {
+            g.retain_new_labels(labels_from, &labels);
+            let moved = moved_ids(labels_from, &labels);
+            for staged in [&mut self.set_labels, &mut self.remove_labels] {
+                staged.retain(|_, ids| {
+                    let before = ids.len();
+                    ids.retain_mut(|id| renumber(id, labels_from, &moved));
+                    ids.len() == before || !ids.is_empty()
+                });
+            }
+        }
+        if drop_keys {
+            g.retain_new_property_keys(keys_from, &keys);
+            let moved = moved_ids(keys_from, &keys);
+            let mut set = 0;
+            for staged in [
+                &mut self.new_nodes_attrs,
+                &mut self.existing_nodes_attrs,
+                &mut self.new_relationships_attrs,
+                &mut self.existing_relationships_attrs,
+            ] {
+                staged.retain(|_, attrs| {
+                    // Kept ids stay in order: they move down past gaps only.
+                    attrs.retain_mut(|(id, value)| {
+                        let kept = renumber(id, keys_from, &moved);
+                        // Set on an entity this segment deletes: the statistics
+                        // still count it.
+                        set += usize::from(!kept && !matches!(value, Value::Null));
+                        kept
+                    });
+                    !attrs.is_empty()
+                });
+            }
+            stats.borrow_mut().properties_set += set;
+        }
+        Ok(drop_labels || drop_keys)
+    }
+
+    /// Cancel each relationship this segment both created and deleted: `commit`
+    /// would create it, registering its type, only to delete it again. Counted in
+    /// the statistics as the create and the delete the query asked for.
+    fn cancel_deleted_relationships(
+        &mut self,
+        g: &mut Graph,
+        stats: &RefCell<QueryStatistics>,
+    ) -> Result<(), NodeOpError> {
+        if self.created_rel_types.is_empty() || self.deleted_relationships.is_empty() {
+            return Ok(());
+        }
+        let first = self.cancelled_relationships.len();
+        let deleted = &self.deleted_relationships;
+        let cancelled = &mut self.cancelled_relationships;
+        self.created_rels_by_type.retain(|type_name, rels| {
+            rels.retain(|&(id, src, dst)| {
+                let keep = !deleted.contains(id.into());
+                if !keep {
+                    cancelled.push(CancelledRelationship {
+                        id: id.into(),
+                        type_name: type_name.clone(),
+                        src: src.into(),
+                        dst: dst.into(),
+                    });
+                }
+                keep
+            });
+            !rels.is_empty()
+        });
+        let cancelled = &self.cancelled_relationships[first..];
+        let mut set = 0;
+        for r in cancelled {
+            self.created_rel_types.remove(&RelationshipId::from(r.id));
+            self.deleted_relationships.remove(r.id);
+            self.taken_relationship_ids.remove(r.id);
+            if let Some(attrs) = self.new_relationships_attrs.remove(&r.id) {
+                set += attrs
+                    .iter()
+                    .filter(|(_, v)| !matches!(v, Value::Null))
+                    .count();
+            }
+            g.cancel_relationship_id(RelationshipId::from(r.id))?;
+        }
+        let mut stats = stats.borrow_mut();
+        stats.relationships_created += cancelled.len();
+        stats.relationships_deleted += cancelled.len();
+        stats.properties_set += set;
+        drop(stats);
+        Ok(())
+    }
+
+    /// Mark in `used` (by position from id `from`) the labels a node that survives
+    /// this segment gets. Stops once all are, which a segment creating a million
+    /// nodes of a new label does at the first.
+    fn mark_used_labels(
+        &self,
+        from: usize,
+        used: &mut [bool],
+    ) {
+        let mut left = used.len();
+        for (id, labels) in &self.set_labels {
+            if left == 0 {
+                return;
+            }
+            if self.deleted_nodes.contains(*id) {
+                continue;
+            }
+            for &label in labels {
+                if label as usize >= from {
+                    left -= usize::from(!std::mem::replace(&mut used[label as usize - from], true));
+                }
+            }
+        }
+    }
+
+    /// [`Self::mark_used_labels`] for the property keys an entity that survives this
+    /// segment gets a value for. Setting `null` gives it none.
+    fn mark_used_keys(
+        &self,
+        from: usize,
+        used: &mut [bool],
+        g: &Graph,
+    ) {
+        let mut left = used.len();
+        if left == 0 {
+            return;
+        }
+        // Whether `attrs` sets one of the keys, and which: not `ATTRIBUTE_ID_NONE`,
+        // what a name past the dictionary's capacity resolves to.
+        let mut mark = |attrs: &[(u16, Value)], survives: &dyn Fn() -> bool| {
+            for (key, value) in attrs {
+                if let Some(at) = usize::from(*key).checked_sub(from)
+                    && used.get(at) == Some(&false)
+                    && !matches!(value, Value::Null)
+                    && survives()
+                {
+                    used[at] = true;
+                    left -= 1;
+                }
+            }
+            left == 0
+        };
+        // `any` stops at the entity that uses the last of them.
+        let _ = self
+            .new_nodes_attrs
+            .values()
+            .chain(self.new_relationships_attrs.values())
+            .any(|attrs| mark(attrs, &|| true))
+            || self
+                .existing_nodes_attrs
+                .iter()
+                .any(|(&id, attrs)| mark(attrs, &|| !self.deleted_nodes.contains(id)))
+            || self
+                .existing_relationships_attrs
+                .iter()
+                .any(|(&id, attrs)| {
+                    mark(attrs, &|| {
+                        // Deleted itself, or by a deleted endpoint.
+                        !self.deleted_relationships.contains(id)
+                            && (self.deleted_nodes.is_empty() || {
+                                let (src, dst) =
+                                    g.get_relationship_endpoints(RelationshipId::from(id));
+                                !self.deleted_nodes.contains(src.into())
+                                    && !self.deleted_nodes.contains(dst.into())
+                            })
+                    })
+                });
+    }
+
     pub fn commit(
         &mut self,
         g: &mut Graph,
@@ -1393,18 +1626,6 @@ impl Pending {
                 }
                 g.create_relationships_bulk(type_name, &srcs, &dsts, &ids)
                     .map_err(|e| e.to_string())?;
-            }
-        }
-        // A type whose every edge a cascade cancelled never reached the loop
-        // above, yet it was named by this segment: the snapshot a reply reads
-        // states it by id, and so does the cancelled pair the effects carry to
-        // the replica. Register it, as C does when the edge is created.
-        // Once per type: a bulk cascade cancels many edges of the same few
-        // types, and each lookup scans the schema.
-        let mut cancelled_types: FxHashSet<&ArcStr> = FxHashSet::default();
-        for r in &self.cancelled_relationships {
-            if cancelled_types.insert(&r.type_name) {
-                g.get_type_id_mut(&r.type_name);
             }
         }
         if !self.set_labels.is_empty() {
@@ -1985,21 +2206,16 @@ impl Pending {
     #[must_use]
     pub fn effects_count(&self) -> u64 {
         self.net_changes()
-            // A cancelled entity is emitted as a create and a delete, and its
-            // type (registered at commit) as a schema addition: a commit holding
-            // nothing else must still build its buffer.
+            // A cancelled entity is emitted as a create and a delete: a commit
+            // holding nothing else must still build its buffer, for a query that
+            // changes data in another.
             + 2 * self.cancelled_nodes.len()
             + 2 * self.cancelled_relationships.len() as u64
-            // No record of its own, but the cancelled add may have registered
-            // its label, and the buffer that ships that is gated on this count.
-            + self.staged_labels_removed as u64
     }
 
-    /// The part of [`Self::effects_count`] that changes the graph's data: what
-    /// is left once the entities this segment created and deleted again, and
-    /// the label adds it removed again, are taken out. Zero when the segment
-    /// leaves every entity as it found it (`CREATE (a:A) DELETE a`), and a
-    /// write whose every segment counts zero is not published (#2946).
+    /// The part of [`Self::effects_count`] that changes the graph's data: all but
+    /// the entities this segment created and deleted again. A write whose every
+    /// segment counts zero is not published (#2946).
     #[must_use]
     pub fn net_changes(&self) -> u64 {
         self.created_nodes.len()

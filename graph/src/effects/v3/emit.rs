@@ -26,7 +26,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     effects::EffectWrite,
-    effects::v3::{self as v3, EffectEncode, IdList, Record},
+    effects::v3::{self as v3, EffectEncode, IdList, NO_RELATION, Record},
     entity_type::EntityType,
     graph::graph::{DeletedEdge, Graph, NodeId, RelationshipId},
     index::IndexType,
@@ -389,6 +389,9 @@ pub fn for_each_record(
 /// already have. The replica creates the node and deletes it, ending with the
 /// id in its recycle bin exactly as the master has it.
 ///
+/// An edge is the same pair if its type is registered. If not (a cancelled edge
+/// does not register it), a `CREATE_EDGE` of [`NO_RELATION`] alone.
+///
 /// Last, and as a pair. A later commit in the same query may reclaim this id
 /// from the bin, and its `CREATE_NODE` is appended after these — so the delete
 /// has to be in the buffer before that create, not merely somewhere in it.
@@ -448,13 +451,13 @@ fn digest_cancelled(
     }
     let mut pairs: Vec<(u32, IdList, IdList, IdList)> = Vec::with_capacity(by_type.len());
     for (type_name, mut rels) in by_type {
-        // `Pending::commit` registers the type of every cancelled edge, so the
-        // id is there and `emit_schema_additions` has announced it. Skipped
-        // rather than invented if it ever is not: a made-up id would index the
-        // pair under some other type.
-        let Some(relation_id) = graph.get_type_id(&type_name).map(|t| schema_id(t.0)) else {
-            continue;
-        };
+        // A cancelled edge doesn't register its type, so there may be none to
+        // name, or one an index registered past the types an edge can have. The
+        // ids still have to go out, or the replica finds a hole.
+        let relation_id = graph
+            .get_type_id(&type_name)
+            .filter(|_| graph.relationship_type_slot(&type_name).is_ok())
+            .map_or(NO_RELATION, |t| schema_id(t.0));
         rels.sort_unstable_by_key(|r| r.id);
         pairs.push((
             relation_id,
@@ -478,6 +481,10 @@ fn digest_cancelled(
         });
     }
     for (relation_id, ids, src, dst) in pairs {
+        // Nothing was created to delete.
+        if relation_id == NO_RELATION {
+            continue;
+        }
         out(Record::DeleteEdge {
             ids,
             relation_id,
@@ -2024,6 +2031,7 @@ mod cascade {
     use crate::graph::endpoint_index::MAX_TYPE_ID;
     use crate::graph::graph::{NodeId, RelationshipId};
     use crate::runtime::pending::Pending;
+    use std::cell::RefCell;
 
     /// `CREATE (a)-[:R]->(b) DELETE a` — the delete cascades to the edge before
     /// either reaches the graph.
@@ -2059,134 +2067,85 @@ mod cascade {
         );
     }
 
-    /// `CREATE (a)-[:T]->(b) DETACH DELETE a` with `existing` relationship
-    /// types already registered and `T` a new one: the cascade's result.
-    fn cascade_new_type_after(
-        existing: usize
-    ) -> (Result<(), crate::graph::graph::NodeOpError>, Pending, usize) {
-        let g = graph_cell();
-        {
-            let mut graph = g.borrow_mut();
-            for i in 0..existing {
-                graph.get_type_id_mut(&format!("R{i}"));
+    /// The records of `CREATE (a)-[:T]->(b) DETACH DELETE a, b` plus a surviving
+    /// edge after it, on `types` registered types, applied to a replica that has
+    /// the same ones. Returns the relation id of the cancelled edge's record.
+    fn replicate_cancelled_edge(
+        types: usize,
+        cancelled_type: &str,
+    ) -> u32 {
+        let start = || {
+            let g = graph_cell();
+            for i in 0..types {
+                g.borrow_mut().get_type_id_mut(&format!("R{i}"));
             }
-        }
+            g
+        };
+        let (g, replica) = (start(), start());
+        let stats = RefCell::default();
         let mut p = Pending::default();
-        p.stage_created_node(0, &[], &[]);
-        p.stage_created_node(1, &[], &[]);
-        p.created_relationship(
-            RelationshipId::from(0_u64),
-            NodeId::from(0_u64),
-            NodeId::from(1_u64),
-            ArcStr::from("T"),
-        );
-        let res = p
-            .remove_pending_relationships_for_node(NodeId::from(0_u64), &mut g.borrow_mut())
-            .map(drop);
-        let types = g.borrow().get_types().len();
-        (res, p, types)
-    }
-
-    #[test]
-    fn a_cancelled_edge_whose_type_does_not_fit_is_refused_before_anything_changes() {
-        // A cancelled edge registers its type and replicates as a create/delete
-        // pair, which the replica applies through `create_relationships_bulk`.
-        // Letting the primary register a type past the limit here would ship a
-        // pair the replica refuses, so the cascade refuses it first.
-        let (res, p, types) = cascade_new_type_after(MAX_TYPE_ID + 1);
-        assert!(
-            matches!(
-                res,
-                Err(crate::graph::graph::NodeOpError::TooManyRelationshipTypes { ref name, .. })
-                    if name == "T"
-            ),
-            "{res:?}"
-        );
-        assert_eq!(types, MAX_TYPE_ID + 1, "T was not registered");
-        assert!(p.cancelled_relationships.is_empty(), "nothing was undone");
-        assert_eq!(p.created_rels_by_type.len(), 1, "the edge is still staged");
-    }
-
-    #[test]
-    fn two_new_types_cannot_share_the_last_slot() {
-        // `CREATE (a)-[:X]->(b), (a)-[:Y]->(b) DETACH DELETE a` with one slot
-        // free: each type alone fits, but registering both would put Y past
-        // the limit.
-        let g = graph_cell();
-        {
-            let mut graph = g.borrow_mut();
-            for i in 0..MAX_TYPE_ID {
-                graph.get_type_id_mut(&format!("R{i}"));
-            }
+        p.set_schema_baseline(&g.borrow());
+        for id in 0..3 {
+            p.stage_created_node(id, &[], &[]);
         }
-        let mut p = Pending::default();
-        p.stage_created_node(0, &[], &[]);
-        p.stage_created_node(1, &[], &[]);
-        for (id, ty) in [(0_u64, "X"), (1, "Y")] {
+        for (id, src, dst, ty) in [(0_u64, 0_u64, 1_u64, cancelled_type), (1, 1, 2, "R0")] {
             p.created_relationship(
                 RelationshipId::from(id),
-                NodeId::from(0_u64),
-                NodeId::from(1_u64),
+                NodeId::from(src),
+                NodeId::from(dst),
                 ArcStr::from(ty),
             );
         }
-        let res = p.remove_pending_relationships_for_node(NodeId::from(0_u64), &mut g.borrow_mut());
+        p.delete_pending_node(NodeId::from(0_u64), &mut g.borrow_mut())
+            .expect("a consistent space");
+        p.drop_unused(&mut g.borrow_mut(), &stats)
+            .expect("a consistent space");
+        p.commit(&mut g.borrow_mut(), &stats)
+            .expect("the survivors commit");
+
+        let records = digest(&p, &g);
+        let mut buf = crate::effects::v3::new_buffer();
+        crate::effects::v3::test_aux::encode_all(&p, &g, &mut buf);
+        let mut rg = replica.borrow_mut();
+        crate::effects::v3::apply::apply_effects(&mut rg, &buf)
+            .expect("the replica applies the buffer");
+        assert_eq!(rg.get_types(), g.borrow().get_types());
+        assert_eq!(rg.relationship_count(), 1);
         assert!(
-            matches!(
-                res,
-                Err(crate::graph::graph::NodeOpError::TooManyRelationshipTypes { .. })
-            ),
-            "{res:?}"
+            rg.relationship_id_space().is_free(0),
+            "taken and given back"
         );
-        assert_eq!(
-            g.borrow().get_types().len(),
-            MAX_TYPE_ID,
-            "nothing registered"
-        );
-        assert!(p.cancelled_relationships.is_empty(), "nothing was undone");
+
+        records
+            .iter()
+            .find_map(|r| match r {
+                Record::CreateEdge {
+                    ids, relation_id, ..
+                } if ids.iter().eq([0]) => Some(*relation_id),
+                _ => None,
+            })
+            .expect("the cancelled edge's id is sent")
     }
 
     #[test]
-    fn a_registered_type_past_the_limit_is_refused_too() {
+    fn a_cancelled_edge_of_a_registered_type_names_it() {
+        assert_eq!(replicate_cancelled_edge(2, "R1"), 1);
+    }
+
+    #[test]
+    fn a_cancelled_edge_registers_no_type_and_names_none() {
+        assert_eq!(replicate_cancelled_edge(1, "T"), NO_RELATION);
+    }
+
+    #[test]
+    fn a_cancelled_edge_of_a_type_no_edge_can_have_names_none() {
         // Types without edges can be registered past the limit (index,
-        // constraint, replica schema). One of them on a cancelled edge must be
-        // refused like a new one, since the replica refuses its create.
-        let g = graph_cell();
-        {
-            let mut graph = g.borrow_mut();
-            for i in 0..=MAX_TYPE_ID {
-                graph.get_type_id_mut(&format!("R{i}"));
-            }
-        }
-        let past = format!("R{}", MAX_TYPE_ID + 1);
-        g.borrow_mut().get_type_id_mut(&past);
-        let mut p = Pending::default();
-        p.stage_created_node(0, &[], &[]);
-        p.stage_created_node(1, &[], &[]);
-        p.created_relationship(
-            RelationshipId::from(0_u64),
-            NodeId::from(0_u64),
-            NodeId::from(1_u64),
-            ArcStr::from(past.as_str()),
+        // constraint, replica schema). A replica would refuse to create one.
+        let past = MAX_TYPE_ID + 1;
+        assert_eq!(
+            replicate_cancelled_edge(past + 1, &format!("R{past}")),
+            NO_RELATION
         );
-        let res = p.remove_pending_relationships_for_node(NodeId::from(0_u64), &mut g.borrow_mut());
-        assert!(
-            matches!(
-                res,
-                Err(crate::graph::graph::NodeOpError::TooManyRelationshipTypes { ref name, .. })
-                    if *name == past
-            ),
-            "{res:?}"
-        );
-        assert!(p.cancelled_relationships.is_empty(), "nothing was undone");
-    }
-
-    #[test]
-    fn a_cancelled_edge_of_the_last_type_that_fits_is_cancelled() {
-        let (res, p, types) = cascade_new_type_after(MAX_TYPE_ID);
-        assert!(res.is_ok(), "{res:?}");
-        assert_eq!(types, MAX_TYPE_ID + 1, "T took the last slot");
-        assert_eq!(p.cancelled_relationships.len(), 1);
     }
 
     #[test]
@@ -2200,9 +2159,10 @@ mod cascade {
 
         let records = digest(&p, &g);
         assert!(
-            !records
-                .iter()
-                .any(|r| matches!(r, Record::CreateEdge { .. })),
+            !records.iter().any(|r| matches!(
+                r,
+                Record::CreateEdge { relation_id, .. } if *relation_id != NO_RELATION
+            )),
             "no such edge exists to replicate: {records:#?}"
         );
     }

@@ -25,6 +25,14 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelType(pub u32);
 
+/// The relationship type of a `CREATE_EDGE` that creates nothing: -1, as C's
+/// `GRAPH_NO_RELATION`.
+///
+/// Its ids were taken and given back, by edges created and deleted again whose type
+/// no edge has, so there is no type to name (#2946). A replica only moves its id
+/// space over them, and no `DELETE_EDGE` follows.
+pub const NO_RELATION: u32 = u32::MAX;
+
 impl EffectEncode<3> for RelType {
     fn encode<W: EffectWrite + ?Sized>(
         &self,

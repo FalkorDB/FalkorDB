@@ -26,9 +26,11 @@
 //! This separation keeps wire compatibility with clients that expect either
 //! machine-oriented or human-oriented output.
 
+use arcstr::ArcStr;
 use graph::{
-    graph::graph::Graph,
+    graph::graph::{Graph, LabelId},
     runtime::{
+        ordermap::OrderMap,
         runtime::{QueryStatistics, ResultSummary, Runtime},
         value::Value,
     },
@@ -147,6 +149,45 @@ pub fn format_g(
         .to_owned()
 }
 
+/// The properties of an entity the query deleted, as the compact reply lists them:
+/// those whose key is in the schema, since the reply names a key by its id.
+fn reply_compact_deleted_attrs(
+    ctx: &Context,
+    runtime: &Runtime<'_>,
+    attrs: &OrderMap<ArcStr, Value>,
+) {
+    let attrs: Vec<(usize, &Value)> = {
+        let g = runtime.graph();
+        attrs
+            .iter()
+            .filter_map(|(key, value)| Some((g.get_global_attribute_id(key)?, value)))
+            .collect()
+    };
+    raw::reply_with_array(ctx.ctx, attrs.len() as _);
+    for (key, value) in attrs {
+        raw::reply_with_array(ctx.ctx, 3);
+        raw::reply_with_long_long(ctx.ctx, key as _);
+        reply_compact_value(ctx, runtime, value);
+    }
+}
+
+/// Whether `value` is, or is a path over, a relationship the query created and deleted
+/// whose type no committed edge has, so the type is not in the schema.
+fn has_unregistered_type(
+    runtime: &Runtime<'_>,
+    value: &Value,
+) -> bool {
+    match value {
+        Value::Relationship(rel) => runtime
+            .deleted_relationships
+            .borrow()
+            .get(rel)
+            .is_some_and(|r| runtime.graph().get_type_id(&r.type_name).is_none()),
+        Value::Path(path) => path.iter().any(|v| has_unregistered_type(runtime, v)),
+        _ => false,
+    }
+}
+
 pub fn reply_compact_value(
     ctx: &Context,
     runtime: &Runtime<'_>,
@@ -219,17 +260,17 @@ pub fn reply_compact_value(
             raw::reply_with_long_long(ctx.ctx, u64::from(*id) as _);
             let dn = runtime.deleted_nodes.borrow();
             if let Some(x) = dn.get(id) {
-                raw::reply_with_array(ctx.ctx, x.labels.len() as _);
-                for label in &x.labels {
-                    raw::reply_with_long_long(ctx.ctx, usize::from(*label) as _);
+                // A deleted node keeps its names, but only the schema has ids for
+                // them, and a name no committed entity uses is not in it.
+                let labels: Vec<LabelId> = {
+                    let g = runtime.graph();
+                    x.labels.iter().filter_map(|l| g.get_label_id(l)).collect()
+                };
+                raw::reply_with_array(ctx.ctx, labels.len() as _);
+                for label in labels {
+                    raw::reply_with_long_long(ctx.ctx, usize::from(label) as _);
                 }
-                raw::reply_with_array(ctx.ctx, x.attrs.len() as _);
-                for (key, value) in x.attrs.iter() {
-                    raw::reply_with_array(ctx.ctx, 3);
-                    let key = runtime.graph().get_node_attribute_id(key).unwrap();
-                    raw::reply_with_long_long(ctx.ctx, key as _);
-                    reply_compact_value(ctx, runtime, value);
-                }
+                reply_compact_deleted_attrs(ctx, runtime, &x.attrs);
             } else {
                 let bg = runtime.graph();
                 raw::reply_with_array(ctx.ctx, i64::from(raw::REDISMODULE_POSTPONED_LEN));
@@ -254,6 +295,10 @@ pub fn reply_compact_value(
                 drop(bg);
             }
         }
+        // An edge must name its type, and there is no id to name this one by.
+        Value::Relationship(_) | Value::Path(_) if has_unregistered_type(runtime, r) => {
+            reply_compact_value(ctx, runtime, &Value::Null);
+        }
         Value::Relationship(rel) => {
             let (rel_src, rel_dst) = runtime.get_relationship_endpoints(*rel);
             raw::reply_with_long_long(ctx.ctx, 7);
@@ -262,18 +307,14 @@ pub fn reply_compact_value(
             let dr = runtime.deleted_relationships.borrow();
             if let Some(x) = dr.get(rel) {
                 let bg = runtime.graph();
-                let type_id = bg.get_type_id(&x.type_name).unwrap();
+                let type_id = bg
+                    .get_type_id(&x.type_name)
+                    .expect("`has_unregistered_type` said no");
                 raw::reply_with_long_long(ctx.ctx, usize::from(type_id) as _);
                 raw::reply_with_long_long(ctx.ctx, u64::from(rel_src) as _);
                 raw::reply_with_long_long(ctx.ctx, u64::from(rel_dst) as _);
-                raw::reply_with_array(ctx.ctx, x.attrs.len() as _);
-                for (key, value) in x.attrs.iter() {
-                    raw::reply_with_array(ctx.ctx, 3);
-                    let key = bg.get_global_attribute_id(key).unwrap();
-                    raw::reply_with_long_long(ctx.ctx, key as _);
-                    reply_compact_value(ctx, runtime, value);
-                }
                 drop(bg);
+                reply_compact_deleted_attrs(ctx, runtime, &x.attrs);
             } else {
                 let bg = runtime.graph();
                 raw::reply_with_long_long(
@@ -433,9 +474,8 @@ pub fn reply_verbose_value(
             let dn = runtime.deleted_nodes.borrow();
             if let Some(x) = dn.get(id) {
                 raw::reply_with_array(ctx.ctx, x.labels.len() as _);
-                for label in &x.labels {
-                    let label = bg.get_label_by_id(*label);
-                    reply_with_str(ctx, &label);
+                for label in x.labels.iter() {
+                    reply_with_str(ctx, label);
                 }
 
                 raw::reply_with_array(ctx.ctx, 2);

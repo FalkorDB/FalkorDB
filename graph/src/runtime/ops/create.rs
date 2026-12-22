@@ -25,7 +25,6 @@
 //! ```
 
 use arcstr::ArcStr;
-use std::cell::OnceCell;
 use std::sync::Arc;
 
 use crate::graph::graph::{LabelId, NodeId, RelationshipId};
@@ -35,7 +34,7 @@ use crate::runtime::eval::{ExprEval, ExprNode};
 use crate::runtime::ordermap::OrderMap;
 use crate::runtime::{
     batch::{Batch, BatchOp, BatchRow},
-    runtime::Runtime,
+    runtime::{ResolvedIds, Runtime},
     value::Value,
 };
 use orx_tree::{Dyn, DynTree, NodeIdx, NodeRef};
@@ -95,7 +94,7 @@ pub struct CreateOp<'a> {
     pub(crate) runtime: &'a Runtime<'a>,
     pub(crate) child: Box<BatchOp<'a>>,
     pattern: QueryGraph<ArcStr, ArcStr, Variable>,
-    resolved_pattern: OnceCell<QueryGraph<ArcStr, LabelId, Variable>>,
+    resolved_pattern: ResolvedIds<QueryGraph<ArcStr, LabelId, Variable>>,
     pub(crate) idx: NodeIdx<Dyn<IR>>,
 }
 
@@ -110,7 +109,7 @@ impl<'a> CreateOp<'a> {
             runtime,
             child,
             pattern: pattern.clone(),
-            resolved_pattern: OnceCell::new(),
+            resolved_pattern: ResolvedIds::new(),
             idx,
         }
     }
@@ -127,8 +126,8 @@ impl<'a> Iterator for CreateOp<'a> {
 
         let resolved_pattern = self
             .resolved_pattern
-            .get_or_init(|| self.runtime.resolve_pattern(&self.pattern));
-        if let Err(e) = self.runtime.create_batch(resolved_pattern, &mut batch) {
+            .get_or_resolve(self.runtime, || self.runtime.resolve_pattern(&self.pattern));
+        if let Err(e) = self.runtime.create_batch(&resolved_pattern, &mut batch) {
             return Some(Err(e));
         }
 

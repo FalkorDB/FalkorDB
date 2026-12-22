@@ -25,9 +25,9 @@
 //! is applied instead.
 
 use arcstr::ArcStr;
-use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use crate::graph::graph::LabelId;
 use crate::parser::ast::{QueryGraph, SetItem, Variable};
@@ -36,7 +36,7 @@ use crate::runtime::eval::ExprEval;
 use crate::runtime::{
     batch::{BATCH_SIZE, Batch, BatchBuilder, BatchOp, BatchRow},
     row::{Row, RowView},
-    runtime::Runtime,
+    runtime::{ResolvedIds, Runtime},
     value::Value,
 };
 use orx_tree::{Dyn, NodeIdx, NodeRef};
@@ -58,11 +58,11 @@ pub struct MergeOp<'a> {
     matched: Option<VecDeque<(Row, Vec<Row>)>>,
     merge_child_idx: NodeIdx<Dyn<IR>>,
     pattern: &'a QueryGraph<ArcStr, ArcStr, Variable>,
-    resolved_pattern: OnceCell<QueryGraph<ArcStr, LabelId, Variable>>,
+    resolved_pattern: ResolvedIds<QueryGraph<ArcStr, LabelId, Variable>>,
     on_create_set_items: &'a [SetItem<ArcStr, Variable>],
-    resolved_on_create_set_items: OnceCell<Vec<SetItem<LabelId, Variable>>>,
+    resolved_on_create_set_items: ResolvedIds<Vec<SetItem<LabelId, Variable>>>,
     on_match_set_items: &'a [SetItem<ArcStr, Variable>],
-    resolved_on_match_set_items: OnceCell<Vec<SetItem<LabelId, Variable>>>,
+    resolved_on_match_set_items: ResolvedIds<Vec<SetItem<LabelId, Variable>>>,
     is_error: bool,
     pub(crate) idx: NodeIdx<Dyn<IR>>,
 }
@@ -89,29 +89,33 @@ impl<'a> MergeOp<'a> {
             matched: None,
             merge_child_idx,
             pattern,
-            resolved_pattern: OnceCell::new(),
+            resolved_pattern: ResolvedIds::new(),
             on_create_set_items,
-            resolved_on_create_set_items: OnceCell::new(),
+            resolved_on_create_set_items: ResolvedIds::new(),
             on_match_set_items,
-            resolved_on_match_set_items: OnceCell::new(),
+            resolved_on_match_set_items: ResolvedIds::new(),
             is_error: false,
             idx,
         }
     }
 
-    fn resolve_pattern(&self) -> &QueryGraph<ArcStr, LabelId, Variable> {
+    fn resolve_pattern(&self) -> Rc<QueryGraph<ArcStr, LabelId, Variable>> {
         self.resolved_pattern
-            .get_or_init(|| self.runtime.resolve_pattern(self.pattern))
+            .get_or_resolve(self.runtime, || self.runtime.resolve_pattern(self.pattern))
     }
 
-    fn resolve_on_create_set_items(&self) -> &Vec<SetItem<LabelId, Variable>> {
+    fn resolve_on_create_set_items(&self) -> Rc<Vec<SetItem<LabelId, Variable>>> {
         self.resolved_on_create_set_items
-            .get_or_init(|| self.runtime.resolve_set_items(self.on_create_set_items))
+            .get_or_resolve(self.runtime, || {
+                self.runtime.resolve_set_items(self.on_create_set_items)
+            })
     }
 
-    fn resolve_on_match_set_items(&self) -> &Vec<SetItem<LabelId, Variable>> {
+    fn resolve_on_match_set_items(&self) -> Rc<Vec<SetItem<LabelId, Variable>>> {
         self.resolved_on_match_set_items
-            .get_or_init(|| self.runtime.resolve_set_items(self.on_match_set_items))
+            .get_or_resolve(self.runtime, || {
+                self.runtime.resolve_set_items(self.on_match_set_items)
+            })
     }
 
     fn do_create_fallback(
@@ -119,7 +123,7 @@ impl<'a> MergeOp<'a> {
         vars: Row,
     ) -> Result<Row, String> {
         let resolved_pattern = self.resolve_pattern();
-        let pattern_hash = self.compute_merge_pattern_hash(resolved_pattern, &vars)?;
+        let pattern_hash = self.compute_merge_pattern_hash(&resolved_pattern, &vars)?;
 
         let merge_cache = self.runtime.merge_pattern_cache.borrow_mut();
 
@@ -135,7 +139,7 @@ impl<'a> MergeOp<'a> {
             let mut builder = BatchBuilder::new();
             builder.push_row(&vars);
             let batch = builder.finish();
-            self.runtime.set_batch(resolved, &batch)?;
+            self.runtime.set_batch(&resolved, &batch)?;
             Ok(BatchRow::new(&batch, 0).to_owned_row())
         } else {
             // Pattern not yet created, create it
@@ -144,7 +148,7 @@ impl<'a> MergeOp<'a> {
             let mut builder = BatchBuilder::new();
             builder.push_row(&vars);
             let mut batch = builder.finish();
-            self.runtime.create_batch(resolved_pattern, &mut batch)?;
+            self.runtime.create_batch(&resolved_pattern, &mut batch)?;
 
             // Cache the created entity bindings (node/relationship IDs)
             let env_ref = BatchRow::new(&batch, 0).to_owned_row();
@@ -176,7 +180,7 @@ impl<'a> MergeOp<'a> {
                 .insert((self.idx, pattern_hash), pattern_vars);
 
             let resolved = self.resolve_on_create_set_items();
-            self.runtime.set_batch(resolved, &batch)?;
+            self.runtime.set_batch(&resolved, &batch)?;
             Ok(BatchRow::new(&batch, 0).to_owned_row())
         }
     }
@@ -313,7 +317,7 @@ impl<'a> MergeOp<'a> {
                 let mut row_builder = BatchBuilder::new();
                 row_builder.push_row(&vars);
                 let result_batch = row_builder.finish();
-                self.runtime.set_batch(resolved, &result_batch)?;
+                self.runtime.set_batch(&resolved, &result_batch)?;
                 builder.push_row(&BatchRow::new(&result_batch, 0).to_owned_row());
             } else {
                 self.pending.pop_front();
@@ -397,7 +401,7 @@ impl<'a> Iterator for MergeOp<'a> {
                     let mut row_builder = BatchBuilder::new();
                     row_builder.push_row(&vars);
                     let result_batch = row_builder.finish();
-                    match self.runtime.set_batch(resolved, &result_batch) {
+                    match self.runtime.set_batch(&resolved, &result_batch) {
                         Ok(()) => {
                             builder.push_row(&BatchRow::new(&result_batch, 0).to_owned_row());
                         }
@@ -417,7 +421,7 @@ impl<'a> Iterator for MergeOp<'a> {
                     let mut row_builder = BatchBuilder::new();
                     row_builder.push_row(&vars);
                     let result_batch = row_builder.finish();
-                    match self.runtime.set_batch(resolved, &result_batch) {
+                    match self.runtime.set_batch(&resolved, &result_batch) {
                         Ok(()) => {
                             builder.push_row(&BatchRow::new(&result_batch, 0).to_owned_row());
                         }

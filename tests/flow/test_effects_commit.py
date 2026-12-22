@@ -12,6 +12,7 @@ See `effects_common.py` for the shared fixture.
 from common import *
 
 from effects_common import _EffectsBase
+from graph_utils import graph_eq
 
 
 class testEffects_01_NonDeterministic(_EffectsBase):
@@ -216,22 +217,17 @@ class testEffects_03_UpdateThenDelete(_EffectsBase):
                 assert g.ro_query(f"MATCH (n:{label}) RETURN count(n)").result_set[0][0] == 0
 
 
-class testEffects_04_SchemaOnlyWrite(_EffectsBase):
-    """A write that leaves the data as it found it is not committed.
+class testEffects_04_OnlyDataIsCommitted(_EffectsBase):
+    """A commit puts data in the graph, and only the names that data uses (#2946).
 
-    `OPTIONAL MATCH (n:Nope) SET n:L6` touches no entity, but resolving `L6`
-    registers it in the query's private version. That version used to be
-    published, so the primary's dictionary grew, while the write built no
-    payload (it reported `Labels added: 1` and changed no entity), so nothing
-    reached the replica or the AOF. The next payload's `ADD_SCHEMA` then
-    numbered its label past the one the replica never saw, and the replica
-    refused it and forced a full resync (#2946).
+    A query names labels, types and property keys as it runs, for entities that may
+    not exist (`OPTIONAL MATCH (n:Nope) SET n:L6`) or that it deletes again
+    (`CREATE (a:A {p:1}) DELETE a`). Those names used to stay in the primary's
+    schema. In the first case nothing told the replica, which numbered its next
+    label differently from the primary, refused the next payload and resynced.
 
-    A write that creates entities and deletes them again (`CREATE (a:A {p:1})
-    DELETE a`) also changes no data, though it registers `A` and `p` and takes
-    an id. Such writes now publish nothing and ship nothing, so both sides keep
-    the dictionaries and ids they had. A write that does change data commits
-    with every name it registered, and its payload announces them all.
+    Each commit now takes back the names no surviving entity uses, and a write that
+    changed no data is not committed at all.
     """
 
     GRAPH_ID = "effects_schema_only"
@@ -273,6 +269,9 @@ class testEffects_04_SchemaOnlyWrite(_EffectsBase):
 
         # Each registers names, or takes ids, and leaves the data as it was.
         unchanged = [
+            # Nothing at all.
+            "MATCH (n:Nope) CREATE (:X {px: 1})",
+            "OPTIONAL MATCH (n:Nope) SET n.p6 = 1",
             # Names only.
             "OPTIONAL MATCH (n:Nope) SET n:L6",
             "OPTIONAL MATCH (n:Nope) SET n:L8:L9",
@@ -280,6 +279,9 @@ class testEffects_04_SchemaOnlyWrite(_EffectsBase):
             "CREATE (a:A {p:1}) DELETE a",
             "MERGE (a:M1 {p5:1}) DELETE a",
             "CREATE (a)-[:T1 {p4:1}]->(b) DELETE a, b",
+            "MATCH (n:B) CREATE (n)-[r:T1 {p4:1}]->(n) DELETE r",
+            # A property the node never had.
+            "MATCH (n:B) SET n.p7 = null REMOVE n.p8",
             # A label added and removed again on a committed node.
             "MATCH (n:B) SET n:Tmp REMOVE n:Tmp",
         ]
@@ -292,19 +294,6 @@ class testEffects_04_SchemaOnlyWrite(_EffectsBase):
             res = self.query_and_sync(q)
             assert res.labels_added == 0, q
             # Nothing shipped, and the primary kept no trace of the names.
-            self.assert_effect_emitted(count=0)
-            assert self.dictionaries(self.master_graph) == before, q
-
-        # A write that does nothing at all, schema included, is published as
-        # before (a new version of the same data) and ships nothing.
-        no_op = [
-            "OPTIONAL MATCH (n:Nope) SET n.p6 = 1",
-            "MATCH (n:Nope) CREATE (:X {px: 1})",
-        ]
-        for q in no_op:
-            committed = self.graph_version("GRAPH.RO_QUERY", "RETURN 1")
-            assert self.graph_version("GRAPH.QUERY", q) == committed + 1, q
-            self.wait_for_replica_offset()
             self.assert_effect_emitted(count=0)
             assert self.dictionaries(self.master_graph) == before, q
 
@@ -335,45 +324,76 @@ class testEffects_04_SchemaOnlyWrite(_EffectsBase):
             "RETURN collect(relationshipType)",
             [[["T2"]]])
 
-    def test02_schema_only_segment_before_a_write(self):
-        # The same name registration in the first segment of a query whose
-        # later segment does write. The query commits, `L7` with it, so its
-        # payload has to announce `L7` as well as `C`: the first segment built
-        # no payload, and must not move the schema baseline past `L7`.
-        self.monitor_mark()     # drop the earlier test's payloads
+    # query, the labels, relationship types and property keys it adds.
+    # All of them but the last few hold a name whose entity is missing or gone.
+    MIXED = [
+        # The unused name comes in an earlier or a later segment than the data.
+        ("OPTIONAL MATCH (n:Nope) SET n:U WITH 1 AS x CREATE (:C1 {c:1})", ["C1"], [], ["c"]),
+        ("CREATE (:C1 {c:1}) WITH 1 AS x OPTIONAL MATCH (n:Nope) SET n:U", ["C1"], [], ["c"]),
+        # In the same one, named before the names that are used: those move down.
+        ("CREATE (a:U {u:1}), (:C1:C2 {c:1, d:2}) DELETE a", ["C1", "C2"], [], ["c", "d"]),
+        ("MATCH (n:B) SET n:U:C1, n.u = null, n.c = 1 REMOVE n:U", ["C1"], [], ["c"]),
+        # An edge deleted on its own, and by its node, of a type no edge has.
+        ("CREATE (:C1)-[r:U {u:1}]->(:C2) DELETE r", ["C1", "C2"], [], []),
+        ("CREATE (a)-[:U {u:1}]->(b) DETACH DELETE a WITH b CREATE (b)-[:T1]->(:C1)",
+         ["C1"], ["T1"], []),
+        # Named on a committed entity the query deletes, itself or by cascade.
+        ("MATCH (n:B) SET n:U, n.u = 1 DETACH DELETE n", [], [], []),
+        ("MATCH (n:B)-[e:E]->() SET e.u = 1 DETACH DELETE n", [], [], []),
+        # The operators run again after a commit has moved the ids.
+        ("UNWIND [1,2,3] AS i CALL { WITH i OPTIONAL MATCH (n:Nope) SET n:U "
+         "WITH i AS j CREATE (:C1 {c:j}) RETURN j } RETURN count(j)", ["C1"], [], ["c"]),
+        # Every name used: nothing to take back.
+        ("CREATE (:C1 {c:1})-[:T1 {d:1}]->(:C2)", ["C1", "C2"], ["T1"], ["c", "d"]),
+    ]
+
+    def test02_only_names_in_use_are_committed(self):
         full_before = self.master.info()["sync_full"]
         failures_before = self.effect_failures()
-
-        self.query_and_sync(
-            "OPTIONAL MATCH (n:Nope) SET n:L7 WITH 1 AS x CREATE (:C {r:1})")
-        self.assert_effect_emitted(count=1)
-        self.query_and_sync("CREATE (:D)")
-
+        # With no relationship type at all there is none to send a cancelled
+        # edge's id under, so both kinds of graph.
+        for setup in ("CREATE (:B {b:1})-[:E]->()", "CREATE (:B {b:1})"):
+            for i, (q, labels, types, keys) in enumerate(self.MIXED):
+                name = f"effects_mixed_{'edge' if ':E' in setup else 'node'}_{i}"
+                m, r = Graph(self.master, name), Graph(self.replica, name)
+                m.query(setup)
+                before = self.dictionaries(m)
+                m.query(q)
+                after = self.dictionaries(m)
+                # In id order: the names, their numbering and no gap.
+                added = [a[0][0][len(b[0][0]):] for a, b in zip(after, before)]
+                assert added == [labels, keys, types], q
+                # The next write numbers its own names and ids from there.
+                m.query("CREATE (:Z {z:1})-[:TZ]->(:B)")
+                m.query("MATCH (n:Z) CREATE (n)-[:TZ]->(n)")
+                self.wait_for_replica_offset()
+                assert self.dictionaries(r) == self.dictionaries(m), q
+                ids = ("MATCH (n) OPTIONAL MATCH (n)-[e]->(t) "
+                       "RETURN id(n), labels(n), properties(n), id(e), type(e), id(t) "
+                       "ORDER BY id(n), id(e)")
+                assert r.ro_query(ids).result_set == m.ro_query(ids).result_set, q
+                assert graph_eq(m, r), q
         assert self.effect_failures() == failures_before
         assert self.master.info()["sync_full"] == full_before
-        self.assert_graph_eq()
-        self.assert_agree(
-            "CALL db.labels() YIELD label RETURN collect(label)",
-            [[["B", "K4", "L7", "C", "D"]]])
-        self.assert_agree(
-            "MATCH (n:C) RETURN id(n), n.r", [[3, 1]])
 
-    def test03_schema_only_segment_after_a_write(self):
-        # The mirror of test02: the names come in the last segment, after the
-        # one that wrote. That segment has no effect of its own, but the query
-        # commits with `L10`, so the payload has to announce it as well.
-        self.monitor_mark()     # drop the earlier test's payloads
-        full_before = self.master.info()["sync_full"]
-        failures_before = self.effect_failures()
-
-        self.query_and_sync(
-            "CREATE (:E) WITH 1 AS x OPTIONAL MATCH (n:Nope) SET n:L10")
-        self.assert_effect_emitted(count=1)
-        self.query_and_sync("CREATE (:F)")
-
-        assert self.effect_failures() == failures_before
-        assert self.master.info()["sync_full"] == full_before
-        self.assert_graph_eq()
-        self.assert_agree(
-            "CALL db.labels() YIELD label RETURN collect(label)",
-            [[["B", "K4", "L7", "C", "D", "E", "L10", "F"]]])
+    def test03_a_deleted_entity_is_returned_without_its_names(self):
+        # The compact reply names a label, a type and a key by its schema id, and
+        # these have none: only deleted entities had them.
+        g = Graph(self.master, "effects_return_deleted")
+        g.query("CREATE (:B)")
+        node = g.query("CREATE (a:A {p:1}) DELETE a RETURN a").result_set[0][0]
+        assert (node.labels or [], node.properties) == ([], {})
+        # An edge cannot go without a type.
+        for q in ("CREATE (a)-[e:T {p:1}]->(b) DETACH DELETE a, b RETURN e",
+                  "CREATE p=(a:A)-[:T {p:1}]->(b) DETACH DELETE a, b RETURN p"):
+            assert g.query(q).result_set == [[None]], q
+        # By name they are all still there.
+        assert g.query("CREATE (a:A {p:1}) DELETE a WITH a "
+                       "RETURN labels(a), a:A, a:B, a.p").result_set == [[["A"], True, False, 1]]
+        assert g.query("CREATE (a)-[e:T {p:1}]->(b) DELETE e WITH e "
+                       "RETURN type(e), e.p").result_set == [["T", 1]]
+        # The verbose reply too: it writes them out.
+        reply = self.master.execute_command(
+            "GRAPH.QUERY", "effects_return_deleted", "CREATE (a:A {p:1}) DELETE a RETURN a")
+        assert reply[1][0][0][1:] == [["labels", ["A"]], ["properties", [["p", 1]]]]
+        assert self.dictionaries(g) == self.dictionaries(Graph(self.replica, "effects_return_deleted"))

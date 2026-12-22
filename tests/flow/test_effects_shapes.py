@@ -495,10 +495,10 @@ class testEffects_02_HarderShapes(_EffectsBase):
     def test07_a_cascaded_edge_of_a_new_type_beside_a_surviving_edge(self):
         # `r1` is the only edge of a type this graph has never seen, and the
         # DETACH DELETE of its source cascades it away; `r2` survives with an
-        # id above it. The cancelled pair for `r1` states its type id, so the
-        # type has to be registered at commit — it used to be skipped, the
-        # buffer named `r2` and nothing below it, and the replica's id space
-        # refused the hole with a forced full resync.
+        # id above it. The buffer has to say that `r1`'s id was taken and given
+        # back, although there is no type to say it with: it used to name `r2`
+        # and nothing below it, and the replica's id space refused the hole
+        # with a forced full resync.
         # https://github.com/FalkorDB/FalkorDB/issues/3447
         self.set_effects_config()
         self.query_and_sync("CREATE ()-[:EXISTING]->()")
@@ -520,12 +520,12 @@ class testEffects_02_HarderShapes(_EffectsBase):
         self.assert_agree(
             "MATCH ()-[e:CASCADED_TYPE]->() RETURN count(e)", [[0]])
 
-        # Both sides registered the type, and both hand the next edge the same
-        # id: the cancelled one, recycled.
+        # No edge has the type, so neither side registers it (#2946), and both
+        # hand the next edge the same id: the cancelled one, recycled.
         self.assert_agree(
             "CALL db.relationshipTypes() YIELD relationshipType "
             "WHERE relationshipType = 'CASCADED_TYPE' RETURN relationshipType",
-            [["CASCADED_TYPE"]])
+            [])
         self.query_and_sync(
             "MATCH (b:Cascade) WITH b LIMIT 1 CREATE (b)-[:CASCADED_TYPE]->(b)")
         self.assert_agree(
@@ -539,10 +539,8 @@ class testEffects_02_HarderShapes(_EffectsBase):
 
     def test08_a_cascaded_edge_of_a_new_type_with_nothing_surviving(self):
         # Neither endpoint survives, so the commit holds nothing but
-        # cancellations. It used to be published with the type registered, and
-        # the buffer had to announce it and the cancelled pair (#3447). The
-        # write changes no data, so it is now not published at all (#2946):
-        # neither side registers the type, and nothing is shipped.
+        # cancellations. It changes no data, so it is not committed: neither side
+        # registers the type, and nothing is shipped (#3447, #2946).
         self.set_effects_config()
         self.query_and_sync("CREATE ()-[:EXISTING]->()")
         failures_before = self.effect_failures()
@@ -886,8 +884,7 @@ class testEffects_03_CompoundSequences(_EffectsBase):
             "MATCH (n:Keep3448) SET n:Tmp3448 REMOVE n:Tmp3448")
         assert res.labels_removed == 1
         self.assert_agree("MATCH (n:Keep3448) RETURN labels(n)", [[["Keep3448"]]])
-        # The add was cancelled, so the write changed no data and was not
-        # published: `Tmp3448` is registered on neither side.
+        # The add was cancelled, so no node uses `Tmp3448` on either side.
         self.assert_agree("CALL db.labels() YIELD label WHERE label = 'Tmp3448' "
                           "RETURN label", [])
 

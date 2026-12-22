@@ -14,8 +14,6 @@
 
 use arcstr::ArcStr;
 
-use std::cell::OnceCell;
-
 use crate::graph::graph::{LabelId, NodeId, RelationshipId};
 use crate::parser::ast::{ExprIR, SetItem, Variable};
 use crate::planner::IR;
@@ -23,7 +21,7 @@ use crate::runtime::eval::ExprEval;
 use crate::runtime::{
     batch::{Batch, BatchOp, BatchRow},
     row::RowView,
-    runtime::Runtime,
+    runtime::{ResolvedIds, Runtime},
     value::Value,
 };
 use orx_tree::{Dyn, NodeIdx, NodeRef};
@@ -32,7 +30,7 @@ pub struct SetOp<'a> {
     pub(crate) runtime: &'a Runtime<'a>,
     pub(crate) child: Box<BatchOp<'a>>,
     items: &'a [SetItem<ArcStr, Variable>],
-    resolved_items: OnceCell<Vec<SetItem<LabelId, Variable>>>,
+    resolved_items: ResolvedIds<Vec<SetItem<LabelId, Variable>>>,
     pub(crate) idx: NodeIdx<Dyn<IR>>,
 }
 
@@ -47,7 +45,7 @@ impl<'a> SetOp<'a> {
             runtime,
             child,
             items,
-            resolved_items: OnceCell::new(),
+            resolved_items: ResolvedIds::new(),
             idx,
         }
     }
@@ -64,8 +62,8 @@ impl<'a> Iterator for SetOp<'a> {
 
         let resolved = self
             .resolved_items
-            .get_or_init(|| self.runtime.resolve_set_items(self.items));
-        if let Err(e) = self.runtime.set_batch(resolved, &batch) {
+            .get_or_resolve(self.runtime, || self.runtime.resolve_set_items(self.items));
+        if let Err(e) = self.runtime.set_batch(&resolved, &batch) {
             return Some(Err(e));
         }
 

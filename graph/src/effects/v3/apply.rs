@@ -21,12 +21,13 @@
 use super::records::IndexFieldOptions;
 use crate::{
     effects::v3::{
-        AttrRef, DecodeError, Record, SchemaRef, entity_tag, index_type_of, open_payload,
+        AttrRef, DecodeError, NO_RELATION, Record, SchemaRef, entity_tag, index_type_of,
+        open_payload,
     },
     entity_type::EntityType,
     graph::{
         attribute_store::MAX_ATTRIBUTES,
-        graph::{Graph, NodeOpError, TypeId},
+        graph::{Graph, NodeOpError, RelationshipId, TypeId},
         id_space::IdSpaceError,
     },
     index::{IndexType, indexer::IndexOptions},
@@ -326,6 +327,19 @@ fn apply_record(
                     }
                     g.set_node_labels_product(&chunk, &label_ids, docs, true);
                 }
+            }
+            Ok(())
+        }
+
+        // Ids the primary took and gave back. They go to the recycle bin, where it has
+        // them, and count as taken by this buffer, so the ids after them leave no hole.
+        Record::CreateEdge {
+            ids,
+            relation_id: NO_RELATION,
+            ..
+        } => {
+            for id in ids.iter() {
+                g.cancel_relationship_id(RelationshipId::from(id))?;
             }
             Ok(())
         }

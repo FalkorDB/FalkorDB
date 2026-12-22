@@ -109,12 +109,12 @@ fn record_mut(
         None,
         &session,
     );
-    let mut outcome = runtime.query();
+    let outcome = runtime.query();
     if is_write {
         // Deliberately the same two paths `GRAPH.QUERY` takes: RECORD adds an
         // operator trace to a real write, it does not change how one is published
         // or how a failed one is undone.
-        match &mut outcome {
+        match &outcome {
             Err(_) => abandon_write(&session, &runtime),
             Ok(result) => {
                 // Refused because no key holds the graph any more: undone like a
@@ -122,9 +122,7 @@ fn record_mut(
                 // read as a committed write; end it with `GRAPH.QUERY`'s error on
                 // the root, as when the same refusal comes at escalation (the
                 // write is then an `Err` outcome whose error the root records).
-                if let Err(abort) =
-                    finish_write(&session, ctx, key_name, &runtime, &mut result.stats)
-                {
+                if let Err(abort) = finish_write(&session, ctx, key_name, &runtime, &result.stats) {
                     abandon_write(&session, &runtime);
                     if let Some(root) = plan.root().indices::<Bfs>().next() {
                         runtime

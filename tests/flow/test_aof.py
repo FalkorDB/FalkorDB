@@ -95,11 +95,9 @@ class testAOFReplay():
         graph.query("CREATE (a:A {p:1}) DELETE a")
         result = graph.query("CALL db.labels() YIELD label RETURN collect(label)")
         assert result.result_set == [[["B"]]]
-        # A query that changes data commits with every name it registered,
-        # `L7` here from a first segment that wrote nothing, so its payload has
-        # to carry `L7` too or the replay numbers `C` differently.
+        # Nor does a query that does change data commit a name none of it uses,
+        # whether it comes before the data or after.
         graph.query("OPTIONAL MATCH (n:Nope) SET n:L7 WITH 1 AS x CREATE (:C)")
-        # And after: `L8` is committed with `D`, so its payload carries it.
         graph.query("CREATE (:D) WITH 1 AS x OPTIONAL MATCH (n:Nope) SET n:L8")
         graph.query("CREATE (:E)")
 
@@ -110,7 +108,7 @@ class testAOFReplay():
         assert result.result_set == [
             [0, ["B"], 2], [1, ["C"], None], [2, ["D"], None], [3, ["E"], None]]
         result = graph.query("CALL db.labels() YIELD label RETURN collect(label)")
-        assert result.result_set == [[["B", "L7", "C", "D", "L8", "E"]]]
+        assert result.result_set == [[["B", "C", "D", "E"]]]
         result = graph.query(
             "CALL db.propertyKeys() YIELD propertyKey RETURN collect(propertyKey)")
         assert result.result_set == [[["q"]]]

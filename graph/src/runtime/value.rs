@@ -27,7 +27,6 @@ use json_escape::escape_str;
 use std::{
     cell::RefCell,
     cmp::Ordering,
-    collections::HashSet,
     fmt::{self},
     hash::{Hash, Hasher},
     ops::{Add, Div, Mul, Rem, Sub},
@@ -38,7 +37,7 @@ use thin_vec::{ThinVec, thin_vec};
 
 use crate::{
     graph::{
-        graph::{LabelId, NodeId, RelationshipId},
+        graph::{NodeId, RelationshipId},
         graphblas::serialization::{
             Decode, Encode, Reader, Writer, check_count_fits, decode_capacity, read_cstring,
             si_type,
@@ -52,6 +51,7 @@ use crate::{
             },
         },
         ordermap::OrderMap,
+        orderset::OrderSet,
         runtime::Runtime,
     },
 };
@@ -94,17 +94,27 @@ pub trait DisplayJson {
 /// here so that RETURN clauses can still access it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeletedNode {
-    pub labels: HashSet<LabelId>,
+    /// By name: a label the query added and only deleted nodes had is taken back out
+    /// of the schema at commit, and the node can still be returned after it.
+    pub labels: OrderSet<ArcStr>,
     pub attrs: OrderMap<ArcStr, Value>,
 }
 
 impl DeletedNode {
     #[must_use]
     pub const fn new(
-        labels: HashSet<LabelId>,
+        labels: OrderSet<ArcStr>,
         attrs: OrderMap<ArcStr, Value>,
     ) -> Self {
         Self { labels, attrs }
+    }
+
+    #[must_use]
+    pub fn has_label(
+        &self,
+        name: &str,
+    ) -> bool {
+        self.labels.iter().any(|label| label == name)
     }
 }
 

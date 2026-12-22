@@ -69,6 +69,7 @@ use std::{
     cell::{Cell, LazyCell, OnceCell, Ref, RefCell, RefMut},
     collections::{HashMap, VecDeque},
     marker::PhantomData,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -104,6 +105,33 @@ pub struct QueryStatistics {
 /// attribute keys (typically per-row computed keys) fall back to the
 /// name-map lookup for the excess.
 const ATTR_ID_MEMO_CAP: usize = 32;
+
+/// Something an operator resolved names to ids in, once for all its rows. Resolved again
+/// after a commit that renumbered names ([`Runtime::names_renumbered`]), which an operator
+/// inside a `CALL {}` or `FOREACH` body runs on both sides of.
+pub(crate) struct ResolvedIds<T>(RefCell<Option<(u64, Rc<T>)>>);
+
+impl<T> ResolvedIds<T> {
+    pub(crate) const fn new() -> Self {
+        Self(RefCell::new(None))
+    }
+
+    pub(crate) fn get_or_resolve(
+        &self,
+        runtime: &Runtime<'_>,
+        resolve: impl FnOnce() -> T,
+    ) -> Rc<T> {
+        let now = runtime.names_generation.get();
+        if let Some((generation, resolved)) = &*self.0.borrow()
+            && *generation == now
+        {
+            return Rc::clone(resolved);
+        }
+        let resolved = Rc::new(resolve());
+        *self.0.borrow_mut() = Some((now, Rc::clone(&resolved)));
+        resolved
+    }
+}
 
 /// The graph a [`Runtime`] is created on: a read query's published version,
 /// or a write query's fork.
@@ -226,13 +254,14 @@ pub struct Runtime<'a> {
     pub result_set_size: i64,
     /// Effects buffer built before commit, for replication.
     pub effects_buffer: RefCell<Option<EffectsBuffer>>,
-    /// Total number of effect records across all commits in this query.
+    /// Changes to the graph's data across all commits in this query
+    /// ([`Pending::net_changes`]), plus its index DDL. A write that made none is not
+    /// published.
     pub effects_count: Cell<u64>,
-    /// Of those, the ones that change data, summed over the commits
-    /// ([`Pending::net_changes`]), plus index DDL. Zero for a write that only
-    /// created and deleted again, or only registered names: such a write is
-    /// not published.
-    pub net_effects: Cell<u64>,
+    /// How many times a commit has taken unused names back out of the schema, moving
+    /// others' ids ([`Self::names_renumbered`]). A [`ResolvedIds`] from before the last
+    /// one is stale.
+    names_generation: Cell<u64>,
     /// Whether commits should serialize an effects buffer.
     ///
     /// Cleared only when replication has no possible consumer — no AOF, and no
@@ -564,7 +593,7 @@ impl<'a> Runtime<'a> {
             result_set_size,
             effects_buffer: RefCell::new(None),
             effects_count: Cell::new(0),
-            net_effects: Cell::new(0),
+            names_generation: Cell::new(0),
             build_effects: Cell::new(true),
             transaction_timestamp: Utc::now(),
             profile,
@@ -654,6 +683,14 @@ impl<'a> Runtime<'a> {
         let published = commit(fork)?;
         assert!(self.published.set(published).is_ok(), "published once");
         Ok(())
+    }
+
+    /// A commit took names no entity uses back out of the schema, which moved the ids
+    /// of others ([`Pending::drop_unused`]): forget every id resolved before it.
+    pub(crate) fn names_renumbered(&self) {
+        self.names_generation.set(self.names_generation.get() + 1);
+        self.node_attr_id_memo.borrow_mut().clear();
+        self.rel_attr_id_memo.borrow_mut().clear();
     }
 
     /// Become a writer before mutating shared state (the index), handing the
@@ -2048,7 +2085,7 @@ impl<'a> Runtime<'a> {
     ) -> OrderSet<ArcStr> {
         let g = self.graph();
         if let Some(dn) = self.deleted_nodes.borrow().get(&id) {
-            return dn.labels.iter().map(|l| g.get_label_by_id(*l)).collect();
+            return dn.labels.clone();
         }
         let mut labels = g.get_node_label_ids(id).collect::<OrderSet<_>>();
         self.pending.borrow().update_node_labels(id, &mut labels);
@@ -2077,7 +2114,12 @@ impl<'a> Runtime<'a> {
         id: NodeId,
         name: &str,
     ) -> bool {
-        // A name the graph has never registered is on no node at all, not even
+        // Asked by name: a label only nodes this query deleted had may no longer
+        // be in the schema.
+        if let Some(deleted) = self.deleted_nodes.borrow().get(&id) {
+            return deleted.has_label(name);
+        }
+        // A name the graph has never registered is on no other node, not even
         // one this query just created: `CREATE (:L)` registers `L` before it
         // stages the label. Resolving a known name is a walk over the label
         // names — a handful of entries, no allocation.
@@ -2113,7 +2155,7 @@ impl<'a> Runtime<'a> {
         label_id: LabelId,
     ) -> bool {
         if let Some(deleted) = self.deleted_nodes.borrow().get(&id) {
-            return deleted.labels.contains(&label_id);
+            return deleted.has_label(&self.graph().get_label_by_id(label_id));
         }
         self.pending
             .borrow()

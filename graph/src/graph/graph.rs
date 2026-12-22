@@ -1300,6 +1300,39 @@ impl Graph {
         id
     }
 
+    /// Take back the labels from id `from` up that `keep` (by position from `from`)
+    /// says no to; the kept ones move down over the gaps. Only for labels no node has
+    /// yet: their matrices are empty, so nothing in the graph refers to an id that
+    /// moves. The caller renumbers whatever it holds.
+    pub(crate) fn retain_new_labels(
+        &mut self,
+        from: usize,
+        keep: &[bool],
+    ) {
+        debug_assert!(
+            self.labels_matices[from..].iter().all(|m| m.nvals() == 0),
+            "a label a node has cannot be taken back"
+        );
+        self.schema.labels.retain_from(from, keep);
+        let mut id = 0;
+        self.labels_matices.retain(|_| {
+            id += 1;
+            id <= from || keep[id - 1 - from]
+        });
+        // A saved graph has one label column per label.
+        self.node_labels_matrix
+            .resize(self.node_cap, self.labels_matices.len() as u64);
+    }
+
+    /// [`Self::retain_new_labels`] for property keys no entity has yet.
+    pub(crate) fn retain_new_property_keys(
+        &mut self,
+        from: usize,
+        keep: &[bool],
+    ) {
+        self.schema.property_keys.retain_from(from, keep);
+    }
+
     pub fn get_label_id(
         &self,
         label: &str,
@@ -1322,36 +1355,6 @@ impl Graph {
             name: type_name.to_string(),
             max: MAX_TYPE_ID + 1,
         })
-    }
-
-    /// Like [`Self::relationship_type_slot`] for several types registered
-    /// together: each unregistered name takes the next id in turn, so they are
-    /// checked as a group rather than each against today's type count.
-    pub fn relationship_types_fit<'a>(
-        &self,
-        names: impl IntoIterator<Item = &'a str>,
-    ) -> Result<(), NodeOpError> {
-        let registered = self.schema.relationship_types.len();
-        let mut new: FxHashSet<&str> = FxHashSet::default();
-        for name in names {
-            // A registered type already has its id, which may itself be past
-            // the limit: types without edges can be registered beyond it.
-            let idx = if let Some(t) = self.get_type_id(name) {
-                t.0
-            } else if new.insert(name) {
-                // The i-th distinct new name takes id `registered + i`.
-                registered + new.len() - 1
-            } else {
-                continue;
-            };
-            if edge_type_slot(idx).is_none() {
-                return Err(NodeOpError::TooManyRelationshipTypes {
-                    name: name.to_string(),
-                    max: MAX_TYPE_ID + 1,
-                });
-            }
-        }
-        Ok(())
     }
 
     pub fn get_type_id(

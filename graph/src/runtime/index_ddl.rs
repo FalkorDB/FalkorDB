@@ -81,6 +81,12 @@ pub(crate) fn create_index<'a>(
         entity_type,
         options_value.as_ref(),
     )?;
+    // The names it registered are in use, by the index: a later commit of the query
+    // must not take them back (`Pending::drop_unused`).
+    runtime
+        .pending
+        .borrow_mut()
+        .set_schema_baseline(&runtime.graph());
     Ok(BatchOp::Once(None))
 }
 
@@ -139,6 +145,5 @@ fn emit_effect(
         },
     )?;
     runtime.effects_count.set(runtime.effects_count.get() + 1);
-    runtime.net_effects.set(runtime.net_effects.get() + 1);
     Ok(())
 }

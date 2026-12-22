@@ -56,7 +56,8 @@ pub struct NameList {
 /// schema hash and how many names it can hold; an empty list is, for example,
 /// `NameMap::Labels(NameList::default())`.
 ///
-/// [`Self::get_or_insert`] is the only way to add a name.
+/// [`Self::get_or_insert`] is the only way to add a name, and [`Self::retain_from`]
+/// the only way to take one back.
 #[derive(Clone)]
 pub enum NameMap {
     Labels(NameList),
@@ -184,6 +185,31 @@ impl NameMap {
         Some(id)
     }
 
+    /// Drop each name from id `from` up that `keep` (by position from `from`) says
+    /// no to, and close the gaps: the kept ones move down, in the same order. For names
+    /// a write query added and then didn't use, before anything refers to them by id.
+    pub(crate) fn retain_from(
+        &mut self,
+        from: usize,
+        keep: &[bool],
+    ) {
+        let tag = self.tag();
+        let inner = self.inner_mut();
+        debug_assert_eq!(inner.names.len(), from + keep.len());
+        let added = inner.names.split_off(from);
+        for (name, &keep) in added.into_iter().zip(keep) {
+            if keep {
+                inner
+                    .ids
+                    .insert(Key(ArcStr::clone(&name)), inner.names.len());
+                inner.names.push(name);
+            } else {
+                inner.ids.remove(name.as_str());
+            }
+        }
+        inner.chain = chain_of(tag, inner.names.iter().map(ArcStr::as_str));
+    }
+
     /// The schema-hash chain over the names, in id order.
     #[must_use]
     pub const fn chain(&self) -> u64 {
@@ -309,6 +335,32 @@ mod tests {
             inserted.insert(name);
         }
         assert_eq!(keys.chain(), inserted.chain());
+    }
+
+    #[test]
+    fn retain_from_closes_the_gaps_as_if_the_dropped_names_were_never_added() {
+        let of = |names: &[&str]| {
+            NameMap::from_names(
+                NameMap::Labels,
+                names.iter().copied().map(ArcStr::from).collect(),
+            )
+        };
+        for (keep, left) in [
+            ([true, true, true], &["A", "B", "C", "D"][..]),
+            ([false, true, true], &["A", "C", "D"]),
+            ([true, false, true], &["A", "B", "D"]),
+            ([false, false, false], &["A"]),
+        ] {
+            let mut names = of(&["A", "B", "C", "D"]);
+            names.retain_from(1, &keep);
+            let expected = of(left);
+            assert_eq!(names.names(), expected.names());
+            assert_eq!(names.chain(), expected.chain());
+            for name in ["A", "B", "C", "D"] {
+                assert_eq!(names.id_of(name), expected.id_of(name), "{name}");
+            }
+            assert_eq!(names.get_or_insert(&ArcStr::from("E")), Some(left.len()));
+        }
     }
 
     #[test]

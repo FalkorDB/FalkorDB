@@ -691,10 +691,16 @@ class Oracle:
         return parse_reply(reply)
 
     def replay(self, run):
-        """Replay `run`'s writes on the shadow in version order, checking each read at its version."""
+        """Replay `run`'s writes on the shadow in version order, checking each read at its version.
+
+        A write that changed nothing is not committed and reports the version it read, so it is
+        checked as a read is: replayed at that version, it must change nothing either."""
         self.conn.delete(self.shadow)
         self.w.load(self.conn, self.shadow)
-        writes = sorted(run.writes, key=lambda w: w["version"])
+        # Index DDL counts nothing in its reply and does commit.
+        unchanged = [w for w in run.writes if not w["counts"] and w["kind"] != "ddl"]
+        writes = sorted((w for w in run.writes if w["counts"] or w["kind"] == "ddl"),
+                        key=lambda w: w["version"])
         versions = [w["version"] for w in writes]
         if len(set(versions)) != len(versions):
             dup = sorted({v for v in versions if versions.count(v) > 1})
@@ -702,12 +708,17 @@ class Oracle:
         by_version = {}
         for r in run.reads:
             by_version.setdefault(r["version"], []).append(r)
+        unchanged_at = {}
+        for w in unchanged:
+            unchanged_at.setdefault(w["version"], []).append(w)
         i = 0
-        for v in sorted(by_version):
+        for v in sorted(by_version.keys() | unchanged_at.keys()):
             while i < len(writes) and writes[i]["version"] <= v:
                 self.apply(writes[i])
                 i += 1
-            for r in by_version[v]:
+            for w in unchanged_at.get(v, ()):
+                self.apply(w)
+            for r in by_version.get(v, ()):
                 _, query, _, _ = READ_BY_ID[r["rid"]]
                 rows, _, _ = self.shadow_query(query, r["params"])
                 if canonical(rows) != r["rows"]:

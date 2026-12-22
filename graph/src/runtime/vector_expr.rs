@@ -705,6 +705,19 @@ impl<'a> VectorEval<'a> {
         for name in &names {
             match self.runtime.label_id(name) {
                 Some(id) => label_ids.push(id),
+                // Unregistered, but a node this query deleted may have had it
+                // (`CREATE (n:L) DELETE n WITH n RETURN n:L`): ask by name.
+                None if !self.runtime.deleted_nodes.borrow().is_empty() => {
+                    let out = rows
+                        .iter()
+                        .map(|&row| {
+                            names
+                                .iter()
+                                .all(|name| self.runtime.node_has_label(ids[row], name))
+                        })
+                        .collect();
+                    return Some(ExprColumn::Bools(out, NullBitmap::none(rows.len())));
+                }
                 // Unregistered: on no node, so false everywhere with no
                 // per-row work at all.
                 None => {

@@ -405,10 +405,8 @@ pub struct WriteMessage {
 /// What `commit_and_replicate` needs to publish a finished write.
 struct WriteQueryOk {
     effects_buffer: Option<EffectsBuffer>,
-    /// The write changed data: an entity, a property, a label on an entity, or
-    /// an index, as the graph stands once it is done. One that did not, but
-    /// registered names or created entities it deleted again, is not published
-    /// (see `commit_and_replicate`).
+    /// The write changed the graph's data or an index. One that didn't is neither
+    /// published nor replicated.
     modified: bool,
 }
 
@@ -425,25 +423,13 @@ impl WriteQueryOk {
     ) -> Self {
         Self {
             effects_buffer: take_effects_buffer(runtime),
-            // `net_effects` as well as the counters: a query can replicate an
-            // effect without moving any of them — index DDL does.
-            //
-            // Net of what the write undid itself (#2946). Not `effects_count`,
-            // which also counts the entities a segment created and deleted
-            // again; not `labels_removed`, which also counts a label add a
-            // REMOVE cancelled; and not `labels_added`, which counts labels new
-            // to the schema, registered by naming them even where no entity
-            // gets one (`OPTIONAL MATCH (n:Nope) SET n:L`). A label that did
-            // reach or leave an entity is in `net_effects`.
-            modified: stats.nodes_created > 0
-                || stats.nodes_deleted > 0
-                || stats.relationships_created > 0
-                || stats.relationships_deleted > 0
-                || stats.properties_set > 0
-                || stats.properties_removed > 0
-                || stats.indexes_created > 0
+            // Not the entity counters: they report what the query did, and it may
+            // have undone it (`CREATE ()-[r:R]->() DELETE r` counts both). Index
+            // DDL is asked for by its own, as `effects_count` leaves it out when no
+            // buffer is built.
+            modified: stats.indexes_created > 0
                 || stats.indexes_dropped > 0
-                || runtime.net_effects.get() > 0,
+                || runtime.effects_count.get() > 0,
         }
     }
 }
@@ -1116,7 +1102,7 @@ fn try_query_write(
 
     // Commit → signal WATCH → replicate, the last work that needs the GIL.
     let graph = session.graph_arc();
-    if let Err(abort) = finish_write(&session, ctx, key_name, &runtime, &mut result.stats) {
+    if let Err(abort) = finish_write(&session, ctx, key_name, &runtime, &result.stats) {
         abandon_write(&session, &runtime);
         // A concurrent writer's version is checked only as it is published: another
         // writer published first, so it runs again, as a stale fork does; or a Fulltext
@@ -1808,38 +1794,32 @@ pub fn finish_write(
     ctx: &Context,
     key_name: &KeyName,
     runtime: &Runtime<'_>,
-    stats: &mut QueryStatistics,
+    stats: &QueryStatistics,
 ) -> Result<(), WriteAbort> {
     let wq = WriteQueryOk::new(runtime, stats);
     let graph = session.graph_arc();
     // A concurrent writer holds no GIL and no write lock: it takes the GIL here, for the
     // publish alone, and its version is checked under it.
-    let discarded = if session.is_concurrent_writer() {
-        session.publish_concurrent(|tg| {
+    if session.is_concurrent_writer() {
+        return session.publish_concurrent(|tg| {
             let key_name = key_of_write(ctx, &graph, key_name)?;
             commit_and_replicate(tg, ctx, &key_name, runtime, wq, true)
-        })?
-    } else {
-        // `with_graph_mut` skips the closure for a session still in reader mode:
-        // it never escalated, so the plan's `Commit` never ran and nothing was
-        // mutated — `LIMIT 0` short-circuits above `Commit`, for instance. There is
-        // nothing to publish or replicate, and the private version goes with the
-        // runtime.
-        session
-            .with_graph_mut(|tg| {
-                // Writer mode: the GIL has been held since the write was authorized,
-                // so what the keyspace says now is what it said then, and stays so
-                // until the commit and its payload are out.
-                let key_name = key_of_write(ctx, &graph, key_name)?;
-                commit_and_replicate(tg, ctx, &key_name, runtime, wq, false)
-            })
-            .unwrap_or(Ok(false))?
-    };
-    // The names it registered were not published, so no label was added.
-    if discarded {
-        stats.labels_added = 0;
+        });
     }
-    Ok(())
+    // `with_graph_mut` skips the closure for a session still in reader mode:
+    // it never escalated, so the plan's `Commit` never ran and nothing was
+    // mutated — `LIMIT 0` short-circuits above `Commit`, for instance. There is
+    // nothing to publish or replicate, and the private version goes with the
+    // runtime.
+    session
+        .with_graph_mut(|tg| {
+            // Writer mode: the GIL has been held since the write was authorized,
+            // so what the keyspace says now is what it said then, and stays so
+            // until the commit and its payload are out.
+            let key_name = key_of_write(ctx, &graph, key_name)?;
+            commit_and_replicate(tg, ctx, &key_name, runtime, wq, false)
+        })
+        .unwrap_or(Ok(()))
 }
 
 /// Discard a write that failed, leaving the published state as it was.
@@ -1861,9 +1841,7 @@ pub fn abandon_write(
     }
 }
 
-/// Commit a successfully-executed write and replicate it. `true` when it was
-/// discarded instead, having left the data as it found it but registered names
-/// or undone entities it created (see below).
+/// Commit a successfully-executed write and replicate it.
 ///
 /// Runs under the GIL — with the per-graph write lock too, unless `concurrent` — so
 /// the `commit` Arc-swap is fork-safe (#452) and commit+replicate are atomic against
@@ -1882,7 +1860,7 @@ fn commit_and_replicate(
     runtime: &Runtime,
     wq: WriteQueryOk,
     concurrent: bool,
-) -> Result<bool, WriteAbort> {
+) -> Result<(), WriteAbort> {
     // Index document changes were already applied by each `CommitOp` while this
     // query held the write lock (so a later operator in the same query could see
     // them); nothing left to publish but the matrix version. A concurrent writer
@@ -1903,31 +1881,18 @@ fn commit_and_replicate(
     //   Fulltext or Vector index that appeared meanwhile was refused before this, by
     //   `publish_concurrent` (`WriteAbort::NeedsWriteLock`), and runs it again too.
     //
-    // A write that leaves the data as it found it is not published, nor
-    // replicated, whatever it did on the way: it registered names (naming a
-    // label, type or attribute registers it even where no entity gets it,
-    // `OPTIONAL MATCH (n:Nope) SET n:L`), or created entities and deleted them
-    // again (`CREATE (a:A {p:1}) DELETE a`, which also registers `A` and `p` and
-    // takes an id). Publishing it would grow the primary's dictionaries, or tell
-    // the replica about a node that never was, for no change of data (#2946).
-    // The query reads the committed version instead, so its reply reports that
-    // version and its schema; the fork goes with the runtime, its names and ids
-    // with it, and having changed nothing it published no index document. Names
-    // are only ever added, so on a fork of the committed version a different hash
-    // means this write added some; anything it undid is in `effects_count`. A
-    // stale fork (a concurrent writer's) is left to `commit_concurrent` to refuse,
-    // and a write that did nothing at all is published as before.
+    // A write that left the data as it was is not committed (#2946): the fork is
+    // dropped, with the ids and names the query took, and the query reads the
+    // committed version from here on, which is what its reply reports. Nothing goes to
+    // the replicas or the AOF, and no WATCH fires. A concurrent writer's stale fork is
+    // left to `commit_concurrent` to refuse: the query read a version that is no longer
+    // the committed one.
     if !wq.modified {
         let committed = g.graph.read();
-        let left_traces = {
-            let fork = runtime.graph();
-            !g.graph.is_stale(&fork)
-                && (runtime.effects_count.get() > 0
-                    || fork.schema_hash() != committed.schema_hash())
-        };
-        if left_traces {
+        let current = !g.graph.is_stale(&runtime.graph());
+        if current {
             let Ok(()) = runtime.publish(|_fork| Ok::<_, Infallible>(committed));
-            return Ok(true);
+            return Ok(());
         }
     }
     let published = runtime.publish(|fork| {
@@ -1945,9 +1910,6 @@ fn commit_and_replicate(
     // Signal the key as modified so WATCH gets triggered.
     unsafe { ffi::signal_modified_key(ctx.ctx, key_name.as_bytes()) };
 
-    if !wq.modified {
-        return Ok(false);
-    }
     // A write that changed something and produced no payload is data the
     // replica will never see, and since query replay was removed there is
     // nothing to recover it. Loud rather than silent: this is how the
@@ -1957,7 +1919,7 @@ fn commit_and_replicate(
             "graph '{key_name}' was modified but produced no effects payload; \
              the change will not reach replicas or the AOF"
         ));
-        return Ok(false);
+        return Ok(());
     };
     // Sent while the GIL is held. Handed over whole, unread and untouched: this
     // is the last moment a payload can go out — every commit has run and the
@@ -1965,7 +1927,7 @@ fn commit_and_replicate(
     // about it. What the bytes are, and what still has to happen to them, is
     // the format's.
     buf.replicate(&CtxSink(ctx), key_name.as_bytes());
-    Ok(false)
+    Ok(())
 }
 
 // ---- The native index builder's host ----
