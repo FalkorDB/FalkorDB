@@ -217,7 +217,7 @@ class testEffects_03_UpdateThenDelete(_EffectsBase):
 
 
 class testEffects_04_SchemaOnlyWrite(_EffectsBase):
-    """A write that changes no data and only registers names is not committed.
+    """A write that leaves the data as it found it is not committed.
 
     `OPTIONAL MATCH (n:Nope) SET n:L6` touches no entity, but resolving `L6`
     registers it in the query's private version. That version used to be
@@ -225,13 +225,13 @@ class testEffects_04_SchemaOnlyWrite(_EffectsBase):
     payload (it reported `Labels added: 1` and changed no entity), so nothing
     reached the replica or the AOF. The next payload's `ADD_SCHEMA` then
     numbered its label past the one the replica never saw, and the replica
-    refused it and forced a full resync (#2946). Such a write now publishes
-    nothing and reports no label added, so both sides keep the dictionary they
-    had.
+    refused it and forced a full resync (#2946).
 
-    Writes that create and then delete in the same query (`CREATE (a:A) DELETE
-    a`) are not schema-only: they move the id space and report created and
-    deleted entities, so they still commit and replicate.
+    A write that creates entities and deletes them again (`CREATE (a:A {p:1})
+    DELETE a`) also changes no data, though it registers `A` and `p` and takes
+    an id. Such writes now publish nothing and ship nothing, so both sides keep
+    the dictionaries and ids they had. A write that does change data commits
+    with every name it registered, and its payload announces them all.
     """
 
     GRAPH_ID = "effects_schema_only"
@@ -261,54 +261,54 @@ class testEffects_04_SchemaOnlyWrite(_EffectsBase):
                 return int(line.split(": ")[1])
         raise AssertionError(f"no Graph version in {stats}")
 
-    def test01_schema_only_write_commits_nothing(self):
+    def test01_write_that_changes_no_data_commits_nothing(self):
         full_before = self.master.info()["sync_full"]
         diverged_before = self.replica_log_diverged()
         failures_before = self.effect_failures()
 
-        # A cancelled write: commits and replicates (`A`, `p`, id 0 recycled).
-        self.query_and_sync("CREATE (a:A {p:1}) DELETE a")
+        # A write that changes data, so the graph exists on both sides.
+        self.query_and_sync("CREATE (:B {q:2})")
         self.assert_effect_emitted(count=1)
         before = self.dictionaries(self.master_graph)
 
-        # Each registers labels and changes nothing else.
-        schema_only = [
+        # Each registers names, or takes ids, and leaves the data as it was.
+        unchanged = [
+            # Names only.
             "OPTIONAL MATCH (n:Nope) SET n:L6",
             "OPTIONAL MATCH (n:Nope) SET n:L8:L9",
+            # Entities created and deleted again.
+            "CREATE (a:A {p:1}) DELETE a",
+            "MERGE (a:M1 {p5:1}) DELETE a",
+            "CREATE (a)-[:T1 {p4:1}]->(b) DELETE a, b",
+            # A label added and removed again on a committed node.
+            "MATCH (n:B) SET n:Tmp REMOVE n:Tmp",
         ]
-        for q in schema_only:
+        for q in unchanged:
             # No new version: the write reports the one it read, and it is
             # still the committed one afterwards.
             committed = self.graph_version("GRAPH.RO_QUERY", "RETURN 1")
-            assert self.graph_version("GRAPH.QUERY", q) == committed
-            assert self.graph_version("GRAPH.RO_QUERY", "RETURN 1") == committed
+            assert self.graph_version("GRAPH.QUERY", q) == committed, q
+            assert self.graph_version("GRAPH.RO_QUERY", "RETURN 1") == committed, q
             res = self.query_and_sync(q)
-            assert res.labels_added == 0
+            assert res.labels_added == 0, q
             # Nothing shipped, and the primary kept no trace of the names.
             self.assert_effect_emitted(count=0)
-            assert self.dictionaries(self.master_graph) == before
+            assert self.dictionaries(self.master_graph) == before, q
 
-        # A write that changes nothing at all, schema included, is published
-        # as before (a new version of the same data) and ships nothing.
+        # A write that does nothing at all, schema included, is published as
+        # before (a new version of the same data) and ships nothing.
         no_op = [
             "OPTIONAL MATCH (n:Nope) SET n.p6 = 1",
             "MATCH (n:Nope) CREATE (:X {px: 1})",
         ]
         for q in no_op:
             committed = self.graph_version("GRAPH.RO_QUERY", "RETURN 1")
-            assert self.graph_version("GRAPH.QUERY", q) == committed + 1
+            assert self.graph_version("GRAPH.QUERY", q) == committed + 1, q
             self.wait_for_replica_offset()
             self.assert_effect_emitted(count=0)
-            assert self.dictionaries(self.master_graph) == before
+            assert self.dictionaries(self.master_graph) == before, q
 
-        queries = [
-            "MERGE (a:M1 {p5:1}) DELETE a",
-            "CREATE (a)-[:T1 {p4:1}]->(b) DELETE a, b",
-            "CREATE (:B {q:2})",
-            "CREATE (:K4)-[:T2]->()",
-        ]
-        for q in queries:
-            self.query_and_sync(q)
+        self.query_and_sync("CREATE (:K4)-[:T2]->()")
 
         # The replica applied every payload: no refusal, no resync.
         assert self.effect_failures() == failures_before
@@ -317,20 +317,23 @@ class testEffects_04_SchemaOnlyWrite(_EffectsBase):
         if diverged is not None:
             assert diverged == diverged_before
 
+        # No discarded write took an id, a label, a key or a type.
         self.assert_graph_eq()
         self.assert_agree(
             "MATCH (n) RETURN id(n), labels(n), properties(n) ORDER BY id(n)",
             [[0, ["B"], {"q": 2}], [1, ["K4"], {}], [2, [], {}]])
         self.assert_agree(
+            "MATCH ()-[e]->() RETURN id(e), type(e)", [[0, "T2"]])
+        self.assert_agree(
             "CALL db.labels() YIELD label RETURN collect(label)",
-            [[["A", "M1", "B", "K4"]]])
+            [[["B", "K4"]]])
         self.assert_agree(
             "CALL db.propertyKeys() YIELD propertyKey RETURN collect(propertyKey)",
-            [[["p", "p5", "p4", "q"]]])
+            [[["q"]]])
         self.assert_agree(
             "CALL db.relationshipTypes() YIELD relationshipType "
             "RETURN collect(relationshipType)",
-            [[["T1", "T2"]]])
+            [[["T2"]]])
 
     def test02_schema_only_segment_before_a_write(self):
         # The same name registration in the first segment of a query whose
@@ -351,7 +354,7 @@ class testEffects_04_SchemaOnlyWrite(_EffectsBase):
         self.assert_graph_eq()
         self.assert_agree(
             "CALL db.labels() YIELD label RETURN collect(label)",
-            [[["A", "M1", "B", "K4", "L7", "C", "D"]]])
+            [[["B", "K4", "L7", "C", "D"]]])
         self.assert_agree(
             "MATCH (n:C) RETURN id(n), n.r", [[3, 1]])
 
@@ -373,4 +376,4 @@ class testEffects_04_SchemaOnlyWrite(_EffectsBase):
         self.assert_graph_eq()
         self.assert_agree(
             "CALL db.labels() YIELD label RETURN collect(label)",
-            [[["A", "M1", "B", "K4", "L7", "C", "D", "E", "L10", "F"]]])
+            [[["B", "K4", "L7", "C", "D", "E", "L10", "F"]]])

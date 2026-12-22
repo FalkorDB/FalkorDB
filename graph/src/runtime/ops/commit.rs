@@ -120,6 +120,9 @@ impl<'a> Iterator for CommitOp<'a> {
             let announced = {
                 let pending = self.runtime.pending.borrow();
                 let estimated = pending.effects_count();
+                self.runtime
+                    .net_effects
+                    .set(self.runtime.net_effects.get() + pending.net_changes());
                 if self.runtime.build_effects.get() {
                     let mut buf_ref = self.runtime.effects_buffer.borrow_mut();
                     if estimated > 0 || buf_ref.is_some() {

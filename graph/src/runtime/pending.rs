@@ -1984,15 +1984,28 @@ impl Pending {
     /// Returns the number of effects (operations) tracked in this Pending.
     #[must_use]
     pub fn effects_count(&self) -> u64 {
-        self.created_nodes.len()
-            + self.created_rel_types.len() as u64
-            + self.deleted_nodes.len()
-            + self.deleted_relationships.len()
+        self.net_changes()
             // A cancelled entity is emitted as a create and a delete, and its
             // type (registered at commit) as a schema addition: a commit holding
             // nothing else must still build its buffer.
             + 2 * self.cancelled_nodes.len()
             + 2 * self.cancelled_relationships.len() as u64
+            // No record of its own, but the cancelled add may have registered
+            // its label, and the buffer that ships that is gated on this count.
+            + self.staged_labels_removed as u64
+    }
+
+    /// The part of [`Self::effects_count`] that changes the graph's data: what
+    /// is left once the entities this segment created and deleted again, and
+    /// the label adds it removed again, are taken out. Zero when the segment
+    /// leaves every entity as it found it (`CREATE (a:A) DELETE a`), and a
+    /// write whose every segment counts zero is not published (#2946).
+    #[must_use]
+    pub fn net_changes(&self) -> u64 {
+        self.created_nodes.len()
+            + self.created_rel_types.len() as u64
+            + self.deleted_nodes.len()
+            + self.deleted_relationships.len()
             + self.new_nodes_attrs.len() as u64
             + self.existing_nodes_attrs.len() as u64
             + self.new_relationships_attrs.len() as u64
@@ -2007,9 +2020,6 @@ impl Pending {
                 .values()
                 .map(|v| v.len() as u64)
                 .sum::<u64>()
-            // No record of its own, but the cancelled add may have registered
-            // its label, and the buffer that ships that is gated on this count.
-            + self.staged_labels_removed as u64
     }
 }
 

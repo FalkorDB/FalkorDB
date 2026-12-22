@@ -539,10 +539,10 @@ class testEffects_02_HarderShapes(_EffectsBase):
 
     def test08_a_cascaded_edge_of_a_new_type_with_nothing_surviving(self):
         # Neither endpoint survives, so the commit holds nothing but
-        # cancellations. The type is still registered on the master at commit,
-        # so the buffer has to announce it (and the cancelled pair) even though
-        # no created or deleted entity of the existing graph is in it.
-        # https://github.com/FalkorDB/FalkorDB/issues/3447
+        # cancellations. It used to be published with the type registered, and
+        # the buffer had to announce it and the cancelled pair (#3447). The
+        # write changes no data, so it is now not published at all (#2946):
+        # neither side registers the type, and nothing is shipped.
         self.set_effects_config()
         self.query_and_sync("CREATE ()-[:EXISTING]->()")
         failures_before = self.effect_failures()
@@ -557,7 +557,7 @@ class testEffects_02_HarderShapes(_EffectsBase):
             "CALL db.relationshipTypes() YIELD relationshipType "
             "WHERE relationshipType = 'ONLY_CANCELLED_TYPE' "
             "RETURN relationshipType",
-            [["ONLY_CANCELLED_TYPE"]])
+            [])
         self.assert_graph_eq()
 
 
@@ -875,17 +875,21 @@ class testEffects_03_CompoundSequences(_EffectsBase):
         diverged_before = self.replica_log_diverged()
 
         res = self.query_and_sync("CREATE (n:Foo3448) REMOVE n:Foo3448 DELETE n")
-        # Counted as C counts it, although nothing is removed at commit.
+        # Counted as C counts it, although nothing is removed at commit. The
+        # write changes no data, so it is not published (#2946).
         assert res.labels_removed == 1
+        self.assert_agree("CALL db.labels() YIELD label WHERE label = 'Foo3448' "
+                          "RETURN label", [])
 
         self.query_and_sync("CREATE (:Keep3448)")
         res = self.query_and_sync(
             "MATCH (n:Keep3448) SET n:Tmp3448 REMOVE n:Tmp3448")
         assert res.labels_removed == 1
         self.assert_agree("MATCH (n:Keep3448) RETURN labels(n)", [[["Keep3448"]]])
-        # The add was cancelled, but `Tmp3448` stays registered on both sides.
+        # The add was cancelled, so the write changed no data and was not
+        # published: `Tmp3448` is registered on neither side.
         self.assert_agree("CALL db.labels() YIELD label WHERE label = 'Tmp3448' "
-                          "RETURN label", [["Tmp3448"]])
+                          "RETURN label", [])
 
         # Re-setting a committed label and removing it does remove it.
         res = self.query_and_sync(

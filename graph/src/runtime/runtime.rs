@@ -228,6 +228,11 @@ pub struct Runtime<'a> {
     pub effects_buffer: RefCell<Option<EffectsBuffer>>,
     /// Total number of effect records across all commits in this query.
     pub effects_count: Cell<u64>,
+    /// Of those, the ones that change data, summed over the commits
+    /// ([`Pending::net_changes`]), plus index DDL. Zero for a write that only
+    /// created and deleted again, or only registered names: such a write is
+    /// not published.
+    pub net_effects: Cell<u64>,
     /// Whether commits should serialize an effects buffer.
     ///
     /// Cleared only when replication has no possible consumer — no AOF, and no
@@ -559,6 +564,7 @@ impl<'a> Runtime<'a> {
             result_set_size,
             effects_buffer: RefCell::new(None),
             effects_count: Cell::new(0),
+            net_effects: Cell::new(0),
             build_effects: Cell::new(true),
             transaction_timestamp: Utc::now(),
             profile,

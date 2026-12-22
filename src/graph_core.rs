@@ -406,8 +406,9 @@ pub struct WriteMessage {
 struct WriteQueryOk {
     effects_buffer: Option<EffectsBuffer>,
     /// The write changed data: an entity, a property, a label on an entity, or
-    /// an index. One that did not, but registered names, is not published (see
-    /// `commit_and_replicate`).
+    /// an index, as the graph stands once it is done. One that did not, but
+    /// registered names or created entities it deleted again, is not published
+    /// (see `commit_and_replicate`).
     modified: bool,
 }
 
@@ -424,23 +425,25 @@ impl WriteQueryOk {
     ) -> Self {
         Self {
             effects_buffer: take_effects_buffer(runtime),
-            // `effects_count` as well as the counters: a query can replicate an
+            // `net_effects` as well as the counters: a query can replicate an
             // effect without moving any of them — index DDL does.
             //
-            // Not `labels_added`: it counts labels new to the schema, and a
-            // write registers one by naming it even when no entity gets it
-            // (`OPTIONAL MATCH (n:Nope) SET n:L`). A label that did reach an
-            // entity is counted by `effects_count` (#2946).
+            // Net of what the write undid itself (#2946). Not `effects_count`,
+            // which also counts the entities a segment created and deleted
+            // again; not `labels_removed`, which also counts a label add a
+            // REMOVE cancelled; and not `labels_added`, which counts labels new
+            // to the schema, registered by naming them even where no entity
+            // gets one (`OPTIONAL MATCH (n:Nope) SET n:L`). A label that did
+            // reach or leave an entity is in `net_effects`.
             modified: stats.nodes_created > 0
                 || stats.nodes_deleted > 0
                 || stats.relationships_created > 0
                 || stats.relationships_deleted > 0
                 || stats.properties_set > 0
                 || stats.properties_removed > 0
-                || stats.labels_removed > 0
                 || stats.indexes_created > 0
                 || stats.indexes_dropped > 0
-                || runtime.effects_count.get() > 0,
+                || runtime.net_effects.get() > 0,
         }
     }
 }
@@ -1859,7 +1862,8 @@ pub fn abandon_write(
 }
 
 /// Commit a successfully-executed write and replicate it. `true` when it was
-/// discarded instead, having changed no data but registered names (see below).
+/// discarded instead, having left the data as it found it but registered names
+/// or undone entities it created (see below).
 ///
 /// Runs under the GIL — with the per-graph write lock too, unless `concurrent` — so
 /// the `commit` Arc-swap is fork-safe (#452) and commit+replicate are atomic against
@@ -1899,24 +1903,29 @@ fn commit_and_replicate(
     //   Fulltext or Vector index that appeared meanwhile was refused before this, by
     //   `publish_concurrent` (`WriteAbort::NeedsWriteLock`), and runs it again too.
     //
-    // A write that changed no data but registered names is not published: naming a
-    // label, type or attribute registers it even where no entity gets it
-    // (`OPTIONAL MATCH (n:Nope) SET n:L`). Publishing it would grow the primary's
-    // dictionaries with no payload to tell the replica or the AOF, and the next
-    // payload would number its names past ones they never saw (#2946). The query
-    // reads the committed version instead, so its reply reports that version and
-    // its schema; the fork goes with the runtime, and having changed nothing it
-    // published no index document. Names are only ever added, so on a fork of the
-    // committed version a different hash means this write added some. A stale fork
-    // (a concurrent writer's) is left to `commit_concurrent` to refuse, and a write
-    // that changed nothing at all is published as before.
+    // A write that leaves the data as it found it is not published, nor
+    // replicated, whatever it did on the way: it registered names (naming a
+    // label, type or attribute registers it even where no entity gets it,
+    // `OPTIONAL MATCH (n:Nope) SET n:L`), or created entities and deleted them
+    // again (`CREATE (a:A {p:1}) DELETE a`, which also registers `A` and `p` and
+    // takes an id). Publishing it would grow the primary's dictionaries, or tell
+    // the replica about a node that never was, for no change of data (#2946).
+    // The query reads the committed version instead, so its reply reports that
+    // version and its schema; the fork goes with the runtime, its names and ids
+    // with it, and having changed nothing it published no index document. Names
+    // are only ever added, so on a fork of the committed version a different hash
+    // means this write added some; anything it undid is in `effects_count`. A
+    // stale fork (a concurrent writer's) is left to `commit_concurrent` to refuse,
+    // and a write that did nothing at all is published as before.
     if !wq.modified {
         let committed = g.graph.read();
-        let registered_names = {
+        let left_traces = {
             let fork = runtime.graph();
-            !g.graph.is_stale(&fork) && fork.schema_hash() != committed.schema_hash()
+            !g.graph.is_stale(&fork)
+                && (runtime.effects_count.get() > 0
+                    || fork.schema_hash() != committed.schema_hash())
         };
-        if registered_names {
+        if left_traces {
             let Ok(()) = runtime.publish(|_fork| Ok::<_, Infallible>(committed));
             return Ok(true);
         }

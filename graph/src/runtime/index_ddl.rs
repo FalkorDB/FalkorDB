@@ -139,5 +139,6 @@ fn emit_effect(
         },
     )?;
     runtime.effects_count.set(runtime.effects_count.get() + 1);
+    runtime.net_effects.set(runtime.net_effects.get() + 1);
     Ok(())
 }
