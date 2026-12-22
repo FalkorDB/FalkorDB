@@ -1,2 +1,3 @@
 import VectorIndex.Statements
 import VectorIndex.SharedVector
+import VectorIndex.Kernels

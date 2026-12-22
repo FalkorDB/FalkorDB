@@ -1,11 +1,12 @@
 //! A vecf32 value's floats (#4030): one allocation, shared by count.
 //!
-//! A [`SharedVector`] is one allocation: a 64-byte header (the holder count and
-//! the length), then the floats. The allocation asks for 64-byte alignment, so
+//! A [`SharedVector`] is one allocation: a 64-byte header (the holder count,
+//! the length and the squared norm), then the floats. The allocation asks for 64-byte alignment, so
 //! the floats start on a cache line and a d128 vector is exactly 8 lines. The
 //! header needs only its fields' alignment, so an allocator that returns less
 //! (a libc-malloc server, until #3612) costs the line alignment, never
-//! soundness. Nothing writes the floats after construction.
+//! soundness. Nothing writes the floats after construction, so the squared
+//! norm, taken once then, stays theirs.
 //! A read takes the length from the header.
 //! Holders share the allocation by count: a clone takes one more count on the
 //! same allocation, so a read of a vector from the attribute store copies no
@@ -18,6 +19,8 @@ use std::process::abort;
 use std::ptr::{NonNull, copy_nonoverlapping};
 use std::slice::from_raw_parts;
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
+
+use crate::vector_kernels::squared_norm;
 
 /// Bytes of a cache line, and the alignment of a vector's floats.
 const CACHE_LINE: usize = 64;
@@ -36,13 +39,17 @@ struct VectorHeader {
     holders: AtomicUsize,
     /// The number of floats.
     len: usize,
+    /// The floats' squared norm, by `vector_kernels::squared_norm`.
+    squared_norm: f32,
 }
 
 /// One immutable `f32` vector in one allocation, shared by count.
 ///
 /// The allocation is a 64-byte header, then the floats. A
 /// clone takes one more count on the same allocation; the last one dropped
-/// frees it. Nothing changes the floats after [`SharedVector::new`].
+/// frees it. Nothing may write the floats after [`SharedVector::new`] or
+/// [`SharedVector::try_from_fn`]: the header's squared norm, taken there, would
+/// go stale.
 pub struct SharedVector {
     /// The allocation's start: its header. The floats start
     /// [`VECTOR_HEADER_BYTES`] in.
@@ -63,7 +70,7 @@ impl SharedVector {
         // SAFETY: `allocate` left room for `values.len()` floats at `floats`,
         // in a fresh allocation that does not overlap `values`.
         unsafe { copy_nonoverlapping(values.as_ptr(), floats.as_ptr(), values.len()) };
-        vector
+        vector.with_norm()
     }
 
     /// A new allocation of `len` floats, float `i` being `next(i)`, each
@@ -83,7 +90,17 @@ impl SharedVector {
             // SAFETY: `allocate` left room for `len` floats at `floats`.
             unsafe { floats.add(i).write(value) };
         }
-        Ok(vector)
+        Ok(vector.with_norm())
+    }
+
+    /// Writes the squared norm of the floats, which the caller has written,
+    /// into the header: the last write to the allocation.
+    fn with_norm(self) -> Self {
+        let norm = squared_norm(self.as_slice());
+        // SAFETY: the header is this allocation's, which no other holder can
+        // reach yet, and no reference to it is live.
+        unsafe { (&raw mut (*self.header.as_ptr()).squared_norm).write(norm) };
+        self
     }
 
     /// A new allocation for `len` floats: the header written, holding one
@@ -105,6 +122,7 @@ impl SharedVector {
             header.write(VectorHeader {
                 holders: AtomicUsize::new(1),
                 len,
+                squared_norm: 0.0,
             });
             block.add(VECTOR_HEADER_BYTES).cast::<f32>()
         };
@@ -131,6 +149,13 @@ impl SharedVector {
         // SAFETY: `new` wrote the header, and the allocation lives while
         // `self` holds a count.
         unsafe { self.header.as_ref() }
+    }
+
+    /// v·v, taken when the vector was made: the search's cosine reads it with
+    /// the floats, from the header line.
+    #[must_use]
+    pub const fn squared_norm(&self) -> f32 {
+        self.header().squared_norm
     }
 
     /// The number of floats. Callers outside this module read it from the
@@ -318,7 +343,10 @@ pub mod counting_allocator {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
+    use crate::vector_kernels::{Kernel, Metric};
 
     #[test]
     fn a_vector_built_in_place_allocates_once_and_an_error_frees_it() {
@@ -372,6 +400,78 @@ mod tests {
             assert!(!SharedVector::ptr_eq(&b, &SharedVector::new(&values)));
             drop(b);
             assert_eq!(count.live_bytes(), before, "the last holder frees it");
+        }
+    }
+
+    /// A vector's squared norm is the search kernel's own at this process's
+    /// level, made by `new` or decoded by `try_from_fn` as a load does, so the
+    /// search's cosine of a stored vector against itself is exactly 0.
+    #[test]
+    fn a_vector_keeps_the_search_kernels_squared_norm() {
+        let kernel = Kernel::new(Metric::Cosine);
+        for d in [1, 7, 16, 33, 128, 768] {
+            let values: Vec<f32> = (0..d).map(|i| (i * 37 % 101) as f32 / 7.0 - 7.0).collect();
+            let decoded = SharedVector::try_from_fn(d, |i| Ok::<_, ()>(values[i])).unwrap();
+            for v in [SharedVector::new(&values), decoded] {
+                let norm = v.squared_norm();
+                assert_eq!(norm.to_bits(), kernel.squared_norm(&v).to_bits(), "d {d}");
+                assert_eq!(kernel.one(&v, norm, &v, norm), 0.0, "d {d}");
+            }
+        }
+    }
+
+    /// The stored norm's cost when vectors are made: 1M d768 vectors kept, on
+    /// one thread, by `new` (a write) and `try_from_fn` (a load), against the
+    /// same without `with_norm`; five alternating rounds, the median (slowest
+    /// to fastest). Run it in release:
+    ///
+    /// `cargo test -p graph --release -- --ignored norm_cost_when_made --nocapture`
+    #[test]
+    #[ignore = "a measurement: run it in release, with --ignored --nocapture"]
+    fn norm_cost_when_made() {
+        const D: usize = 768;
+        let sources: Vec<Vec<f32>> = (0..1024)
+            .map(|s| (0..D).map(|i| ((s * 31 + i) % 97) as f32 / 7.0).collect())
+            .collect();
+        // `new` (a copy) and `try_from_fn` (a float at a time), without the norm.
+        let bare = |load: bool, s: &[f32]| {
+            let (vector, floats) = SharedVector::allocate(D);
+            if load {
+                let next = |i: usize| Ok::<_, ()>(s[i]);
+                for i in 0..D {
+                    // SAFETY: `allocate` left room for `D` floats.
+                    unsafe { floats.add(i).write(next(i).unwrap()) };
+                }
+            } else {
+                // SAFETY: `allocate` left room for `D` floats; `s` holds `D`.
+                unsafe { copy_nonoverlapping(s.as_ptr(), floats.as_ptr(), D) };
+            }
+            vector
+        };
+        let ns = |make: &dyn Fn(&[f32]) -> SharedVector| {
+            let start = Instant::now();
+            let kept: Vec<_> = sources
+                .iter()
+                .cycle()
+                .take(1_000_000)
+                .map(|s| make(s))
+                .collect();
+            start.elapsed().as_secs_f64() * 1e9 / kept.len() as f64
+        };
+        for (name, load) in [("write", false), ("load", true)] {
+            let with = |s: &[f32]| {
+                if load {
+                    SharedVector::try_from_fn(D, |i| Ok::<_, ()>(s[i])).unwrap()
+                } else {
+                    SharedVector::new(s)
+                }
+            };
+            let rounds = (0..5).map(|_| (ns(&with), ns(&|s| bare(load, s))));
+            let (mut a, mut b): (Vec<f64>, Vec<f64>) = rounds.unzip();
+            a.sort_by(f64::total_cmp);
+            b.sort_by(f64::total_cmp);
+            let [a, b] = [a, b].map(|r| format!("{:.0} ns ({:.0}-{:.0})", r[2], r[4], r[0]));
+            println!("{name}: {a} a vector, {b} without the norm");
         }
     }
 }

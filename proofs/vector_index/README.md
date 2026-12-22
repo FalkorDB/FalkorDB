@@ -1,9 +1,10 @@
 # vector_index: the native vector index of #4030
 
-This project holds the Lean side of the native vector index (#4030). It has two parts:
+This project holds the Lean side of the native vector index (#4030). It has three parts:
 
 - [`VectorIndex/Statements.lean`](VectorIndex/Statements.lean) is the first Lean block of #4030's Statements, copied verbatim. It defines the operations callers use (`Engine`), what the index must hold at a version (`expected`), and the versions callers can reach (`Published`). It has no proofs and changes only when #4030's text does.
 - [`VectorIndex/SharedVector.lean`](VectorIndex/SharedVector.lean) holds the coverage rows of `SharedVector`, in `graph/src/graph/shared_vector.rs`: a vecf32 value's floats in one allocation, shared by count. Every row is `[NOT COVERED]`. The allocation, its holder count and its bytes are raw memory; the Rust unit tests check them, and each row names its test.
+- [`VectorIndex/Kernels.lean`](VectorIndex/Kernels.lean) lists the search's distance kernels (`graph/src/vector_kernels.rs`) for the coverage gate. It has no model: #4310 makes no Lean claim about their f32 arithmetic, which their tests check.
 
 Build it with `lake build` here, or `bash proofs/lean_ci.sh vector_index` from the repository root. It needs Lean core only, no Mathlib.
 
