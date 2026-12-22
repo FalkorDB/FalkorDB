@@ -195,12 +195,11 @@ SETUP_COMMANDS = [
     ["GRAPH.EXPLAIN", "{graph}", "MATCH (p:Person) WHERE p.id % 2 = 0 XOR any(x IN [1, 2] WHERE x = p.id) RETURN p.id ^ 2, -p.id, p.id <= 3, p.id >= 1"],
     ["GRAPH.EXPLAIN", "{graph}", "MATCH ()-[r:KNOWS|SIMILAR]->() RETURN r"],
     ["GRAPH.EXPLAIN", "{graph}", "MERGE (x:Tmp3 {k: 1}) ON CREATE SET x.c = 1 ON MATCH SET x += {m: 2} RETURN x"],
-    # A second graph with ONE label. A node's labels are read by a different
-    # route on a narrow schema (a point probe, up to `LABEL_PROBE_MAX` labels)
-    # than on a wide one (a row iterator), and the schema width is a property of
-    # the whole graph: this graph carries well over six labels, so every row on
-    # it takes the wide route and the narrow one is unreachable from here. The
-    # "narrow schema" rows below run against this graph instead.
+    # A second graph with ONE label. Schema width is a property of the whole
+    # graph, and the main graph carries well over six labels, so a one-label
+    # schema is unreachable from it. The "narrow schema" rows below run against
+    # this graph instead and are compared with the same rows on the main
+    # graph, to show how a per-node label read depends on schema width.
     ["GRAPH.QUERY", "{graph}_narrow", "UNWIND range(0, 9999) AS i CREATE (:Person {id: i, name: 'p' + toString(i)})"],
 ]
 
