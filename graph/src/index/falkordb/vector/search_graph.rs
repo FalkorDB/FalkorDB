@@ -147,8 +147,8 @@ impl VectorSearchGraph {
         id: u64,
         links: &[u64],
     ) {
-        let was_hidden = self.tombstones.remove(id);
         let is_new = self.write_links(id, links);
+        let was_hidden = self.tombstones.remove(id);
         if is_new || was_hidden {
             self.record_count += 1;
         }
@@ -266,8 +266,8 @@ impl VectorSearchGraph {
     }
 
     /// The bytes the graph allocated, besides the struct itself. A block it shares with another
-    /// graph counts whole in both. Exact once [`Self::shrink_to_fit`] ran; before that, some of
-    /// the tombstones' spare room is missing. Walks every block.
+    /// graph counts whole in both. Exact once [`Self::shrink_to_fit`] ran, while ids are below
+    /// 11 x 2³²; before that, some of the tombstones' spare room is missing. Walks every block.
     pub fn memory_usage(&self) -> usize {
         either_width!(&self.records, blocks => blocks.memory_usage())
             + treemap_bytes(&self.tombstones)
