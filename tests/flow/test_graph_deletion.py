@@ -1049,27 +1049,24 @@ class testGraphDeletionFlow(FlowTestsBase):
 
     def test43_return_cascaded_edge_of_a_new_type(self):
         # The edge's type is new and its only edge is cascaded away by the
-        # DETACH DELETE in the same statement. The compact reply (what this
-        # client asks for) states the type by id, so the type has to be
-        # registered even though no edge of it survives; it used to panic the
-        # server on an unregistered type.
+        # DETACH DELETE in the same statement. No edge of it survives, so the
+        # type is not registered (#2946). The compact reply (what this client
+        # asks for) states a type by id and there is none to state, so the edge
+        # is null; it used to panic the server on an unregistered type.
         # https://github.com/FalkorDB/FalkorDB/issues/3447
         self.graph.delete()
 
         res = self.graph.query(
-            "CREATE (a {n: 1})-[r:NEW_TYPE {w: 5}]->(b {n: 2}) DETACH DELETE a RETURN r")
-        assert len(res.result_set) == 1
-        r = res.result_set[0][0]
-        assert r.relation == "NEW_TYPE"
-        assert r.properties == {"w": 5}
+            "CREATE (a {n: 1})-[r:NEW_TYPE {w: 5}]->(b {n: 2}) DETACH DELETE a "
+            "RETURN r, type(r), r.w")
+        assert res.result_set == [[None, "NEW_TYPE", 5]]
 
-        # as in C, the type stays registered with no edge carrying it
         res = self.graph.query("CALL db.relationshipTypes()")
-        assert res.result_set == [["NEW_TYPE"]]
+        assert res.result_set == []
         res = self.graph.query("MATCH ()-[e]->() RETURN count(e)")
         assert res.result_set[0][0] == 0
 
-        # a later edge of the type resolves the same, registered id
+        # a later edge of the type registers it
         self.graph.query("CREATE ()-[:NEW_TYPE]->()")
         res = self.graph.query("MATCH ()-[e]->() RETURN type(e), count(e)")
         assert res.result_set == [["NEW_TYPE", 1]]

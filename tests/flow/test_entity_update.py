@@ -481,8 +481,10 @@ class testEntityUpdate():
         self.validate_node_labels(self.graph, labels, 0)
 
         # call set prior to remove
+        # (`labels_added` counts labels new to the schema: no node keeps this
+        # one, so it does not get there)
         result = self.graph.query(f"MATCH (n) SET n:{':'.join(labels)} REMOVE n:{':'.join(labels)} RETURN 1")
-        assert result.labels_added == 1
+        assert result.labels_added == 0
         assert result.labels_removed == 1
         self.validate_node_labels(self.graph, labels, 0)
 
@@ -544,7 +546,8 @@ class testEntityUpdate():
         self.validate_node_labels(self.graph, labels_to_remove, 0)
 
         result = self.graph.query(f"MERGE (n:{':'.join(labels_to_remove)})  REMOVE n:{':'.join(labels_to_remove)} RETURN 1")
-        assert result.labels_added == 1
+        # no node keeps the label, so it is not added to the schema
+        assert result.labels_added == 0
         assert result.labels_removed == 1
         self.validate_node_labels(self.graph, labels_to_remove, 0)
 

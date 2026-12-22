@@ -229,9 +229,10 @@ class testMaxFlow(FlowTestsBase):
     def test_03_max_flow_no_path_between_source_and_sink(self):
         """Two disconnected nodes yield zero flow."""
         self.graph.query("""
-            CREATE (:Node {name:'A'})-[e:PIPE {cap:1}]->(:Node {name:'B'})
-            DELETE e
+            CREATE (:Node {name:'A'})-[:PIPE {cap:1}]->(:Node {name:'B'})
         """)
+        # In a query of its own: one that creates the edge too leaves no PIPE type.
+        self.graph.query("MATCH ()-[e:PIPE]->() DELETE e")
         result = self.graph.query("""
             MATCH (s:Node {name:'A'}), (t:Node {name:'B'})
             CALL algo.maxFlow({
