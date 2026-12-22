@@ -32,6 +32,7 @@ from typing import ClassVar
 import yaml
 from click.testing import CliRunner
 
+from falkorbench import contract
 from falkorbench import nightly as nightly_package
 from falkorbench.cli import cli
 from falkorbench.nightly import dashboard
@@ -596,6 +597,110 @@ class RunPage(Workspace):
         self.assertTrue(
             path.read_text().startswith("earlier step\n## Perf nightly 2026-11-24: GREEN")
         )
+
+
+class ShownVerdict(Workspace):
+    """A check broken only where the baseline breaks it too reads "broken (baseline too)" in the
+    run's summary (#4364). Only the shown word changes: the night stays red and its Chat line
+    names the check as before; anything that got worse than the baseline reads "regression"."""
+
+    SHARED: ClassVar[list] = [("s03 in-load: updated_ann_miss_top10 == 0", True, 3886)]
+
+    def table_row(self, check: dict) -> str:
+        night = nightly("red", [check])
+        summary = report.summary_markdown(night, "red", "", {})
+        return next(line for line in summary.splitlines() if line.startswith("| soak-s03 |"))
+
+    def test_a_check_whose_every_regression_the_baseline_shares_reads_broken_baseline_too(self):
+        shared = broken_result("soak-s03", self.SHARED)
+        night = nightly("red", [result("micro-hw", "pass"), shared])
+        self.assertEqual(contract.validate_nightly(night), [])
+        self.assertEqual(report.shown_verdict(shared), "broken (baseline too)")
+        _, line, summary = self.summary(night)
+        self.assertIn("## Perf nightly 2026-11-24: RED", summary)
+        self.assertIn("| soak-s03 | broken (baseline too) | one line |", summary)
+        self.assertIn("| micro-hw | pass | one line |", summary)
+        # The break keeps its row in the baseline-too table, and the night its issue link.
+        self.assertIn(
+            "| soak-s03 | s03 in-load: updated\\_ann\\_miss\\_top10 == 0 | yes |", summary
+        )
+        self.assertIn("[Open an issue for this regression]", summary)
+        self.assertTrue(
+            line.startswith(
+                "Perf nightly 2026-11-24: RED (soak-s03; broken on the candidate: soak-s03: "
+                "s03 in-load: updated_ann_miss_top10 == 0 (baseline too: yes, #3886))"
+            ),
+            line,
+        )
+        self.assertEqual(shared["verdict"], "regression")
+        # Several breaks, all shared, paired by name whatever their order.
+        both = broken_result(
+            "soak-s03", [*self.SHARED, ("s03 range index finds every chunk", True, None)]
+        )
+        both["broken"].reverse()
+        self.assertEqual(report.shown_verdict(both), "broken (baseline too)")
+
+    def test_anything_worse_than_the_baseline_reads_regression(self):
+        candidate_only = broken_result(
+            "soak-s03", [*self.SHARED, ("s03 counts add up", False, None)]
+        )
+        latency = broken_result("soak-s03", self.SHARED)
+        latency["findings"].append(UNWIND)
+        rows = broken_result("soak-s03", self.SHARED)
+        rows["findings"].append(
+            finding("IC9 rows", "rows", 3, 4, None, None) | {"direction": "mismatch"}
+        )
+        valid = {
+            "a break only the candidate has": candidate_only,
+            "a latency regression": latency,
+            "a row count that differs": rows,
+        }
+        for why, check in valid.items():
+            with self.subTest(why):
+                self.assertEqual(contract.validate_result(check), [])
+                self.assertEqual(report.shown_verdict(check), "regression")
+                self.assertTrue(self.table_row(check).startswith("| soak-s03 | regression |"))
+
+    def test_a_check_that_cannot_say_its_breaks_are_all_shared_reads_regression(self):
+        def shared(**change) -> dict:
+            check = broken_result("soak-s03", self.SHARED)
+            for key, value in change.items():
+                if value is None:
+                    del check[key]
+                else:
+                    check[key] = value
+            return check
+
+        cases = {
+            # Before v1.14 there is no `broken` to read.
+            "no broken field": shared(broken=None),
+            "broken not a list": shared(broken={"name": self.SHARED[0][0]}),
+            "an entry for another check": shared(
+                broken=[
+                    {"name": "s03 other", "baseline_too": True, "issue": None, "introduced": False}
+                ]
+            ),
+            "no entry for the break": shared(broken=[]),
+            # The cap may have cut a break only the candidate has; a part was not measured.
+            "findings cut": shared(incomplete="findings truncated: 50 of 61 kept"),
+            "a part unmeasured": shared(incomplete="s09 did not complete"),
+        }
+        for value in (False, None, "true", 1):
+            entry = {
+                "name": self.SHARED[0][0],
+                "baseline_too": value,
+                "issue": 3886,
+                "introduced": False,
+            }
+            cases[f"baseline_too {value!r}"] = shared(broken=[entry])
+        for why, check in cases.items():
+            with self.subTest(why):
+                self.assertEqual(report.shown_verdict(check), "regression")
+                self.assertTrue(self.table_row(check).startswith("| soak-s03 | regression |"))
+        for verdict in ("pass", "error"):
+            with self.subTest(verdict):
+                check = shared(verdict=verdict)
+                self.assertEqual(report.shown_verdict(check), verdict)
 
 
 class TextSafety(Workspace):
