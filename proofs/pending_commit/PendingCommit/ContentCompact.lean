@@ -244,6 +244,21 @@ theorem spanGet_eq (es : List Entry) (h : Sorted es) (k : Nat) : spanGet es k = 
     · have := hlo j h1; omega
     · have := hhi j h1 hj; omega
 
+/-- `SpanRef::heap_value`: the entry the binary search finds for `k`, if it is an out-of-line
+value (`Tag::Heap`); `none` for a missing attribute or an inline one. -/
+def spanHeap (es : List Entry) (k : Nat) : Option String :=
+  match spanGet es k with
+  | some (.heap s) => some s
+  | _ => none
+
+-- RUST graph/src/graph/attribute_store.rs `SpanRef::heap_value` [PROVEN] Content.spanHeap_eq (first-match lookup, kept when out of line; the vector index's batch read models what it returns as `look`, proofs/vector_index AttributeBatchRead)
+/-- **`spanHeap_eq`**: `heap_value` is the first-match lookup, kept when out of line. -/
+theorem spanHeap_eq (es : List Entry) (h : Sorted es) (k : Nat) :
+    spanHeap es k = match get es k with
+      | some (.heap s) => some s
+      | _ => none := by
+  rw [spanHeap, spanGet_eq es h]
+
 -- RUST graph/src/graph/attribute_store.rs `SpanRef::len` [PROVEN] Content.spanRef_len
 /-- `SpanRef::len` (:851) is the span's length; `entries` (:845) and `iter`
 (:867) are the span itself (values via `Pack.unpack`). -/
