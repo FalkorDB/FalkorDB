@@ -5,3 +5,4 @@ import VectorIndex.AttributeBatchRead
 import VectorIndex.Graph
 import VectorIndex.LinkBlocks
 import VectorIndex.SearchGraph
+import VectorIndex.Search

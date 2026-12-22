@@ -1291,18 +1291,6 @@ impl AttributeStore {
         }
     }
 
-    /// Early prefetch, for ids a search will likely read next (in queries
-    /// only, #4030's Design): the first two stages of
-    /// [`Self::prefetch_vectors`], each id's block and then its slot.
-    pub fn prefetch_slots(
-        &self,
-        ids: &[u64],
-    ) {
-        for batch in ids.chunks(PREFETCH_BATCH) {
-            self.prefetch_blocks_and_slots(batch);
-        }
-    }
-
     /// Stages 1 and 2 of [`Self::prefetch_vectors`] for one batch: asks for
     /// each id's block, then reads the block and asks for the id's slot.
     /// Returns each id's block and slot, the slot not yet read; `None` where
@@ -2988,13 +2976,12 @@ mod tests {
         Ok(())
     }
 
-    /// After `prefetch_vectors` or `prefetch_slots`, every version reads
-    /// exactly what it read before; neither allocates.
+    /// After `prefetch_vectors`, every version reads exactly what it read
+    /// before; it allocates nothing.
     #[test]
     fn a_prefetch_changes_nothing_any_version_reads() {
         check_prefetch_changes_nothing(|store, ids, attr_idx, dimension| {
             store.prefetch_vectors(ids, attr_idx, dimension);
-            store.prefetch_slots(ids);
         })
         .unwrap();
     }
@@ -3071,14 +3058,12 @@ mod tests {
     /// should ask for them: per batch of 32 ids, each stage across the batch
     /// before the next; a field read alone at its own address (a slot, a
     /// value, a header), a range by each of its lines (a block, the entries,
-    /// the floats). `stages` stops early (2 for `prefetch_slots`). Computed
-    /// from the blocks' fields directly.
+    /// the floats). Computed from the blocks' fields directly.
     fn lines_read(
         store: &AttributeStore,
         ids: &[u64],
         attr_idx: u16,
         dimension: usize,
-        stages: usize,
     ) -> Vec<(usize, CacheLevel)> {
         use CacheLevel::{L1, L2};
         let mut asked = Vec::new();
@@ -3119,9 +3104,6 @@ mod tests {
                     .filter_map(|&id| slot(id))
                     .map(|(_, slot)| (from_ref(slot).addr(), L1)),
             );
-            if stages == 2 {
-                continue;
-            }
             asked.extend(
                 batch
                     .iter()
@@ -3170,17 +3152,13 @@ mod tests {
         let v = store.get_attr_id(&name("v")).unwrap() as u16;
         // 40 is in block 0 with no slot, 9,999 in no block.
         let asked = [2, 40, 1, 3, 9_999, 4, 5];
-        let expected = lines_read(&store, &asked, v, 100, 5);
+        let expected = lines_read(&store, &asked, v, 100);
         // Anchored by hand: 3 vectors of 100 floats from a line's start, 7
         // lines each into the second level, the 3-float one too.
         assert_eq!(expected.iter().filter(|line| line.1 == L2).count(), 3 * 7);
         assert_eq!(
             prefetched(|| store.prefetch_vectors(&asked, v, 100)),
             expected
-        );
-        assert_eq!(
-            prefetched(|| store.prefetch_slots(&asked)),
-            lines_read(&store, &asked, v, 100, 2)
         );
 
         // Several batches, at every version of the random writes.
@@ -3194,11 +3172,7 @@ mod tests {
         for version in &versions {
             assert_eq!(
                 prefetched(|| version.prefetch_vectors(&asked, v, DIMENSION)),
-                lines_read(version, &asked, v, DIMENSION, 5)
-            );
-            assert_eq!(
-                prefetched(|| version.prefetch_slots(&asked)),
-                lines_read(version, &asked, v, DIMENSION, 2)
+                lines_read(version, &asked, v, DIMENSION)
             );
         }
     }
