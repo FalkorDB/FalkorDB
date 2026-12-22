@@ -192,44 +192,53 @@ impl<'a> MergeOp<'a> {
     ) -> Result<u64, String> {
         let mut hasher = rustc_hash::FxHasher::default();
 
-        // Hash nodes in the pattern
-        for node in pattern.nodes() {
-            if let Some(value) = vars.get_by_id(node.alias.id) {
-                value.hash(&mut hasher);
-            } else {
-                for label in node.labels.iter() {
-                    label.hash(&mut hasher);
-                }
-                let attrs = ExprEval::from_runtime(self.runtime).eval(
-                    &node.attrs,
-                    node.attrs.root().idx(),
-                    Some(vars),
-                    None,
-                )?;
+        // Which entities are bound is the plan's to say, not the row's: the
+        // planner strips every variable an earlier clause bound from the
+        // create pattern (`filter_visited`), so each node here is one this
+        // MERGE creates, as `create_batch` assumes too. Its slot in the input
+        // row is not evidence either way: it can hold a value that is not
+        // this node's (an unbound in-range slot reads as `Null`, a slot leaked
+        // from an earlier scope reads as whatever was there). Hashing that
+        // value instead of the node's labels and properties gave every row
+        // the same hash, so the first row's node was reused for all (#4072).
+        let nodes = pattern.nodes();
+        for node in nodes {
+            for label in node.labels.iter() {
+                label.hash(&mut hasher);
+            }
+            let attrs = ExprEval::from_runtime(self.runtime).eval(
+                &node.attrs,
+                node.attrs.root().idx(),
+                Some(vars),
+                None,
+            )?;
 
-                if let Value::Map(ref map) = attrs {
-                    for (key, value) in map.iter() {
-                        if matches!(value, Value::Null) {
-                            return Err(format!(
-                                "Cannot merge node using null property value for key '{key}'"
-                            ));
-                        }
+            if let Value::Map(ref map) = attrs {
+                for (key, value) in map.iter() {
+                    if matches!(value, Value::Null) {
+                        return Err(format!(
+                            "Cannot merge node using null property value for key '{key}'"
+                        ));
                     }
                 }
-
-                attrs.hash(&mut hasher);
             }
+
+            attrs.hash(&mut hasher);
         }
 
         // Hash relationships in the pattern
         for rel in pattern.relationships() {
             rel.types.hash(&mut hasher);
 
-            if let Some(value) = vars.get_by_id(rel.from.alias.id) {
-                value.hash(&mut hasher);
-            }
-            if let Some(value) = vars.get_by_id(rel.to.alias.id) {
-                value.hash(&mut hasher);
+            // An endpoint this MERGE creates is identified by its place in
+            // the pattern (its labels and properties are hashed above); only
+            // an endpoint bound by an earlier clause is read from the row.
+            for endpoint in [&rel.from, &rel.to] {
+                if let Some(pos) = nodes.iter().position(|n| n.alias.id == endpoint.alias.id) {
+                    pos.hash(&mut hasher);
+                } else {
+                    vars.get_by_id(endpoint.alias.id).hash(&mut hasher);
+                }
             }
 
             let attrs = ExprEval::from_runtime(self.runtime).eval(
