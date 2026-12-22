@@ -232,7 +232,7 @@ structure Pending where
   stagedLabelsRemoved : Nat := 0
 deriving Repr
 
--- RUST graph/src/runtime/pending.rs `Pending::effects_count` [PROVEN] Emit.effectsCount (one term per staged relationship: the id-list lengths of `createdRelTypes` = `created_rel_types.len()`, effectsCount_per_relationship; counts 2 per cancelled node/relationship since #3461), Emit.gate_zero_stream, Emit.gate_ships_of_cancelled, Emit.gate_ships_cancelled, Emit.cancelled_edge_attr_ships, Emit.gate_keeps_staged_removal (#3459: + staged_labels_removed), Emit.gate_drops_schema_only (BUG W2-effects-1: the cancelled half fixed by #3461; schema-only writes still dropped)
+-- RUST graph/src/runtime/pending.rs `Pending::effects_count` [PROVEN] Emit.effectsCount (one term per staged relationship: the id-list lengths of `createdRelTypes` = `created_rel_types.len()`, effectsCount_per_relationship; counts 2 per cancelled node/relationship since #3461), Emit.gate_zero_stream, Emit.gate_ships_of_cancelled, Emit.gate_ships_cancelled, Emit.cancelled_edge_attr_ships, Emit.gate_keeps_staged_removal (#3459: + staged_labels_removed); since #4403 the count no longer gates the emitter (Emit.commitShips_eq), schema-only writes ship: Emit.gate_ships_schema_only
 /-- `Pending::effects_count` (`runtime/pending.rs`), term for term (`created_rel_types.len()` is the
     number of staged relationships: the sum of the id-list lengths of `createdRelTypes`).
     Since #3461 (f203972c5) a cancelled node or relationship counts twice (its
@@ -294,10 +294,11 @@ def forEachRecord (p : Pending) (g : Schema) : List Rec :=
   ++ (if p.deletedNodes.isEmpty then [] else [Rec.deleteNode p.deletedNodes []])
   ++ digestCancelled p g
 
--- RUST graph/src/runtime/ops/commit.rs `<CommitOp as Iterator>::next` [PROVEN] Emit.commitShips, Emit.commitShips_eq_iff (W2-effects-1: fixed by #3461/#3459, the gate now counts cancelled entities and staged_labels_removed: gate_ships_of_cancelled, gate_keeps_staged_removal)
-/-- `CommitOp` (`runtime/ops/commit.rs`): `if estimated > 0 { buf.build(..) }`. -/
+-- RUST graph/src/runtime/ops/commit.rs `<CommitOp as Iterator>::next` [PROVEN] Emit.commitShips, Emit.commitShips_eq (W2-effects-1 fixed by #4403: with `build_effects` the emitter runs on every commit, not gated on `effects_count`; an empty buffer is dropped by `take_effects_buffer`): gate_ships_schema_only, gate_ships_of_cancelled, gate_keeps_staged_removal
+/-- `CommitOp` (`runtime/ops/commit.rs`), with `build_effects` set: `buf.build(..)` on every
+    commit (since #4403 no longer behind `effects_count() > 0`). -/
 def commitShips (p : Pending) (g : Schema) : List Rec :=
-  if effectsCount p > 0 then forEachRecord p g else []
+  forEachRecord p g
 
 /-! ## What the gate drops -/
 
@@ -316,13 +317,11 @@ theorem sum_zero_nil {α : Type} : ∀ l : List (α × List Nat),
 theorem filter_nil_of_sub {α} (p : α → Bool) (l : List α) (h : l = []) : l.filter p = [] := by
   subst h; rfl
 
--- RUST graph/src/effects/v3/emit.rs `for_each_record` [PROVEN] Emit.gate_zero_stream, Emit.commitShips_eq_iff (record-opcode granularity); emit-then-apply with cancellation (CancelGap): #3448 (fixed by #3459): no RemoveLabels for a created/cancelled node is staged any more, ReplayApplies holds: fixed3448_replay_applies; when every allocated relationship type is registered, relIdsCovered_of_registered proves each id reaches a CREATE_EDGE; since #3461 commit registers every cancelled type: relIdsCovered_after_commit (#3447 fixed)
-/-- **The gate is complete for everything it counts, and blind to exactly two
-    things.** When `effects_count` is zero, the stream the emitter *would* have
-    written consists of the schema additions and the cancelled pairs, nothing
-    else. So `commitShips` drops a non-empty payload precisely when the query
-    registered a name or cancelled an entity and did nothing `effects_count`
-    sees. -/
+-- RUST graph/src/effects/v3/emit.rs `for_each_record` [PROVEN] Emit.gate_zero_stream, Emit.commitShips_eq (record-opcode granularity); emit-then-apply with cancellation (CancelGap): #3448 (fixed by #3459): no RemoveLabels for a created/cancelled node is staged any more, ReplayApplies holds: fixed3448_replay_applies; when every allocated relationship type is registered, relIdsCovered_of_registered proves each id reaches a CREATE_EDGE; since #3461 commit registers every cancelled type: relIdsCovered_after_commit (#3447 fixed)
+/-- **`effects_count` is blind to exactly two things.** When it is zero, the
+    stream the emitter writes consists of the schema additions and the cancelled
+    pairs, nothing else. This is why `effects_count` cannot gate the emitter
+    (W2-effects-1, fixed by #4403: `commitShips_eq`). -/
 theorem gate_zero_stream (p : Pending) (g : Schema) (h : effectsCount p = 0) :
     forEachRecord p g = schemaAdditions g p.baseline ++ digestCancelled p g := by
   unfold effectsCount at h
@@ -345,22 +344,17 @@ theorem gate_zero_stream (p : Pending) (g : Schema) (h : effectsCount p = 0) :
   simp [forEachRecord, h1, hc, h3, h4, h6, h8, hr]
   exact fun a b hm => h9 (a, b) hm
 
-/-- Soundness of the gate, stated the way a fix would need it: the commit ships
-    what the emitter would write **iff** the count is positive or the would-be
-    stream is empty. -/
-theorem commitShips_eq_iff (p : Pending) (g : Schema) :
-    commitShips p g = forEachRecord p g ↔ effectsCount p > 0 ∨ forEachRecord p g = [] := by
-  unfold commitShips
-  by_cases h : effectsCount p > 0
-  · simp [h]
-  · simp only [h, ↓reduceIte, false_or]
-    exact ⟨fun e => e.symm, fun e => e.symm⟩
+/-- **#4403, W2-effects-1 fixed**: every commit ships exactly what the emitter
+    writes, whatever `effects_count` says; in particular a non-empty stream is
+    never dropped. -/
+theorem commitShips_eq (p : Pending) (g : Schema) :
+    commitShips p g = forEachRecord p g := rfl
 
-/-! ### Counterexamples (both reproduced against the real code)
+theorem commitShips_ne_nil (p : Pending) (g : Schema) (h : forEachRecord p g ≠ []) :
+    commitShips p g ≠ [] := by
+  rw [commitShips_eq]; exact h
 
-    `graph/tests/lean_effects_emit_apply.rs`:
-    `fully_cancelled_write_ships_nothing_and_next_payload_is_refused` and
-    `schema_only_write_ships_nothing_and_next_payload_is_refused`. -/
+/-! ### Former counterexamples, now shipped -/
 
 /-- `CREATE (a:A {p: 1}) DELETE a` on an empty graph: label `A` and attribute
     `p` are registered, node 0 is reserved and cancelled; `effects_count = 0`. -/
@@ -382,23 +376,19 @@ theorem gate_ships_cancelled :
 /-- **#3461**: any segment that cancelled a node or a relationship passes the
     gate, so its cancelled pairs (and the schema it registered) ship. -/
 theorem gate_ships_of_cancelled (p : Pending) (g : Schema)
-    (h : p.cancelledNodes ≠ [] ∨ p.cancelledRels ≠ []) : commitShips p g = forEachRecord p g := by
-  have hpos : effectsCount p > 0 := by
-    unfold effectsCount
-    rcases h with h | h
-    · have := List.length_pos_iff.mpr h; omega
-    · have := List.length_pos_iff.mpr h; omega
-  simp [commitShips, hpos]
+    (_h : p.cancelledNodes ≠ [] ∨ p.cancelledRels ≠ []) : commitShips p g = forEachRecord p g :=
+  commitShips_eq p g
 
 /-- `OPTIONAL MATCH (n:Nope) SET n:L6`: `L6` registered, nothing else. -/
 def pSchemaOnly : Pending := { pCancelled with cancelledNodes := [] }
 def gSchemaOnly : Schema := ⟨["L6"], [], []⟩
 
-theorem gate_drops_schema_only :
+/-- **#4403 (W2-effects-1 fixed)**: `effects_count` is 0, yet the commit ships
+    `L6`'s registration. -/
+theorem gate_ships_schema_only :
     effectsCount pSchemaOnly = 0 ∧
-    forEachRecord pSchemaOnly gSchemaOnly = [.addLabel 0 "L6"] ∧
-    commitShips pSchemaOnly gSchemaOnly = [] := by
-  refine ⟨rfl, ?_, rfl⟩
+    commitShips pSchemaOnly gSchemaOnly = [.addLabel 0 "L6"] := by
+  refine ⟨rfl, ?_⟩
   decide
 
 /-- `created_rel_types` maps each staged relationship id to its type, so the count has one term
@@ -406,7 +396,7 @@ per relationship, not per type: two relationships of one type count 2. -/
 theorem effectsCount_per_relationship :
     effectsCount { pSchemaOnly with createdRelTypes := [("T0", [0, 1])] } = 2 := by decide
 
-/-! ### Why a dropped payload is a divergence and not a no-op
+/-! ### Why a dropped payload would be a divergence and not a no-op
 
     The replica checks every `ADD_SCHEMA` id against the id its own dictionary
     assigns (`apply_add_schema`, `apply.rs`; `verify_id`, `apply.rs`).
