@@ -230,6 +230,11 @@ QUERIES = [
     Q("CASE",                False, "MATCH (p:Person) RETURN sum(CASE WHEN p.id % 3 = 0 THEN 1 WHEN p.id % 3 = 1 THEN 2 ELSE 3 END)", cg=True),
     Q("coalesce",            False, "MATCH (p:Person) RETURN count(coalesce(p.missing, p.id))", cg=True),
     Q("entity funcs",        False, "MATCH (p:Person {id: 7}) RETURN id(p), labels(p), keys(p), properties(p)"),
+    # Every float in a result is formatted on its way out, so these two rows
+    # differ in nothing but the column's type: `score` is a float, `age` an
+    # integer. The gap between them is what formatting floats costs.
+    Q("float column",        False, "MATCH (p:Person) RETURN p.score"),
+    Q("int column",          False, "MATCH (p:Person) RETURN p.age"),
     Q("RETURN DISTINCT",     False, "MATCH (p:Person) RETURN DISTINCT p.age", cg=True),
     Q("ORDER BY + LIMIT",    False, "MATCH (p:Person) RETURN p.name ORDER BY p.score DESC LIMIT 10", cg=True),
     Q("SKIP + LIMIT",        False, "MATCH (p:Person) RETURN p.id ORDER BY p.id SKIP 5000 LIMIT 100", cg=True),
