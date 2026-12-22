@@ -72,6 +72,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use thin_vec::ThinVec;
 
 /// Query result containing statistics and returned tuples.
 pub struct ResultSummary<'a> {
@@ -2034,6 +2035,20 @@ impl<'a> Runtime<'a> {
         let deleted = self.deleted_nodes.borrow();
         (!deleted.is_empty() && deleted.contains_key(&id))
             || self.pending.borrow().node_has_changes(id)
+    }
+
+    /// The labels of a node [`Self::node_differs_from_committed`] says reads
+    /// as committed, as list elements, straight from the label matrix. The
+    /// committed row has each label once and in id order, so no set is needed
+    /// to dedupe or overlay anything.
+    pub fn committed_node_labels(
+        &self,
+        id: NodeId,
+    ) -> ThinVec<Value> {
+        let g = self.graph();
+        g.get_node_label_ids(id)
+            .map(|l| Value::String(g.get_label_by_id(l)))
+            .collect()
     }
 
     pub fn get_node_labels(
