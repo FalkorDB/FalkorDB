@@ -64,134 +64,143 @@ fn parse_exponent(s: &[u8]) -> Option<i32> {
 /// bound does not hold for subnormals, so both are excluded and take the
 /// snprintf path.
 fn format_g_fast(
-    d: f64,
+    value: f64,
     precision: i32,
     out: &mut [u8; G_BUF_LEN],
 ) -> Option<usize> {
-    // `%g` treats precision 0 as 1. Above 15 the equivalence argument above no
+    // `%g` treats precision 0 as 1, but a negative precision as omitted (6), so
+    // that one is left to snprintf. Above 15 the equivalence argument above no
     // longer holds; subnormals (and non-finite values) break it too.
-    let p = precision.max(1) as usize;
-    if p > 15 || !(d.is_normal() || d == 0.0) {
+    if precision < 0 {
+        return None;
+    }
+    let max_digits = precision.max(1) as usize;
+    if max_digits > 15 || !(value.is_normal() || value == 0.0) {
         return None;
     }
 
     let mut ryu_buf = ryu::Buffer::new();
-    let s = ryu_buf.format_finite(d).as_bytes();
-    let (neg, s) = match s.split_first() {
+    let text = ryu_buf.format_finite(value).as_bytes();
+    let (neg, text) = match text.split_first() {
         Some((b'-', rest)) => (true, rest),
-        _ => (false, s),
+        _ => (false, text),
     };
 
     // Split ryu's output into mantissa digits and a power-of-ten exponent.
-    let (mantissa, mut exp) = match s.iter().position(|&c| c == b'e' || c == b'E') {
-        Some(i) => (&s[..i], parse_exponent(&s[i + 1..])?),
-        None => (s, 0),
+    let (mantissa, mut exp) = match text.iter().position(|&c| c == b'e' || c == b'E') {
+        Some(i) => (&text[..i], parse_exponent(&text[i + 1..])?),
+        None => (text, 0),
     };
 
     let mut digits = [0u8; 24];
-    let mut n = 0usize;
+    let mut digit_count = 0usize;
     let mut int_len = mantissa.len();
     for (i, &c) in mantissa.iter().enumerate() {
         if c == b'.' {
             int_len = i;
             continue;
         }
-        if !c.is_ascii_digit() || n == digits.len() {
+        if !c.is_ascii_digit() || digit_count == digits.len() {
             return None;
         }
-        digits[n] = c;
-        n += 1;
+        digits[digit_count] = c;
+        digit_count += 1;
     }
-    if n == 0 {
+    if digit_count == 0 {
         return None;
     }
 
     // Exponent of the leading digit, i.e. `x` in `d.ddd * 10^x`.
     exp += i32::try_from(int_len).ok()? - 1;
 
-    let leading_zeros = digits[..n].iter().take_while(|&&c| c == b'0').count();
-    if leading_zeros == n {
-        // The value is zero; `%g` renders it as a bare "0".
+    let leading_zeros = digits[..digit_count]
+        .iter()
+        .take_while(|&&c| c == b'0')
+        .count();
+    if leading_zeros == digit_count {
+        // The value is zero: the digits are a bare "0". The sign is written
+        // below from `neg`, so -0.0 comes out as "-0", as `%g` prints it.
         digits[0] = b'0';
-        n = 1;
+        digit_count = 1;
         exp = 0;
     } else {
-        digits.copy_within(leading_zeros..n, 0);
-        n -= leading_zeros;
+        digits.copy_within(leading_zeros..digit_count, 0);
+        digit_count -= leading_zeros;
         exp -= i32::try_from(leading_zeros).ok()?;
     }
-    while n > 1 && digits[n - 1] == b'0' {
-        n -= 1;
+    while digit_count > 1 && digits[digit_count - 1] == b'0' {
+        digit_count -= 1;
     }
 
-    if n > p {
+    if digit_count > max_digits {
         return None;
     }
 
-    let mut w = 0usize;
+    let mut written = 0usize;
     if neg {
-        out[w] = b'-';
-        w += 1;
+        out[written] = b'-';
+        written += 1;
     }
 
-    if exp < -4 || exp >= i32::try_from(p).ok()? {
+    if exp < -4 || exp >= i32::try_from(max_digits).ok()? {
         // Scientific style: one digit, optional fraction, `e`, signed exponent
         // padded to at least two digits.
-        out[w] = digits[0];
-        w += 1;
-        if n > 1 {
-            out[w] = b'.';
-            w += 1;
-            out[w..w + n - 1].copy_from_slice(&digits[1..n]);
-            w += n - 1;
+        out[written] = digits[0];
+        written += 1;
+        if digit_count > 1 {
+            out[written] = b'.';
+            written += 1;
+            out[written..written + digit_count - 1].copy_from_slice(&digits[1..digit_count]);
+            written += digit_count - 1;
         }
-        out[w] = b'e';
-        w += 1;
-        out[w] = if exp < 0 { b'-' } else { b'+' };
-        w += 1;
+        out[written] = b'e';
+        written += 1;
+        out[written] = if exp < 0 { b'-' } else { b'+' };
+        written += 1;
         let mag = exp.unsigned_abs();
         if mag > 999 {
             return None;
         }
         if mag >= 100 {
-            out[w] = b'0' + u8::try_from(mag / 100).ok()?;
-            w += 1;
+            out[written] = b'0' + u8::try_from(mag / 100).ok()?;
+            written += 1;
         }
-        out[w] = b'0' + u8::try_from((mag / 10) % 10).ok()?;
-        w += 1;
-        out[w] = b'0' + u8::try_from(mag % 10).ok()?;
-        w += 1;
+        out[written] = b'0' + u8::try_from((mag / 10) % 10).ok()?;
+        written += 1;
+        out[written] = b'0' + u8::try_from(mag % 10).ok()?;
+        written += 1;
     } else if exp >= 0 {
         let int_digits = exp as usize + 1;
-        if n <= int_digits {
-            out[w..w + n].copy_from_slice(&digits[..n]);
-            w += n;
-            for _ in n..int_digits {
-                out[w] = b'0';
-                w += 1;
+        if digit_count <= int_digits {
+            out[written..written + digit_count].copy_from_slice(&digits[..digit_count]);
+            written += digit_count;
+            for _ in digit_count..int_digits {
+                out[written] = b'0';
+                written += 1;
             }
         } else {
-            out[w..w + int_digits].copy_from_slice(&digits[..int_digits]);
-            w += int_digits;
-            out[w] = b'.';
-            w += 1;
-            out[w..w + n - int_digits].copy_from_slice(&digits[int_digits..n]);
-            w += n - int_digits;
+            out[written..written + int_digits].copy_from_slice(&digits[..int_digits]);
+            written += int_digits;
+            out[written] = b'.';
+            written += 1;
+            out[written..written + digit_count - int_digits]
+                .copy_from_slice(&digits[int_digits..digit_count]);
+            written += digit_count - int_digits;
         }
     } else {
-        out[w] = b'0';
-        w += 1;
-        out[w] = b'.';
-        w += 1;
+        out[written] = b'0';
+        written += 1;
+        out[written] = b'.';
+        written += 1;
         for _ in 0..(-exp - 1) {
-            out[w] = b'0';
-            w += 1;
+            out[written] = b'0';
+            written += 1;
         }
-        out[w..w + n].copy_from_slice(&digits[..n]);
-        w += n;
+        out[written..written + digit_count].copy_from_slice(&digits[..digit_count]);
+        written += digit_count;
     }
 
-    Some(w)
+    Some(written)
 }
 
 /// `%.*g` via libc, for the cases [`format_g_fast`] declines.
@@ -280,7 +289,7 @@ mod tests {
             1e-100,
             1e308,
             5e-324,
-            2.2250738585072014e-308,
+            2.225_073_858_507_201_4e-308,
             f64::MIN,
             f64::MAX,
             f64::MIN_POSITIVE,
@@ -296,6 +305,16 @@ mod tests {
         ];
         for d in cases {
             for p in [1, 2, 5, 6, 14, 15, 16, 17] {
+                assert_matches_libc(d, p);
+            }
+        }
+    }
+
+    /// `%.*g` reads a negative precision as omitted (6 digits), not as 1.
+    #[test]
+    fn matches_libc_on_negative_precision() {
+        for d in [100_000.0, 123_456.789, 0.5, -0.0] {
+            for p in [-1, -6, i32::MIN] {
                 assert_matches_libc(d, p);
             }
         }
