@@ -137,6 +137,7 @@ Out of this project's files but seen while probing: 2000 chained `UNWIND [1] AS 
 | `C/Graph.lean`, `C/Components.lean`, `C/IR.lean`, `C/Fmt.lean` | `ast.rs`: `QueryGraph`, connected components, `QueryIR` validation, `Display` |
 | `C/ClauseBugs.lean`, `C/PatternBugs.lean` | The clause- and pattern-level counterexamples |
 | `C/PredicateBugs.lean` | `PredEndsBeforeClause` (a WHERE pattern predicate ends before a clause keyword) and its counterexamples |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `C/Oracle0.lean` | A small concrete expression oracle for running the clause models on examples |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 

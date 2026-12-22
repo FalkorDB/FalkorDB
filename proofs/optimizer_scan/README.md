@@ -109,6 +109,7 @@ There are no CONDITIONAL rows in this project.
 | `Cleanup.lean` | BFS walkers, `prune_all_node_scan_child`, `add_to_labels_filter`, the fixed-point driver, `IncludePending` handling, `utilizeIndex_sound` |
 | `ScanOrder.lean` | Hop orientation and ordering, filter placement (`place`, `runScoped`), `reorder_labels`, the primary label |
 | `ScanTree.lean` | `select_scan_node` helpers on a path-addressed tree: endpoint scores, `make_scan_subtree`, `filters_of`, `select_var_len_scan_node` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `repro.py` | Live repros for the index bugs, Rust vs C |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 

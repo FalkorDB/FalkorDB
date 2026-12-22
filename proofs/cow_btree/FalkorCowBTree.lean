@@ -35,6 +35,7 @@ import FalkorCowBTree.StrTreeFan2
 import FalkorCowBTree.StrTreeReach
 import FalkorCowBTree.StrTreeReachCursor
 import FalkorCowBTree.StrTreeFuel
+import FalkorCowBTree.Pinned
 
 /-!
 # `cow_btree`: Lean 4 model and proofs

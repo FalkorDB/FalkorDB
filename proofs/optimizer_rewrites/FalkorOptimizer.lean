@@ -20,6 +20,7 @@ import FalkorOptimizer.IndexSeek
 import FalkorOptimizer.SeekSyntax
 import FalkorOptimizer.SeekRows
 import FalkorOptimizer.SeekRewrite
+import FalkorOptimizer.Pinned
 
 /-! ## Rust functions covered without a declaration of their own -/
 

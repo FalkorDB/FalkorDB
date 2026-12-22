@@ -118,6 +118,7 @@ There are no CONDITIONAL rows in this project.
 | `Fold.lean` | Constant folding (`nodeToValue`, `foldCall`), struct-constructor and regex rewrites |
 | `AggEq.lean` | `expr_ir_eq` (`exprIrEq`), structural equality, `replaceAgg` |
 | `CallBoundary.lean` | The `CALL {}` entry projection (namespace `Pr2845`) |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
@@ -145,6 +146,7 @@ Every function in `binder.rs` (and `Planner::fresh_var`) is PROVEN. "PROVEN" her
 
 - Expressions are abstracted to the names they mention. `NE` keeps only the expression variants the binder treats specially (comprehensions, quantifiers, reduce, pattern predicates, property access).
 - `bind_graph` is modelled as `defineName` per name; `Pattern.lean` has the node/relationship order. The sub-binders that `bind_ir` calls are parameters (`Subs`), each proven in its own file.
+- `bindNames` gives a pattern predicate's names type `any`, so the model accepts `MATCH (a)-[r]->(b) WHERE (r)-->() RETURN a`. The engine declares them as nodes and relationships and rejects it ("The alias 'r' was specified for both a node and a relationship").
 - The reserved-name formatting is a hypothesis (`KeysFresh`).
 - Function contracts are hypotheses: a function marked pure behaves the same at bind time and at run time; a struct constructor is the map function; a compiled regex behaves like the runtime regex.
 - The step from "two variables share an id" to "wrong answer" is shown by the Rust tests, not in Lean.

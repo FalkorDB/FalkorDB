@@ -25,6 +25,7 @@ import RedisLayer.ErrorText
 import RedisLayer.RelLookup
 import RedisLayer.EnvBuild
 import RedisLayer.Banner
+import RedisLayer.Pinned
 
 /-
 # redis_layer
