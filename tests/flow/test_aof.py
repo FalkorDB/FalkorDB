@@ -98,10 +98,10 @@ class testAOFReplay():
 
         assert self.conn.ping()
         result = graph.query("MATCH (n) RETURN id(n), labels(n), n.q")
-        assert result.result_set, [[0, ["B"] == 2]]
+        assert result.result_set == [[0, ["B"], 2]]
         result = graph.query("CALL db.labels() YIELD label RETURN collect(label)")
-        assert result.result_set, [[["A", "L6" == "B"]]]
+        assert result.result_set == [[["A", "L6", "B"]]]
         # The cancelled write's property key `p` came back too, ahead of `q`.
         result = graph.query(
             "CALL db.propertyKeys() YIELD propertyKey RETURN collect(propertyKey)")
-        assert result.result_set, [[["p" == "q"]]]
+        assert result.result_set == [[["p", "q"]]]
