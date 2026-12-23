@@ -418,7 +418,19 @@ class testRdbLoad():
             "UNION ALL MATCH ()-[e]->() RETURN size(e.v) AS s")
         assert res[1] == [[1], [1]]
 
-        # One past the cap: refused by CREATE and SET, on nodes and edges.
+        # A map around a value at the cap is one level past it: properties()
+        # refuses it, as a map projection does.
+        for q in ("MATCH (n) WHERE n.v IS NOT NULL RETURN properties(n)",
+                  "MATCH ()-[e]->() RETURN properties(e)",
+                  "MATCH (n) WHERE n.v IS NOT NULL RETURN n {.*}"):
+            try:
+                self.conn.execute_command("GRAPH.QUERY", "x", q)
+                assert False, f"built a map past the cap: {q}"
+            except redis.exceptions.ResponseError as e:
+                assert f"maximum depth of {MAX_VALUE_NESTING}" in str(e), q
+
+        # One past the cap: refused while it is built, before CREATE or SET
+        # sees it, on nodes and edges.
         past = deep.format(MAX_VALUE_NESTING + 1)
         for q in (f"CREATE ({{v: {past}}})",
                   f"CREATE ()-[:R {{v: {past}}}]->()",
@@ -428,7 +440,56 @@ class testRdbLoad():
                 self.conn.execute_command("GRAPH.QUERY", "x", q)
                 assert False, f"stored a too-deep value: {q}"
             except redis.exceptions.ResponseError as e:
-                assert f"nested up to {MAX_VALUE_NESTING} levels deep" in str(e)
+                assert f"maximum depth of {MAX_VALUE_NESTING}" in str(e)
+        assert self.conn.ping()
+
+    def test_runtime_built_nesting_is_bounded_on_read(self):
+        # A value only returned, or passed between clauses, is never stored,
+        # but it is still dropped and replied recursively: far past the cap it
+        # took the server down. Every way a query wraps a value is refused one
+        # level past the cap, and the server stays up.
+        self.conn.flushall()
+        self.conn.execute_command("GRAPH.QUERY", "x", "RETURN 1")
+
+        def holding(depth):
+            # `a` holds a list `depth` levels deep.
+            return f"WITH reduce(a = 1, i IN range(1, {depth}) | [a]) AS a "
+
+        # How far below the cap `a` sits, and the query that wraps it up to one
+        # past the cap.
+        wraps = {
+            "list literal": (0, "RETURN size([a])"),
+            "map literal": (0, "RETURN size(keys({k: a}))"),
+            "map projection": (0, "WITH a, {k: 1} AS m RETURN size(keys(m {.k, v: a}))"),
+            # Projected, so it is built: `size(<comprehension>)` alone only
+            # counts its elements.
+            "list comprehension": (0, "WITH [x IN [1] | a] AS l RETURN size(l)"),
+            "collect": (0, "UNWIND [1] AS x RETURN size(collect(a))"),
+            "list.insert": (0, "RETURN size(list.insert([], 0, a))"),
+            "list plus a map": (1, "WITH {k: a} AS m RETURN size([] + m)"),
+        }
+        for name, (below, wrap) in wraps.items():
+            q = holding(MAX_VALUE_NESTING - below) + wrap
+            try:
+                self.conn.execute_command("GRAPH.RO_QUERY", "x", q)
+                assert False, f"{name} built a value past the cap"
+            except redis.exceptions.ResponseError as e:
+                assert f"maximum depth of {MAX_VALUE_NESTING}" in str(e), name
+            # One level shallower, the same query runs.
+            self.conn.execute_command(
+                "GRAPH.RO_QUERY", "x", holding(MAX_VALUE_NESTING - below - 1) + wrap)
+
+        # Far past the cap, by a loop and by a chain of clauses: refused at the
+        # cap rather than built until the stack runs out.
+        chain = "WITH 1 AS a " + " ".join(
+            "WITH " + "[" * 200 + "a" + "]" * 200 + " AS a" for _ in range(150))
+        for q in (f"RETURN size(reduce(a = [], i IN range(1, 50000) | [a]))",
+                  chain + " RETURN size(a)"):
+            try:
+                self.conn.execute_command("GRAPH.RO_QUERY", "x", q)
+                assert False, "built a value far past the cap"
+            except redis.exceptions.ResponseError as e:
+                assert f"maximum depth of {MAX_VALUE_NESTING}" in str(e)
         assert self.conn.ping()
 
     def test_restore_v19_and_v20_without_cch_indexes(self):

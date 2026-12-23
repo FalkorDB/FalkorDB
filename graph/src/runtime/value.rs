@@ -24,6 +24,7 @@
 
 use arcstr::ArcStr;
 use json_escape::escape_str;
+use rustc_hash::FxHashMap;
 use std::{
     cell::RefCell,
     cmp::Ordering,
@@ -65,7 +66,8 @@ use crate::{
 /// frame (or a few) per level. A value deep enough exhausts the stack of the
 /// thread that touches it, which is an abort rather than an error. So every
 /// place a nested value can *enter* the engine refuses one deeper than this,
-/// and every recursive walk can then rely on the bound.
+/// every place a query *builds* one checks it with [`check_nesting`], and every
+/// recursive walk can then rely on the bound.
 ///
 /// On a release build a 2 MiB thread (Rust's default, and what the query pool
 /// runs on) frees a nested list of about 25,900 levels before its stack runs
@@ -79,6 +81,110 @@ pub const MAX_VALUE_NESTING: usize = 4096;
 #[must_use]
 pub fn value_nesting_error() -> String {
     format!("Value nesting exceeds the maximum depth of {MAX_VALUE_NESTING}")
+}
+
+/// Refuses a list or map about to be built from `children` when it would nest
+/// past [`MAX_VALUE_NESTING`].
+///
+/// Parsing, storage and the decoders bound the values a query starts from, but
+/// a query also builds values, and some of that building repeats: `reduce`
+/// wraps its accumulator once per element, and each `WITH [a] AS a` clause
+/// wraps `a` once more. Neither is bounded by how deeply the query text nests.
+/// So every place that builds a list or map around values the query already
+/// holds passes them here, and the bound holds for every value that exists.
+///
+/// A child that is not a list or map costs one comparison, so a container of
+/// scalars, nearly every one a query builds, pays nothing more. A list or map
+/// child is measured with [`height_within`].
+///
+/// # Errors
+/// [`value_nesting_error`] when the container would nest more than
+/// [`MAX_VALUE_NESTING`] deep.
+#[inline]
+pub fn check_nesting<'a>(children: impl IntoIterator<Item = &'a Value>) -> Result<(), String> {
+    // A path holds nodes and relationships only, so it is one level and always
+    // fits: only a list or map child can nest too deep.
+    let mut children = children.into_iter();
+    children
+        .find(|child| matches!(child, Value::List(_) | Value::Map(_)))
+        .map_or(Ok(()), |first| check_nested_children(first, &mut children))
+}
+
+/// [`check_nesting`] once a list or map child is found: `first`, then the
+/// children after it.
+fn check_nested_children<'a>(
+    first: &'a Value,
+    rest: &mut dyn Iterator<Item = &'a Value>,
+) -> Result<(), String> {
+    let mut measured = FxHashMap::default();
+    for child in std::iter::once(first).chain(rest) {
+        // The container being built is one level, so a child may be one level
+        // shorter than the bound.
+        if matches!(child, Value::List(_) | Value::Map(_)) {
+            height_within(child, MAX_VALUE_NESTING - 1, &mut measured)?;
+        }
+    }
+    Ok(())
+}
+
+/// How many levels the list, map or path `container` nests, `[]` and `{}`
+/// being one; an error once that is known to exceed `limit`.
+///
+/// One call per level, each on a stack with room for it (see
+/// [`stacker::maybe_grow`]), so at most `limit` calls deep. A list or map held
+/// in more than one place is measured once: `measured` keeps its height by
+/// address. `[acc, acc]` shares `acc` rather than copying it, and walking every
+/// path through such a value would double per level; `[i IN r | big]` holds
+/// `big` once per element. The values measured are borrowed for the whole
+/// check, so no address is freed and reused meanwhile.
+fn height_within(
+    container: &Value,
+    limit: usize,
+    measured: &mut FxHashMap<usize, usize>,
+) -> Result<usize, String> {
+    if limit == 0 {
+        return Err(value_nesting_error());
+    }
+    let address = match container {
+        Value::List(items) if Arc::strong_count(items) > 1 => Some(Arc::as_ptr(items).addr()),
+        Value::Map(map) if Arc::strong_count(map) > 1 => Some(Arc::as_ptr(map).addr()),
+        _ => None,
+    };
+    if let Some(&height) = address.and_then(|address| measured.get(&address)) {
+        return if height <= limit {
+            Ok(height)
+        } else {
+            Err(value_nesting_error())
+        };
+    }
+    let tallest_child = match container {
+        Value::List(items) | Value::Path(items) => tallest(items.iter(), limit - 1, measured)?,
+        Value::Map(map) => tallest(map.values(), limit - 1, measured)?,
+        _ => 0,
+    };
+    if let Some(address) = address {
+        measured.insert(address, tallest_child + 1);
+    }
+    Ok(tallest_child + 1)
+}
+
+/// The height of the tallest list, map or path among `children`, 0 if there is
+/// none; an error once that is known to exceed `limit`.
+fn tallest<'a>(
+    children: impl Iterator<Item = &'a Value>,
+    limit: usize,
+    measured: &mut FxHashMap<usize, usize>,
+) -> Result<usize, String> {
+    let mut tallest = 0;
+    for child in children {
+        if matches!(child, Value::List(_) | Value::Map(_) | Value::Path(_)) {
+            let height = stacker::maybe_grow(64 * 1024, 1024 * 1024, || {
+                height_within(child, limit, measured)
+            })?;
+            tallest = tallest.max(height);
+        }
+    }
+    Ok(tallest)
 }
 
 /// A trait for formatting values as JSON, similar to Display but for JSON output
@@ -1031,10 +1137,12 @@ impl Value {
                 Ok(Self::List(Arc::new(list)))
             }
             (Self::List(mut l), rhs) => {
+                check_nesting([&rhs])?;
                 Arc::make_mut(&mut l).push(rhs);
                 Ok(Self::List(l))
             }
             (lhs, Self::List(l)) => {
+                check_nesting([&lhs])?;
                 let mut new_list = thin_vec![lhs];
                 match Arc::try_unwrap(l) {
                     Ok(l_owned) => new_list.extend(l_owned),
@@ -2817,7 +2925,7 @@ mod sort_cmp_tests {
 
 #[cfg(test)]
 mod nesting_tests {
-    use super::{MAX_VALUE_NESTING, Value, value_nesting_error};
+    use super::{MAX_VALUE_NESTING, OrderMap, Value, check_nesting, value_nesting_error};
     use crate::graph::graphblas::serialization::{Decode, Encode, Reader, Writer, si_type};
     use std::{collections::VecDeque, sync::Arc};
     use thin_vec::thin_vec;
@@ -3041,6 +3149,114 @@ mod nesting_tests {
             drop(back);
             drop(v);
         });
+    }
+
+    /// `{k: v}`.
+    fn map_of(v: Value) -> Value {
+        let mut map = OrderMap::default();
+        map.insert("k".into(), v);
+        Value::Map(Arc::new(map))
+    }
+
+    #[test]
+    fn a_container_built_at_the_cap_is_accepted() {
+        // A list holding a value one level short of the cap is exactly at it.
+        let child = nested(MAX_VALUE_NESTING - 1);
+        assert_eq!(check_nesting([&child]), Ok(()));
+        // Scalars, wherever they sit among the children, add nothing.
+        let others = [Value::Int(1), Value::String("s".into()), Value::Null];
+        assert_eq!(check_nesting(others.iter().chain([&child])), Ok(()));
+        assert_eq!(check_nesting(&others), Ok(()));
+    }
+
+    #[test]
+    fn a_container_built_past_the_cap_is_refused() {
+        let child = nested(MAX_VALUE_NESTING);
+        assert_eq!(check_nesting([&child]), Err(value_nesting_error()));
+        // The deep child is found behind shallow ones.
+        let shallow = nested(3);
+        assert_eq!(
+            check_nesting([&Value::Int(1), &shallow, &child]),
+            Err(value_nesting_error())
+        );
+        // And deep inside a wide one: the walk does not follow the first
+        // element only.
+        let wide = Value::List(Arc::new(thin_vec![
+            Value::Int(1),
+            shallow,
+            nested(MAX_VALUE_NESTING - 1)
+        ]));
+        assert_eq!(check_nesting([&wide]), Err(value_nesting_error()));
+    }
+
+    #[test]
+    fn maps_and_paths_are_levels() {
+        // `{k: [[...]]}` around a list at the cap minus two is at the cap once
+        // wrapped; one more level, in a map or a list, is past it.
+        let at = map_of(nested(MAX_VALUE_NESTING - 2));
+        assert_eq!(check_nesting([&at]), Ok(()));
+        let past = map_of(map_of(nested(MAX_VALUE_NESTING - 2)));
+        assert_eq!(check_nesting([&past]), Err(value_nesting_error()));
+
+        // A path is one level: at the cap's last level it fits, below it not.
+        let mut v = Value::Path(Arc::new(thin_vec![Value::Node(0_u64.into())]));
+        for _ in 0..MAX_VALUE_NESTING - 2 {
+            v = Value::List(Arc::new(thin_vec![v]));
+        }
+        assert_eq!(check_nesting([&v]), Ok(()));
+        let v = Value::List(Arc::new(thin_vec![v]));
+        assert_eq!(check_nesting([&v]), Err(value_nesting_error()));
+    }
+
+    #[test]
+    fn a_wide_shared_list_is_scanned_once() {
+        // `[i IN range(1, 1000000) | big]`: a million references to one list of
+        // a million values. Scanned at each reference this would not finish.
+        let big = Value::List(Arc::new((0..1_000_000).map(Value::Int).collect()));
+        let refs = vec![big; 1_000_000];
+        assert_eq!(check_nesting(&refs), Ok(()));
+    }
+
+    #[test]
+    fn a_shared_list_is_walked_once() {
+        // Every level holds the one below it twice, as `[acc, acc]` builds it:
+        // 2^(levels) paths through a value of `levels` allocations. Walked
+        // path by path this would not finish.
+        let mut v = Value::Int(1);
+        for _ in 0..MAX_VALUE_NESTING - 1 {
+            v = Value::List(Arc::new(thin_vec![v.clone(), v]));
+        }
+        assert_eq!(check_nesting([&v, &v]), Ok(()));
+        let v = Value::List(Arc::new(thin_vec![v.clone(), v]));
+        assert_eq!(check_nesting([&v]), Err(value_nesting_error()));
+    }
+
+    #[test]
+    fn the_check_and_a_value_at_the_cap_fit_a_worker_stack() {
+        // The value the check accepts is dropped recursively, on the stack the
+        // query ran on.
+        on_worker_stack(|| {
+            let child = nested(MAX_VALUE_NESTING - 1);
+            check_nesting([&child]).unwrap();
+            let v = Value::List(Arc::new(thin_vec![child]));
+            drop(v);
+        });
+    }
+
+    #[test]
+    fn the_check_grows_its_stack_rather_than_overflow_it() {
+        // One call per level: on a stack far smaller than that many calls
+        // take, the check moves to a new stack segment as it runs low.
+        let child = nested(MAX_VALUE_NESTING - 1);
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(64 << 10)
+                .spawn_scoped(scope, || check_nesting([&child]))
+                .unwrap()
+                .join()
+                .unwrap()
+        })
+        .unwrap();
     }
 }
 

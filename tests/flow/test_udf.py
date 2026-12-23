@@ -1628,6 +1628,49 @@ class testUDF():
         except Exception as e:
             assert False, "Query should have succeeded"
 
+    def test_array_longer_than_the_heap_is_refused(self):
+        """
+        A result array holds no more elements than JS_HEAP_SIZE could. An
+        array's length costs the heap nothing until its elements are written,
+        so a longer one is mostly holes, refused before it is converted.
+        """
+
+        script = """
+        function Sparse(n) { const a = []; a.length = n; return a; }
+        function SparseVector() {
+            const a = []; a.length = 2 ** 32 - 1; a.__falkor_type = 'vecf32';
+            return a;
+        }
+        function Dense(n) { return new Array(n).fill(0); }
+        falkor.register('Sparse', Sparse);
+        falkor.register('SparseVector', SparseVector);
+        falkor.register('Dense', Dense);
+        """
+        self.db.udf_load("Big", script, True)
+
+        for q in ("RETURN size(Big.Sparse(2 ^ 32 - 1))",
+                  "RETURN size(Big.SparseVector())"):
+            try:
+                self.graph.query(q)
+                assert False, f"{q} converted an array longer than the heap"
+            except ResponseError as e:
+                assert "array longer than the JS heap could" in str(e), q
+        self.conn.ping()
+
+        # The bound follows JS_HEAP_SIZE: at 1 MiB, 65,536 elements.
+        previous = self.db.config_get("JS_HEAP_SIZE")
+        self.db.config_set("JS_HEAP_SIZE", 1024 * 1024)
+        try:
+            try:
+                self.graph.query("RETURN size(Big.Sparse(100000))")
+                assert False, "a 100,000-element array converted under a 1 MiB heap"
+            except ResponseError as e:
+                assert "array longer than the JS heap could" in str(e)
+            res = self.graph.query("RETURN size(Big.Dense(1000))").result_set
+            assert res == [[1000]]
+        finally:
+            self.db.config_set("JS_HEAP_SIZE", previous)
+
     def test_udf_timeout(self):
         """
         Test that UDF timeout is enforced

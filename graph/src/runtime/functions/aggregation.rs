@@ -37,7 +37,7 @@
 use super::{FnType, Functions, Type};
 use crate::runtime::{
     runtime::Runtime,
-    value::{CompareValue, DisjointOrNull, Value, sort_cmp_f64},
+    value::{CompareValue, DisjointOrNull, Value, check_nesting, sort_cmp_f64},
 };
 use std::{cmp::Ordering, sync::Arc};
 use thin_vec::thin_vec;
@@ -51,11 +51,15 @@ pub fn register(funcs: &mut Functions) {
         fn collect(_, args) {
             let mut iter = args.iter().cloned();
             match (iter.next(), iter.next()) {
-                (Some(a), Some(Value::Null)) => Ok(Value::List(Arc::new(thin_vec![a]))),
+                (Some(a), Some(Value::Null)) => {
+                    check_nesting([&a])?;
+                    Ok(Value::List(Arc::new(thin_vec![a])))
+                }
                 (Some(a), Some(Value::List(mut l))) => {
                     if a == Value::Null {
                         return Ok(Value::List(l));
                     }
+                    check_nesting([&a])?;
                     Arc::make_mut(&mut l).push(a);
                     Ok(Value::List(l))
                 }
@@ -377,6 +381,7 @@ fn collect_batch(
         Value::Null => Arc::new(thin_vec![]),
         _ => unreachable!("collect accumulator must be a List"),
     };
+    check_nesting(inputs)?;
     let v = Arc::make_mut(&mut list);
     v.reserve(inputs.len());
     for val in inputs {
