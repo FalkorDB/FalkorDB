@@ -92,11 +92,12 @@ impl Optimizer {
                 .plan
                 .root()
                 .indices_with(&mut self.traverser)
+                .filter(|&idx| matches!(self.plan.node(idx).data(), IR::Filter(_)))
                 .collect::<Vec<_>>();
 
             for idx in indices {
                 let IR::Filter(filter) = self.plan.node(idx).data() else {
-                    continue;
+                    unreachable!("only filter indices were collected");
                 };
 
                 // Find a CondVarLenTraverse child (possibly nested under other nodes)
