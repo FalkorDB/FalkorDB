@@ -4,6 +4,7 @@ import FalkorCore.Int64
 import FalkorCore.Float
 import FalkorCore.Value
 import FalkorCore.Range
+import FalkorCore.Pinned
 /-!
 # FalkorCore: shared foundations (orderings, float model, i64, `Value`, `range`) used by other projects.
 

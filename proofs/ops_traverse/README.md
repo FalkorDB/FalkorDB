@@ -128,6 +128,7 @@ Every bug was reproduced against a live server and compared with C before it was
 | `ExpandIntoPending.lean` | ExpandInto with pending deletes; property `LiveExpandInto`, proved for main |
 | `SlotFeed.lean` | How an Aggregate output row feeds a later CondTraverse across `WITH`: binder slot ids, the Aggregate row, the endpoint reads; property `ScopedRow`, met since #3579 (`aggRow_scoped`), and the #3372 query re-checked (`fixed3579_*`) |
 | `Drive.lean` | The emitter-driven `next` loops and LIMIT propagation |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project imports `proofs/graphblas_wrappers` and `proofs/versioned_matrix` (the multiply and the union iterators) and `proofs/ops_aggregate` (`edgeVerdict_eq_filterEval` is stated against `StreamOps.filterEval`).

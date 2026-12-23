@@ -1518,6 +1518,25 @@ class testUDF():
         except ResponseError as e:
             assert "unknown option given" in str(e).lower()
 
+    def test_subcommand_names_are_ascii(self):
+        """
+        Subcommand names ignore ASCII case only: a dotless i (U+0131), whose
+        Unicode uppercase is "I", does not spell LIST or INDEX_BUILD.
+        """
+
+        self.db.execute_command("GRAPH.UDF", "list")
+        try:
+            self.db.execute_command("GRAPH.UDF", "l\u0131st")
+            assert False, "Expected an unknown subcommand error"
+        except ResponseError as e:
+            assert "unknown" in str(e).lower()
+
+        try:
+            self.db.execute_command("GRAPH.DEBUG", "\u0131ndex_build")
+            assert False, "Expected an unknown subcommand error"
+        except ResponseError as e:
+            assert "unknown debug subcommand" in str(e).lower()
+
     def test_list_empty_registry(self):
         """
         When no UDF libraries are loaded, LIST should return an empty result.

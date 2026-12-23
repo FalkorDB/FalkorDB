@@ -97,6 +97,7 @@ There are no CONDITIONAL rows.
 | `EndpointPaged/Writes.lean` | Page-level `put`/`vacate`, `grow_to`, `reserve_exact` |
 | `EndpointPaged/Arc.lean` | `Arc` pages as a heap with strong counts: copy-on-write isolation |
 | `EndpointGraph.lean` | `Graph::restore` and `Graph::delete_implicit_edges`, whole: the first-pass starts, the restored index, the capacity fields, the returned edges, the staged documents, the index clear and the adjacency rule |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile builds three libraries, `FalkorEndpointIndex`, `EndpointPaged` and `EndpointGraph`; all are default targets. There are no path dependencies.

@@ -3,6 +3,7 @@ defaultTargets = ["FalkorExprSemantics"]
 
 [[lean_lib]]
 name = "FalkorExprSemantics"
+globs = ["FalkorExprSemantics", "FalkorExprSemantics.Pinned"]
 
 # Shared foundations (i64 helpers, compare Flag): proofs/core.
 [[require]]

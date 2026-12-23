@@ -73,6 +73,8 @@ def SZ_VALUE : Nat := 16
 def SZ_ARCSTR : Nat := 8
 def SZ_REL : Nat := 24
 def ARC_HDR : Nat := 16
+/-- `VECTOR_HEADER_BYTES` (shared_vector.rs): the cache line ahead of a vector's floats. -/
+def VEC_HDR : Nat := 64
 /-- `ARCSTR_HDR` in `arcstr_alloc_size` (value.rs): length and refcount words. -/
 def ARCSTR_HDR : Nat := 16
 
@@ -117,14 +119,14 @@ def heapSizeMap : List (Nat × Bool × Nat × HV) → Nat
 end
 
 mutual
--- RUST graph/src/runtime/value.rs `Value::amortized_heap_size` [PROVEN] amortized (ArcStr strings, #3966): heap_le_amortized, shares_le, arcstrShare_le
+-- RUST graph/src/runtime/value.rs `Value::amortized_heap_size` [PROVEN] amortized (ArcStr strings, #3966; a vector's whole allocation, never divided, #4353): heap_le_amortized, shares_le, arcstrShare_le
 def amortized : HV → Nat
   | .scalar => 0
   | .rel => SZ_REL
   | .str len stat rc => arcstrShare len stat rc
   | .list items cap rc => (ARC_HDR + cap * SZ_VALUE + amortizedList items) / rc
   | .map entries rc => (ARC_HDR + amortizedMap entries) / rc
-  | .vec _ cap rc => (ARC_HDR + cap * 4) / rc
+  | .vec len _ _ => VEC_HDR + len * 4
 def amortizedList : List HV → Nat
   | [] => 0
   | x :: xs => amortized x + amortizedList xs
@@ -199,7 +201,7 @@ theorem heap_le_amortized : ∀ (n : Nat) (h : HV), sizeOf h < n → Unshared h 
       · subst hu; simp only [heapSize, amortized]; rw [arcstrShare_unshared]; exact Nat.le_refl _
     | vec len cap rc =>
       simp only [Unshared] at hu; obtain ⟨rfl, hc⟩ := hu
-      simp [heapSize, amortized, ARC_HDR]; omega
+      simp [heapSize, amortized]
     | list items cap rc =>
       simp only [Unshared] at hu; obtain ⟨rfl, hc, hi⟩ := hu
       have := hl items (by simp at hs; omega) hi

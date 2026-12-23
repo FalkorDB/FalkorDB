@@ -11,6 +11,7 @@ import FalkorEffectsCodec.Cursor
 import FalkorEffectsCodec.ModRs
 import FalkorEffectsCodec.RecShape
 import FalkorEffectsCodec.IdLink
+import FalkorEffectsCodec.Pinned
 
 open FalkorCodec in
 #print axioms decodeV_encV

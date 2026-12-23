@@ -114,6 +114,7 @@ Also recorded, not a bug in this project's sense: `CREATE INDEX` on a new label 
 | `Accessors.lean` | Projections, newtypes, attribute getters |
 | `FirstRel.lean` | `first_node_with_relationships` (#3022): the unconditional `firstNodeWithRels_reads` and the `AdjExact` spec |
 | `AdjInv.lean` | `GInv` (`AdjExact` + dimensions + endpoint-index agreement) through every mutator; `Built_inv` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile has no path dependencies. `IdRust.lean` copies `proofs/id_space`'s model into list form rather than importing it.

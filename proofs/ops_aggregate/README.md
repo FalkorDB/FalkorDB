@@ -140,6 +140,7 @@ On main, `Discharge.lean` proves both hypotheses from `value_order` (`hc_main` f
 | `Ctors.lean` | `new` of Limit, Skip, Distinct, Project, Unwind, Sort and Commit |
 | `StreamOps.lean` | Filter, IncludePending and ProcedureCall |
 | `LoadCsv.lean` | LOAD CSV: SSRF filter, byte cap, pinned resolver, CSV records, path containment |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 This project depends on [`../value_order`](../value_order) (a Lake path dependency), which in turn depends on [`../core`](../core). `Value`, the float model, `sort_cmp` and the hash come from there; they are imported, not copied.

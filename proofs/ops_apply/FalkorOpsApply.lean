@@ -29,3 +29,4 @@ import FalkorOpsApply.Union
 import FalkorOpsApply.ForEach
 import FalkorOpsApply.Merge
 import FalkorOpsApply.MergeEager
+import FalkorOpsApply.Pinned

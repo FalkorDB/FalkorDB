@@ -4,6 +4,7 @@ import FalkorEffectsEmitApply.Apply
 import FalkorEffectsEmitApply.EmitDDL
 import FalkorEffectsEmitApply.Liveness
 import FalkorEffectsEmitApply.CancelGap
+import FalkorEffectsEmitApply.Pinned
 
 /-!
 # effects v3: emit / apply (wave 2)

@@ -96,6 +96,7 @@ One smaller observation, not filed:
 | `ApplyHelpers.lean` | `apply.rs`'s checks function by function: `verify_id`, `require_live`, `check_attr_shape`, error mapping, `apply_effects` |
 | `Liveness.lean` | The apply side on main: `Live.G`, `applyRec`, `BInv`, `apply_wf`, the Rust tests replayed by `decide` |
 | `CancelGap.lean` | Emit then apply with cancellation: `RelIdsCovered` and `ReplayApplies` and their fixed-state proofs; `relIdsCovered_of_registered` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies. [`../replication`](../replication) requires it as a path dependency to import the memo loop.

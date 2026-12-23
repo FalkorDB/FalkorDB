@@ -3,6 +3,7 @@ defaultTargets = ["FalkorStrList"]
 
 [[lean_lib]]
 name = "FalkorStrList"
+globs = ["FalkorStrList", "FalkorStrList.Pinned"]
 
 # Shared foundations (i64 range and wrap): proofs/core.
 [[require]]

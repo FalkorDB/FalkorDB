@@ -107,6 +107,7 @@ Two findings are modelled but not bugs on main:
 | `Format.lean` | `format.rs`: `fmtReplicate_transparent`, `describe_spec`, `build_ok`, `payload.rs`/`announce.rs` glue, `LocalName` |
 | `IdLink.lean` | `idListCodec`: the `IdCodec` built from `id_list`'s `encodeIds`/`readIds`; `records_concat_idList` |
 | `ModRs.lean` | `effects/mod.rs`: version dispatch (`describeTop_spec`, `applyTop_spec`), `EffectsBuffer`; `v3/mod.rs` tags and `seal` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project depends on `../id_list` (Lake path dependency) for `IdLink`.

@@ -28,5 +28,6 @@ import PlannerBuild.Fmt
 import PlannerBuild.Rename
 import PlannerBuild.Ast
 import PlannerBuild.Ast2
+import PlannerBuild.Pinned
 import PlannerBuild.PathBind
 import PlannerBuild.PlanStack

@@ -120,6 +120,7 @@ See [`../FINDINGS.md`](../FINDINGS.md) for the repro of each.
 | `TensorResize.lean` | `resize` (grow-only), `nrows`/`ncols`, encode's inline values, `EdgeIds::size_hint`, `Iter::new`/`seek` |
 | `Cow.lean` | Copy-on-write handles and the MVCC history: `snapshot_isolation`, `refused_commit_publishes_nothing`, the isolation limits |
 | `CowGlue.lean` | `Cow::new`, `Cow::deref`, `MvccGraph::new`/`from_graph`/`drop` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile has no path dependencies. Other projects rely on its results by citing them: `graph_queries` treats a matrix as its coordinate set because of `run_repr`.

@@ -26,6 +26,7 @@ import RedisLayer.RelLookup
 import RedisLayer.EnvBuild
 import RedisLayer.Banner
 import RedisLayer.DoubleFormat
+import RedisLayer.Pinned
 
 /-
 # redis_layer
