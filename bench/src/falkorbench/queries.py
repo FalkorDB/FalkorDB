@@ -244,6 +244,11 @@ QUERIES = [
     Q("narrow schema: RETURN n",    False, "MATCH (n:Person) RETURN n", raw=("GRAPH.RO_QUERY", "{graph}_narrow", "MATCH (n:Person) RETURN n")),
     Q("narrow schema: n.id",        False, "MATCH (n:Person) RETURN n.id", raw=("GRAPH.RO_QUERY", "{graph}_narrow", "MATCH (n:Person) RETURN n.id")),
     Q("wide schema: labels(n)",     False, "MATCH (n:Person) RETURN labels(n)"),
+    # Every float in a result is formatted on its way out, so these two rows
+    # differ in nothing but the column's type: `score` is a float, `age` an
+    # integer. The gap between them is what formatting floats costs.
+    Q("float column",        False, "MATCH (p:Person) RETURN p.score"),
+    Q("int column",          False, "MATCH (p:Person) RETURN p.age"),
     Q("RETURN DISTINCT",     False, "MATCH (p:Person) RETURN DISTINCT p.age", cg=True),
     Q("ORDER BY + LIMIT",    False, "MATCH (p:Person) RETURN p.name ORDER BY p.score DESC LIMIT 10", cg=True),
     Q("SKIP + LIMIT",        False, "MATCH (p:Person) RETURN p.id ORDER BY p.id SKIP 5000 LIMIT 100", cg=True),
