@@ -318,8 +318,10 @@ def check_source(step: Retag, runner: Callable = run) -> str:
         if ":rc-mg-" in step.source:
             hint = (
                 ". The merge queue builds these only for commits after the switch to "
-                "server-named tags, and cleanup-rc-images.yml sweeps them after its TTL. A "
-                "commit from after the switch whose images were swept can be rebuilt from "
+                "server-named tags, cleanup-rc-images.yml sweeps them after its TTL, and a "
+                "commit that changed only agent files was not built at all. A "
+                "commit from after the switch whose images were swept, or that was not built, "
+                "can be rebuilt from "
                 "source with release-image.yml; a commit from before it has no Valkey image "
                 "and cannot be published under these tags"
             )

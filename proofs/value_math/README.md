@@ -135,6 +135,7 @@ This project has no CONDITIONAL rows.
 | `AggScalar.lean` | The scalar aggregation bodies (`count`, `sum`, `avg`, `collect`, `stDev`, `percentile*`) and `rand` |
 | `Procedures.lean` | `procedures.rs`, `path.rs` and `entity_type.rs`: YIELD shapes, `db.indexes` field names for the native range index (`fieldNames_spec`), `dbms.procedures`/`dbms.functions` ordering, `db.meta.stats` |
 | `IndexDdl.lean` | `index_ddl.rs` (stats and effects bookkeeping) |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Shared foundations (the engine `Value` as `V F`, `wrap` and the `wrapping_*` helpers, `InI64`) come from [`../core`](../core) through a Lake path dependency.

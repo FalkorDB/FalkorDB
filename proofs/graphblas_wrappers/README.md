@@ -118,6 +118,7 @@ There are no CONDITIONAL rows.
 | `Glue.lean` | Operator/type selection, the descriptor table, accessors, encode round trip, the header scrub |
 | `Serial.lean` | `EncodeState::from_u64` and the `Encode`/`Decode` trait contract (a stated obligation, not a proof about any impl) |
 | `Bulk.lean` | `from_sorted_indices`, `Vector::<u64>::sum`/`ptr`, `count_in_rows` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile depends on `../versioned_matrix` (path dependency), because `DeltaLmxm.lean` states `Matrix::delta_lmxm` against the versioned-matrix layer invariant.

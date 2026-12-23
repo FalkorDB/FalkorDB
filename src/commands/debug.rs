@@ -38,7 +38,7 @@ pub fn graph_debug(
     let mut args_iter = args.into_iter().skip(1);
     let subcmd = args_iter.next_str()?;
 
-    match subcmd.to_uppercase().as_str() {
+    match subcmd.to_ascii_uppercase().as_str() {
         "AUX" => debug_aux(ctx, args_iter),
         "MVCC_STATS" => debug_mvcc_stats(args_iter),
         "INDEX_BUILD" => debug_index_build(args_iter),
@@ -53,7 +53,7 @@ fn debug_aux(
     mut args: impl Iterator<Item = ValkeyString>,
 ) -> ValkeyResult {
     let action = args.next_str()?;
-    let result = match action.to_uppercase().as_str() {
+    let result = match action.to_ascii_uppercase().as_str() {
         "START" => {
             DECODE_STATE.lock().clear();
             unsafe { create_virtual_keys(ctx.ctx) };

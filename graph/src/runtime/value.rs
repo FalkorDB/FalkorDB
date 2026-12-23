@@ -1526,11 +1526,11 @@ impl Value {
         }
 
         // a member compared inconclusively and no other member decided the
-        // order, so the list comparison is inconclusive too. Reachable only
-        // when a member pair shares a variant that `compare_value` has no arm
-        // for — none today, but a guard for any future variant — since every
-        // other inconclusive comparison reports an ordering. Lists of unequal
-        // length keep their old answer: length alone still decides them.
+        // order, so the list comparison is inconclusive too. Two maps reach
+        // this: `compare_map` answers `(Equal, Disjoint)` when their values
+        // have incomparable types, so `[{a: 1}] = [{a: 'x'}]` is false here
+        // and would be true without this check. Lists of unequal length keep
+        // their old answer: length alone still decides them.
         if inconclusive_counter > 0 && first_not_equal == Ordering::Equal && len_a == len_b {
             return (Ordering::Equal, DisjointOrNull::Disjoint);
         }
@@ -2497,6 +2497,23 @@ mod is_never_equal_tests {
         );
         assert_eq!(
             list(vec![Value::Int(1)]).compare_value(&list(vec![Value::Int(1)])),
+            (Ordering::Equal, DisjointOrNull::None)
+        );
+    }
+
+    /// Two maps whose values have incomparable types are neither ordered nor
+    /// equal. A list holding them must say so too, or `[{a: 1}] = [{a: 'x'}]`
+    /// would be true.
+    #[test]
+    fn compare_list_of_maps_with_incomparable_values_is_disjoint() {
+        let int_map = map(vec![("a", Value::Int(1))]);
+        let str_map = map(vec![("a", Value::String(ArcStr::from("x")))]);
+        assert_eq!(
+            list(vec![int_map.clone()]).compare_value(&list(vec![str_map])),
+            (Ordering::Equal, DisjointOrNull::Disjoint)
+        );
+        assert_eq!(
+            list(vec![int_map.clone()]).compare_value(&list(vec![int_map])),
             (Ordering::Equal, DisjointOrNull::None)
         );
     }

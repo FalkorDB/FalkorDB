@@ -17,6 +17,7 @@ import RuntimeCore.Reuse
 import RuntimeCore.QueryGraph
 import RuntimeCore.Discharge
 import RuntimeCore.QueryHolds
+import RuntimeCore.Pinned
 
 /-! ## Rust functions covered without a declaration of their own -/
 

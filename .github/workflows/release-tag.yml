@@ -227,7 +227,7 @@ jobs:
           fi
           mkdir -p dist
           if ! gh run download "$RUN" --name falkordb-macos-arm64v8.so --dir dist; then
-            echo "::error::merge-queue run $RUN has no falkordb-macos-arm64v8.so (expired?); dispatch this workflow with rebuild_macos"
+            echo "::error::merge-queue run $RUN has no falkordb-macos-arm64v8.so (expired, or the commit changed only agent files, so the queue built nothing for it); dispatch this workflow with rebuild_macos"
             exit 1
           fi
           ( cd dist && sha256sum -c falkordb-macos-arm64v8.so.sha256 )

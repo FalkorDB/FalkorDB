@@ -157,6 +157,7 @@ Recorded but not bugs:
 | `RedisType/VKeys.lean` | Virtual keys on save (`create_virtual_keys`, `create_graph_virtual_keys`), `graph_rdb_save`, `save_key_slice` |
 | `RedisType/Sweep.lean` | `scan_keys_by_type` and the stale-key sweeps |
 | `RedisType/Load.lean` | `graph_rdb_load`, placeholders, `finalize_pending_graphs`, `CACHE_SIZE` on load |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.

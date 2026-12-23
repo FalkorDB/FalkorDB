@@ -20,6 +20,7 @@ import GraphblasWrappers.Bulk
 import GraphblasWrappers.DeltaLmxm
 import GraphblasWrappers.CountLink
 import GraphblasWrappers.EncodeDup
+import GraphblasWrappers.Pinned
 
 /-! ## Rust functions covered without a declaration of their own -/
 
