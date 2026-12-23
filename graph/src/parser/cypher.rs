@@ -124,7 +124,7 @@ use thin_vec::ThinVec;
 use thiserror::Error;
 /// Opening of every rejection [`Parser::too_deep`] produces, and what
 /// [`is_too_deep`] recognises.
-const TOO_DEEP: &str = "Query nesting exceeds the maximum depth of";
+pub(crate) const TOO_DEEP: &str = "Query nesting exceeds the maximum depth of";
 
 /// A place where a pattern comprehension cannot be planned as a sub-plan, so
 /// the parser rejects one found there (#2308).
@@ -386,7 +386,7 @@ impl<'a> Parser<'a> {
             keyword: None,
         }) = self.lexer.current()
         {
-            if id.as_str() == "CYPHER" {
+            if id.eq_ignore_ascii_case("CYPHER") {
                 self.lexer.next();
                 let mut state = self.save_state();
                 while let Some(id) = self.try_parse_ident() {
@@ -4368,6 +4368,36 @@ mod tests {
             "MATCH (a), (b) RETURN shortestPath((a)-[:A|:B*]->(b))",
         ] {
             assert!(Parser::new(query).parse().is_ok(), "rejected {query:?}");
+        }
+    }
+
+    // The `CYPHER` parameter prefix is a keyword, so like every other keyword
+    // it matches in any case, as it does in the C engine.
+    #[test]
+    fn cypher_prefix_is_case_insensitive() {
+        for prefix in ["CYPHER", "cypher", "Cypher", "cYpHeR"] {
+            let query = format!("{prefix} a=1 RETURN $a");
+            let (params, rest) = Parser::new(&query)
+                .parse_parameters()
+                .unwrap_or_else(|e| panic!("{query:?}: {e}"));
+            assert_eq!(params.len(), 1, "{query:?}");
+            assert!(matches!(params.get("a"), Some(Value::Int(1))), "{query:?}");
+            assert_eq!(rest.trim_start(), "RETURN $a", "{query:?}");
+        }
+
+        // A second prefix need not repeat the first one's spelling.
+        let (params, rest) = Parser::new("CYPHER a=1 cypher b=2 RETURN $a + $b")
+            .parse_parameters()
+            .unwrap();
+        assert!(matches!(params.get("a"), Some(Value::Int(1))));
+        assert!(matches!(params.get("b"), Some(Value::Int(2))));
+        assert_eq!(rest.trim_start(), "RETURN $a + $b");
+
+        // Only the whole word is the prefix.
+        for query in ["cypherx a=1 RETURN $a", "CYPHER_ a=1 RETURN $a"] {
+            let (params, rest) = Parser::new(query).parse_parameters().unwrap();
+            assert!(params.is_empty(), "{query:?}");
+            assert_eq!(rest.trim_start(), query);
         }
     }
 }

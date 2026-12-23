@@ -39,8 +39,13 @@ pub fn register(funcs: &mut Functions) {
         fn labels(runtime, args) {
             match args.first() {
                 Some(&Value::Node(id)) => {
-                    let labels = runtime.get_node_labels(id);
-                    Ok(Value::List(Arc::new(labels.into_iter().map(Value::String).collect())))
+                    if runtime.node_differs_from_committed(id) {
+                        let labels = runtime.get_node_labels(id);
+                        return Ok(Value::List(Arc::new(
+                            labels.into_iter().map(Value::String).collect(),
+                        )));
+                    }
+                    Ok(Value::List(Arc::new(runtime.committed_node_labels(id))))
                 }
                 Some(Value::Null) => Ok(Value::Null),
 

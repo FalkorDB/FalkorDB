@@ -1,3 +1,5 @@
+import RedisLayer.TelemetryFreed
+import RedisLayer.Serial
 /-!
 # Module load: configuration table and event handlers (`src/module_init.rs`, `src/lib.rs`)
 
@@ -88,19 +90,47 @@ def onReplicaChange (_subevent : Nat) : Bool := true
 
 theorem onReplicaChange_latches (s : Nat) : onReplicaChange s = true := rfl
 
--- RUST src/module_init.rs `on_loading` [PROVEN] ModuleInit.onLoading: onLoading_only_end
-/-- `on_loading`: virtual-key cleanup after `ENDED` (3) or `FAILED` (4). -/
+-- RUST src/module_init.rs `on_loading` [PROVEN] ModuleInit.onLoading/onLoadingClearsDecode: onLoading_only_end; #4341 FAILED (4) also clears DECODE_STATE (a half-decoded graph is not picked up by the next load): onLoadingClearsDecode_only_failed, onLoading_clears_decode_state
+/-- `on_loading`: finalize pending graphs and virtual-key cleanup after `ENDED` (3) or `FAILED` (4). -/
 def onLoading (subevent : Nat) : Bool := subevent == 3 || subevent == 4
 theorem onLoading_only_end (s : Nat) : onLoading s = true ↔ s = 3 ∨ s = 4 := by
   simp [onLoading]
 
--- RUST src/module_init.rs `on_flush` [PROVEN] ModuleInit.onFlush (#3844 FLUSH_IN_PROGRESS): onFlush_start, onFlush_end
-/-- `on_flush` (#3844): the new `FLUSH_IN_PROGRESS`, raised by
-`REDISMODULE_SUBEVENT_FLUSHDB_START` (0) and lowered by `..._END` (1)
-(see `Telemetry.queue_flushing`). -/
-def onFlush (subevent : Nat) : Bool := subevent == 0
-theorem onFlush_start : onFlush 0 = true := rfl
-theorem onFlush_end : onFlush 1 = false := rfl
+/-- `on_loading` (#4341): `DECODE_STATE.lock().clear()` on `FAILED` (4) only. -/
+def onLoadingClearsDecode (subevent : Nat) : Bool := subevent == 4
+
+/-- The last step of `on_loading`: the clear, applied to `ds`, the decode state
+`finalize_pending_graphs` and `delete_stale_virtual_keys` left (those two steps, which run
+first on `ENDED` and `FAILED`, are not modelled here). -/
+def onLoadingDecode {P H F} (subevent : Nat) (ds : Serial.DS P H F) : Serial.DS P H F :=
+  if onLoadingClearsDecode subevent then ds.clear else ds
+
+theorem onLoadingClearsDecode_only_failed (s : Nat) : onLoadingClearsDecode s = true ↔ s = 4 := by
+  simp [onLoadingClearsDecode]
+
+/-- After a failed load the decode state is empty again, as at start-up; on any other subevent
+(`ENDED` included) the clear step leaves it as the earlier steps left it. -/
+theorem onLoading_clears_decode_state {P H F} (s : Nat) (ds : Serial.DS P H F) :
+    onLoadingDecode s ds = (if s = 4 then Serial.DS.new else ds) := by
+  by_cases h : s = 4 <;> simp [onLoadingDecode, onLoadingClearsDecode, h, Serial.DS.clear_eq_new]
+
+-- RUST src/module_init.rs `on_flush` [PROVEN] ModuleInit.onFlush (#3424: FLUSHDB_START unregisters the flushed db's graphs, GraphCore.flush; FLUSH_IN_PROGRESS gone): onFlush_start, onFlush_end, onFlush_db, onFlush_null
+/-- `on_flush`: on `REDISMODULE_SUBEVENT_FLUSHDB_START` (0) with flush info, the graphs of the
+flushed database (`dbnum`, `-1` for all) leave the registry (`unregister_flushed_graphs`),
+before any of them is freed (see `Telemetry.flushed_freed_queues_nothing`); `..._END` (1) and
+a null `data` do nothing. -/
+def onFlush (r : GraphCore.Reg) (subevent : Nat) (dataNull : Bool) (dbnum : Int) : GraphCore.Reg :=
+  if subevent ≠ 0 ∨ dataNull then r
+  else GraphCore.flush r (if dbnum = -1 then none else some dbnum.toNat)
+/-- `FLUSHALL`: nothing stays registered. -/
+theorem onFlush_start (r : GraphCore.Reg) : onFlush r 0 false (-1) = [] := rfl
+theorem onFlush_end (r : GraphCore.Reg) (n : Bool) (d : Int) : onFlush r 1 n d = r := by
+  simp [onFlush]
+/-- `FLUSHDB` of `d`: exactly that database's graphs go. -/
+theorem onFlush_db (r : GraphCore.Reg) (d : Nat) : onFlush r 0 false (d : Int) = GraphCore.flush r (some d) := by
+  simp [onFlush]
+theorem onFlush_null (r : GraphCore.Reg) (s : Nat) (d : Int) : onFlush r s true d = r := by
+  simp [onFlush]
 
 -- RUST src/module_init.rs `on_shutdown` [PROVEN] ModuleInit.onShutdown (online_build::stop unconditional since #3751 removed the feature gate): onShutdown_flusher_first, onShutdown_builder_before_pool, onShutdown_no_teardown_under_a_left_worker, onShutdown_all_exited
 /-- `on_shutdown`: the teardown order. The telemetry flusher stops first, then the native index
@@ -136,7 +166,7 @@ theorem fork_all_synced (s : List Bool) (h : ∀ b ∈ s, b = true) : forkChildA
   simp only [forkChildAborts, Bool.true_and]
   rw [List.any_eq_false]; intro b hb; simp [h b hb]
 
--- RUST src/module_init.rs `enforce_pending_constraints_after_promotion` [PROVEN] ModuleInit.pendingPerGraph: pending_only_uc
+-- RUST src/module_init.rs `enforce_pending_constraints_after_promotion` [PROVEN] ModuleInit.pendingPerGraph (registry entries' (name, graph), #3424): pending_only_uc
 /-- `enforce_pending_constraints_after_promotion`: per registered graph, the
 constraints still under construction; graphs with none are skipped. -/
 def pendingPerGraph {G C} (underConstruction : C → Bool) (graphs : List (G × List C)) : List (G × List C) :=
@@ -156,40 +186,113 @@ theorem pending_only_uc {G C} (u : C → Bool) (gs : List (G × List C)) :
   have : x ∈ cs.filter u := List.mem_filter.2 ⟨hx, hu⟩
   rw [e] at this; simp at this
 
-/-! ## `on_keyspace_event`: two-phase RENAME -/
+/-! ## `on_keyspace_event`, `relocate_graph_at_key`, `on_swapdb` (#2782)
+
+The registry follows the graph's *value*: on `rename_to` / `move_to` the key now holds the
+moved value, in the database `ctx` has selected (`db`), and `relocate_graph_at_key` moves the
+registry entry of that value's graph id (`val`: `none` for a missing key, a key of another
+type, or a null value) to the key, answering where it was. `rename_from` and `move_from` do
+nothing. `deleted` records the `(db, graph name)` whose telemetry stream is deleted if it is
+a stream (`delete_stream_if_stream`, `delete_stream_in_db`). -/
 
 structure KS where
-  oldName : Option String
-  registry : List (String × Nat)
-  deleted : List String     -- telemetry streams `DEL`ed
+  registry : GraphCore.Reg
+  deleted : List (Nat × List Char)
 
-def renameReg (reg : List (String × Nat)) (old new : String) : List (String × Nat) :=
-  match reg.find? (·.1 = old) with
-  | none => reg
-  | some (_, g) => (new, g) :: (reg.filter (fun p => p.1 ≠ old && p.1 ≠ new))
+-- RUST src/module_init.rs `relocate_graph_at_key` [PROVEN] ModuleInit.relocAtKey (GraphCore.relocate of the value's graph id): rename_pair, move_to_moves, rename_to_alone, move_to_plain
+/-- `relocate_graph_at_key`. -/
+def relocAtKey (reg : GraphCore.Reg) (db : Nat) (key : List Char) (val : Option Nat) :
+    GraphCore.Reg × Option (Nat × List Char) :=
+  match val with
+  | some g => GraphCore.relocate reg g db key
+  | none => (reg, none)
 
--- RUST src/module_init.rs `on_keyspace_event` [PROVEN] ModuleInit.onKeyspace: rename_pair, rename_to_alone, other_event
-def onKeyspace (s : KS) (event key : String) : KS :=
-  if event = "rename_from" then { s with oldName := some key }
-  else if event = "rename_to" then
-    match s.oldName with
-    | some old => ⟨none, renameReg s.registry old key, s.deleted ++ [old]⟩
-    | none => s
+-- RUST src/module_init.rs `on_keyspace_event` [PROVEN] ModuleInit.onKeyspace (#3424: rename_to/move_to relocate by graph id): from_events_noop, rename_to_alone, rename_pair, move_to_moves, move_to_plain, other_event
+def onKeyspace (s : KS) (event : String) (db : Nat) (key : List Char) (val : Option Nat) : KS :=
+  if event = "rename_to" then
+    match relocAtKey s.registry db key val with
+    | (r, some (odb, old)) =>
+      ⟨r, if GraphCore.nameIsShared r odb old then s.deleted else s.deleted ++ [(db, old)]⟩
+    | (r, none) => ⟨r, s.deleted⟩
+  else if event = "move_to" then
+    match relocAtKey s.registry db key val with
+    | (r, some (sdb, sname)) =>
+      ⟨r, if sdb ≠ db ∧ GraphCore.nameIsShared r sdb sname = false then s.deleted ++ [(sdb, sname)]
+          else s.deleted⟩
+    | (r, none) => ⟨r, s.deleted⟩
   else s
 
-/-- `rename_to` without a preceding `rename_from` changes nothing. -/
-theorem rename_to_alone (s : KS) (k : String) (h : s.oldName = none) : onKeyspace s "rename_to" k = s := by
-  simp [onKeyspace, h]
+/-- `rename_from` and `move_from` change nothing: the old place comes from the registry entry
+found by the value. -/
+theorem from_events_noop (s : KS) (db : Nat) (k : List Char) (v : Option Nat) :
+    onKeyspace s "rename_from" db k v = s ∧ onKeyspace s "move_from" db k v = s := by
+  simp [onKeyspace]
 
-/-- A full RENAME re-keys the graph and deletes the old key's stream. -/
-theorem rename_pair (s : KS) (a b : String) (g : Nat) (h : s.registry.find? (·.1 = a) = some (a, g)) :
-    let s' := onKeyspace (onKeyspace s "rename_from" a) "rename_to" b
-    (s'.registry.find? (·.1 = b) = some (b, g)) ∧ s'.deleted = s.deleted ++ [a] ∧ s'.oldName = none := by
-  simp [onKeyspace, renameReg, h]
+/-- `rename_to` of a key that holds no registered graph (a plain key, whatever its name)
+changes nothing: no registry entry moves, no stream is deleted. -/
+theorem rename_to_alone (s : KS) (db : Nat) (k : List Char) (v : Option Nat)
+    (h : ∀ g, v = some g → s.registry.get g = none) : onKeyspace s "rename_to" db k v = s := by
+  unfold onKeyspace relocAtKey
+  cases v with
+  | none => simp
+  | some g => simp [GraphCore.relocate_absent _ _ _ _ (h g rfl)]
+
+/-- A full RENAME of a registered graph re-keys its entry to the new key and deletes the
+stream of the old name — unless a graph is registered under that name again. -/
+theorem rename_pair (s : KS) (db : Nat) (a b : List Char) (g : Nat) (v0 : Option Nat) (e : GraphCore.Ent)
+    (h : s.registry.get g = some e) :
+    let s' := onKeyspace (onKeyspace s "rename_from" db a v0) "rename_to" db b (some g)
+    s'.registry.get g = some ⟨g, db, b⟩ ∧
+    s'.deleted = (if GraphCore.nameIsShared s'.registry e.db e.name then s.deleted
+      else s.deleted ++ [(db, e.name)]) := by
+  have hm := GraphCore.relocate_moves s.registry g db b e h
+  simp only [(from_events_noop s db a v0).1]
+  unfold onKeyspace relocAtKey
+  simp only [ite_true]
+  rw [show GraphCore.relocate s.registry g db b = ((GraphCore.relocate s.registry g db b).1, some (e.db, e.name))
+    from by rw [← hm.2]]
+  exact ⟨hm.1, rfl⟩
+
+/-- A MOVE re-keys the entry to the destination database, and deletes the source
+database's stream when the graph left it and no graph there shares the name. -/
+theorem move_to_moves (s : KS) (db : Nat) (k : List Char) (g : Nat) (e : GraphCore.Ent)
+    (h : s.registry.get g = some e) :
+    let s' := onKeyspace s "move_to" db k (some g)
+    s'.registry.get g = some ⟨g, db, k⟩ ∧
+    s'.deleted = (if e.db ≠ db ∧ GraphCore.nameIsShared s'.registry e.db e.name = false
+      then s.deleted ++ [(e.db, e.name)] else s.deleted) := by
+  have hm := GraphCore.relocate_moves s.registry g db k e h
+  unfold onKeyspace relocAtKey
+  simp only [show ("move_to" = "rename_to") = False from by decide, ite_false, ite_true]
+  rw [show GraphCore.relocate s.registry g db k = ((GraphCore.relocate s.registry g db k).1, some (e.db, e.name))
+    from by rw [← hm.2]]
+  exact ⟨hm.1, rfl⟩
+
+/-- A MOVE of a key that holds no registered graph changes nothing. -/
+theorem move_to_plain (s : KS) (db : Nat) (k : List Char) (v : Option Nat)
+    (h : ∀ g, v = some g → s.registry.get g = none) : onKeyspace s "move_to" db k v = s := by
+  unfold onKeyspace relocAtKey
+  cases v with
+  | none => simp
+  | some g => simp [GraphCore.relocate_absent _ _ _ _ (h g rfl)]
 
 /-- Other events are ignored. -/
-theorem other_event (s : KS) (e k : String) (h1 : e ≠ "rename_from") (h2 : e ≠ "rename_to") :
-    onKeyspace s e k = s := by simp [onKeyspace, h1, h2]
+theorem other_event (s : KS) (e : String) (db : Nat) (k : List Char) (v : Option Nat)
+    (h1 : e ≠ "rename_to") (h2 : e ≠ "move_to") : onKeyspace s e db k v = s := by
+  simp [onKeyspace, h1, h2]
+
+-- RUST src/module_init.rs `on_swapdb` [PROVEN] ModuleInit.onSwapdb: onSwapdb_follows, onSwapdb_inv
+/-- `on_swapdb`: the registry and the queued stream deletions follow their databases. -/
+def onSwapdb (reg : GraphCore.Reg) (q : Telemetry.FQ) (a b : Nat) : GraphCore.Reg × Telemetry.FQ :=
+  (GraphCore.swapDbs reg a b, Telemetry.swapQueued q a b)
+
+theorem onSwapdb_follows (reg : GraphCore.Reg) (q : Telemetry.FQ) (a b g : Nat) (e : GraphCore.Ent)
+    (h : reg.get g = some e) :
+    (onSwapdb reg q a b).1.get g = some { e with db := GraphCore.swapDb a b e.db } := by
+  simp [onSwapdb, GraphCore.swapDbs_get, h]
+
+theorem onSwapdb_inv (reg : GraphCore.Reg) (q : Telemetry.FQ) (a b : Nat) (h : q.Inv) :
+    (onSwapdb reg q a b).2.Inv := Telemetry.FQ.swapDbs_inv q a b h
 
 -- RUST src/module_init.rs `info_func` [PROVEN] ModuleInit.infoSections: info_normal
 /-- `info_func`: nothing unless for a crash report. -/

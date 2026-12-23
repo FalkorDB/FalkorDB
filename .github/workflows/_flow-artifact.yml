@@ -59,6 +59,15 @@ on:
         required: false
         type: boolean
         default: false
+      flow_scope:
+        description: >
+          `all` when test_files is every flow file, `selected` when it is a pull
+          request's selection. Picks the Codecov flag: codecov.yml carries
+          flow-<flavour> forward from the parent commit, so a selected run
+          uploads under flow-<flavour>-selected and leaves it whole.
+        required: false
+        type: string
+        default: all
 
 permissions:
   contents: read
@@ -140,7 +149,7 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./codecov.txt
-          flags: flow-${{ inputs.flavour }}
+          flags: flow-${{ inputs.flavour }}${{ inputs.flow_scope == 'selected' && '-selected' || '' }}
           disable_search: true
       - name: Upload flow logs on failure
         if: failure()

@@ -25,6 +25,7 @@ import RedisLayer.ErrorText
 import RedisLayer.RelLookup
 import RedisLayer.EnvBuild
 import RedisLayer.Banner
+import RedisLayer.DoubleFormat
 
 /-
 # redis_layer
@@ -41,7 +42,9 @@ See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for t
 /-! ## Rust functions covered without a declaration of their own -/
 
 -- RUST src/serializers/buffered_io.rs `PipeReader::close` [AXIOMATISED] drops the OwnedFd (close(2)); no logic
--- RUST src/reply.rs `format_g` [AXIOMATISED] libc snprintf %.*g: Compact.Env.fmt (abstract)
+-- RUST graph/src/runtime/double_format.rs `format_g_snprintf` [AXIOMATISED] libc snprintf %.*g: Compact.Env.fmt (abstract)
+-- RUST graph/src/runtime/double_format.rs `format_g_fast` [NOT COVERED] ryu shortest round-trip digits re-laid out as %.*g (precision <= 15, normal or zero), else None; equality with snprintf rests on f64/ryu rounding facts outside the abstract float model (Compact.Env.fmt); checked against libc by the matches_libc_* tests. Its exponent parser is proven (DoubleFormat.parseExp)
+-- RUST graph/src/runtime/double_format.rs `format_g_into` [NOT COVERED] format_g_fast, else format_g_snprintf: = Compact.Env.fmt (%.*g) only through format_g_fast's ryu/f64 equivalence (NOT COVERED above)
 -- RUST src/graph_core.rs `ffi::block_client` [AXIOMATISED] one RedisModule_* call (Redis module API contract)
 -- RUST src/graph_core.rs `ffi::unblock_client` [AXIOMATISED] one RedisModule_* call (Redis module API contract)
 -- RUST src/graph_core.rs `ffi::get_thread_safe_context` [AXIOMATISED] one RedisModule_* call (Redis module API contract)
@@ -70,3 +73,5 @@ See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for t
 -- RUST src/serializers/buffered_io.rs `<BufferedReader as Reader>::remaining` [NOT COVERED] (#3643): the slice reader's bytes left (None for an RDB stream), used only by check_count_fits and (#4120) capacity_to_reserve/vec_for_entries to refuse a count early (value_math Rem.bytes, countFits, arrGuard_sound, vecForEntries_none_iff: never one the input holds); the model's readers have no length query and such a payload fails its element reads anyway
 -- RUST src/query_session.rs `WriterGate::wait_until_open` [AXIOMATISED] parking_lot Condvar wait loop; QuerySession.Ev.gateWait
 -- RUST src/banner/mod.rs `print` [AXIOMATISED] stdout isatty, std::env::var and terminal I/O; composes style, render and write_bounded (proven)
+-- RUST src/graph_core.rs `selected_db` [AXIOMATISED] single FFI call RedisModule_GetSelectedDb (the db argument of GraphCore.register)
+-- RUST src/graph_core.rs `select_db` [AXIOMATISED] single FFI call RedisModule_SelectDb == OK, selection unchanged on refusal (selOk of Commands.announceTarget, ok of Telemetry.inDb; GraphPersist RedisType.selectDb)

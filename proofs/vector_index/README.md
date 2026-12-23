@@ -1,0 +1,37 @@
+# vector_index: the native vector index of #4030
+
+This project holds the Lean side of the native vector index (#4030). It has three parts:
+
+- [`VectorIndex/Statements.lean`](VectorIndex/Statements.lean) is the first Lean block of #4030's Statements, copied verbatim. It defines the operations callers use (`Engine`), what the index must hold at a version (`expected`), and the versions callers can reach (`Published`). It has no proofs and changes only when #4030's text does.
+- [`VectorIndex/SharedVector.lean`](VectorIndex/SharedVector.lean) holds the coverage rows of `SharedVector`, in `graph/src/graph/shared_vector.rs`: a vecf32 value's floats in one allocation, shared by count. Every row is `[NOT COVERED]`. The allocation, its holder count and its bytes are raw memory; the Rust unit tests check them, and each row names its test.
+- [`VectorIndex/Kernels.lean`](VectorIndex/Kernels.lean) lists the search's distance kernels (`graph/src/vector_kernels.rs`) for the coverage gate. It has no model: #4310 makes no Lean claim about their f32 arithmetic, which their tests check.
+
+Build it with `lake build` here, or `bash proofs/lean_ci.sh vector_index` from the repository root. It needs Lean core only, no Mathlib.
+
+## Adding coverage rows
+
+Every production function in a file this project covers needs a coverage row, a `-- RUST` comment:
+
+```lean
+-- RUST graph/src/graph/shared_vector.rs `SharedVector::new` [NOT COVERED] the allocation and its holder count are raw memory, outside the model; tested by a_shared_vector_is_one_cache_line_aligned_allocation
+```
+
+The row gives, in order:
+
+1. the Rust file;
+2. the function, named as `bash proofs/coverage.sh --fns <file>` prints it;
+3. a bucket: `PROVEN`, `CONDITIONAL`, `AXIOMATISED`, `MODELLED` or `NOT COVERED`;
+4. the Lean names, or the reason it is not covered.
+
+Put the row above the Lean definition that models the function. A function with no Lean of its own goes in the block at the end of its file.
+
+Each Task of #4030's build plan asks its pull request to prove its own functions here, so the steps below are for those pull requests. A change to this code outside that plan leaves the proofs of the verified functions it changes to CI's proof bot, as `CLAUDE.md` says. The bot re-proves changed functions only, so a pull request that adds or removes a production function adds or removes its row itself, as above, or the coverage gate fails. For a pull request from a fork, the bot only reports which verified functions changed; a maintainer updates their proofs by hand or from a branch of this repository.
+
+Such a pull request follows four steps:
+
+1. Put its model in a new file under `VectorIndex/`, for example `VectorIndex/Graph.lean`.
+2. Import that file from `VectorIndex.lean`.
+3. Add a row for every new function there.
+4. Check that `bash proofs/coverage.sh --unmatched` reports 0 unlisted and 0 unmatched, and that `bash proofs/lean_ci.sh vector_index` passes.
+
+CI runs both in `lean-proofs.yml`.

@@ -90,3 +90,4 @@ pub(crate) mod testkit;
 pub mod thread_id;
 pub mod threadpool;
 pub mod udf;
+pub(crate) mod vector_kernels;
