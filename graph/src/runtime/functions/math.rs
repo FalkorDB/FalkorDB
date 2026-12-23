@@ -244,7 +244,7 @@ pub fn register(funcs: &mut Functions) {
     cypher_fn!(funcs, "range",
         args: [Type::Int, Type::Int, Type::Optional(Box::new(Type::Int))],
         ret: Type::union([Type::List(Box::new(Type::Int)), Type::Null]),
-        fn range(_, args) {
+        fn range(rt, args) {
             let start = &args[0];
             let end = &args[1];
             let step_owned;
@@ -282,6 +282,7 @@ pub fn register(funcs: &mut Functions) {
                     if length > u32::MAX as u128 {
                         return Err(String::from("Range too large"));
                     }
+                    rt.check_mem_capacity_for(length as usize * size_of::<Value>())?;
                     if step > 0 {
                         return Ok(Value::List(Arc::new(
                             (start..=end)

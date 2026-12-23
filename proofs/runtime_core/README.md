@@ -69,7 +69,7 @@ Several of these rest on store contracts the project can't see; see the accessor
 | `attrs_agree`, `materialize_eq` | `properties(n).k`, `n.k` and the bulk column read agree | `Accessors.lean` |
 | `hasLabelId_iff`, `hasLabel_iff` | `n:L` is exactly `L ∈ labels(n)`, by id or by name | `Accessors.lean` |
 | `degree_exact` | Degrees never underflow and count live edges exactly | `Accessors.lean` |
-| `checkTimeout_spec`, `checkMem_spec` | The timeout fires iff now ≥ deadline; for usage < 2⁶³, the memory cap fires iff 0 < cap < usage | `QueryHolds.lean` | #3751's index-scan filter: `resolve_node_query_attrs` / `resolve_relationship_query_attrs` (`resolveAttrs_spec`) and `node_holds` / `relationship_holds` (`nodeHolds`, `holdsGet_staged`, `holdsGet_committed`, `holdsGet_eq_noDelete`) |
+| `checkTimeout_spec`, `checkMem_spec`, `checkMem_no_wrap`, `checkMemFor_spec` | The timeout fires iff now ≥ deadline; the memory cap fires iff 0 < cap < usage (+ the bytes about to be allocated), for any usage | `QueryHolds.lean` | #3751's index-scan filter: `resolve_node_query_attrs` / `resolve_relationship_query_attrs` (`resolveAttrs_spec`) and `node_holds` / `relationship_holds` (`nodeHolds`, `holdsGet_staged`, `holdsGet_committed`, `holdsGet_eq_noDelete`) |
 | `Misc.lean` |
 | `vector_requires_dimension`, `vector_requires_similarity`, `fulltextUnknown_none_iff` | Index OPTIONS validation as in C (#3094) | `Misc.lean` |
 
@@ -92,7 +92,6 @@ Each bug was compared against C. The live repro for B1/B2 is `repro_limit.py POR
 | B2 (W3-runtime-2) | `hard_cap_unsound_stacked_skip` | `effective_skip` returns only the first `SKIP`. `MATCH (a:A)-[:R]->(b) WITH b SKIP 0 RETURN b.id SKIP 1 LIMIT 1` returns `[]` (C: `[20]`) | **Open**. The proposed fix for B1 and B2 is to give hard-cap consumers `need` and keep `record_cap` for the emitter |
 | B3 | *(same shape as B1; no separate theorem)* | SortOp's top-k uses the same walk: `MATCH (a:A) WITH a ORDER BY a.id MATCH (a)-[:R]->(b) RETURN b.id LIMIT 1` returns `[]`; expected `[20]` | **Open**, shared with C. The stacked-SKIP Sort variant is #2659 |
 | — | `Accessors.reuse_diverges` | With a node id present in both pending attribute maps, `n.a` falls through `new_nodes_attrs` to `existing_nodes_attrs` while `properties(n)` reads only `new_nodes_attrs`. Only reachable via deleted-id reuse (#2876), where `deleted_nodes` shadows both anyway | Suspected |
-| — | `checkMem_wrap` | `usage_fn() as i64` wraps at 2⁶³, so the memory cap never fires past 8 EiB | Latent |
 
 **CONDITIONAL rows (4).** `get_node_attribute`, `get_node_attribute_no_delete_check`, `get_node_attrs` and `get_relationship_attrs` are proven under two facts about the pending attribute maps, `hdisj` (an entity is in at most one pending attribute map) and `huniq` (each staged list has distinct keys), both of which `proofs/pending_commit` proves for every reachable `Pending` state (`PendingCommit/AttrInv.lean` `PA.inv_hdisj`, `PA.inv_huniq`; `AccessorBridge.lean` instantiates these accessors' theorems with them). The guard side of the last premise, that SET/REMOVE only stage attributes on a live entity (`AttrAlloc.exLive_stageEx`), is discharged from `proofs/ops_apply`'s `SetRemove` model in `PendingCommit/AttrLive.lean` (`exLive_setStage`, `exLive_removeStage`). The rows stay CONDITIONAL on `hbound` alone: the entity ids a row carries are live or freed this segment (needed where `skip_delete_checks` is true and in remove.rs's unguarded relationship arm), a fact about the read pipeline that is not proved. The W2-pending-3 write to a deleted relationship does not break it (`exLive_stageEx_freed`). The store contracts `hc`, `hbg` and `hName` are discharged in `Discharge.lean`.
 
@@ -109,7 +108,7 @@ Each bug was compared against C. The live repro for B1/B2 is `repro_limit.py POR
 | `Accessors.lean` | Node attribute reads (deleted > pending > committed), the attr-id memo, labels and label staging, degrees |
 | `RelAccessors.lean` | Relationship attribute reads, typed materialisation, `label_id`, endpoints and type, pending attribute writes |
 | `Plan.lean` | `get_variables`, `get_return_names`, `inspect_batch`, `Runtime::new`, `default_batch`, `run_nested_plan`, `build_batch_op`'s child popping and checks |
-| `Misc.lean` | `check_timeout`, `check_mem_capacity`, `drain_pending`, `edge_already_used`, index OPTIONS validation |
+| `Misc.lean` | `check_timeout`, `check_mem_capacity`, `check_mem_capacity_for`, `drain_pending`, `edge_already_used`, index OPTIONS validation |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Its `lakefile.toml` requires [`../redis_layer`](../redis_layer) (for `Reuse.lean` only). `evaluate_id_filter` (`runtime.rs`) is proven in [`../optimizer_scan`](../optimizer_scan), and the emitter's typed gather lanes are proven in [`../columnar`](../columnar).
