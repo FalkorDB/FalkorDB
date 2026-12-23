@@ -17,7 +17,6 @@
 //! read only through the attribute store's borrowing batch read, at the index's dimension. A
 //! row's score is `vec_distance::distance`, recomputed: never the kernel's.
 
-use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 
@@ -67,6 +66,7 @@ pub fn search(
         query,
         query_norm: kernel.squared_norm(query),
         width: options.ef_runtime.max(k),
+        visited: FxHashSet::default(),
         batch: Vec::new(),
         vectors: Vec::new(),
         scored: Vec::new(),
@@ -75,11 +75,9 @@ pub fn search(
         distances: Vec::new(),
     };
     let mut found = Vec::new();
-    VISITED.with_borrow_mut(|visited| {
-        for (newer, graph) in graphs.iter().enumerate() {
-            found.extend(searcher.search_graph(graph, &graphs[..newer], visited));
-        }
-    });
+    for (newer, graph) in graphs.iter().enumerate() {
+        found.extend(searcher.search_graph(graph, &graphs[..newer]));
+    }
     // Ids are distinct across graphs (one live entry each), so the order is total.
     found.sort_unstable_by(Candidate::order);
     found.truncate(k);
@@ -288,6 +286,9 @@ struct Searcher<'version, 'query> {
     query_norm: f32,
     /// L = max(efRuntime, k).
     width: usize,
+    /// The ids met in the graph being searched, emptied at each graph. Read only for membership:
+    /// no hasher's order reaches a row.
+    visited: FxHashSet<u64>,
     /// The live ids met by one expansion, to score.
     batch: Vec<u64>,
     vectors: Vec<Option<&'version SharedVector>>,
@@ -304,22 +305,21 @@ impl<'version> Searcher<'version, '_> {
         &mut self,
         graph: &VectorSearchGraph,
         newer: &[&VectorSearchGraph],
-        visited: &mut Visited,
     ) -> Vec<Candidate<'version>> {
         let Some(entry_point) = graph.entry_point() else {
             return Vec::new();
         };
-        visited.begin();
+        self.visited.clear();
         let mut beam = Beam::new(self.width);
         self.batch.clear();
-        visited.insert(entry_point);
-        self.meet(graph, newer, entry_point, visited);
+        self.visited.insert(entry_point);
+        self.meet(graph, newer, entry_point);
         self.score_batch(&mut beam);
         while let Some(id) = beam.expand_next() {
             self.batch.clear();
             for link in graph.links(id).into_iter().flat_map(Links::iter) {
-                if visited.insert(link) {
-                    self.meet(graph, newer, link, visited);
+                if self.visited.insert(link) {
+                    self.meet(graph, newer, link);
                 }
             }
             self.score_batch(&mut beam);
@@ -334,14 +334,13 @@ impl<'version> Searcher<'version, '_> {
         graph: &VectorSearchGraph,
         newer: &[&VectorSearchGraph],
         id: u64,
-        visited: &mut Visited,
     ) {
         match met(graph, newer, id) {
             Met::Live => self.batch.push(id),
             Met::Dead => {
                 for link in graph.links(id).into_iter().flat_map(Links::iter) {
-                    if !visited.contains(link) && met(graph, newer, link) == Met::Live {
-                        visited.insert(link);
+                    if !self.visited.contains(&link) && met(graph, newer, link) == Met::Live {
+                        self.visited.insert(link);
                         self.batch.push(link);
                     }
                 }
@@ -399,78 +398,6 @@ impl<'version> Searcher<'version, '_> {
         for (&(id, vector), &distance) in self.scored.iter().zip(&self.distances) {
             beam.insert(Candidate::new(distance, id, vector));
         }
-    }
-}
-
-thread_local! {
-    /// Each thread's visited stamps, kept between its searches.
-    static VISITED: RefCell<Visited> = RefCell::new(Visited::default());
-}
-
-/// Ids a page of stamps covers.
-const PAGE: usize = 4096;
-
-/// The ids one graph's search has met: visited stamps (#4030, Design "Prefetch").
-///
-/// Each id below 2³² has a stamp, in pages of 4,096 made when an id of theirs is first met, and a
-/// search marks the ids it meets with its own stamp: starting a search clears nothing. Ids from
-/// 2³² on go in a set the search clears. Kept per thread, so a search allocates only for ids no
-/// earlier search of its thread met. Read only for membership: no hasher's order reaches a row.
-#[derive(Default)]
-struct Visited {
-    stamp: u16,
-    pages: Vec<Option<Box<[u16; PAGE]>>>,
-    far: FxHashSet<u64>,
-}
-
-impl Visited {
-    /// Starts a search: no id is met.
-    fn begin(&mut self) {
-        self.far.clear();
-        self.stamp = self.stamp.wrapping_add(1);
-        if self.stamp == 0 {
-            // The stamps wrapped: an old stamp could equal a new search's.
-            for page in self.pages.iter_mut().flatten() {
-                page.fill(0);
-            }
-            self.stamp = 1;
-        }
-    }
-
-    /// Where `id`'s stamp is: its page and its place there. `None` from 2³² on.
-    fn slot(id: u64) -> Option<(usize, usize)> {
-        let id = u32::try_from(id).ok()? as usize;
-        Some((id / PAGE, id % PAGE))
-    }
-
-    fn contains(
-        &self,
-        id: u64,
-    ) -> bool {
-        let Some((page, at)) = Self::slot(id) else {
-            return self.far.contains(&id);
-        };
-        self.pages
-            .get(page)
-            .and_then(Option::as_ref)
-            .is_some_and(|page| page[at] == self.stamp)
-    }
-
-    /// Marks `id` met. Whether this search had not met it yet.
-    fn insert(
-        &mut self,
-        id: u64,
-    ) -> bool {
-        let Some((page, at)) = Self::slot(id) else {
-            return self.far.insert(id);
-        };
-        if page >= self.pages.len() {
-            self.pages.resize_with(page + 1, || None);
-        }
-        let page = self.pages[page].get_or_insert_with(|| Box::new([0; PAGE]));
-        let new = page[at] != self.stamp;
-        page[at] = self.stamp;
-        new
     }
 }
 
@@ -1011,31 +938,7 @@ mod tests {
         assert_eq!(order, [9, 3, 5, 0, 0, 1]);
     }
 
-    /// A thread's stamps wrap after 65,535 searches. The first search after it meets every id:
-    /// those that carry the stamp it reuses (0..6), and those never stamped (6..12).
-    #[test]
-    fn the_stamps_wrap_without_hiding_an_id() {
-        thread::spawn(|| {
-            let (short, _) = line_of(6);
-            let (long, mut vectors) = line_of(12);
-            let mut other = VectorSearchGraph::new(16);
-            other.insert_record(100, &[]);
-            other.set_entry_point(100);
-            vectors.insert(100, vec![9.0, 9.0]);
-            assert_eq!(line_rows(vec![short], &vectors).len(), 6);
-            let long = Version::new(vec![long], vectors.clone());
-            let other = Version::new(vec![other], vectors);
-            for _ in 1..u16::MAX {
-                other.search(Metric::Euclidean, 10, &[0.0, 0.0], 1);
-            }
-            let rows = long.search(Metric::Euclidean, 20, &[0.0, 0.0], 20);
-            assert_eq!(rows.len(), 12);
-        })
-        .join()
-        .unwrap();
-    }
-
-    /// Ids past 2³² (the graph's 8-byte links, the stamps' set) are met, scored and returned.
+    /// Ids past 2³² (the graph's 8-byte links) are met, scored and returned.
     #[test]
     fn ids_past_u32_are_searched() {
         let (_, line_vectors) = line_of(6);
@@ -1050,25 +953,24 @@ mod tests {
         assert_eq!(ids_of(&rows), [3, 2, 4, 1, 5, 0].map(|id| PAST_U32 + id));
     }
 
-    /// The set of ids past 2³² starts empty in each graph: P + 1, met dead in the newer graph, is
-    /// met again in main and passed to P + 3.
+    /// The ids met start empty in each graph: 1, met dead in the newer graph, is met again in
+    /// main and passed to 3.
     #[test]
-    fn ids_past_u32_are_met_afresh_in_each_graph() {
-        let p = PAST_U32;
-        let vectors = (0..4).map(|i| (p + i, vec![i as f32, 0.0])).collect();
+    fn ids_are_met_afresh_in_each_graph() {
+        let vectors = (0..4).map(|i| (i, vec![i as f32, 0.0])).collect();
         let mut newer = VectorSearchGraph::new(16);
-        newer.insert_record(p, &[p + 1]);
-        newer.insert_tombstone(p + 1);
-        newer.set_entry_point(p);
+        newer.insert_record(0, &[1]);
+        newer.insert_tombstone(1);
+        newer.set_entry_point(0);
         let mut main = VectorSearchGraph::new(16);
-        main.insert_record(p + 2, &[p + 1]);
-        main.insert_record(p + 1, &[p + 3]);
-        main.insert_record(p + 3, &[]);
-        main.set_entry_point(p + 2);
+        main.insert_record(2, &[1]);
+        main.insert_record(1, &[3]);
+        main.insert_record(3, &[]);
+        main.set_entry_point(2);
         let version = Version::new(vec![newer, main], vectors);
         let rows = version.search(Metric::Euclidean, 10, &[0.0, 0.0], 10);
         version.check_sound(&rows, Metric::Euclidean, &[0.0, 0.0], 10);
-        assert_eq!(ids_of(&rows), [p, p + 2, p + 3]);
+        assert_eq!(ids_of(&rows), [0, 2, 3]);
     }
 
     /// efRuntime and k come from the query: a huge one sizes no allocation, and k 0 finds nothing.

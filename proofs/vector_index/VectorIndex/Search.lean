@@ -25,8 +25,8 @@ What the model leaves out:
   `rescore q x` for `vec_distance::distance`; both are any functions, so the claims hold whatever
   they compute. Every candidate has a vector: the Rust skips one with none, which #4030's L1 rules
   out.
-- The visited stamps, a list here (`St.met`): `Visited` marks and reads one id at a time, and the
-  Rust tests check its pages, its set past 2³² and its wrap.
+- The ids met, a list here (`St.met`): the Rust keeps them in a hash set, emptied at each graph
+  and read only for membership.
 - The prefetch, which changes nothing a program observes.
 - The bound on expansions. Rust expands until every candidate in the list is expanded; each
   expansion takes a different id, so a graph of u64 ids takes at most 2⁶⁴. The model stops after
@@ -143,7 +143,7 @@ def fuel (k : Nat) : Nat := 2 ^ 64 + k
 /-- The candidates' order: `rowBefore` on (id, kernel distance). -/
 def before (score : EntityId → Float) (a b : EntityId) : Bool := rowBefore (a, score a) (b, score b)
 
--- RUST graph/src/index/falkordb/vector/search.rs `Searcher::search_graph` [CONDITIONAL] Search.searchGraph, Search.loop, Search.gather: loop_spec, searchGraph_sound (each once, each live here), searchGraph_complete (at least min k n on a connected graph alone); VectorSearchGraph's `entry` and `links` are #4313's `Graph` (their CONDITIONAL rows in SearchGraph.lean); `Visited` is a set and `Beam` is `insertBeam`'s list with `nextOf`'s pick (their MODELLED rows); every live record has a vector of the dimension (#4030's L1), else it is skipped
+-- RUST graph/src/index/falkordb/vector/search.rs `Searcher::search_graph` [CONDITIONAL] Search.searchGraph, Search.loop, Search.gather: loop_spec, searchGraph_sound (each once, each live here), searchGraph_complete (at least min k n on a connected graph alone); VectorSearchGraph's `entry` and `links` are #4313's `Graph` (their CONDITIONAL rows in SearchGraph.lean); the ids met, a hash set, are `St.met`; `Beam` is `insertBeam`'s list with `nextOf`'s pick (its MODELLED rows); every live record has a vector of the dimension (#4030's L1), else it is skipped
 def searchGraph (w : Nat) (score : EntityId → Float) (k : Nat) (newer : Stack) (g : Graph) :
     List EntityId :=
   match g.entryPoint with
@@ -645,9 +645,5 @@ theorem search_complete (ef : Nat) (score rescore : Array Float → EntityId →
 /-! ## Rows with no model of their own -/
 
 -- RUST graph/src/index/falkordb/vector/search.rs `metric_name` [NOT COVERED] the kernel's metric to `vec_distance`'s name; every test checks each row's score against `vec_distance::distance` bit for bit
--- RUST graph/src/index/falkordb/vector/search.rs `Visited::begin` [NOT COVERED] the stamps' wrap and the set's clear; St.met starts empty in the model; tested by the_stamps_wrap_without_hiding_an_id, ids_past_u32_are_met_afresh_in_each_graph
--- RUST graph/src/index/falkordb/vector/search.rs `Visited::slot` [NOT COVERED] where an id's stamp lies, or the set from 2³² on; tested by ids_past_u32_are_searched
--- RUST graph/src/index/falkordb/vector/search.rs `Visited::contains` [MODELLED] membership in St.met; tested by the_stamps_wrap_without_hiding_an_id, ids_past_u32_are_searched, ids_past_u32_are_met_afresh_in_each_graph
--- RUST graph/src/index/falkordb/vector/search.rs `Visited::insert` [MODELLED] cons onto St.met, after membership; tested by the_stamps_wrap_without_hiding_an_id, ids_past_u32_are_searched, ids_past_u32_are_met_afresh_in_each_graph
 
 end VectorIndex.Search
