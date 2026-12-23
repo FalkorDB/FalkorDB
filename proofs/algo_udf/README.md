@@ -135,6 +135,7 @@ Shared with C, not reported: `maxIterations`, `samplingSize` and `maxLen` wrap a
 | `UdfNodeView.lean` | The runtime vs committed-graph view `create_js_node` reads (`node_differs_from_committed` fast path); property `RuntimeFirstNode` |
 | `UdfContext.lean` | Error messages, timeouts, script validation, context rebuild, the call bridge |
 | `UdfGlobals.lean` | The JS `falkor.register` bodies, globals, log strings |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 All `.lean` files except the root are under `AlgoUdf/`. The project has no Lake dependencies.

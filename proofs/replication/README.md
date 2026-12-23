@@ -108,6 +108,7 @@ The model here assumes every modifying write produces a payload; since #4403 the
 | `FalkorReplication.lean` | A short header, the whole model (`GState`, `Pending`, `commit`, `emit`, `Record`, `applyRec`, `Batch.verify`), `emit_apply`, the stream and state-machine theorems, the `#guard` sanity checks, and the refinement theorems to `Faithful.lean` and `effects_emit_apply` |
 | `Faithful.lean` | Faithful copies of the engine steps the model abstracts: `intern`, `verify_id`, `apply_add_schema`, `IdSpace::reserve` on a fresh batch, and the `live`/`recycled` half of `IdSpace` |
 | `Guard.lean` | `src/divergence_guard.rs`: `is_replayed`, `on_failure`, `force_full_resync`, `master_address`, `log_payload`, `clip` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile requires [`../effects_emit_apply`](../effects_emit_apply) as a path dependency, so the grouping loop `FalkorEA.memoGroup` is imported rather than copied.

@@ -119,6 +119,7 @@ This project has no CONDITIONAL rows. The string pool contract (`intern`) is dis
 | `FalkorStrList.lean` | The report header; indexing and slicing, `list.remove`/`insert`, `head`/`last`/`tail`/`size`/`reverse`, `range`, quantifiers, `IN`, comprehension and `reduce`, the string functions against C, regex match and the two `replace_all` replacers, `string.join`; bug C (open) |
 | `Entity.lean` | `functions/entity.rs` over the runtime accessor model (deleted snapshot > pending > committed): deleted-entity theorems, `hasLabels`, degree arguments, `startNode`/`endNode`, `typeOf` = `Value::name`, the comprehension source check |
 | `Misc.lean` | The remaining `string.rs`, `list.rs` and `internal.rs` functions: `STARTS WITH`/`ENDS WITH`/`CONTAINS`, `isNull`, string interning, `toStringList`, `matchRegEx`, `list.sort`, `list.dedup`, registration |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Shared foundations (`InI64`, `wrap`, `I64MIN`/`I64MAX`, and the lazy range iterator `rangeLen`/`rangeList`/`rangeIter`/`rangeIterRel`/`rangeIter_of_inRange` in `core/FalkorCore/Range.lean`, also used by `expr_semantics`) come from [`../core`](../core) through a Lake path dependency.

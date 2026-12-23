@@ -98,6 +98,7 @@ Since then:
 | `Main.lean` | `sort_cmp` as on main (`scMain`), its total order, the sort call sites, hash consistency, NaN and signed-zero theorems |
 | `Dedup.lean` | `distinct_from` in `functions/list.rs` (scanned and hashed paths), its `DedupKey` and `within_budget` |
 | `Glue.lean` | Small `value.rs` glue: `clone`, `get_type`, `name`, `DeletedNode::new`, the deduper |
+| `Pinned.lean` | Facts one-token edits of the model used to slip past: null/disjoint answers of list and map `=`, the type-order table, `wf`/`sane` hold for ordinary values, relationship endpoints in JSON |
 | `Json.lean` | JSON output of values (`toJsonString`, node/relationship JSON) |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 

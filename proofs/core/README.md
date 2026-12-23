@@ -120,6 +120,7 @@ None. `core` models no Rust function on its own, so it can't find a bug by itsel
 | `Range.lean` | `rangeLen`, `rangeList`, `rangeIter` / `rangeIterRel` (the lazy `UNWIND range()` iterator, debug and release build), `rangeIter_of_inRange` |
 | `Order.lean` | `cmpI`, `cmpN`, `cmpB` (`Ord::cmp` on `i64`/`usize`/`bool`), `cmp3`, and their swap/transitivity lemmas |
 | `Laws.lean` | `Lw`, `thn`, `lexA`, `zipNe` and their laws; `cmp3_lw` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 
 ### Who uses it
 

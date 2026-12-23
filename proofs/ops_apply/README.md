@@ -120,6 +120,7 @@ Six rows rest on one undischarged hypothesis about other Rust code: that the sub
 | `MergeSlot.lean` | MERGE over a real row (values + bound bits): the pattern hash no longer reads a pattern node's slot (#4377); `KeyFromBoundNodeOnly`, `MergeBindsOwnNode` hold for the Rust key (`rustKey_eq_fixKey`) |
 | `RowWrites.lean` | Writing sub-plans under Apply (graph state, queued writes, Commit): batched vs per-row write visibility, the batch-split dependence of streaming CREATE/DELETE (#2738, #2729) |
 | `Ctors.lean` | Constructors: `MergeOp::new`, its `OnceCell` resolvers and pattern hash, SemiApply, OR-apply, FOREACH, `UnionOp::store_argument_batch` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no dependencies beyond Lean core. The id-space `reserve` it calls is a parameter here and is proven in `proofs/id_space`.
