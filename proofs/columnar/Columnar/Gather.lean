@@ -325,19 +325,23 @@ theorem gather_value {F W : Type} (a cap : Nat) (xs : List W) (o : Out (Cell F W
 inductive RowIter (I : Type) where
   | one (x : Option I)
   | spread (xs : List I)
+  | buffered (xs : List I)
   | many (xs : List I)
 
--- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::next` [PROVEN] Gather.rowIterNext/drainIt: rowIter_spec
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::next` [PROVEN] Gather.rowIterNext/drainIt: rowIter_spec (incl. #4401 Buffered)
 def rowIterNext {I : Type} : RowIter I → Option I × RowIter I
   | .one x => (x, .one none)
   | .spread [] => (none, .spread [])
   | .spread (x :: xs) => (some x, .spread xs)
+  | .buffered [] => (none, .buffered [])
+  | .buffered (x :: xs) => (some x, .buffered xs)
   | .many [] => (none, .many [])
   | .many (x :: xs) => (some x, .many xs)
 
 def rowIterList {I : Type} : RowIter I → List I
   | .one x => x.toList
   | .spread xs => xs
+  | .buffered xs => xs
   | .many xs => xs
 
 def drainIt {I : Type} : Nat → RowIter I → List I
@@ -346,11 +350,15 @@ def drainIt {I : Type} : Nat → RowIter I → List I
     | (some x, it') => x :: drainIt n it'
     | (none, _) => []
 
-/-- `one(x)` yields exactly `x`; `spread`/`many` yield their items in order. -/
+/-- `one(x)` yields exactly `x`; `spread`/`many`/`buffered` yield their items in order. -/
 theorem rowIter_spec {I : Type} (x : I) (xs : List I) :
     drainIt 2 (.one (some x)) = [x] ∧
-    drainIt (xs.length + 1) (.spread xs) = xs ∧ drainIt (xs.length + 1) (.many xs) = xs := by
-  refine ⟨rfl, ?_, ?_⟩
+    drainIt (xs.length + 1) (.spread xs) = xs ∧ drainIt (xs.length + 1) (.many xs) = xs ∧
+    drainIt (xs.length + 1) (.buffered xs) = xs := by
+  refine ⟨rfl, ?_, ?_, ?_⟩
+  · induction xs with
+    | nil => rfl
+    | cons y ys ih => simp [drainIt, rowIterNext, ih]
   · induction xs with
     | nil => rfl
     | cons y ys ih => simp [drainIt, rowIterNext, ih]
@@ -358,12 +366,13 @@ theorem rowIter_spec {I : Type} (x : I) (xs : List I) :
     | nil => rfl
     | cons y ys ih => simp [drainIt, rowIterNext, ih]
 
--- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::size_hint` [PROVEN] Gather.rowIterSizeHint (#3437; Many/Spread forward the inner hint): rowIterSizeHint_exact (exact = remaining rowIterList length when the inner hints are), rowIterSizeHint_one_next
-/-- `RowIter::size_hint` (#3437): `Spread`/`Many` forward their inner iterator's hint
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::size_hint` [PROVEN] Gather.rowIterSizeHint (#3437; Many/Spread/Buffered (#4401) forward the inner hint): rowIterSizeHint_exact (exact = remaining rowIterList length when the inner hints are), rowIterSizeHint_one_next
+/-- `RowIter::size_hint` (#3437): `Spread`/`Buffered`/`Many` forward their inner iterator's hint
 (`inner`), `One` reports its exact remaining count. -/
 def rowIterSizeHint {I : Type} (inner : List I → Nat × Option Nat) : RowIter I → Nat × Option Nat
   | .one x => (x.toList.length, some x.toList.length)
   | .spread xs => inner xs
+  | .buffered xs => inner xs
   | .many xs => inner xs
 
 /-- The hint is exact whenever the inner iterators' hints are: it is never a wrong buffer size. -/

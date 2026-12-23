@@ -314,4 +314,35 @@ theorem deleteNodes_ids (O : IdSpaceOps) (hC : IdSpaceContract O) (g : G V) (dn 
     · exact Or.inl hh
     · exact Or.inr ⟨hn, decide_eq_true hh⟩
 
+/-! ## `Graph::label_node_ids` (#4401) -/
+
+-- RUST graph/src/graph/graph.rs `Graph::label_node_ids` [PROVEN] Labels.labelNodeIds: labelNodeIds_none_iff (`labels_matices[label]` panics iff out of range), labelNodeIds_lm, mem_labelNodeIds_iff (premises LabCons + LabDiag: exactly the nodes carrying the label); the iteration order of `iter(0, u64::MAX)` is not modelled
+/-- `label_node_ids`: the row of every stored entry of the label's matrix (`None` = the index
+`labels_matices[label.0]` panics). -/
+def labelNodeIds (g : G V) (l : Nat) : Option (List Nat) := g.labelMs[l]?.map (fun m => m.ents.map Prod.fst)
+
+/-- A label matrix stores only diagonal entries `(n, n)` (what `addDiag` writes). -/
+def LabDiag (g : G V) : Prop := ∀ l p, p ∈ (lm g l).ents → p.1 = p.2
+
+theorem labelNodeIds_none_iff (g : G V) (l : Nat) :
+    labelNodeIds g l = none ↔ g.labelMs.length ≤ l := by
+  simp [labelNodeIds]
+
+theorem labelNodeIds_lm (g : G V) (l : Nat) (hl : l < g.labelMs.length) :
+    labelNodeIds g l = some ((lm g l).ents.map Prod.fst) := by
+  simp [labelNodeIds, lm, List.getElem?_eq_getElem hl]
+
+/-- **PROVEN**: on a consistent graph, `label_node_ids(l)` yields exactly the nodes whose
+node×label row holds `l` (what `node_has_label_id` tests). -/
+theorem mem_labelNodeIds_iff (g : G V) (hc : LabCons g) (hd : LabDiag g) (l : Nat)
+    (hl : l < g.labelMs.length) (n : Nat) :
+    n ∈ (lm g l).ents.map Prod.fst ↔ (n, l) ∈ g.nodeLabels.ents := by
+  rw [← hc n l, List.mem_map]
+  constructor
+  · rintro ⟨p, hp, rfl⟩
+    have := hd l p hp
+    have e : p = (p.1, p.1) := by ext <;> simp [this]
+    rw [e] at hp; exact hp
+  · intro h; exact ⟨(n, n), h, rfl⟩
+
 end GQ

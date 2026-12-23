@@ -267,7 +267,7 @@ def unionStream (S : Graph → List (Nat × Nat)) (gs : List Graph) (p : Nat × 
   UnionStream.drain (UnionStream.meas (UnionStream.seek p (UnionStream.new (gs.map S))) + 1)
     (UnionStream.seek p (UnionStream.new (gs.map S)))
 
--- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::expand_union_row` [PROVEN] UnionGlue.expandUnionRow: union_emit_directed_iff, union_emit_bidir_iff (= emit_*_iff on the union graph), union_collapse_directed_keys_nodup (a pair joined by several types once), processPairs_seek (seek loses nothing pcond admits), unionStream_spec
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::expand_union_row` [PROVEN] UnionGlue.expandUnionRow: union_emit_directed_iff, union_emit_bidir_iff (= emit_*_iff on the union graph), union_collapse_directed_keys_nodup (a pair joined by several types once), processPairs_seek (seek loses nothing pcond admits), unionStream_spec; #4401 label checks via LabelProbe.test_correct
 /-- `expand_union_row` (forward block over `fwd`, reverse over `rev`): the single-type blocks
 over the union stream; the graph the edges are read from is every type's edges. -/
 noncomputable def expandUnionRow (S : Graph → List (Nat × Nat)) (gs : List Graph) (p : Nat × Nat → Bool)
