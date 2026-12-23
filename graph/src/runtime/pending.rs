@@ -43,12 +43,7 @@ use crate::{
         constraint::{ConstraintStatus, ConstraintType},
         graph::{Graph, LabelId, NodeId, NodeOpError, RelationshipId},
     },
-    runtime::{
-        ordermap::OrderMap,
-        orderset::OrderSet,
-        runtime::QueryStatistics,
-        value::{MAX_VALUE_NESTING, Value},
-    },
+    runtime::{ordermap::OrderMap, orderset::OrderSet, runtime::QueryStatistics, value::Value},
 };
 
 /// Flatten a node_id → [label_ids] map into parallel (rows, cols) arrays.
@@ -90,26 +85,19 @@ const fn is_valid_property(
     }
 }
 
-/// Checks a list property: elements are primitives or lists, nested at most
-/// [`MAX_VALUE_NESTING`] deep. `depth` is the nesting of `items` itself (a
-/// top-level list is depth 1).
+/// Checks a list property: elements are primitives or lists.
 ///
-/// Lists can be built arbitrarily deep at runtime (e.g. `reduce(a = 1, i IN
-/// range(1, n) | [a])`), so this cannot be caught when the query is parsed.
-/// The bound is what lets every stored value be saved and loaded back: the
-/// RDB decoder refuses anything deeper. The walk is recursive, but stops at
-/// the bound, so it cannot itself run too deep.
-fn validate_list_property(
-    items: &[Value],
-    depth: usize,
-) -> Result<(), String> {
-    if depth > MAX_VALUE_NESTING {
-        return Err(format!(
-            "Property values can only be nested up to {MAX_VALUE_NESTING} levels deep"
-        ));
-    }
+/// The walk is recursive, one frame per level. That is safe because no value
+/// nests past [`MAX_VALUE_NESTING`]: the decoders refuse a deeper one, and a
+/// query building a list or map checks it with [`check_nesting`]. The same
+/// bound is what lets every stored value load back, since the RDB decoder
+/// refuses anything deeper.
+///
+/// [`MAX_VALUE_NESTING`]: crate::runtime::value::MAX_VALUE_NESTING
+/// [`check_nesting`]: crate::runtime::value::check_nesting
+fn validate_list_property(items: &[Value]) -> Result<(), String> {
     items.iter().try_for_each(|v| match v {
-        Value::List(inner) => validate_list_property(inner, depth + 1),
+        Value::List(inner) => validate_list_property(inner),
         v if is_valid_property(v, false) => Ok(()),
         _ => Err(INVALID_PROPERTY_MSG.into()),
     })
@@ -118,7 +106,7 @@ fn validate_list_property(
 /// Checks a property value: a primitive, NULL, or a list of primitives.
 fn validate_property(value: &Value) -> Result<(), String> {
     match value {
-        Value::List(items) => validate_list_property(items, 1),
+        Value::List(items) => validate_list_property(items),
         v if is_valid_property(v, true) => Ok(()),
         _ => Err(INVALID_PROPERTY_MSG.into()),
     }
@@ -2203,20 +2191,6 @@ mod property_nesting_tests {
             let v = nested(MAX_VALUE_NESTING);
             assert_eq!(validate_node_property(&v), Ok(()));
             assert_eq!(validate_relationship_property(&v), Ok(()));
-        });
-    }
-
-    #[test]
-    fn a_property_past_the_cap_is_refused() {
-        // Every stored value has to load back, and the RDB decoder refuses
-        // anything deeper than the cap.
-        on_worker_stack(|| {
-            let v = nested(MAX_VALUE_NESTING + 1);
-            let expected = Err(format!(
-                "Property values can only be nested up to {MAX_VALUE_NESTING} levels deep"
-            ));
-            assert_eq!(validate_node_property(&v), expected);
-            assert_eq!(validate_relationship_property(&v), expected);
         });
     }
 
