@@ -1,10 +1,13 @@
 # vector_index: the native vector index of #4030
 
-This project holds the Lean side of the native vector index (#4030). It has three parts:
+This project holds the Lean side of the native vector index (#4030). Its parts:
 
 - [`VectorIndex/Statements.lean`](VectorIndex/Statements.lean) is the first Lean block of #4030's Statements, copied verbatim. It defines the operations callers use (`Engine`), what the index must hold at a version (`expected`), and the versions callers can reach (`Published`). It has no proofs and changes only when #4030's text does.
 - [`VectorIndex/SharedVector.lean`](VectorIndex/SharedVector.lean) holds the coverage rows of `SharedVector`, in `graph/src/graph/shared_vector.rs`: a vecf32 value's floats in one allocation, shared by count. Every row is `[NOT COVERED]`. The allocation, its holder count and its bytes are raw memory; the Rust unit tests check them, and each row names its test.
 - [`VectorIndex/Kernels.lean`](VectorIndex/Kernels.lean) lists the search's distance kernels (`graph/src/vector_kernels.rs`) for the coverage gate. It has no model: #4310 makes no Lean claim about their f32 arithmetic, which their tests check.
+- [`VectorIndex/Graph.lean`](VectorIndex/Graph.lean) holds #4313's definitions, copied verbatim: one graph's entries and links, the stack of graphs a query searches, and what a built index keeps true. The later claims use them.
+- [`VectorIndex/LinkBlocks.lean`](VectorIndex/LinkBlocks.lean) models the packed link blocks of `graph/src/index/falkordb/vector/link_blocks.rs`. It proves that a block reads back the lists it holds, and that an edit changes one list. The pages above the blocks, copy-on-write and bytes are not modelled; the Rust tests check them.
+- [`VectorIndex/SearchGraph.lean`](VectorIndex/SearchGraph.lean) models `VectorSearchGraph`'s edits over `Graph`: what each does to every id's entry and links, and that the entry point keeps its record.
 
 Build it with `lake build` here, or `bash proofs/lean_ci.sh vector_index` from the repository root. It needs Lean core only, no Mathlib.
 
