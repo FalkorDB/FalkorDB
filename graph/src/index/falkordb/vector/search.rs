@@ -197,8 +197,8 @@ impl Ord for Ordered<'_> {
     }
 }
 
-/// One graph's search list: the closest `width` candidates met, and those not expanded yet. Each
-/// step costs O(log width), whatever k or efRuntime the query asks.
+/// One graph's search list: the closest `width` candidates met, and those not expanded yet. A step
+/// costs O(log width) on `kept`, O(log n) on `unexpanded`, n the candidates admitted, evicted too.
 struct Beam<'version> {
     width: usize,
     /// The closest `width` candidates met, the farthest on top.
