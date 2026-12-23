@@ -47,7 +47,7 @@ structure RT where
   delNodes : Nat → Option DelNode
   delRels : Nat → Option DelRel
 
--- RUST graph/src/runtime/functions/entity.rs `register::labels` [PROVEN] Entity.labels/RT.labels: deleteNode_labels_preserved, staged_set_kept_after_delete, staged_remove_kept_after_delete (fixed by #3288), deleteNode_preserves_all, entity_null
+-- RUST graph/src/runtime/functions/entity.rs `register::labels` [PROVEN] Entity.labels/RT.labels: deleteNode_labels_preserved, staged_set_kept_after_delete, staged_remove_kept_after_delete (fixed by #3288), deleteNode_preserves_all, entity_null; committed fast path (#4402) = get_node_labels: proofs/runtime_core Accessors.labelsFast_eq
 /-- `get_node_labels` (runtime.rs). -/
 def RT.labels (r : RT) (id : Nat) : List String :=
   match r.delNodes id with
