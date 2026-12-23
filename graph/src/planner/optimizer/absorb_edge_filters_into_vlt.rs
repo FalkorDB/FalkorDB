@@ -88,30 +88,23 @@ impl Optimizer {
     pub(super) fn absorb_edge_filters_into_vlt(&mut self) {
         loop {
             let mut changed = false;
-            let indices = self
+            // Only filters with a VLT below them, so most plans allocate nothing.
+            let candidates = self
                 .plan
                 .root()
                 .indices_with(&mut self.traverser)
-                .filter(|&idx| matches!(self.plan.node(idx).data(), IR::Filter(_)))
+                .filter_map(|idx| match self.plan.node(idx).data() {
+                    IR::Filter(filter) => find_descendant_vlt(&self.plan, idx)
+                        .map(|vlt_idx| (idx, vlt_idx, filter.clone())),
+                    _ => None,
+                })
                 .collect::<Vec<_>>();
 
-            for idx in indices {
-                let IR::Filter(filter) = self.plan.node(idx).data() else {
-                    unreachable!("only filter indices were collected");
-                };
-
-                // Find a CondVarLenTraverse child (possibly nested under other nodes)
-                let vlt_idx = find_descendant_vlt(&self.plan, idx);
-                let Some(vlt_idx) = vlt_idx else {
-                    continue;
-                };
-
+            for (idx, vlt_idx, filter) in candidates {
                 let edge_alias_id = match self.plan.node(vlt_idx).data() {
                     IR::CondVarLenTraverse { relationship, .. } => relationship.alias.id,
                     _ => continue,
                 };
-
-                let filter = filter.clone();
 
                 // Split AND conjuncts: those referencing only the edge alias go into VLT
                 let conjuncts: Vec<DynTree<ExprIR<Variable>>> =
