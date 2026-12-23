@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "check": "soak-s05",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); 1 pass/fail check(s) broken on the candidate: s05 used_memory returns to baseline after deleting all (residual <50MB) (baseline too: yes, #4050); broken on the candidate, not confirmed by a re-run: s05 steady state: used_memory plateau (2nd half growth <10%+20MB) (broke in 1 of 2 candidate runs)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:e5935e5eddf3bf95b7fe48923a7aaf07bc40cc3fb39d8b1378fa2e1d326ba54e",
+    "commit": "cb23f0caf35e4a47a7c0e604a619176f8e798ce9",
+    "label": "main@cb23f0c"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:c8284fd40c7168bd248df89ff18ab405630a91ca0db60fe56882cbd18e88a73d",
+    "commit": "a038a1ea2ec4dc80509b9a857807f488ba9dec26",
+    "label": "6.4.0"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-23T00:43:00Z",
+  "finished": "2026-12-23T01:07:32Z",
+  "findings": [
+    {
+      "name": "s05 used_memory returns to baseline after deleting all (residual <50MB)",
+      "metric": "invariant",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    },
+    {
+      "name": "s05 steady state: used_memory plateau (2nd half growth <10%+20MB) (broke in 1 of 2 candidate runs)",
+      "metric": "invariant",
+      "candidate": 1,
+      "baseline": 1,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [
+    {
+      "name": "s05 used_memory returns to baseline after deleting all (residual <50MB)",
+      "baseline_too": true,
+      "issue": 4050,
+      "introduced": false
+    }
+  ],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s05_multitenant_churn",
+    "raw/servers.json"
+  ]
+}
