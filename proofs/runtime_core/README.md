@@ -104,7 +104,7 @@ Each bug was compared against C. The live repro for B1/B2 is `repro_limit.py POR
 | `Emitter.lean` | `RowIter`, `refill_from_cursor`, `drain_pending_entry`, `emit_lazy`, `seed`, `reset`, and the operator pull loop; `drive_flatten` |
 | `Query.lean` | `Runtime::query`: the result-set cap and the write drain |
 | `RunBatch.lean` | `run_batch`'s iterative post-order build against the recursive build; `children_to_recurse` |
-| `Cell.lean` | The earlier `Arc<AtomicRefCell<Graph>>` borrow-word model (removed by #3683; kept because `pending_commit`'s `Hold` imports it). The current model is `QueryGraph.lean` |
+| `Cell.lean` | The earlier `Arc<AtomicRefCell<Graph>>` borrow-word model (removed by #3683; kept because `pending_commit`'s `Hold` imports it). The current model is `QueryGraph.lean`, which also carries `mutation_epoch` (#4381: every `graph_mut` moves it, `graph()` never does: `graphMut_epoch`, `graph_epoch`, `read_epoch_const`) |
 | `Reuse.lean` | Accessor theorems reused through `graph()` for read plans (needs `redis_layer`) |
 | `Accessors.lean` | Node attribute reads (deleted > pending > committed), the attr-id memo, labels and label staging, degrees |
 | `RelAccessors.lean` | Relationship attribute reads, typed materialisation, `label_id`, endpoints and type, pending attribute writes |
@@ -116,11 +116,11 @@ Its `lakefile.toml` requires [`../redis_layer`](../redis_layer) (for `Reuse.lean
 
 ## Coverage
 
-The project has 68 coverage rows: 56 in `runtime.rs`, 11 in `batched_result_emitter.rs` and 1 in `ops/mod.rs`.
+The project has 69 coverage rows: 57 in `runtime.rs`, 11 in `batched_result_emitter.rs` and 1 in `ops/mod.rs`.
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 64 |
+| PROVEN | 65 |
 | CONDITIONAL | 4 |
 
 - **CONDITIONAL:** the four attribute accessors above, on `hbound`.

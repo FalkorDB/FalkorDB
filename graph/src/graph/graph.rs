@@ -1192,6 +1192,16 @@ impl Graph {
         self.labels_matices[label_idx].nvals()
     }
 
+    /// The nodes with the given label, in ascending id order.
+    pub fn label_node_ids(
+        &self,
+        label: LabelId,
+    ) -> impl Iterator<Item = NodeId> + use<> {
+        self.labels_matices[label.0]
+            .iter(0, u64::MAX)
+            .map(|(node, _)| NodeId(node))
+    }
+
     /// Number of edges of the given relationship type (by type index).
     #[must_use]
     pub fn type_edge_count(

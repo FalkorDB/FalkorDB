@@ -31,6 +31,8 @@ never both (`new_inv`, `publish_inv`); reading a published graph never panics an
 (`graph_fork`) and `graph()` panics exactly when the version is unpublished and the fork is
 exclusively borrowed or refused (`graph_panics_iff`); `graph_mut` panics exactly without a fork or
 with any borrow out (`graphMut_panics_iff`), so always on a read runtime (`graphMut_read_panics`);
+every `graph_mut` that hands out the fork moves `mutation_epoch` and `graph()` never does
+(`graphMut_epoch`, `graph_epoch`), so it stays 0 on a read runtime (`read_epoch_const`);
 `publish` leaves the version `commit` returned and no fork (`publish_ok`), keeps `write`
 (`publish_write`), and a refusal leaves neither (`publish_refused`, after which `graph()` panics:
 `graph_after_refusal`); a second publish and a publish on a read runtime panic
@@ -50,20 +52,23 @@ inductive QueryGraph (G : Type) where
 
 /-- The graph fields of `Runtime`. `published` is the `OnceCell<Arc<Graph>>`'s content, `fork` the
 `RefCell<Option<Graph>>`'s, `forkB` that cell's borrow word, `baseline` whether
-`pending.set_schema_baseline(fork)` ran. -/
+`pending.set_schema_baseline(fork)` ran, `epoch` the `mutation_epoch` counter (starts at 0; a `u64`,
+modelled as `Nat`: it would need 2^64 `graph_mut` calls in one query to wrap). -/
 structure Rt (G : Type) where
   published : Option G
   fork : Option G
   forkB : B
   write : Bool
   baseline : Bool
+  /-- `mutation_epoch: Cell<u64>`: how many times `graph_mut` was called. -/
+  epoch : Nat
 
 -- RUST graph/src/runtime/runtime.rs `Runtime::new` [PROVEN] QueryGraph.new: new_published, new_fork, new_write_iff (write = fork.is_some()), new_inv (never both a published version and a fork), new_cur; Plan.rtNew: rtNew_spec; Misc.checkTimeout_spec (deadline). #3683: QueryGraph::{Published,Fork}; Cell.new/DropOrder/Proto.readNew (HeldRead) are history
 /-- `Runtime::new`: `(published, fork)` from the `QueryGraph`, `write = fork.is_some()`,
 the schema baseline only for a fork. -/
 def new {G : Type} : QueryGraph G → Rt G
-  | .published g => { published := some g, fork := none, forkB := .shared 0, write := false, baseline := false }
-  | .fork f => { published := none, fork := some f, forkB := .shared 0, write := true, baseline := true }
+  | .published g => { published := some g, fork := none, forkB := .shared 0, write := false, baseline := false, epoch := 0 }
+  | .fork f => { published := none, fork := some f, forkB := .shared 0, write := true, baseline := true, epoch := 0 }
 
 /-- `GraphRef`: the arm says how it was got; the payload is what it derefs to. -/
 inductive GraphRef (G : Type) where
@@ -96,16 +101,21 @@ def dropRef {G : Type} (rt : Rt G) : GraphRef G → Rt G
   | .published _ => rt
   | .fork _ => { rt with forkB := release rt.forkB }
 
--- RUST graph/src/runtime/runtime.rs `Runtime::graph_mut` [PROVEN] QueryGraph.graphMut: graphMut_panics_iff, graphMut_read_panics (read runtime has no fork), graphMut_write, graphMut_release, graphMut_after_publish. #3683; Cell.graphMut (assert!(write)) is history
-/-- `Runtime::graph_mut`: `fork.borrow_mut()` (panics unless no borrow is out), then
-`expect` (panics without a fork). The `RefMut` derefs to the fork. -/
+-- RUST graph/src/runtime/runtime.rs `Runtime::graph_mut` [PROVEN] QueryGraph.graphMut: graphMut_panics_iff, graphMut_read_panics (read runtime has no fork), graphMut_write, graphMut_release, graphMut_after_publish; mutation_epoch bump: graphMut_epoch, graph_epoch, read_epoch_const. #3683; Cell.graphMut (assert!(write)) is history
+/-- `Runtime::graph_mut`: `mutation_epoch += 1`, then `fork.borrow_mut()` (panics unless no
+borrow is out), then `expect` (panics without a fork). The `RefMut` derefs to the fork. -/
 def graphMut {G : Type} (rt : Rt G) : R (G × Rt G) :=
+  let rt := { rt with epoch := rt.epoch + 1 }
   match borrowMut rt.forkB with
   | .panic => .panic
   | .ok b' =>
     match rt.fork with
     | none => .panic
     | some f => .ok (f, { rt with forkB := b' })
+
+-- RUST graph/src/runtime/runtime.rs `Runtime::mutation_epoch` [PROVEN] QueryGraph.mutationEpoch: graphMut_epoch (every graph_mut moves it), graph_epoch (graph() does not), read_epoch_const (a read runtime never moves it), new_epoch
+/-- `Runtime::mutation_epoch`: the counter. -/
+def mutationEpoch {G : Type} (rt : Rt G) : Nat := rt.epoch
 
 /-- Dropping the `RefMut` returned by `graph_mut`. -/
 def dropMut {G : Type} (rt : Rt G) : Rt G := { rt with forkB := releaseMut rt.forkB }
@@ -270,13 +280,51 @@ theorem graphMut_read_panics {G : Type} (g : G) :
 /-- On a fresh write runtime it hands out the fork and leaves the cell exclusively borrowed. -/
 theorem graphMut_write {G : Type} (f : G) :
     graphMut (new (QueryGraph.fork f)) =
-      .ok (f, { (new (QueryGraph.fork f)) with forkB := .excl }) := by
+      .ok (f, { (new (QueryGraph.fork f)) with forkB := .excl, epoch := 1 }) := by
   simp [graphMut, new, borrowMut]
 
+/-- Dropping the `RefMut` restores the borrow word; only the epoch has moved. -/
 theorem graphMut_release {G : Type} (rt : Rt G) (f : G) (hb : rt.forkB = .shared 0) (hf : rt.fork = some f) :
-    (match graphMut rt with | .ok (_, rt') => some (dropMut rt') | .panic => none) = some rt := by
+    (match graphMut rt with | .ok (_, rt') => some (dropMut rt') | .panic => none) =
+      some { rt with epoch := rt.epoch + 1 } := by
   cases rt
   simp_all [graphMut, borrowMut, dropMut, releaseMut]
+
+/-! ### `mutation_epoch` -/
+
+theorem new_epoch {G : Type} (q : QueryGraph G) : mutationEpoch (new q) = 0 := by
+  cases q <;> rfl
+
+/-- Every `graph_mut` that hands out the graph moves the epoch, so a reader that saw the same epoch
+before and after has seen no `graph_mut` in between. -/
+theorem graphMut_epoch {G : Type} (rt rt' : Rt G) (f : G) (h : graphMut rt = .ok (f, rt')) :
+    mutationEpoch rt' = mutationEpoch rt + 1 := by
+  unfold graphMut at h
+  cases hb : rt.forkB <;> simp [hb, borrowMut] at h
+  rename_i n
+  cases n <;> simp at h
+  cases hf : rt.fork <;> simp [hf] at h
+  obtain ⟨_, rfl⟩ := h
+  rfl
+
+/-- `graph()` does not move it. -/
+theorem graph_epoch {G : Type} (rt rt' : Rt G) (r : GraphRef G) (h : graph rt = .ok (r, rt')) :
+    mutationEpoch rt' = mutationEpoch rt := by
+  unfold graph at h
+  cases hp : rt.published <;> simp [hp] at h
+  · cases hb : borrow rt.forkB <;> simp [hb] at h
+    cases hf : rt.fork <;> simp [hf] at h
+    obtain ⟨_, rfl⟩ := h
+    rfl
+  · obtain ⟨_, rfl⟩ := h
+    rfl
+
+/-- On a read runtime it never moves: `graph()` keeps it and `graph_mut` panics. -/
+theorem read_epoch_const {G : Type} (g : G) :
+    graph (new (QueryGraph.published g)) = .ok (.published g, new (QueryGraph.published g)) ∧
+      graphMut (new (QueryGraph.published g)) = .panic ∧
+      mutationEpoch (new (QueryGraph.published g)) = 0 :=
+  ⟨rfl, by simp [graphMut, new, borrowMut], rfl⟩
 
 /-- A live `graph()` borrow makes `graph_mut` panic (RefCell's "already borrowed"). -/
 theorem graphMut_while_reading {G : Type} (rt : Rt G) (f : G) (n : Nat) (hp : rt.published = none)
@@ -385,7 +433,7 @@ theorem graph_after_refusal {G E : Type} (commit : G → Except E G) (rt : Rt G)
 /-- The host sees exactly the fork, its answer is the result, and what it did to the fork is kept. -/
 theorem upgrade_spec {G : Type} (esc : G → Except String Unit × G) (f : G) :
     upgradeToWrite esc (new (QueryGraph.fork f)) =
-      .ok ((esc f).1, { (new (QueryGraph.fork f)) with fork := some (esc f).2 }) := by
+      .ok ((esc f).1, { (new (QueryGraph.fork f)) with fork := some (esc f).2, epoch := 1 }) := by
   simp [upgradeToWrite, graphMut, new, borrowMut, dropMut, releaseMut]
 
 /-- It leaves no borrow behind (the `RefMut` was a temporary). -/
@@ -417,7 +465,7 @@ def upgradeToCommit {G : Type} (esc : Bool → G → Except String Unit × G) (d
 /-- The host sees exactly the fork, and `shared` iff there are RediSearch documents to publish. -/
 theorem upgradeToCommit_spec {G : Type} (esc : Bool → G → Except String Unit × G) (d : Bool) (f : G) :
     upgradeToCommit esc d (new (QueryGraph.fork f)) =
-      .ok ((esc (!d) f).1, { (new (QueryGraph.fork f)) with fork := some (esc (!d) f).2 }) :=
+      .ok ((esc (!d) f).1, { (new (QueryGraph.fork f)) with fork := some (esc (!d) f).2, epoch := 1 }) :=
   upgrade_spec (esc (!d)) f
 
 /-- With documents to publish it is `upgrade_to_write` (`shared = true`). -/
