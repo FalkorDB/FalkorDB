@@ -1,7 +1,8 @@
 # Tests for the nightly perf runs and their checks: bench/tests/ (the bench
 # toolset, incl. the result contract, its example files, acceptance.yaml and the
 # soak and fuzz checks), plus whatever has not moved into bench/ yet: tests/perf/ (the VM
-# scripts). Nothing here builds or runs the engine or a server; it takes about a
+# scripts), and the CI scripts that shard the flow tests (bench/tests/test_flow_shards.py).
+# Nothing here builds or runs the engine or a server; it takes about a
 # minute.
 
 name: perf-contract
@@ -9,8 +10,9 @@ name: perf-contract
 on:
   pull_request:
     # Everything these tests read: the toolset, the suites not yet moved into
-    # bench/, and every workflow some tests parse: the perf ones (this file
-    # included), rust-pr.yml, benchmark-cov.yml and release-tag.yml.
+    # bench/, every workflow some tests parse: the perf ones (this file
+    # included), rust-pr.yml, benchmark-cov.yml and release-tag.yml, and the
+    # flow-test shard scripts.
     paths:
       - "bench/**"
       - "tests/perf/**"
@@ -19,6 +21,9 @@ on:
       - ".github/workflows/rust-pr.yml"
       - ".github/workflows/benchmark-cov.yml"
       - ".github/workflows/release-tag.yml"
+      - "tests/flow/test_matrix_split.py"
+      - "tests/flow/run_shard.py"
+      - "tests/flow/durations.json"
   merge_group:
 
 permissions:
