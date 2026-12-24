@@ -264,6 +264,11 @@ impl VectorSearchGraph {
         self.tombstones.iter()
     }
 
+    /// The ids with a tombstone, as one set.
+    pub const fn tombstones(&self) -> &RoaringTreemap {
+        &self.tombstones
+    }
+
     /// How many ids' entry is a record. With [`Self::tombstone_count`], each id counts once.
     pub const fn record_count(&self) -> u64 {
         self.record_count

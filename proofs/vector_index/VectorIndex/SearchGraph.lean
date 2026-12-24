@@ -66,6 +66,7 @@ def Stored.insertTombstones (g : Stored) (ids : EntityId → Bool) : Stored :=
   { g with tombstones := fun x => g.tombstones x || ids x }
 
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `for_each_id` [NOT COVERED] a walk over the roaring crate's bitmaps, the set `insertTombstones` reads; tested by a_graph_reads_back_what_its_edits_wrote, with ids past u32
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstones` [NOT COVERED] a field read; the fold reads it, tested by a_fold_keeps_every_ids_newest_entry
 
 /-- Called on an id that has a record; the Rust panics on any other. -/
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::set_entry_point` [CONDITIONAL] setEntryPoint_holds; LinkBlocks is a map
