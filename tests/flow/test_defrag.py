@@ -151,7 +151,7 @@ class testDefrag():
                  'f': {'latitude': 30.0, 'longitude': -27.0},
                  'g': datetime.date(2025, 9, 15),
                  'h': datetime.time(7, 0),
-                 'i': datetime.datetime(2025, 6, 29, 13, 45),
+                 'i': datetime.datetime(2025, 6, 29, 13, 45, tzinfo=datetime.timezone.utc),
                  'j': relativedelta(days=3, hours=12)}
 
         q = """MATCH (n)-[e]->()

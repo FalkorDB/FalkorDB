@@ -31,7 +31,7 @@ RUSTFLAGS="$COV_RUSTFLAGS" RUSTDOCFLAGS="$COV_RUSTFLAGS" cargo test -p graph
 source venv/bin/activate 2>/dev/null || source /data/venv/bin/activate
 pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
 ./flow.sh
-TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+pytest tests/tck/test_tck.py -s
 
 # pass each unit-test binary as an extra -object so llvm-cov also credits
 # coverage recorded by test-only code paths (CI does this; without it those
@@ -71,7 +71,7 @@ docker run --rm -v $(pwd):/workspace -w /workspace falkordb-dev bash -c "
   source /data/venv/bin/activate
   pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
   ./flow.sh
-  TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+  pytest tests/tck/test_tck.py -s
   TEST_OBJECTS=''
   for bin in \$(RUSTFLAGS=\"\$CF\" cargo test -p graph --no-run 2>&1 | grep -w Executable | grep -oE 'target/debug/deps/[^)]+'); do TEST_OBJECTS=\"\$TEST_OBJECTS -object \$bin\"; done
   llvm-profdata-22 merge --sparse \$(find . -name '*.profraw') -o cov.profdata

@@ -1,6 +1,5 @@
-import os
-
 from common import *
+from infra.env import uses_existing_service
 from time import sleep
 
 GRAPH_ID = "divergence_report"
@@ -25,9 +24,12 @@ class testDivergenceReport(FlowTestsBase):
 
         # Makes a replica writable, process-wide, and ends by making that
         # replica resync. On CI's shared services container that would
-        # reconfigure replication for every other class in the cell.
-        if os.getenv("FALKORDB_USE_SERVICE"):
-            pytest.skip("needs a server of its own, not the shared service")
+        # reconfigure replication for every other class in the cell, and on an
+        # existing server (EXISTING_ENV) it would change someone's replica. This
+        # check is also what makes tests/flow/test_matrix_split.py run the file
+        # on a server of its own.
+        if uses_existing_service():
+            pytest.skip("needs a server of its own, not an existing one")
 
         cls.env, cls.db = Env(env='oss', useSlaves=True)
 

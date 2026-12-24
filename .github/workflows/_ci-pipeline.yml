@@ -111,18 +111,19 @@ jobs:
 
       # Changes coverage cannot see run every file: the toolchain and images
       # (build/, deps/, native-deps/), the workflows the flow tests run in,
-      # the flow harness and its list, and Cargo manifests. So does any file
-      # under tests/flow/ that flow_tests_done.txt doesn't list (a helper,
-      # fixture, data file, or test_matrix_split.py), and a shared helper at the
-      # top of tests/ (conftest.py, record.py...). A changed listed test file is
-      # selected by the action itself.
+      # the flow harness, and Cargo manifests. So does any file
+      # under tests/flow/ that is not a flow test file (a helper, fixture,
+      # data file, or test_matrix_split.py), and a shared helper at the
+      # top of tests/ (conftest.py, record.py...). A changed flow test file is
+      # selected by the action itself, and an added or renamed one by "Pick the
+      # scope" below.
       - name: Changes that need every flow test
         id: paths
         run: |
           set -euo pipefail
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
-          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|flow_tests_done\.txt$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
-          sed -e '/^[[:space:]]*$/d' -e 's/\.py$//' -e 's/$/.py/' flow_tests_done.txt > "$RUNNER_TEMP/flow-files.txt"
+          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
+          python3 tests/flow/test_matrix_split.py --list > "$RUNNER_TEMP/flow-files.txt"
           hit=$( { grep -E "$FORCE" "$RUNNER_TEMP/changed.txt" || true
                    grep -E '^tests/flow/' "$RUNNER_TEMP/changed.txt" | grep -vxFf "$RUNNER_TEMP/flow-files.txt" || true
                    grep -E '^tests/[^/]+\.py$' "$RUNNER_TEMP/changed.txt" | grep -vE '^tests/test_[^/]*\.py$' || true; } | head -5)
@@ -165,8 +166,14 @@ jobs:
             echo "Every flow test file runs." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Only flow files: the matrix split matches them against flow_tests_done.txt.
-          tests=$(grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" | jq -Rnc '[inputs]' || true)
+          # Only flow files: the matrix split matches them against its own list.
+          # A flow test file this pull request adds or renames has no coverage
+          # recorded, so Auryn cannot select it by the code it reaches: add it
+          # here. It runs, and nothing else has to.
+          { grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" || true
+            git diff --diff-filter=AR --name-only HEAD^1 HEAD | grep -E '^tests/flow/test_[^/]*\.py$' || true
+          } | sort -u > "$RUNNER_TEMP/selected.txt"
+          tests=$(jq -Rnc '[inputs]' < "$RUNNER_TEMP/selected.txt")
           echo "scope=selected" >> "$GITHUB_OUTPUT"
           echo "tests=${tests:-[]}" >> "$GITHUB_OUTPUT"
           echo "$(jq length <<< "${tests:-[]}") flow test files run." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -255,7 +262,7 @@ jobs:
       - name: Run TCK tests
         run: |
           . /data/venv/bin/activate
-          RELEASE=1 TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          RELEASE=1 pytest tests/tck/test_tck.py -s
   # Release flavour. The vehicle is the whole difference between the events: a
   # fork pull request tests the binary it just built; a same-repo pull request
   # and the queue test the images (image-valkey, image-redis below). Same file
