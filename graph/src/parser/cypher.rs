@@ -3104,11 +3104,17 @@ impl<'a> Parser<'a> {
         let has_details = optional_match_token!(self.lexer, LBrace);
         let (alias, types, attrs, var_len) = if has_details {
             let alias = self.parse_alias_or_unnamed();
-            // An OrderSet drops a repeated type but keeps the written order,
-            // so the plan is the same in every server process.
-            let mut types = OrderSet::default();
+            // Drop a repeated type but keep the written order, so the plan is
+            // the same in every server process. The set only answers whether a
+            // type was seen, so a long list stays linear to parse.
+            let mut types = vec![];
             if optional_match_token!(self.lexer, Colon) {
-                types.extend(self.parse_relationship_types()?);
+                let mut seen = HashSet::new();
+                for t in self.parse_relationship_types()? {
+                    if seen.insert(t.clone()) {
+                        types.push(t);
+                    }
+                }
             }
             let var_len = if optional_match_token!(self.lexer, Star) {
                 let start = if let Token::Integer(i) = self.lexer.current()? {
@@ -3169,7 +3175,7 @@ impl<'a> Parser<'a> {
                 tree!(ExprIR::Map)
             };
             match_token!(self.lexer, RBrace);
-            (alias, types.into_iter().collect(), attrs, var_len)
+            (alias, types, attrs, var_len)
         } else {
             (self.next_unnamed(), vec![], tree!(ExprIR::Map), None)
         };
