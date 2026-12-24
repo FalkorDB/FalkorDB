@@ -485,4 +485,94 @@ theorem evalValues_sound {Scope : Nat → Prop} {Rows : Nat → Prop} {HL : Fn V
     exact hVar id n rows (hsc.1 id (by simp [E.vars])) hrows
   · exact fb vs h
 
+/-! ## `eval_column` (vector_expr.rs) -/
+
+variable (A)
+
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_column` [PROVEN] VecEval.evalColumn: evalColumn_get, evalColumn_sound, evalColumn_var_gather
+/-- `eval_column`: a variable whose batch column is not `Unbound` is gathered from that
+column as is (`col.gather(rows)`, keeping its lane); everything else is
+`Column::Values(eval_values(..))`. `B` is the batch column type, `colOf` `batch.column`,
+`unbound` the `Column::Unbound` test, `bget` `Column::get` and `ofVals` `Column::Values`. -/
+noncomputable def evalColumn {B : Type} (intoValues : C → Nat → List Val)
+    (propVals : String → E Val → List Nat → Option (List Val)) (varVals : Nat → List Nat → List Val)
+    (colOf : Nat → B) (unbound : B → Bool) (gather : B → List Nat → B) (ofVals : List Val → B)
+    (e : E Val) (rows : List Nat) : Except String B :=
+  let fallback := (evalValues A intoValues propVals varVals e rows).map ofVals
+  match e with
+  | .var id _ => if unbound (colOf id) then fallback else .ok (gather (colOf id) rows)
+  | _ => fallback
+
+variable {A}
+
+/-- The passthrough arm: a bound variable column is gathered, never re-materialised. -/
+theorem evalColumn_var_gather {B : Type} (intoValues : C → Nat → List Val)
+    (propVals : String → E Val → List Nat → Option (List Val)) (varVals : Nat → List Nat → List Val)
+    (colOf : Nat → B) (unbound : B → Bool) (gather : B → List Nat → B) (ofVals : List Val → B)
+    (id : Nat) (n : String) (rows : List Nat) (h : unbound (colOf id) = false) :
+    evalColumn A intoValues propVals varVals colOf unbound gather ofVals (.var id n) rows
+      = .ok (gather (colOf id) rows) := by
+  simp [evalColumn, h]
+
+/-- `eval_column` reads, row by row, exactly what `eval_values` returns: the gathered
+column agrees with `value_at(var.id, row).unwrap_or(Null)` (`hGather`, `hVarAt`), and the
+`Values` wrapper reads back its list (`hOf`). So `ProjectOp::eval` projects the same values. -/
+theorem evalColumn_get {B : Type} (intoValues : C → Nat → List Val)
+    (propVals : String → E Val → List Nat → Option (List Val)) (varVals : Nat → List Nat → List Val)
+    (colOf : Nat → B) (unbound : B → Bool) (gather : B → List Nat → B) (ofVals : List Val → B)
+    (bget : B → Nat → Val) (null : Val)
+    (hOf : ∀ vs i, bget (ofVals vs) i = vs.getD i null)
+    (hGather : ∀ b rows i, i < rows.length → bget (gather b rows) i = bget b rows[i]!)
+    (hVarAt : ∀ id rows i, unbound (colOf id) = false → i < rows.length →
+        (varVals id rows).getD i null = bget (colOf id) rows[i]!)
+    (e : E Val) (rows : List Nat) (b : B)
+    (h : evalColumn A intoValues propVals varVals colOf unbound gather ofVals e rows = .ok b) :
+    ∃ vs, evalValues A intoValues propVals varVals e rows = .ok vs ∧
+      ∀ i, i < rows.length → bget b i = vs.getD i null := by
+  have fb : (evalValues A intoValues propVals varVals e rows).map ofVals = .ok b →
+      ∃ vs, evalValues A intoValues propVals varVals e rows = .ok vs ∧
+        ∀ i, i < rows.length → bget b i = vs.getD i null := by
+    intro h
+    cases hv : evalValues A intoValues propVals varVals e rows with
+    | error err => simp [hv, Except.map] at h
+    | ok vs =>
+      simp only [hv, Except.map, Except.ok.injEq] at h; subst h
+      exact ⟨vs, rfl, fun i _ => hOf vs i⟩
+  unfold evalColumn at h
+  split at h
+  · rename_i id n
+    split at h
+    · exact fb h
+    · rename_i hu
+      simp only [Except.ok.injEq] at h; subst h
+      refine ⟨varVals id rows, by simp [evalValues], fun i hi => ?_⟩
+      rw [hGather _ _ _ hi, hVarAt id rows i (by simpa using hu) hi]
+  · exact fb h
+
+/-- `eval_column` is sound: each row of the column is the per-row value of the expression. -/
+theorem evalColumn_sound {B : Type} {Scope : Nat → Prop} {Rows : Nat → Prop} {HL : Fn Val → Prop}
+    (L : Lawful A S Scope Rows HL) (intoValues : C → Nat → List Val)
+    (propVals : String → E Val → List Nat → Option (List Val)) (varVals : Nat → List Nat → List Val)
+    (colOf : Nat → B) (unbound : B → Bool) (gather : B → List Nat → B) (ofVals : List Val → B)
+    (bget : B → Nat → Val) (null : Val)
+    (hOf : ∀ vs i, bget (ofVals vs) i = vs.getD i null)
+    (hGather : ∀ b rows i, i < rows.length → bget (gather b rows) i = bget b rows[i]!)
+    (hVarAt : ∀ id rows i, unbound (colOf id) = false → i < rows.length →
+        (varVals id rows).getD i null = bget (colOf id) rows[i]!)
+    (hInto : ∀ c rows e, Sound S e rows c → ∀ i (hi : i < rows.length),
+        S.rowEval e rows[i] = .ok ((intoValues c rows.length).getD i null))
+    (hVar : ∀ id n rows, Scope id → (∀ r ∈ rows, Rows r) → ∀ i (hi : i < rows.length),
+        S.rowEval (.var id n) rows[i] = .ok ((varVals id rows).getD i null))
+    (hProp : ∀ attr ch rows vs, (∀ id ∈ ch.vars, Scope id) → (∀ r ∈ rows, Rows r) →
+        propVals attr ch rows = some vs →
+        ∀ i (hi : i < rows.length), S.rowEval (.prop attr ch) rows[i] = .ok (vs.getD i null))
+    (e : E Val) (rows : List Nat) (b : B) (hsc : InScope Scope HL e) (hrows : ∀ r ∈ rows, Rows r)
+    (h : evalColumn A intoValues propVals varVals colOf unbound gather ofVals e rows = .ok b) :
+    ∀ i (hi : i < rows.length), S.rowEval e rows[i] = .ok (bget b i) := by
+  obtain ⟨vs, hv, hg⟩ := evalColumn_get intoValues propVals varVals colOf unbound gather ofVals
+    bget null hOf hGather hVarAt e rows b h
+  intro i hi
+  rw [hg i hi]
+  exact evalValues_sound L intoValues propVals varVals null hInto hVar hProp e rows vs hsc hrows hv i hi
+
 end Columnar.VecEval
