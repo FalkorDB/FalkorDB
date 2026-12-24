@@ -11,7 +11,8 @@
 #
 # Interface (unchanged from the previous runner):
 #   TEST         narrow the run; see the examples below
-#   TESTS_FILE   file listing the tests to run (default flow_tests_done.txt)
+#   TESTS_FILE   file listing the tests to run (default: every flow test file,
+#                as tests/flow/test_matrix_split.py --list prints them)
 #   RELEASE=1    use target/release instead of target/debug
 #   TARGET_DIR   override the module directory outright
 #   FAIL_FAST=1  stop at the first failure, and run serially
@@ -37,6 +38,11 @@ if [[ "${TARGET_DIR:-}" == "" ]]; then
   fi
 fi
 export TARGET_DIR
+
+PY=${PYTHON:-}
+if [[ -z "$PY" ]]; then
+  command -v python >/dev/null && PY=python || PY=python3
+fi
 
 ARGS=(-p no:randomly)
 [[ "${VERBOSE:-}" == 1 ]] && ARGS+=(-v) || ARGS+=(-q)
@@ -85,23 +91,27 @@ to_nodeid() {
 TARGETS=()
 if [[ "${TEST:-}" != "" ]]; then
   TARGETS+=("$(to_nodeid "$TEST")")
-else
-  TESTS_FILE="${TESTS_FILE:-flow_tests_done.txt}"
+elif [[ "${TESTS_FILE:-}" != "" ]]; then
   # Without this the redirect below just fails, the loop body never runs, and
   # pytest is exec'd with no node ids at all — which makes it collect the
-  # whole rootdir instead of the curated list. Silently running the wrong set
-  # of tests is the failure mode this script exists to prevent.
+  # whole rootdir instead of the list. Silently running the wrong set of
+  # tests is the failure mode this script exists to prevent.
   if [[ ! -r "$TESTS_FILE" ]]; then
     echo "flow.sh: cannot read TESTS_FILE '$TESTS_FILE'" >&2
     exit 2
   fi
-  # `|| [[ -n "$entry" ]]` catches a final line with no trailing newline —
-  # flow_tests_done.txt has exactly that, so a plain `while read` silently
-  # drops its last entry. The previous runner read the file in Python and never noticed.
+  # `|| [[ -n "$entry" ]]` catches a final line with no trailing newline,
+  # which a plain `while read` silently drops.
   while read -r entry || [[ -n "$entry" ]]; do
     [[ -z "$entry" ]] && continue
     TARGETS+=("$(to_nodeid "$entry")")
   done < "$TESTS_FILE"
+else
+  # The same list CI runs: one source, so a local run and CI cannot disagree.
+  LISTING=$("$PY" tests/flow/test_matrix_split.py --list) || exit 2
+  while read -r entry; do
+    [[ -n "$entry" ]] && TARGETS+=("$entry")
+  done <<< "$LISTING"
 fi
 
 if [[ "${#TARGETS[@]}" -eq 0 ]]; then
@@ -119,10 +129,5 @@ if [[ "$PARALLELISM" -gt "${#TARGETS[@]}" ]]; then
   PARALLELISM=$(( ${#TARGETS[@]} > 1 ? ${#TARGETS[@]} : 1 ))
 fi
 [[ "$PARALLELISM" != 1 ]] && ARGS+=(-n "$PARALLELISM" --dist loadfile)
-
-PY=${PYTHON:-}
-if [[ -z "$PY" ]]; then
-  command -v python >/dev/null && PY=python || PY=python3
-fi
 
 exec "$PY" -m pytest "${ARGS[@]}" "${TARGETS[@]}"
