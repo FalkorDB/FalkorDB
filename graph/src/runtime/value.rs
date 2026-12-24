@@ -2321,18 +2321,17 @@ impl Decode<19> for Value {
 
 /// [`Value::decode`] for a value inside `depth` enclosing arrays.
 ///
-/// Recursive, so the depth is counted and a value inside more than
-/// [`MAX_VALUE_NESTING`] arrays is a decode error: `GRAPH.RESTORE` hands this
-/// a client's bytes, and a few hundred KB of nested `T_ARRAY` headers would
-/// otherwise be tens of thousands of frames. Every value the engine accepts is
+/// Recursive, so the depth is counted and an array inside
+/// [`MAX_VALUE_NESTING`] others, one past the cap, is a decode error, empty or
+/// not: `GRAPH.RESTORE` hands this a client's bytes, and a few hundred KB of
+/// nested `T_ARRAY` headers would otherwise be tens of thousands of frames.
+/// The effects decoder and `GRAPH.BULK` count the same way, so a value loaded
+/// here can be written and replicated. Every value the engine accepts is
 /// within the same bound, so nothing it saved is refused here.
 fn decode_value(
     r: &mut dyn Reader,
     depth: usize,
 ) -> Result<Value, String> {
-    if depth > MAX_VALUE_NESTING {
-        return Err(value_nesting_error());
-    }
     let tag = r.read_unsigned()?;
     match tag {
         si_type::T_NULL => Ok(Value::Null),
@@ -2351,6 +2350,9 @@ fn decode_value(
             }
         }
         si_type::T_ARRAY => {
+            if depth >= MAX_VALUE_NESTING {
+                return Err(value_nesting_error());
+            }
             let len = r.read_unsigned()?;
             // Every element is at least its 8-byte type id: a count the payload cannot hold is
             // refused before it reserves anything. The reservation is capped all the same, on
@@ -3086,6 +3088,15 @@ mod nesting_tests {
         t
     }
 
+    /// The RDB encoding of `depth` nested lists whose innermost is empty.
+    fn nested_tape_around_empty(depth: usize) -> Tape {
+        let mut t = nested_tape(depth - 1);
+        t.0.pop_back();
+        t.write_unsigned(si_type::T_ARRAY);
+        t.write_unsigned(0);
+        t
+    }
+
     fn list_depth(mut v: &Value) -> usize {
         let mut depth = 0;
         while let Value::List(items) = v {
@@ -3113,6 +3124,10 @@ mod nesting_tests {
             assert!(t.0.is_empty());
             assert_eq!(list_depth(&v), MAX_VALUE_NESTING);
             drop(v);
+            // An empty list is a level too.
+            let mut t = nested_tape_around_empty(MAX_VALUE_NESTING);
+            Value::decode(&mut t).expect("a value at the cap decodes");
+            assert!(t.0.is_empty());
         });
     }
 
@@ -3120,6 +3135,11 @@ mod nesting_tests {
     fn rdb_decode_refuses_one_past_the_cap() {
         on_worker_stack(|| {
             let mut t = nested_tape(MAX_VALUE_NESTING + 1);
+            assert_eq!(Value::decode(&mut t), Err(value_nesting_error()));
+            // An empty list one past the cap is refused too, as the effects
+            // decoder and GRAPH.BULK refuse it: loaded, it could be written
+            // but not replicated.
+            let mut t = nested_tape_around_empty(MAX_VALUE_NESTING + 1);
             assert_eq!(Value::decode(&mut t), Err(value_nesting_error()));
         });
     }

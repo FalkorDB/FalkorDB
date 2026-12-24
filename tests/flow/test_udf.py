@@ -1641,15 +1641,27 @@ class testUDF():
             const a = []; a.length = 2 ** 32 - 1; a.__falkor_type = 'vecf32';
             return a;
         }
+        function Grown(marker) {
+            const a = [];
+            Object.defineProperty(a, '__falkor_type', {
+                get() { this.length = 2 ** 32 - 1; return marker; }
+            });
+            return a;
+        }
         function Dense(n) { return new Array(n).fill(0); }
         falkor.register('Sparse', Sparse);
         falkor.register('SparseVector', SparseVector);
+        falkor.register('Grown', Grown);
         falkor.register('Dense', Dense);
         """
         self.db.udf_load("Big", script, True)
 
+        # Grown: the length set by the marker's getter, once the array was
+        # already seen.
         for q in ("RETURN size(Big.Sparse(2 ^ 32 - 1))",
-                  "RETURN size(Big.SparseVector())"):
+                  "RETURN size(Big.SparseVector())",
+                  "RETURN size(Big.Grown(''))",
+                  "RETURN size(Big.Grown('vecf32'))"):
             try:
                 self.graph.query(q)
                 assert False, f"{q} converted an array longer than the heap"

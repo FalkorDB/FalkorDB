@@ -479,6 +479,13 @@ class testRdbLoad():
             self.conn.execute_command(
                 "GRAPH.RO_QUERY", "x", holding(MAX_VALUE_NESTING - below - 1) + wrap)
 
+        # list.insert at an index out of range builds nothing: it returns the
+        # list as it was, whatever it was given to insert.
+        res = self.conn.execute_command(
+            "GRAPH.RO_QUERY", "x",
+            holding(MAX_VALUE_NESTING) + "RETURN list.insert([], 1, a)")
+        assert res[1] == [["[]"]]
+
         # Far past the cap, by a loop and by a chain of clauses: refused at the
         # cap rather than built until the stack runs out.
         chain = "WITH 1 AS a " + " ".join(

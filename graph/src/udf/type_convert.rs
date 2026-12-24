@@ -347,23 +347,27 @@ fn js_to_value_level(
             return Err(udf_nesting_error());
         }
         let arr: Array = val.into_array().ok_or("Expected array")?;
-        if arr.len() > max_array_len() {
+        // The VecF32 marker is read first: a getter on it runs JS, which can
+        // change the length. So the length is read once, after it, and the
+        // value checked is the one every allocation and loop below uses.
+        let marker = arr.as_object().get::<_, String>("__falkor_type");
+        let len = arr.len();
+        if len > max_array_len() {
             return Err(udf_array_length_error());
         }
-        // Check for VecF32 marker
-        if let Ok(ftype) = arr.as_object().get::<_, String>("__falkor_type")
+        if let Ok(ftype) = marker
             && ftype == "vecf32"
         {
             // Any f32 round-trips, including inf / NaN, which `vecf32()`
             // accepts too (as in C).
-            let vector = SharedVector::try_from_fn(arr.len(), |i| {
+            let vector = SharedVector::try_from_fn(len, |i| {
                 let item: f64 = arr.get(i).map_err(|e| format!("VecF32 item error: {e}"))?;
                 Ok::<_, String>(item as f32)
             })?;
             return Ok(Value::VecF32(vector));
         }
-        let mut items = Vec::with_capacity(arr.len());
-        for i in 0..arr.len() {
+        let mut items = Vec::with_capacity(len);
+        for i in 0..len {
             let item: JsValue = arr.get(i).map_err(|e| format!("Array item error: {e}"))?;
             items.push(js_to_value_at(item, depth + 1)?);
         }
@@ -654,6 +658,12 @@ mod nesting_tests {
                 "(() => { const a = []; a.length = 2 ** 32 - 1; return a; })()",
                 "(() => { const a = []; a.length = 2 ** 32 - 1; \
                  a.__falkor_type = 'vecf32'; return a; })()",
+                // Grown by the marker's getter, after the array was first seen.
+                "(() => { const a = []; Object.defineProperty(a, '__falkor_type', \
+                 { get() { this.length = 2 ** 32 - 1; return ''; } }); return a; })()",
+                "(() => { const a = []; Object.defineProperty(a, '__falkor_type', \
+                 { get() { this.length = 2 ** 32 - 1; return 'vecf32'; } }); \
+                 return a; })()",
             ] {
                 let r = js_to_value(ctx.eval(script).unwrap());
                 assert_eq!(r, Err(udf_array_length_error()), "{script}");

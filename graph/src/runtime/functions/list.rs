@@ -329,7 +329,6 @@ pub fn register(funcs: &mut Functions) {
                         Some(Value::Null) | None => return Ok(Value::List(Arc::clone(vs))),
                         Some(v) => v.clone(),
                     };
-                    check_nesting([&val])?;
                     let allow_dup = match allow_dup {
                         Some(&Value::Bool(b)) => b,
                         None => true,
@@ -350,6 +349,9 @@ pub fn register(funcs: &mut Functions) {
                     if !allow_dup && vs.iter().any(is_dup) {
                         return Ok(Value::List(Arc::clone(vs)));
                     }
+                    // Checked only where a list is built: an index out of
+                    // range or a duplicate returns the list as it was.
+                    check_nesting([&val])?;
                     let pos = normalized as usize;
                     let mut result = ThinVec::with_capacity(vs.len() + 1);
                     result.extend_from_slice(&vs[..pos]);
