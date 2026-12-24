@@ -275,24 +275,49 @@ def projItems (na ra : Nat → List (String × V)) (null : V) (b : Base V) :
   | acc, .lit k v :: is => projItems na ra null b (omInsert acc k v) is
   | _, .bad :: _ => .error "Encountered unhandled type evaluating map projection"
 
--- RUST graph/src/runtime/eval.rs `ExprEval::eval_map_projection` [PROVEN] EvalMore.evalMapProjection/projItems: mapProjection_null_other, mapProjection_prop, omInsert_lookup; Eval.evalNode mapProj arm / projLoop (items evaluated in order, runtime check first)
-def evalMapProjection (na ra : Nat → List (String × V)) (null : V) (b : Base V) (items : List (Item V)) :
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_map_projection` [PROVEN] EvalMore.evalMapProjection/projItems (#4471: chk = check_nesting(result.values())): mapProjection_null_other, mapProjection_prop, mapProjection_prop_ok, omInsert_lookup; Eval.evalNode mapProj arm / projLoop (items evaluated in order, runtime check first, then Ops.checkChildren)
+/-- `chk` is `check_nesting` over the result's `values()` (#4471). -/
+def evalMapProjection (chk : List V → Except String Unit) (na ra : Nat → List (String × V))
+    (null : V) (b : Base V) (items : List (Item V)) :
     Except String (Option (List (String × V))) :=
   match b with
   | .null => .ok none
   | .other => .error "Encountered unhandled type evaluating map projection"
-  | _ => (projItems na ra null b [] items).map some
+  | _ => do
+    let m ← projItems na ra null b [] items
+    let _ ← chk (m.map Prod.snd)
+    .ok (some m)
 
-theorem mapProjection_null_other (na ra : Nat → List (String × V)) (n : V) (items : List (Item V)) :
-    evalMapProjection na ra n .null items = .ok none ∧
-    evalMapProjection na ra n .other items = .error "Encountered unhandled type evaluating map projection" :=
+theorem mapProjection_null_other (chk : List V → Except String Unit)
+    (na ra : Nat → List (String × V)) (n : V) (items : List (Item V)) :
+    evalMapProjection chk na ra n .null items = .ok none ∧
+    evalMapProjection chk na ra n .other items =
+      .error "Encountered unhandled type evaluating map projection" :=
   ⟨rfl, rfl⟩
 
-/-- `n {.k}` is `{k: n.k}` (null when absent), for nodes, relationships and maps alike. -/
-theorem mapProjection_prop (na ra : Nat → List (String × V)) (n : V) (b : Base V) (k : String)
-    (hb : b ≠ .null ∧ b ≠ .other) :
-    evalMapProjection na ra n b [.prop k] = .ok (some [(k, baseGet na ra n b k)]) := by
-  cases b <;> simp_all [evalMapProjection, projItems, omInsert, Except.map]
+/-- `n {.k}` is `{k: n.k}` (null when absent), for nodes, relationships and maps alike,
+unless `n.k` nests too deep (#4471: then `check_nesting`'s error). -/
+theorem mapProjection_prop (chk : List V → Except String Unit) (na ra : Nat → List (String × V))
+    (n : V) (b : Base V) (k : String) (hb : b ≠ .null ∧ b ≠ .other) :
+    evalMapProjection chk na ra n b [.prop k] =
+      (chk [baseGet na ra n b k]).map (fun _ => some [(k, baseGet na ra n b k)]) := by
+  have hp : projItems na ra n b [] [.prop k] = .ok [(k, baseGet na ra n b k)] := by
+    simp [projItems, omInsert]
+  have he : evalMapProjection chk na ra n b [.prop k] = (do
+      let m ← projItems na ra n b [] [.prop k]
+      let _ ← chk (m.map Prod.snd)
+      .ok (some m)) := by
+    cases b <;> simp_all [evalMapProjection]
+  rw [he, hp]
+  show (do let _ ← chk [baseGet na ra n b k]; .ok (some [(k, baseGet na ra n b k)])) = _
+  cases chk [baseGet na ra n b k] <;> rfl
+
+/-- With the nesting check passing, `n {.k}` is exactly `{k: n.k}`. -/
+theorem mapProjection_prop_ok (chk : List V → Except String Unit)
+    (na ra : Nat → List (String × V)) (n : V) (b : Base V) (k : String)
+    (hb : b ≠ .null ∧ b ≠ .other) (hc : chk [baseGet na ra n b k] = .ok ()) :
+    evalMapProjection chk na ra n b [.prop k] = .ok (some [(k, baseGet na ra n b k)]) := by
+  rw [mapProjection_prop chk na ra n b k hb, hc]; rfl
 
 theorem lookup_map_set (m : List (String × V)) (k : String) (v : V)
     (h : m.any (fun p => decide (p.1 = k)) = true) :

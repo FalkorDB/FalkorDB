@@ -33,8 +33,9 @@ already (the same condition), so only the list arm changes.
 refuses a length whose elements the input cannot hold (`arrGuard_sound`: each token takes at
 least 8 bytes), so:
 
-* `decodeValueG_refuses_past_cap`, `decodeValueG_reach` — the cap and the recursion bound, for
-  any guard and any input;
+* `decodeValueG_refuses_past_cap`, `decodeValueG_reach` — the cap (#4471: an array at depth
+  `≥ MAX`, before its length and the guard) and the recursion bound (`≤ MAX`), for any guard and
+  any input;
 * `decodeValueG_agrees` — below the cap, the `Ok` results are the uncapped decoder's results
   `within` the cap (as `decodeValue_agrees`);
 * `decodeValueG_encode`, `decodeValueG_encode_deep` — an encoded value round-trips iff `within`,
@@ -49,11 +50,11 @@ variable {F : Type}
 variable (co : CodecOps F)
 
 /-- `decode_value(r, depth)` (value.rs) with the list arm's guard `g len rest` (true =
-admitted), checked after the length is read and before any element. -/
+admitted), checked after the length is read and before any element; the depth check
+(`depth >= MAX_VALUE_NESTING`, #4471) opens the arm, before the length. -/
 def decodeValueG (g : Nat → List (Tok F) → Bool) : Nat → Nat → List (Tok F) → Except DErr (V F × List (Tok F))
-  | 0, depth, _ => if depth > MAX_VALUE_NESTING then .error .nesting else .error .other
+  | 0, _, _ => .error .other
   | fuel + 1, depth, toks =>
-    if depth > MAX_VALUE_NESTING then .error .nesting else
     match toks with
     | .u tag :: rest =>
       if tag = T_NULL then .ok (.null, rest)
@@ -67,7 +68,9 @@ def decodeValueG (g : Nat → List (Tok F) → Bool) : Nat → Nat → List (Tok
         | .buf b :: r =>
           if b.getLast? = some 0 then .ok (.str (co.fromUtf8Lossy b.dropLast), r) else .error .other
         | _ => .error .other
-      else if tag = T_ARRAY then match rest with
+      else if tag = T_ARRAY then
+        if depth ≥ MAX_VALUE_NESTING then .error .nesting else
+        match rest with
         | .u len :: r =>
           if g len r then (decodeN fuel (depth + 1) len r).map (fun (l, r') => (.list l, r'))
           else .error .other
@@ -294,17 +297,16 @@ theorem vecForEntries_examples :
 /-! ## The cap and the recursion bound, for any guard -/
 
 theorem decodeValueG_refuses_past_cap (g : Nat → List (Tok F) → Bool) (fuel d : Nat) (toks : List (Tok F))
-    (h : d > MAX_VALUE_NESTING) : decodeValueG co g fuel d toks = .error .nesting := by
-  cases fuel <;> (unfold decodeValueG; simp [h])
+    (h : d ≥ MAX_VALUE_NESTING) : decodeValueG co g (fuel + 1) d (.u T_ARRAY :: toks) = .error .nesting := by
+  unfold decodeValueG; simp [h, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_INTERN, T_ARRAY]
 
 /-- The deepest `decode_value` call a decode makes (ghost, mirrors `decodeValueG`). -/
 def reachG (g : Nat → List (Tok F) → Bool) : Nat → Nat → List (Tok F) → Nat
   | 0, depth, _ => depth
   | fuel + 1, depth, toks =>
-    if depth > MAX_VALUE_NESTING then depth else
     match toks with
     | .u tag :: .u len :: r =>
-      if tag = T_ARRAY then (if g len r then max depth (reachN fuel (depth + 1) len r) else depth)
+      if tag = T_ARRAY ∧ depth < MAX_VALUE_NESTING then (if g len r then max depth (reachN fuel (depth + 1) len r) else depth)
       else depth
     | _ => depth
 where
@@ -315,15 +317,15 @@ where
     | .error _ => depth)
 
 /-- **Bounded recursion**: from the top-level call, no call is made at a depth above
-`MAX + 1`, whatever the guard and the input. -/
+`MAX`, whatever the guard and the input. -/
 theorem decodeValueG_reach (g : Nat → List (Tok F) → Bool) : ∀ (fuel d : Nat) (toks : List (Tok F)),
-    d ≤ MAX_VALUE_NESTING + 1 → reachG co g fuel d toks ≤ MAX_VALUE_NESTING + 1 := by
+    d ≤ MAX_VALUE_NESTING → reachG co g fuel d toks ≤ MAX_VALUE_NESTING := by
   intro fuel
   induction fuel with
   | zero => intro d toks h; simp [reachG]; omega
   | succ f ih =>
     intro d toks h
-    have hN : ∀ n d r, d ≤ MAX_VALUE_NESTING + 1 → reachG.reachN co g f d n r ≤ MAX_VALUE_NESTING + 1 := by
+    have hN : ∀ n d r, d ≤ MAX_VALUE_NESTING → reachG.reachN co g f d n r ≤ MAX_VALUE_NESTING := by
       intro n
       induction n with
       | zero => intro d r h; simp [reachG.reachN]; omega
@@ -338,7 +340,7 @@ theorem decodeValueG_reach (g : Nat → List (Tok F) → Bool) : ∀ (fuel d : N
     repeat' split
     all_goals first
       | exact h
-      | exact Nat.max_le.2 ⟨h, hN _ _ _ (by omega)⟩
+      | (rename_i hc _; exact Nat.max_le.2 ⟨h, hN _ _ _ (by omega)⟩)
 
 /-! ## Agreement with the unguarded decoder -/
 
@@ -371,14 +373,11 @@ theorem decodeValue_consumes : ∀ fuel d toks x r',
     decodeValue co fuel d toks = .ok (x, r') → r'.length < toks.length := by
   intro fuel
   induction fuel with
-  | zero => intro d toks x r' h; unfold decodeValue at h; split at h <;> cases h
+  | zero => intro d toks x r' h; unfold decodeValue at h; cases h
   | succ f ih =>
     intro d toks x r' h
     have hN := decodeN_consumes co f ih
     unfold decodeValue at h
-    by_cases hd : d > MAX_VALUE_NESTING
-    · rw [ite_eq_left hd] at h; cases h
-    rw [ite_eq_right hd] at h
     rcases toks with _ | ⟨t, rest⟩
     · cases h
     cases t with
@@ -414,6 +413,9 @@ theorem decodeValue_consumes : ∀ fuel d toks x r',
       rw [ite_eq_right t4] at h
       by_cases t5 : tag = T_ARRAY
       · rw [ite_eq_left t5] at h
+        by_cases hd : d ≥ MAX_VALUE_NESTING
+        · rw [ite_eq_left hd] at h; cases h
+        rw [ite_eq_right hd] at h
         split at h
         · rename_i len r
           cases hq : decodeValue.decodeN co f (d + 1) len r with
@@ -501,18 +503,18 @@ theorem decodeValueG_rel (g : Nat → List (Tok F) → Bool) (N : Nat) (hg : Sou
           | error e => rw [hv] at hp; cases hp
           | ok q => exact hO q hv
     intro d toks htoks
-    by_cases hd : d > MAX_VALUE_NESTING
-    · left
-      rw [decodeValueG_refuses_past_cap co g _ _ _ hd, decodeValue_refuses_past_cap co _ _ _ hd]
     rcases toks with _ | ⟨t, rest⟩
-    · left; simp [decodeValueG, decodeValue, hd]
+    · left; simp [decodeValueG, decodeValue]
     cases t with
-    | s _ => left; simp [decodeValueG, decodeValue, hd]
-    | d _ => left; simp [decodeValueG, decodeValue, hd]
-    | buf _ => left; simp [decodeValueG, decodeValue, hd]
+    | s _ => left; simp [decodeValueG, decodeValue]
+    | d _ => left; simp [decodeValueG, decodeValue]
+    | buf _ => left; simp [decodeValueG, decodeValue]
     | u tag =>
       by_cases ta : tag = T_ARRAY
       · subst ta
+        by_cases hd : d ≥ MAX_VALUE_NESTING
+        · left
+          rw [decodeValueG_refuses_past_cap co g _ _ _ hd, decodeValue_refuses_past_cap co _ _ _ hd]
         rcases rest with _ | ⟨t2, r⟩
         · left
           simp [decodeValueG, decodeValue, hd, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_INTERN, T_ARRAY]
@@ -549,7 +551,6 @@ theorem decodeValueG_rel (g : Nat → List (Tok F) → Bool) (N : Nat) (hg : Sou
         | _ => left; simp [decodeValueG, decodeValue, hd, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_INTERN, T_ARRAY]
       · left
         unfold decodeValueG decodeValue
-        rw [ite_eq_right hd, ite_eq_right hd]
         simp only [ta, ite_false]
         rfl
 
@@ -599,9 +600,6 @@ theorem decodeValueG_encode_deep (g : Nat → List (Tok F) → Bool) (N : Nat) (
   | zero => intro d v rest h; omega
   | succ f ih =>
     intro d v rest hs hst hw hlen
-    by_cases hd : d > MAX_VALUE_NESTING
-    · exact decodeValueG_refuses_past_cap co g _ _ _ hd
-    have hd' : d ≤ MAX_VALUE_NESTING := by omega
     have hN : ∀ (d' : Nat) (l : List (V F)) (r : List (Tok F)), sizeOf l < f → StorableList l →
         withinL d' l = false → (encodeList co l ++ r).length ≤ N →
         decodeValueG.decodeN co g f d' l.length (encodeList co l ++ r) = .error .nesting := by
@@ -623,15 +621,18 @@ theorem decodeValueG_encode_deep (g : Nat → List (Tok F) → Bool) (N : Nat) (
     cases v with
     | list l =>
       simp only [Storable] at hst
-      have hwl : withinL (d + 1) l = false := by simpa [within, hd'] using hw
       simp only [encode, List.cons_append, List.nil_append] at hlen ⊢
+      by_cases hd : d ≥ MAX_VALUE_NESTING
+      · exact decodeValueG_refuses_past_cap co g _ _ _ hd
+      have hd' : d < MAX_VALUE_NESTING := by omega
+      have hwl : withinL (d + 1) l = false := by simpa [within, hd'] using hw
       have hl : (encodeList co l ++ rest).length ≤ N := by simp only [List.length_cons] at hlen; omega
       have hgl : g l.length (encodeList co l ++ rest) = true :=
         hg _ _ (by have := encodeList_length_ge co l; simp only [List.length_append]; omega) hl
       unfold decodeValueG
       simp [hd, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_INTERN, T_ARRAY, hgl,
         hN (d + 1) l rest (by simp at hs; omega) hst hwl hl, Except.map]
-    | _ => simp [within, hd'] at hw
+    | _ => simp [within] at hw
 
 /-! ## The real guard -/
 

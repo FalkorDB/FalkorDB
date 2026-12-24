@@ -197,12 +197,53 @@ def id : List EV → Res
   | .null :: _ => .ok .null
   | _ => .unreachable
 
--- RUST graph/src/runtime/functions/entity.rs `register::properties` [PROVEN] Entity.properties: deleteNode_preserves, deleteRel_preserves, keys_eq_props_keys
+/-! ### `check_nesting` (value.rs, #4471) over `EV`
+
+`FalkorCore.Nest.fits` restated over this file's value type: a list or map is one level more
+than its tallest child, a path is one level, a scalar none; the children of a container being
+built may be at most `MAX_VALUE_NESTING - 1` = 4095 deep. -/
+
+mutual
+def heightE : EV → Nat
+  | .list l => heightEL l + 1
+  | .map m => heightEM m + 1
+  | .path _ => 1
+  | _ => 0
+def heightEL : List EV → Nat
+  | [] => 0
+  | v :: vs => max (heightE v) (heightEL vs)
+def heightEM : List (String × EV) → Nat
+  | [] => 0
+  | (_, v) :: kvs => max (heightE v) (heightEM kvs)
+end
+
+/-- `check_nesting(children)`. -/
+def checkNestingE (cs : List EV) : Except String Unit :=
+  if cs.all (fun c => heightE c ≤ 4095) then .ok ()
+  else .error "Value nesting exceeds the maximum depth of 4096"
+
+/-- `check_nesting(attrs.values())?; Ok(Value::Map(Arc::new(attrs)))`. -/
+def mapChecked (attrs : List (String × EV)) : Res :=
+  match checkNestingE (attrs.map Prod.snd) with
+  | .ok _ => .ok (.map attrs)
+  | .error e => .err e
+
+/-- `k` lists around `null`. -/
+def nestE : Nat → EV
+  | 0 => .null
+  | k + 1 => .list [nestE k]
+
+theorem heightE_nestE (k : Nat) : heightE (nestE k) = k := by
+  induction k with
+  | zero => rfl
+  | succ k ih => simp [nestE, heightE, heightEL, ih]
+
+-- RUST graph/src/runtime/functions/entity.rs `register::properties` [PROVEN] Entity.properties/mapChecked/checkNestingE (#4471: node and relationship attrs through check_nesting): deleteNode_preserves, deleteRel_preserves, properties_node, keys_eq_props_keys_of_fits, keys_eq_props_keys_fails (COUNTEREXAMPLE to KeysEqPropsKeys)
 /-- `properties` (entity.rs). -/
 def properties (r : RT) : List EV → Res
   | .map m :: _ => .ok (.map m)
-  | .node n :: _ => .ok (.map (r.getNodeAttrs n))
-  | .rel e :: _ => .ok (.map (r.getRelAttrs e))
+  | .node n :: _ => mapChecked (r.getNodeAttrs n)
+  | .rel e :: _ => mapChecked (r.getRelAttrs e)
   | .null :: _ => .ok .null
   | _ => .unreachable
 
@@ -226,7 +267,7 @@ def length : List EV → Res
   | .null :: _ => .ok .null
   | _ => .unreachable
 
--- RUST graph/src/runtime/functions/entity.rs `register::keys` [PROVEN] Entity.keys: deleteNode_preserves, deleteRel_preserves, keys_eq_props_keys
+-- RUST graph/src/runtime/functions/entity.rs `register::keys` [PROVEN] Entity.keys: deleteNode_preserves, deleteRel_preserves, keys_eq_props_keys_of_fits
 /-- `keys` (entity.rs). -/
 def keys (r : RT) : List EV → Res
   | .map m :: _ => .ok (.list (m.map fun kv => .str kv.1))
@@ -421,9 +462,39 @@ theorem entity_null (r : RT) :
     relationshipType r [.null] = .ok .null ∧ hasLabels r [.null, .list []] = .ok .null := by
   simp [labels, id, properties, length, keys, relationshipType, hasLabels]
 
-theorem keys_eq_props_keys (r : RT) (n : Nat) :
+/-- The statement `keys_eq_props_keys` proved before #4471: `keys(n)` and `properties(n)`
+read the same attributes and `properties(n)` is their map. Kept as stated;
+`keys_eq_props_keys_fails` refutes it on #4471's model. -/
+def KeysEqPropsKeys : Prop :=
+  ∀ (r : RT) (n : Nat),
     keys r [.node n] = .ok (.list ((r.getNodeAttrs n).map fun kv => .str kv.1)) ∧
-    properties r [.node n] = .ok (.map (r.getNodeAttrs n)) := ⟨rfl, rfl⟩
+    properties r [.node n] = .ok (.map (r.getNodeAttrs n))
+
+/-- **Counterexample (#4471).** A node whose property is a list 4096 deep (which a property
+write accepts, `validate_property` no longer bounds depth, and which
+`reduce(acc = [], i IN range(1, 4095) | [acc])` builds) has `keys(n) = ["v"]`, but
+`properties(n)` is now the nesting error: the map around it would be 4097 deep. -/
+theorem keys_eq_props_keys_fails : ¬ KeysEqPropsKeys := by
+  intro h
+  obtain ⟨v, hv⟩ : ∃ v : EV, heightE v = 4096 := ⟨nestE 4096, heightE_nestE 4096⟩
+  have := (h { exRT with nodeAttrs := fun _ => [("v", v)] } 0).2
+  revert this
+  simp [properties, mapChecked, checkNestingE, RT.getNodeAttrs, exRT, hv]
+
+/-- `properties(n)` is the attribute map through `check_nesting` (#4471). -/
+theorem properties_node (r : RT) (n : Nat) :
+    properties r [.node n] = mapChecked (r.getNodeAttrs n) := rfl
+
+/-- What still holds: when no attribute is 4096 deep, `keys(n)` and `properties(n)` read the
+same attributes and `properties(n)` is their map. -/
+theorem keys_eq_props_keys_of_fits (r : RT) (n : Nat)
+    (hn : ∀ kv ∈ r.getNodeAttrs n, heightE kv.2 ≤ 4095) :
+    keys r [.node n] = .ok (.list ((r.getNodeAttrs n).map fun kv => .str kv.1)) ∧
+    properties r [.node n] = .ok (.map (r.getNodeAttrs n)) := by
+  refine ⟨rfl, ?_⟩
+  have : ((r.getNodeAttrs n).map Prod.snd).all (fun c => heightE c ≤ 4095) = true := by
+    simpa using hn
+  simp only [properties, mapChecked, checkNestingE, this, ite_true]
 
 /-- `parse_degree_args`: zero args is an error; node alone means "all types"; the list form
 and the varargs form give the same distinct type list. -/

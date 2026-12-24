@@ -94,17 +94,19 @@ theorem func_struct_slots (params : String → Option V) (f : Fn V)
       else evalList O (Ev.fromRuntime params) c env cs >>= callFn O f := by
   simp [evalNode, Ev.fromRuntime, Ev.rt, hf, bind, Except.bind]
 
-/-- A map projection works on a node, on a relationship and on a map, each on its own. -/
+/-- A map projection works on a node, on a relationship and on a map, each on its own
+(#4471: the built map's values then pass `check_nesting`). -/
 theorem mapProj_entity_or_map (params : String → Option V) (base : E V) (items : List (E V))
     (b : V) (hb : evalNode O (Ev.fromRuntime params) c env base = .ok b) (hn : O.isNull b = false)
     (h : (O.asNode b).isSome ∨ (O.asRel b).isSome ∨ (O.asMap b).isSome) :
     evalNode O (Ev.fromRuntime params) c env (.mapProj base items) =
-      (projLoop O (Ev.fromRuntime params) c env b items).map O.mkMap := by
+      (do let kvs ← projLoop O (Ev.fromRuntime params) c env b items
+          let _ ← O.checkChildren (O.mkMap kvs)
+          .ok (O.mkMap kvs)) := by
   have h' : ((O.asNode b).isSome || (O.asRel b).isSome || (O.asMap b).isSome) = true := by
     rcases h with h | h | h <;> simp [h]
   have hrt : (Ev.fromRuntime params).rt = .ok params := rfl
   simp only [evalNode, hrt, hb, hn, h', bind, Except.bind, Bool.false_eq_true, ite_false, ite_true]
-  cases projLoop O (Ev.fromRuntime params) c env b items <;> rfl
 
 /-- A write function is refused in a read-only query, even with valid arguments. -/
 theorem read_only_refuses_write (f : Fn V) (vs : List V) (hv : f.validate vs = .ok ())

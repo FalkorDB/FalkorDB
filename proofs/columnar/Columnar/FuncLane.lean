@@ -239,7 +239,9 @@ theorem hasLabelsLane_sound (rt : RT F) (c : Compound (V F)) (b : Batch F) (hwf 
             simp [evalNode, FalkorExpr.Eval.resolveVar, hrow i hi]
           have hlist : evalNode (coreOps rt) (ev0 rt) c (some (fun id => viewAt b rows[i] id)) (.list (e :: es)) =
               .ok (.list (names.map .str)) := by
-            simp only [evalNode]; rw [hl]; rfl
+            have hfit : FalkorCore.Nest.fits (names.map (V.str : String → V F)) = .ok () :=
+              FalkorCore.Nest.fits_scalar _ (by intro c hc; simp at hc; obtain ⟨s, _, rfl⟩ := hc; rfl)
+            simp only [evalNode]; rw [hl]; simp only [bind, Except.bind, coreOps, hfit]
           rw [h1]
           simp only [evalList, hvar, hlist, bind, Except.bind]
           generalize ids.getD rows[i] 0 = x at hv hc ⊢
