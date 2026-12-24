@@ -386,7 +386,7 @@ impl Runtime<'_> {
                         _ => {
                             return Err(format!(
                                 "Type mismatch: expected Node but was {}",
-                                run_expr.as_ref().map_or_else(|| "undefined", Value::name)
+                                run_expr.as_ref().map_or("undefined", Value::name)
                             ));
                         }
                     }
