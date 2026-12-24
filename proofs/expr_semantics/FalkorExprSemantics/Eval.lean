@@ -11,10 +11,10 @@ namespace FalkorExpr.Eval
 variable {V : Type} (O : Ops V)
 
 mutual
--- RUST graph/src/runtime/eval.rs `ExprEval::eval_node` [PROVEN] Eval.evalNode (every fast-path arm; 2026-10-21: faithful AND/OR/XOR/NOT/CASE/FuncInvocation/IN/List/GetElement/MapProjection/Distinct arms, thunked catch-all): cmp_fast, cmp_le_not_gt, map_bad_key, constant_param, evalOperand_eq, evalNode_frame, and_false_short_circuits, or_true_short_circuits, case_hit_lazy, func_common, list_error_rightmost, in_spec; #3437 size(<ListComprehension>) arm (counts_comprehension, no runtime check) is a compound shape in E, proved in proofs/functions_str_list (comprehensionCount_eq_size)
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_node` [PROVEN] Eval.evalNode (every fast-path arm; 2026-10-21: faithful AND/OR/XOR/NOT/CASE/FuncInvocation/IN/List/GetElement/MapProjection/Distinct arms, thunked catch-all): cmp_fast, cmp_le_not_gt, map_bad_key, map_checks_nesting (#4471 check_nesting(map.values()) = Ops.checkChildren), constant_param, evalOperand_eq, evalNode_frame, and_false_short_circuits, or_true_short_circuits, case_hit_lazy, func_common, list_error_rightmost, list_checks_nesting, in_spec; #3437 size(<ListComprehension>) arm (counts_comprehension, no runtime check) is a compound shape in E, proved in proofs/functions_str_list (comprehensionCount_eq_size_of_fits; refuted without the nesting bound since #4471, comprehensionCount_eq_size_fails)
 -- RUST graph/src/runtime/eval.rs `ExprEval::eval_case` [PROVEN] Eval.evalNode case arm / evalSubj / evalArms (lazy, value and searched form): case_hit_lazy, case_value_hit_lazy, case_miss_else; scalarCase/caseMatchScalar: case_agrees, case_match_agrees
 -- RUST graph/src/runtime/eval.rs `ExprEval::eval_not` [PROVEN] Eval.evalNode .not arm (dispatched from eval_node and eval_compound): not_spec, evalNode_frame
--- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound` [PROVEN] Eval.evalNode arms (2026-10-21): And/Or andOrLoop (and_false_short_circuits, or_true_short_circuits, andOr_error_first, andOr_kleene, andOr_mismatch), Xor xorLoop (xor_null_settles, xor_two, logicalXor_eq), Not (not_spec), List evalRev (list_error_rightmost, evalRev_ok), In listContains (in_spec; #4198 the arm calls in_list, = list_contains by functions_str_list inList_eq_contains), GetElement getElem (getElement_index), FuncInvocation (func_common, func_constant_errors; struct slots evalSlots), Map evalKeys (map_bad_key), MapProjection projLoop, Distinct; frame evalNode_frame; remaining arms = thunked catch-all, proved per arm in proofs/functions_str_list (eval_compound/* rows), Pow powFold here, aggregate finalizer in proofs/ops_aggregate; #3437 size(<ListComprehension>) arm (counts_comprehension, no runtime check) is a compound shape in E, proved in proofs/functions_str_list (comprehensionCount_eq_size)
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound` [PROVEN] Eval.evalNode arms (2026-10-21): And/Or andOrLoop (and_false_short_circuits, or_true_short_circuits, andOr_error_first, andOr_kleene, andOr_mismatch), Xor xorLoop (xor_null_settles, xor_two, logicalXor_eq), Not (not_spec), List evalRev then Ops.checkChildren (#4471 check_nesting(&list): list_error_rightmost, evalRev_ok, list_checks_nesting), In listContains (in_spec; #4198 the arm calls in_list, = list_contains by functions_str_list inList_eq_contains), GetElement getElem (getElement_index), FuncInvocation (func_common, func_constant_errors; struct slots evalSlots), Map evalKeys then Ops.checkChildren (#4471 check_nesting(map.values()): map_bad_key, map_checks_nesting), MapProjection projLoop then Ops.checkChildren (mapProj_entity_or_map), Distinct; frame evalNode_frame; remaining arms = thunked catch-all, proved per arm in proofs/functions_str_list (eval_compound/* rows), Pow powFold here, aggregate finalizer in proofs/ops_aggregate; #3437 size(<ListComprehension>) arm (counts_comprehension, no runtime check) is a compound shape in E, proved in proofs/functions_str_list (comprehensionCount_eq_size_of_fits; refuted without the nesting bound since #4471, comprehensionCount_eq_size_fails)
 /-- `eval_node` (eval.rs) with `eval_compound` and `eval_case`: the arms in
 source order. -/
 def evalNode (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) : E V → Except String V
@@ -27,6 +27,8 @@ def evalNode (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) : E 
     | none => .error s!"Parameter {x} not found"
   | .map kvs => do
     let kv ← evalKeys ev c env kvs
+    -- `check_nesting(map.values())?` (#4471)
+    let _ ← O.checkChildren (O.mkMap kv)
     .ok (O.mkMap kv)
   | .key _ ch => evalNode ev c env ch
   | .prop attr e => do
@@ -90,6 +92,8 @@ def evalNode (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) : E 
     listContains O lv v
   | .list cs => do
     let vs ← evalRev ev c env cs
+    -- `check_nesting(&list)?` (#4471)
+    let _ ← O.checkChildren (O.mkList vs)
     .ok (O.mkList vs)
   | .getElement a i => do
     let av ← evalNode ev c env a
@@ -101,6 +105,8 @@ def evalNode (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) : E 
     if O.isNull b then .ok O.null
     else if (O.asNode b).isSome || (O.asRel b).isSome || (O.asMap b).isSome then do
       let kvs ← projLoop ev c env b items
+      -- `check_nesting(result.values())?` (#4471)
+      let _ ← O.checkChildren (O.mkMap kvs)
       .ok (O.mkMap kvs)
     else .error projUnhandled
   | .projAll | .projProp _ => .error "unreachable: a map-projection item outside a projection"

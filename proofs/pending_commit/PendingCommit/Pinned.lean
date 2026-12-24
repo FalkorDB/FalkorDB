@@ -18,11 +18,11 @@ theorem kind_tags :
     NameMap.Kind.labels.tag = 0 ∧ NameMap.Kind.relTypes.tag = 1 ∧ NameMap.Kind.propKeys.tag = 2 :=
   ⟨rfl, rfl, rfl⟩
 
-/-- A list at nesting depth 4096 is still checked element by element; depth 4097 is refused. -/
+/-- A list is checked element by element at any depth (#4471: the depth cap is `check_nesting`'s,
+not the validator's). -/
 theorem list_depth_limit (items : List PA.PV) :
-    PA.validateListProperty items 4096 = PA.validateItems 4096 items ∧
-    PA.validateListProperty items 4097 = .error .nesting := by
-  simp [PA.validateListProperty, PA.MAX_VALUE_NESTING]
+    PA.validateListProperty items = PA.validateItems items ∧
+    PA.validateProperty (.list items) = PA.validateItems items := ⟨rfl, rfl⟩
 
 open PC in
 /-- What a commit staged is written: each non-empty group of new node and relationship

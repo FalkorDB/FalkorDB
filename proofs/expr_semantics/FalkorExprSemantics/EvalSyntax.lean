@@ -49,6 +49,10 @@ structure Ops (V : Type) where
   relAttrs : Nat → List (String × V)        -- `rt.get_relationship_attrs`
   distinct : List V → V                     -- `Distinct`'s dedup (runtime state; abstract)
   rtWrite : Bool                            -- `Runtime::write`
+  /-- #4471: `check_nesting` over the children of a list or map just built (its elements,
+  or its `values()`); `Value::name`-free, so a parameter. proofs/columnar `coreOps`
+  instantiates it with proofs/core `FalkorCore.Nest.fits`. -/
+  checkChildren : V → Except String Unit
 
 /-- `GraphFn` (functions/mod.rs) as a `FuncInvocation(Arc<GraphFn>)` node holds it, with
 the fields `eval_node` and `VectorEval::eval` read: `call` is `func.func.call(rt, args)` with
@@ -75,7 +79,7 @@ has its own constructor (since 2026-10-21); `compound` is every remaining arm
 `Eq`/`Neq` with other than two children, `CompiledRegex`, `ShortestPath`, aggregate calls,
 `size(<ListComprehension>)` (#3437: `counts_comprehension`, answered by
 `eval_list_comprehension(.., count = true)` ahead of the `FuncInvocation` arm and without its
-runtime check; proofs/functions_str_list `comprehensionCount_eq_size`) and the binders `Quantifier` / `ListComprehension` / `Reduce`, `NestedPlan`, `Pattern`, …),
+runtime check; proofs/functions_str_list `comprehensionCount_eq_size_of_fits`; since #4471 it also skips the built list's `check_nesting`, `comprehensionCount_eq_size_fails`) and the binders `Quantifier` / `ListComprehension` / `Reduce`, `NestedPlan`, `Pattern`, …),
 evaluated by a parameter that receives its children as *thunks* — it may evaluate them
 lazily, in any order, or not at all — on the same row. Shapes: `case` is
 `Case { has_subject }` with children `[subject?] ++ [List(arms)] ++ [else]`; `func` is a

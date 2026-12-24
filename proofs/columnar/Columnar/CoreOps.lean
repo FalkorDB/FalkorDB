@@ -1,6 +1,7 @@
 import Columnar.VecEval
 import Columnar.Lanes
 import FalkorExprSemantics.EvalArms
+import FalkorCore.Nesting
 
 /-!
 # The engine's value operations as expr_semantics' `Ops`, and the shared forms agree
@@ -10,6 +11,7 @@ import FalkorExprSemantics.EvalArms
 `compareValue rt.oc` (value.rs; its numeric/null arms concrete, `rt.oc` the remaining
 arms), `+ - * / %` are `valueArith rt.oa` (value.rs), `all_equals` /
 `all_not_equals` are expr_semantics' `allEquals` / `allNotEquals` (eval.rs), and
+`check_nesting` (#4471) is `FalkorCore.Nest.fits` on the built list's or map's children, and
 everything the lanes never compute (attribute reads, `get_attr`, `Contains`, map building,
 …) is read from the runtime record `rt`, shared by both evaluators.
 
@@ -99,6 +101,10 @@ def coreOps (rt : RT F) : Ops (V F) where
   name := V.name
   boolOf := boolOf
   mkList := .list
+  checkChildren v := match v with
+    | .list l => FalkorCore.Nest.fits l
+    | .map m => FalkorCore.Nest.fits (m.map Prod.snd)
+    | _ => .ok ()
   asList := asList
   asInt := asInt
   asMap := asMap

@@ -140,10 +140,21 @@ theorem add_agree_float (o : FOps F) (t : TOps) (p : CPrint F)
     add o t (.int i) (.float b) = cAdd o p (.int i) (.float b) other := by
   refine ⟨?_, ?_, ?_⟩ <;> simp [add, cAdd, cAddType, cNumeric]
 
+/-- List concatenation agrees with C. -/
+theorem add_agree_list_list (o : FOps F) (t : TOps) (p : CPrint F)
+    (other : Except String (V F)) (l m : List (V F)) :
+    add o t (.list l) (.list m) = cAdd o p (.list l) (.list m) other := by
+  simp [add, addSlow, cAdd, cAddType]
+
+/-- Appending one value agrees with C, except that Rust refuses to build a list past the nesting
+cap (`check_nesting`, #4471; only a map operand can be that deep). -/
 theorem add_agree_list (o : FOps F) (t : TOps) (p : CPrint F)
     (other : Except String (V F)) (l : List (V F)) (y : V F) (hy : y ≠ .null)
-    (hty : cAddType y = true) :
-    add o t (.list l) y = cAdd o p (.list l) y other := by
-  cases y <;> first | exact absurd rfl hy | simp_all [add, addSlow, cAdd, cAddType] | rfl
+    (hty : cAddType y = true) (hl : ∀ m, y ≠ .list m) :
+    add o t (.list l) y = match Nest.fits [y] with
+      | .ok () => cAdd o p (.list l) y other
+      | .error e => .error e := by
+  cases y <;> first | exact absurd rfl hy | exact absurd rfl (hl _) | (simp_all [cAddType]; done) |
+    (simp only [add, addSlow, cAdd, cAddType]; cases Nest.fits [_] <;> rfl)
 
 end ValueMath

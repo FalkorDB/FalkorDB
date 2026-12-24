@@ -46,11 +46,11 @@ On every integer literal it does: an optional sign followed by ASCII digits, of 
 
 No:
 
-- `decode_reach`: whatever the input, the RDB/`RESTORE` decoder never recurses deeper than `MAX_VALUE_NESTING + 1`;
+- `decode_reach`: whatever the input, the RDB/`RESTORE` decoder never recurses deeper than `MAX_VALUE_NESTING` (#4471: an array inside `MAX` others is refused, empty or not, so the cut is exact: `within_of_depth`, `not_within_of_depth`, `within_nest_empty`);
 - `decodeValue_agrees`: below the cap, the decoder accepts exactly what the uncapped decoder accepted;
 - `decodeValueG_agrees`, `decode_value_guarded`: the list-length guard added in #4120 (`check_count_fits` at 8 bytes an element, then a reservation capped at 1024 slots) refuses only lengths the input cannot hold, on any input, so it changes neither of the above;
 - `vecForEntries_none_iff`, `vecForEntries_bounded`: `vec_for_entries`, which sizes the other restore decoders' vectors, refuses exactly the counts `check_count_fits` refuses and never reserves more memory than the payload has bytes left;
-- `validateProperty_depth`: every value a property write accepts is within the cap;
+- `validateProperty_depth`: every value a query holds is within the cap: since #4471 the bound is `check_nesting`'s (proofs/core `FalkorCore.Nest`, called wherever a query builds a list or map: list `+` here, `collect`), not the property validator's (`validateProperty_nest`);
 - `stored_roundtrip`: every accepted value saves and loads back unchanged, for vectors under 2³² dimensions.
 
 **5. Are the trig functions and the procedures the same as C?**
@@ -99,7 +99,6 @@ Each bug was confirmed with a Rust repro and live against C (see [`../FINDINGS.m
 |---|---|---|---|
 | — | `isAggregate_case_sensitive` | `Functions::is_aggregate("COUNT")` is false although `count` is registered, because it doesn't lowercase | Latent: no caller today |
 | — | `encode_map_is_null` | `Encode<19>` writes a Map, Node, Relationship or Path as `NULL` behind only a `debug_assert!` | Latent: property writes never store those types |
-| — | `within_nest_empty` | The decoder accepts one level more than writers produce (`MAX` arrays around `[]`) | Harmless: still bounded, never stored |
 
 Other live divergences from C, not counted as bugs because Rust is often the better answer:
 

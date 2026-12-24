@@ -5,6 +5,7 @@ import FalkorCore.Float
 import FalkorCore.Value
 import FalkorCore.Range
 import FalkorCore.Pinned
+import FalkorCore.Nesting
 /-!
 # FalkorCore: shared foundations (orderings, float model, i64, `Value`, `range`) used by other projects.
 

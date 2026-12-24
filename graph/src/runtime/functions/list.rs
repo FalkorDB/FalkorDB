@@ -26,7 +26,7 @@
 use super::{FnType, Functions, Type};
 use crate::runtime::{
     runtime::Runtime,
-    value::{CompareValue, DisjointOrNull, Value},
+    value::{CompareValue, DisjointOrNull, Value, check_nesting},
 };
 use ahash::RandomState;
 use arcstr::ArcStr;
@@ -349,6 +349,9 @@ pub fn register(funcs: &mut Functions) {
                     if !allow_dup && vs.iter().any(is_dup) {
                         return Ok(Value::List(Arc::clone(vs)));
                     }
+                    // Checked only where a list is built: an index out of
+                    // range or a duplicate returns the list as it was.
+                    check_nesting([&val])?;
                     let pos = normalized as usize;
                     let mut result = ThinVec::with_capacity(vs.len() + 1);
                     result.extend_from_slice(&vs[..pos]);

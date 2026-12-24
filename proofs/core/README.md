@@ -107,7 +107,7 @@ None of these theorems has a hypothesis about Rust code. `#print axioms` for `cm
 
 ## Bugs found
 
-None. `core` models no Rust function on its own, so it can't find a bug by itself. The bugs its definitions helped find are recorded in the projects that use them.
+None. Apart from `check_nesting` (`Nesting.lean`, no bug found) `core` models no Rust function on its own. The bugs its definitions helped find are recorded in the projects that use them.
 
 ## Files
 
@@ -120,6 +120,7 @@ None. `core` models no Rust function on its own, so it can't find a bug by itsel
 | `Range.lean` | `rangeLen`, `rangeList`, `rangeIter` / `rangeIterRel` (the lazy `UNWIND range()` iterator, debug and release build), `rangeIter_of_inRange` |
 | `Order.lean` | `cmpI`, `cmpN`, `cmpB` (`Ord::cmp` on `i64`/`usize`/`bool`), `cmp3`, and their swap/transitivity lemmas |
 | `Laws.lean` | `Lw`, `thn`, `lexA`, `zipNe` and their laws; `cmp3_lw` |
+| `Nesting.lean` | `check_nesting` and its helpers (`check_nested_children`, `height_within`, `tallest`, value.rs, #4471): `height`, `fits` (every child at most `MAX_VALUE_NESTING - 1` deep), `checkNesting_eq_fits` (the memoised walk decides exactly `fits`), `fits_list_iff`, `fits_map_iff`, `fits_nest` |
 | `Pinned.lean` | Facts mutation testing found no other theorem checked |
 
 ### Who uses it
@@ -135,14 +136,15 @@ path = "../core"
 | Project | Modules it imports |
 |---|---|
 | [`value_order`](../value_order) | all of `FalkorCore` (`F`, `fpcmp`, i64 helpers, `Lw`/`thn`/`lexA`) |
-| [`value_math`](../value_math) | `Value` (`V F`), `Int64` |
+| [`value_math`](../value_math) | `Value` (`V F`), `Int64`, `Nesting` |
 | [`expr_semantics`](../expr_semantics) | `Int64`, `Float` (the `Flag` type), `Range` |
-| [`functions_str_list`](../functions_str_list) | `Int64`, `Range` |
+| [`functions_str_list`](../functions_str_list) | `Int64`, `Range`, `Nesting` |
+| [`columnar`](../columnar) | `Nesting` (`coreOps.checkChildren`) |
 | [`native_index`](../native_index) | `Float` |
 
 ## Coverage
 
-`core` has no coverage rows. It models no Rust function on its own: every `value.rs` row it touches stays with the project that proves something about it (`value_order`, `value_math`, `expr_semantics`, …), and that project imports `FalkorCore`. So `core` adds nothing to the repo-wide counts in `bash proofs/coverage.sh`.
+`core` has four coverage rows, the `check_nesting` walk of `Nesting.lean` (`check_nesting`, `check_nested_children`, `height_within`, `tallest`), which every project that builds a list or map calls through `fits`. Otherwise it models no Rust function on its own: every other `value.rs` row it touches stays with the project that proves something about it (`value_order`, `value_math`, `expr_semantics`, …), and that project imports `FalkorCore`. Only those four rows count toward the repo-wide totals of `bash proofs/coverage.sh`.
 
 ## What the model does not cover
 
