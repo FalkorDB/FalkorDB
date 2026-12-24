@@ -355,7 +355,7 @@ def aggRegistered : List String :=
 
 theorem aggRegistered_nodup : aggRegistered.Nodup := by decide
 
-/-! ## math.rs: register (:42), e (:77), rand (:186) -/
+/-! ## math.rs: draw (:48), register (:52), e (:87), rand (:196) -/
 
 -- RUST graph/src/runtime/functions/math.rs `register` [PROVEN] AggScalar.mathRegistered: mathRegistered_nodup
 def mathRegistered : List String :=
@@ -375,12 +375,22 @@ structure Rng (F : Type) (M : FM F) where
   draw : Nat → F
   in_range : ∀ s, M.le M.zero (draw s) = true ∧ M.le M.one (draw s) = false
 
+-- RUST graph/src/runtime/functions/math.rs `draw` [PROVEN] AggScalar.drawFn (Rng structure, rand-crate contract): drawFn_range
+/-- `draw`: one `random_range(0.0..1.0)` from the thread-local `SmallRng`; the generator
+state is the `seed`. -/
+def drawFn (R : Rng F M) (seed : Nat) : F := R.draw seed
+
+theorem drawFn_range (R : Rng F M) (seed : Nat) :
+    M.le M.zero (drawFn M R seed) = true ∧ M.le M.one (drawFn M R seed) = false :=
+  R.in_range seed
+
 -- RUST graph/src/runtime/functions/math.rs `register::rand` [PROVEN] AggScalar.randFn (Rng structure, rand-crate contract): randFn_range
+/-- `rand()`: `RAND.with_borrow_mut(draw)`. -/
 def randFn (R : Rng F M) (seed : Nat) (args : List (AV F)) : Res (AV F) :=
-  if args = [] then .ok (.float (R.draw seed)) else .unreachable
+  if args = [] then .ok (.float (drawFn M R seed)) else .unreachable
 
 theorem randFn_range (R : Rng F M) (seed : Nat) :
     ∃ x, randFn M R seed [] = .ok (.float x) ∧ M.le M.zero x = true ∧ M.le M.one x = false :=
-  ⟨R.draw seed, rfl, R.in_range seed⟩
+  ⟨drawFn M R seed, rfl, drawFn_range M R seed⟩
 
 end ValueMath.Agg
