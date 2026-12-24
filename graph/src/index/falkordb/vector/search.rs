@@ -58,25 +58,10 @@ pub fn search(
     if k == 0 {
         return Vec::new();
     }
-    let kernel = Kernel::new(options.metric);
-    let mut searcher = Searcher {
-        attributes,
-        options,
-        kernel,
-        query,
-        query_norm: kernel.squared_norm(query),
-        width: options.ef_runtime.max(k),
-        visited: FxHashSet::default(),
-        batch: Vec::new(),
-        vectors: Vec::new(),
-        scored: Vec::new(),
-        floats: Vec::new(),
-        norms: Vec::new(),
-        distances: Vec::new(),
-    };
+    let mut searcher = Searcher::new(attributes, options, query, options.ef_runtime.max(k));
     let mut found = Vec::new();
     for (newer, graph) in graphs.iter().enumerate() {
-        found.extend(searcher.search_graph(graph, &graphs[..newer]));
+        found.extend(searcher.search_graph(graph, &graphs[..newer], None));
     }
     // Ids are distinct across graphs (one live entry each), so the order is total.
     found.sort_unstable_by(Candidate::order);
@@ -92,6 +77,28 @@ pub fn search(
         .collect();
     rows.sort_unstable_by(|a, b| row_order((a.1, a.0), (b.1, b.0)));
     rows
+}
+
+/// Every live id the search of `graph` for `query` expands, at L = `options.ef_runtime`: the L
+/// closest it finds, and those expanded on the way and evicted since. An insert picks its links
+/// among them ([`super::linker`]).
+///
+/// # Panics
+/// If `query` is not `options.dimension` floats long.
+pub(super) fn expanded<'version>(
+    graph: &VectorSearchGraph,
+    attributes: &'version AttributeStore,
+    options: SearchOptions,
+    query: &[f32],
+) -> Vec<Candidate<'version>> {
+    assert_eq!(query.len(), options.dimension, "the query's dimension");
+    let mut expanded = Vec::new();
+    Searcher::new(attributes, options, query, options.ef_runtime).search_graph(
+        graph,
+        &[],
+        Some(&mut expanded),
+    );
+    expanded
 }
 
 /// The metric's name, as `vec_distance::distance` takes it.
@@ -134,31 +141,47 @@ fn distance_key(distance: f32) -> u32 {
     }
 }
 
-/// An id met in the graph being searched, live there, with its vector and the key of the kernel's
-/// distance from the query.
+/// An id met in the graph being searched, live there, with its vector and the kernel's distance
+/// from the query.
 #[derive(Clone, Copy)]
-struct Candidate<'version> {
+pub(super) struct Candidate<'version> {
+    /// `distance`'s [`distance_key`].
     key: u32,
-    id: u64,
-    vector: &'version SharedVector,
+    pub(super) distance: f32,
+    pub(super) id: u64,
+    pub(super) vector: &'version SharedVector,
 }
 
 impl<'version> Candidate<'version> {
-    fn new(
+    pub(super) fn new(
         distance: f32,
         id: u64,
         vector: &'version SharedVector,
     ) -> Self {
-        let key = distance_key(distance);
-        Self { key, id, vector }
+        Self {
+            key: distance_key(distance),
+            distance,
+            id,
+            vector,
+        }
     }
 
     /// `row_order` on (kernel distance, id).
-    fn order(
+    pub(super) fn order(
         &self,
         other: &Self,
     ) -> Ordering {
         (self.key, self.id).cmp(&(other.key, other.id))
+    }
+
+    /// [`Self::order`], but equal distances by `tie` of the ids.
+    pub(super) fn order_with(
+        &self,
+        other: &Self,
+        tie: impl Fn(u64) -> u64,
+    ) -> Ordering {
+        let by_distance = self.key.cmp(&other.key);
+        by_distance.then_with(|| tie(self.id).cmp(&tie(other.id)))
     }
 }
 
@@ -235,7 +258,7 @@ impl<'version> Beam<'version> {
 
     /// The closest kept candidate not expanded yet. It is the closest unexpanded one, unless that
     /// one has left `kept`: then it is after every kept one, and so is every other unexpanded one.
-    fn expand_next(&mut self) -> Option<u64> {
+    fn expand_next(&mut self) -> Option<Candidate<'version>> {
         let Reverse(Ordered(candidate)) = self.unexpanded.pop()?;
         let left = self.kept.len() == self.width
             && self
@@ -246,7 +269,7 @@ impl<'version> Beam<'version> {
             self.unexpanded.clear();
             return None;
         }
-        Some(candidate.id)
+        Some(candidate)
     }
 }
 
@@ -299,12 +322,38 @@ struct Searcher<'version, 'query> {
     distances: Vec<f32>,
 }
 
-impl<'version> Searcher<'version, '_> {
-    /// The closest live candidates of `graph` the greedy search finds, at most L.
+impl<'version, 'query> Searcher<'version, 'query> {
+    fn new(
+        attributes: &'version AttributeStore,
+        options: SearchOptions,
+        query: &'query [f32],
+        width: usize,
+    ) -> Self {
+        let kernel = Kernel::new(options.metric);
+        Self {
+            attributes,
+            options,
+            kernel,
+            query,
+            query_norm: kernel.squared_norm(query),
+            width,
+            visited: FxHashSet::default(),
+            batch: Vec::new(),
+            vectors: Vec::new(),
+            scored: Vec::new(),
+            floats: Vec::new(),
+            norms: Vec::new(),
+            distances: Vec::new(),
+        }
+    }
+
+    /// The closest live candidates of `graph` the greedy search finds, at most L. `expanded` takes
+    /// each candidate as it is expanded.
     fn search_graph(
         &mut self,
         graph: &VectorSearchGraph,
         newer: &[&VectorSearchGraph],
+        mut expanded: Option<&mut Vec<Candidate<'version>>>,
     ) -> Vec<Candidate<'version>> {
         let Some(entry_point) = graph.entry_point() else {
             return Vec::new();
@@ -315,9 +364,12 @@ impl<'version> Searcher<'version, '_> {
         self.visited.insert(entry_point);
         self.meet(graph, newer, entry_point);
         self.score_batch(&mut beam);
-        while let Some(id) = beam.expand_next() {
+        while let Some(candidate) = beam.expand_next() {
+            if let Some(expanded) = &mut expanded {
+                expanded.push(candidate);
+            }
             self.batch.clear();
-            for link in graph.links(id).into_iter().flat_map(Links::iter) {
+            for link in graph.links(candidate.id).into_iter().flat_map(Links::iter) {
                 if self.visited.insert(link) {
                     self.meet(graph, newer, link);
                 }
@@ -880,7 +932,7 @@ mod tests {
                     c.2 = true;
                     c.1
                 });
-                assert_eq!(beam.expand_next(), expanded);
+                assert_eq!(beam.expand_next().map(|c| c.id), expanded);
                 if expanded.is_none() {
                     break;
                 }
@@ -890,6 +942,41 @@ mod tests {
             let kept: Vec<u64> = kept.iter().map(|c| c.id).collect();
             assert_eq!(kept, list.iter().map(|c| c.1).collect::<Vec<_>>());
         }
+    }
+
+    /// [`expanded`] is every id the search expands: the closest L live ones among them, each once,
+    /// each at the kernel's distance.
+    #[test]
+    fn the_expanded_ids_hold_the_closest_found() {
+        let version = version_with_deletes(9, 8, integer_vector);
+        let main = version.graphs.last().unwrap();
+        let mut rng = StdRng::seed_from_u64(10);
+        let mut evicted = 0;
+        for ef_runtime in [1, 10, 64] {
+            for _ in 0..30 {
+                let query = integer_vector(&mut rng, 8);
+                let options = SearchOptions {
+                    metric: Metric::Euclidean,
+                    dimension: 8,
+                    attribute: ATTRIBUTE,
+                    ef_runtime,
+                };
+                let expanded = expanded(main, &version.store, options, &query);
+                let ids: BTreeSet<u64> = expanded.iter().map(|c| c.id).collect();
+                assert_eq!(ids.len(), expanded.len(), "an id expanded twice");
+                let kernel = Kernel::new(Metric::Euclidean);
+                for found in &expanded {
+                    assert_eq!(main.entry(found.id), Some(Entry::Record));
+                    let distance = kernel.one(&query, 0.0, &version.vectors[&found.id], 0.0);
+                    assert_eq!(found.distance.to_bits(), distance.to_bits());
+                }
+                let rows = search(&[main], &version.store, options, &query, ef_runtime);
+                assert_eq!(rows.len(), ef_runtime);
+                assert!(ids_of(&rows).iter().all(|id| ids.contains(id)));
+                evicted += expanded.len() - rows.len();
+            }
+        }
+        assert!(evicted > 0, "some were expanded and left the list");
     }
 
     /// Constraint 18: the same graphs and query give the same rows, bit for bit, on any number of
