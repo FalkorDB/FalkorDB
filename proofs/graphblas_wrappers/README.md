@@ -68,6 +68,7 @@ Yes. `drain_seek_eq_spec` proves `Iter::seek` followed by `next` until the end y
 | `arc_frees_once`, `arc_all_drop_frees_once` | The matrix is freed exactly once, under any number of owners and any schedule of drops | `Own.lean` |
 | `deltaLmxm_correct`, `deltaLmxm_eff`, `deltaLmxm_spec` | `delta_lmxm` computes `F*(M - DM + DP)` on the pattern; an output a deleted and a live base edge both reach is kept | `DeltaLmxm.lean` |
 | `drain_seek_eq_spec`, `drain_no_duplication` | A row-range scan yields exactly the in-range entries, in order, once | `RowIter.lean` |
+| `settleRow_none_iff_depleted`, `settleRow_some`, `next_last_row_depleted` | The cached row (`DEPLETED` sentinel) set by `settle`, and the last-row shortcut in `next`, match the old `depleted` flag | `RowIter.lean` |
 | `create_safe_iff`, `me_dim_is_max` | Which ids and dimensions GraphBLAS accepts | `Index.lean` |
 | `countInRows_spec`, `countInRows_pos` | `count_in_rows` counts the stored entries in the selected rows | `Bulk.lean` |
 | `fromSortedIndices_spec` | `from_sorted_indices` builds exactly the indicator vector of its input | `Bulk.lean` |
@@ -111,7 +112,7 @@ There are no CONDITIONAL rows.
 | `GrbInfo.lean` | The `GrB_Info` codes and the three dispositions (`assertPanic`, `debugAssert`, `propagate`) |
 | `Index.lean` | `GrB_Index` casts, `GB_NMAX`, `ME_DIM`; the 2⁶¹ boundary |
 | `Own.lean` | The drop protocol as a small-step machine: main's `Arc<Handle>` for any number of owners |
-| `RowIter.lean` | `matrix::Iter` `seek`/`next` over a row range |
+| `RowIter.lean` | `matrix::Iter` `seek`/`settle`/`next` over a row range |
 | `Codes.lean` | Each deserialize wrapper's disposition |
 | `Decode.lean` | `edge_count`'s checked arithmetic; the layer-size check; `count_value_eq` and the promotion-completeness check |
 | `Misc.lean` | `grown`/`resize` policy, `vector::Iter`, the multi-edge `Iter` expansion |
