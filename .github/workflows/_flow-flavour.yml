@@ -1,11 +1,14 @@
-# Reusable workflow: run the flow-test matrix for ONE flavour.
+# Reusable workflow: run the flow tests for ONE flavour, in shards.
 #
-# Why reusable: GHA caps a single workflow run's matrix at 256 cells, and
-# silently drops whatever is over budget rather than failing. The file list
-# times the flavours times the architectures goes past that. By calling this
-# workflow once per flavour and architecture, each call gets its own 256-cell
-# budget — so adding a new flavour (tsan/ubsan/msan) is one more `uses:`
-# block in the caller, no matrix-budget juggling needed.
+# A shard is a list of flow test files that one job runs, one `./flow.sh` per
+# file (tests/flow/run_shard.py), so a job's start-up (runner, job container,
+# service containers, checkout) is paid once per shard rather than once per
+# file. tests/flow/test_matrix_split.py packs the shards per flavour and
+# bucket, at about five minutes of tests each.
+#
+# Why reusable: one workflow per flavour keeps each flavour's cells and inputs
+# together, and gives each call its own 256-cell matrix budget — so adding a
+# new flavour (tsan/ubsan/msan) is one more `uses:` block in the caller.
 #
 # Adds a flavour by:
 #   1. Build a Dockerfile.<flavour> and a corresponding build-rc-<flavour>-image
@@ -37,12 +40,14 @@ on:
         description: "JSON array of architectures (e.g. '[\"amd64\",\"arm64\"]' or '[\"amd64\"]')"
         required: true
         type: string
-      services_files:
-        description: "JSON array of test files for the services-bucket matrix (output of flow-test-matrix)"
+      services_shards:
+        description: >
+          JSON array of the services bucket's shards for this flavour, each
+          {index, count, seconds, files} (flow-test-matrix's `shards` output)
         required: true
         type: string
-      spawn_files:
-        description: "JSON array of test files for the spawn-bucket matrix"
+      spawn_shards:
+        description: "JSON array of the spawn bucket's shards for this flavour"
         required: true
         type: string
       build_image:
@@ -64,19 +69,32 @@ on:
         required: false
         type: boolean
         default: true
+      restart_each_file:
+        description: >
+          Restart the service containers before every file of a services shard,
+          not only when a file left them unwell or changed their settings
+          (run_shard.py --restart-each-file). The sanitizer flavour sets it, so a
+          crash is the file's that ran.
+        required: false
+        type: boolean
+        default: false
 jobs:
   # Services-bucket flow tests for this flavour. Cells matrix on
-  # test_file × arch; the flavour is fixed by the caller. The image at
+  # shard × arch; the flavour is fixed by the caller. The image at
   # `inputs.image` must already exist — the caller is responsible for
-  # building it via _build-flavour.yml in rust-pr.yml.
+  # building it via _build-flavour.yml in rust-pr.yml. A shard's files share
+  # the two service containers; run_shard.py checks them after every file and
+  # sets back or restarts what a file left behind.
   #
   # A pull request may select no file of a bucket (rust-pr.yml, select-tests):
   # an empty matrix is an error, so the bucket's job skips instead.
   services:
-    if: ${{ inputs.services_files != '[]' }}
-    name: ${{ inputs.flavour }}-flow-svc ${{ matrix.test_file }} (${{ inputs.server }}, ${{ matrix.arch }})
+    if: ${{ inputs.services_shards != '[]' }}
+    name: ${{ inputs.flavour }}-flow-svc shard ${{ matrix.shard.index }}/${{ matrix.shard.count }} (${{ inputs.server }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # A shard holds about five minutes of tests, and each file has a timeout
+    # of its own (run_shard.py --file-timeout, 15 minutes).
+    timeout-minutes: 60
     container:
       image: ${{ inputs.build_image }}
       credentials:
@@ -122,7 +140,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test_file: ${{ fromJson(inputs.services_files) }}
+        shard: ${{ fromJson(inputs.services_shards) }}
         arch: ${{ fromJson(inputs.archs) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,12 +150,24 @@ jobs:
           # from the pull request, in this same workspace. Under merge_group
           # that token is the base repository's.
           persist-credentials: false
-      - name: Run Flow test - ${{ matrix.test_file }} (${{ inputs.flavour }}, ${{ matrix.arch }})
+      - name: Run the shard's flow tests (${{ inputs.flavour }}, ${{ matrix.arch }})
         env:
-          TEST_FILE: ${{ matrix.test_file }}
+          SHARD_FILES: ${{ toJSON(matrix.shard.files) }}
+          SHARD_NAME: ${{ inputs.flavour }}-flow-svc shard ${{ matrix.shard.index }}/${{ matrix.shard.count }} (${{ inputs.server }}, ${{ matrix.arch }})
+          RESTART_EACH_FILE: ${{ inputs.restart_each_file && '--restart-each-file' || '' }}
+          RELEASE: "1"
         run: |
           . /data/venv/bin/activate
-          TEST="$TEST_FILE" FAIL_FAST=1 RELEASE=1 ./flow.sh
+          # shellcheck disable=SC2086 # RESTART_EACH_FILE is a flag or empty
+          python3 tests/flow/run_shard.py --name "$SHARD_NAME" --services $RESTART_EACH_FILE \
+            --results tests/flow/shard-results.json --logs tests/flow/shard-logs
+      - name: Upload the shard's results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-svc-results-${{ matrix.arch }}-${{ matrix.shard.index }}
+          path: tests/flow/shard-results.json
+          if-no-files-found: ignore
       - name: Collect coverage (profraw → lcov)
         if: ${{ !cancelled() && inputs.collect_coverage }}
         env:
@@ -191,18 +221,21 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-svc-logs-${{ matrix.arch }}-${{ strategy.job-index }}
-          path: tests/flow/logs/
+          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-svc-logs-${{ matrix.arch }}-${{ matrix.shard.index }}
+          path: |
+            tests/flow/shard-logs/
+            tests/flow/logs/
           if-no-files-found: ignore
 
-  # Spawn-bucket flow tests. Cells matrix on test_file × arch.
+  # Spawn-bucket flow tests. Cells matrix on shard × arch; every Env() starts
+  # a container of its own, so the files of a shard share nothing.
   # Disabled when the caller passes include_spawn=false (coverage, until
   # spawn-mode profraw bind-mount lands in tests/flow/common.py).
   spawn:
-    if: ${{ inputs.include_spawn && inputs.spawn_files != '[]' }}
-    name: ${{ inputs.flavour }}-flow ${{ matrix.test_file }} (${{ inputs.server }}, ${{ matrix.arch }})
+    if: ${{ inputs.include_spawn && inputs.spawn_shards != '[]' }}
+    name: ${{ inputs.flavour }}-flow shard ${{ matrix.shard.index }}/${{ matrix.shard.count }} (${{ inputs.server }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     container:
       image: ${{ inputs.build_image }}
       credentials:
@@ -223,7 +256,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test_file: ${{ fromJson(inputs.spawn_files) }}
+        shard: ${{ fromJson(inputs.spawn_shards) }}
         arch: ${{ fromJson(inputs.archs) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,12 +286,22 @@ jobs:
           # config where that code could read it, and the image it needed is
           # already local, so hand the credential back first.
           docker logout ghcr.io
-      - name: Run Flow test - ${{ matrix.test_file }} (${{ inputs.flavour }}, ${{ matrix.arch }})
+      - name: Run the shard's flow tests (${{ inputs.flavour }}, ${{ matrix.arch }})
         env:
-          TEST_FILE: ${{ matrix.test_file }}
+          SHARD_FILES: ${{ toJSON(matrix.shard.files) }}
+          SHARD_NAME: ${{ inputs.flavour }}-flow shard ${{ matrix.shard.index }}/${{ matrix.shard.count }} (${{ inputs.server }}, ${{ matrix.arch }})
+          RELEASE: "1"
         run: |
           . /data/venv/bin/activate
-          TEST="$TEST_FILE" FAIL_FAST=1 RELEASE=1 ./flow.sh
+          python3 tests/flow/run_shard.py --name "$SHARD_NAME" \
+            --results tests/flow/shard-results.json --logs tests/flow/shard-logs
+      - name: Upload the shard's results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-spawn-results-${{ matrix.arch }}-${{ matrix.shard.index }}
+          path: tests/flow/shard-results.json
+          if-no-files-found: ignore
       - name: Collect coverage (profraw → lcov)
         if: ${{ !cancelled() && inputs.collect_coverage }}
         env:
@@ -287,6 +330,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-spawn-logs-${{ matrix.arch }}-${{ strategy.job-index }}
-          path: tests/flow/logs/
+          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-spawn-logs-${{ matrix.arch }}-${{ matrix.shard.index }}
+          path: |
+            tests/flow/shard-logs/
+            tests/flow/logs/
           if-no-files-found: ignore
