@@ -61,6 +61,12 @@ def Stored.removeRecord (g : Stored) (id : EntityId) : Stored :=
 def Stored.insertTombstone (g : Stored) (id : EntityId) : Stored :=
   { g with tombstones := set g.tombstones id true }
 
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::insert_tombstones` [CONDITIONAL] insertTombstones_entry, insertTombstones_links; RoaringTreemap is a set, and the record count beside it is not modelled (its row); tested against plain sets by a_graph_reads_back_what_its_edits_wrote
+def Stored.insertTombstones (g : Stored) (ids : EntityId → Bool) : Stored :=
+  { g with tombstones := fun x => g.tombstones x || ids x }
+
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `for_each_id` [NOT COVERED] a walk over the roaring crate's bitmaps, the set `insertTombstones` reads; tested by a_graph_reads_back_what_its_edits_wrote, with ids past u32
+
 /-- Called on an id that has a record; the Rust panics on any other. -/
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::set_entry_point` [CONDITIONAL] setEntryPoint_holds; LinkBlocks is a map
 def Stored.setEntryPoint (g : Stored) (id : EntityId) : Stored := { g with entryPoint := some id }
@@ -109,6 +115,15 @@ theorem insertTombstone_entry (g : Stored) (id x : EntityId) :
 /-- A tombstone keeps every record's links, so a search can pass through a deleted one. -/
 theorem insertTombstone_links (g : Stored) (id x : EntityId) :
     (g.insertTombstone id).toGraph.links x = g.toGraph.links x := rfl
+
+/-- Tombstones at once hide each of the ids, whatever it was, and no other. -/
+theorem insertTombstones_entry (g : Stored) (ids : EntityId → Bool) (x : EntityId) :
+    (g.insertTombstones ids).toGraph.entry x
+      = if ids x then some .tombstone else g.toGraph.entry x := by
+  by_cases h : ids x <;> simp [Stored.toGraph, Stored.entry, Stored.insertTombstones, h]
+
+theorem insertTombstones_links (g : Stored) (ids : EntityId → Bool) (x : EntityId) :
+    (g.insertTombstones ids).toGraph.links x = g.toGraph.links x := rfl
 
 /-- The entry point, if there is one, has a record. -/
 def EntryPointHolds (g : Stored) : Prop :=

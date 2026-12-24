@@ -80,13 +80,15 @@ pub fn search(
 }
 
 /// Every live id the search of `graph` for `query` expands, at L = `options.ef_runtime`: the L
-/// closest it finds, and those expanded on the way and evicted since. An insert picks its links
-/// among them ([`super::linker`]).
+/// closest it finds, and those expanded on the way and evicted since. `newer` are the graphs newer
+/// than `graph`, whose entries hide its own. An insert picks its links among them
+/// ([`super::linker`]).
 ///
 /// # Panics
 /// If `query` is not `options.dimension` floats long.
 pub(super) fn expanded<'version>(
     graph: &VectorSearchGraph,
+    newer: &[&VectorSearchGraph],
     attributes: &'version AttributeStore,
     options: SearchOptions,
     query: &[f32],
@@ -95,7 +97,7 @@ pub(super) fn expanded<'version>(
     let mut expanded = Vec::new();
     Searcher::new(attributes, options, query, options.ef_runtime).search_graph(
         graph,
-        &[],
+        newer,
         Some(&mut expanded),
     );
     expanded
@@ -961,7 +963,7 @@ mod tests {
                     attribute: ATTRIBUTE,
                     ef_runtime,
                 };
-                let expanded = expanded(main, &version.store, options, &query);
+                let expanded = expanded(main, &[], &version.store, options, &query);
                 let ids: BTreeSet<u64> = expanded.iter().map(|c| c.id).collect();
                 assert_eq!(ids.len(), expanded.len(), "an id expanded twice");
                 let kernel = Kernel::new(Metric::Euclidean);
