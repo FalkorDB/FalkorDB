@@ -5,7 +5,8 @@
 # matrix, Trivy, and in the merge queue the bundled browser (browser-check).
 # _ci-pipeline.yml calls it once per server, so the two
 # servers' legs are separate jobs: one leg failing does not stop the other from
-# running, and each call gets its own 256-cell matrix budget for the flow cells.
+# running. The flow cells run in one _flow-flavour.yml call per architecture,
+# so each call gets its own 256-cell matrix budget.
 #
 # Tags: rc-<ci_key>-<server> (multi-arch manifest) and rc-<ci_key>-<server>-<arch>,
 # in both falkordb (with the browser) and falkordb-server.
@@ -83,9 +84,16 @@ jobs:
       # push_to_dockerhub left at default false — PR RC builds stay on GHCR.
       # create_manifest defaults true (release is multi-arch).
 
+  # One call per architecture: GitHub caps a call's matrix at 256 cells, and
+  # every flow file times two architectures is over it
+  # (tests/flow/test_matrix_split.py checks the one-architecture count).
   flow-release-image:
     needs: [build-rc-image]
     if: ${{ !cancelled() && needs.build-rc-image.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJson(inputs.flow_archs) }}
     uses: ./.github/workflows/_flow-flavour.yml
     permissions:
       contents: read
@@ -94,7 +102,7 @@ jobs:
       flavour: release
       server: ${{ inputs.server }}
       image: ghcr.io/falkordb/falkordb-server:rc-${{ inputs.ci_key }}-${{ inputs.server }}
-      archs: ${{ inputs.flow_archs }}
+      archs: ${{ format('["{0}"]', matrix.arch) }}
       services_files: ${{ inputs.services_files }}
       spawn_files: ${{ inputs.spawn_files }}
       build_image: ${{ inputs.build_image }}
@@ -294,7 +302,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # e2e, TCK, MVCC and concurrency suites against the RC image, amd64 only.
+  # The TCK suite against the RC image, amd64 only.
   test-image:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -340,16 +348,11 @@ jobs:
             docker exec "$SERVICE_CONTAINER" test -s "/usr/local/share/licenses/falkordb/$license"
           done
       # The Rust unit tests run once, in build-engine (_ci-pipeline.yml).
-      - name: Run pytest tests against the RC image
-        id: pytest
-        run: |
-          . /data/venv/bin/activate
-          pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
       - name: Run TCK tests against the RC image
         id: tck
         run: |
           . /data/venv/bin/activate
-          TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          pytest tests/tck/test_tck.py -s
       # Capture the GHA service container's stdout/stderr so the run carries
       # the server lifecycle, module RedisModule_Log output, and any
       # ASAN/LSan reports off the runner. The service container is named

@@ -1,4 +1,6 @@
 from common import *
+from hypothesis import given, strategies as st
+from checked_query import query, query_exception, delete_graph
 import re
 
 GRAPH_ID = "unwind"
@@ -145,3 +147,52 @@ class testUnwindClause():
         assert result.nodes_created == 1
         assert result.properties_set == 1
 
+
+# UNWIND over range() and literal lists, checked against Python's range. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testUnwindRange(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("unwind_range")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    @given(st.integers(-100, 100), st.integers(-100, 100))
+    def test_unwind(self, f, t):
+        res = query(self.graph, f"UNWIND range({f}, {t}) AS x RETURN x")
+        assert res.result_set == [[i] for i in range(f, t + 1)]
+
+        res = query(self.graph, f"UNWIND {list(range(f, t + 1))} AS x RETURN x")
+        assert res.result_set == [[i] for i in range(f, t + 1)]
+
+    @given(st.integers(-100, 100), st.integers(-100, 100), st.integers(-100, 100))
+    def test_unwind_range_step(self, f, t, s):
+        if s == 0:
+            query_exception(self.graph, 
+                f"UNWIND range({f}, {t}, {s}) AS x RETURN x",
+                "ArgumentError: step argument to range() can't be 0",
+            )
+            return
+        res = query(self.graph, f"UNWIND range({f}, {t}, {s}) AS x RETURN x")
+        if s > 0:
+            if f == t:
+                assert res.result_set == [[f]]
+            else:
+                assert res.result_set == [[i] for i in range(f, t + 1, s)]
+        else:
+            assert res.result_set == [[i] for i in range(f, t - 1, s)]
+
+    @given(
+        st.integers(-10, 10),
+        st.integers(-10, 10),
+        st.integers(-10, 10),
+        st.integers(-10, 10),
+    )
+    def test_nested_unwind_range(self, f1, t1, f2, t2):
+        res = query(self.graph, 
+            f"UNWIND range({f1}, {t1}) AS x UNWIND range({f2}, {t2}) AS y RETURN x, y"
+        )
+        assert res.result_set == [
+            [i, j] for i in range(f1, t1 + 1) for j in range(f2, t2 + 1)
+        ]

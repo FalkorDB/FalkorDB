@@ -57,9 +57,9 @@ Options: `--image`, `--port` (6411), `--server` (`/usr/local/bin/valkey-server`)
 
 ## What it catches
 
-Hand-injected bugs, the same ones `tests/mvcc_history.py` was checked against, each run for 120 s with `--faults index`:
+Hand-injected bugs, the same ones `tests/flow/mvcc_history.py` was checked against, each run for 120 s with `--faults index`:
 
-| Bug | This test | `tests/mvcc_history.py` |
+| Bug | This test | `tests/flow/mvcc_history.py` |
 |---|---|---|
 | A stale writer version is published (a lost update) | caught (Elle: lost update, G0) | caught |
 | A build batch drops what it read | caught (Elle: G0 and G2; MERGE made duplicate nodes) | caught |

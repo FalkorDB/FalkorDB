@@ -1,5 +1,6 @@
 from common import *
 from index_utils import wait_for_indices_to_sync
+from checked_query import delete_graph, query, query_exception
 
 GRAPH_ID = "query_validation"
 
@@ -1252,3 +1253,59 @@ class testQueryValidationFlow(FlowTestsBase):
             assert g.query("MATCH (n:N) RETURN n.x").result_set == [[1]]
         finally:
             g.delete()
+
+
+# Nesting-depth and anonymous-entity naming checks. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testQueryValidationChecked(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("query_validation_checked")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_deep_expression_nesting_is_rejected(self):
+        # Parentheses that cannot collapse - each one wraps an operator - used to
+        # build a tree deep enough to overflow the stack of the stages that walk
+        # it, taking the server down for every connected client with a raw SIGSEGV
+        # no panic handler could report. It has to come back as an error instead,
+        # and the server has to survive it.
+        n = 1000
+        query_exception(self.graph, f"RETURN {'(' * n}1{'+1)' * n}", "Query nesting exceeds")
+        assert query(self.graph, "RETURN 1").result_set == [[1]]
+
+    def test_deep_clause_nesting_is_rejected(self):
+        # SET/REMOVE property chains and nested FOREACH were built outside the
+        # expression parser's depth guard, so a few kilobytes of either overflowed
+        # the stack and took the server down. They must come back as errors.
+        n = 5000
+        for q in [
+            f"MATCH (n) SET n{'.a' * n} = 1",
+            f"MATCH (n) REMOVE n{'.a' * n}",
+            f"{'FOREACH (x IN [1] | ' * n}CREATE (){')' * n}",
+        ]:
+            query_exception(self.graph, q, "Query nesting exceeds")
+            assert query(self.graph, "RETURN 1").result_set == [[1]]
+
+    def test_variable_named_like_an_anonymous_entity(self):
+        # An unnamed pattern entity has no name at all, so no variable a query
+        # writes can be it - not `_anon_<n>`, not `_anonymous`, and not even the
+        # backquoted `@anon_<n>` that plans print for it.
+        query(self.graph, "CREATE (:A), (:B)-[:R]->(:B)", write=True)
+        res = query(self.graph, "MATCH (_anon_0:A), (:B) RETURN count(*)")
+        assert res.result_set == [[2]]
+        res = query(self.graph, "MATCH (`@anon_0`:A), (:B) RETURN count(*)")
+        assert res.result_set == [[2]]
+        res = query(self.graph, "MATCH (`@anon_1`:A), (:B), (`@anon_0`:B) RETURN count(*)")
+        assert res.result_set == [[4]]
+        res = query(self.graph, "MATCH (_anon_0:B)-[_anon_1]->(_anon_2) RETURN count(_anon_1)")
+        assert res.result_set == [[1]]
+        res = query(self.graph, "MATCH (`@anon_0`:B)-[`@anon_1`]->(`@anon_2`) RETURN count(*)")
+        assert res.result_set == [[1]]
+        res = query(self.graph, "MATCH (_anon_0:B)-[_anon_1]->() RETURN labels(_anon_0), type(_anon_1)")
+        assert res.result_set == [[["B"], "R"]]
+        res = query(self.graph, "MATCH (_anonymous:A) RETURN count(_anonymous)")
+        assert res.result_set == [[1]]
+        res = query(self.graph, "MATCH (_anon_x:A) RETURN _anon_x.v, labels(_anon_x)")
+        assert res.result_set == [[None, ["A"]]]

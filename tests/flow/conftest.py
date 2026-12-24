@@ -8,6 +8,13 @@ import os
 import sys
 
 import pytest
+from hypothesis import settings
+
+# Property tests run in every flow cell: under ASAN, under the coverage build,
+# against a shared service, on arm64. Any of those can make one example slower
+# than hypothesis's default 200 ms deadline, which it reports as a failure.
+settings.register_profile("flow", deadline=None)
+settings.load_profile("flow")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

@@ -1,4 +1,6 @@
 from common import *
+from hypothesis import given, strategies as st
+from checked_query import query, query_exception, delete_graph
 from execution_plan_util import locate_operation
 
 GRAPH_ID = "list_comprehension"
@@ -828,3 +830,134 @@ class testComprehensionFunctions(FlowTestsBase):
             assert res.result_set == [[0, []], [1, [0]], [5, []]]
         finally:
             g.delete()
+
+
+# List quantifiers and list comprehensions, including their error cases. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testQuantifiersAndComprehensions(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("quantifiers_and_comprehensions")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_quantifier(self):
+        # Test non-boolean expressions
+        q = "RETURN all(x IN [1, 2, 3] WHERE x + 1) AS res"
+        query_exception(self.graph, q, "Type mismatch: expected Boolean but was Integer")
+
+        res = query(self.graph, "RETURN any(x IN [1, 2, 3] WHERE null) AS res")
+        assert res.result_set == [[None]]
+
+        res = query(self.graph, "RETURN none(x IN [1, 2, 3] WHERE null) AS res")
+        assert res.result_set == [[None]]
+
+        res = query(self.graph, "RETURN single(x IN [1, 2, 3] WHERE null) AS res")
+        assert res.result_set == [[None]]
+
+        # Test mixed boolean and null values
+        res = query(self.graph, "RETURN all(x IN [true, null] WHERE x) AS res")
+        assert res.result_set == [[None]]
+
+        res = query(self.graph, "RETURN any(x IN [false, null] WHERE x) AS res")
+        assert res.result_set == [[None]]
+
+        res = query(self.graph, "RETURN none(x IN [false, null] WHERE x) AS res")
+        assert res.result_set == [[None]]
+
+        res = query(self.graph, "RETURN single(x IN [true, null] WHERE x) AS res")
+        assert res.result_set == [[None]]
+
+    @given(st.lists(st.integers(-10, 10)))
+    def test_prop_quantifier(self, a):
+        res = query(self.graph, "RETURN all(x IN $a WHERE x > 0)", params={"a": a})
+        assert res.result_set == [[all(x > 0 for x in a if x is not None)]]
+
+        res = query(self.graph, "RETURN any(x IN $a WHERE x > 0)", params={"a": a})
+        assert res.result_set == [[any(x > 0 for x in a if x is not None)]]
+
+        res = query(self.graph, "RETURN none(x IN $a WHERE x > 0)", params={"a": a})
+        assert res.result_set == [[not any(x > 0 for x in a if x is not None)]]
+
+        res = query(self.graph, "RETURN single(x IN $a WHERE x > 0)", params={"a": a})
+        assert res.result_set == [[len([x for x in a if x is not None and x > 0]) == 1]]
+
+    def test_list_comprehension(self):
+        ## without where and without expr
+        res = query(self.graph, "RETURN [x IN range(1, 10)] AS result")
+        assert res.result_set == [[[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]]
+
+        ## with where and without expr
+        res = query(self.graph, "RETURN [x IN range(1, 10) WHERE x % 2 = 0] AS result")
+        assert res.result_set == [[[2, 4, 6, 8, 10]]]
+
+        ## with where and with expr
+        res = query(self.graph, "RETURN [x IN range(1, 10) WHERE x % 2 = 0 | x + 1] AS result")
+        assert res.result_set == [[[3, 5, 7, 9, 11]]]
+
+        ## error in where
+        q = "RETURN [x IN range(1, 10) WHERE x % 'a' = 2] AS result"
+        query_exception(self.graph, q, "Type mismatch: expected Integer, Float, or Null but was")
+
+        ## error in expr
+        q = "RETURN [x IN range(1, 10) WHERE x % 2 = 0 | x / 'a'] AS result"
+        query_exception(self.graph, q, "Type mismatch: expected Integer, Float, or Null but was")
+
+        ## embedded
+        res = query(self.graph, "RETURN [y IN [x IN range(1, 10)]] AS result")
+        assert res.result_set == [[[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]]
+
+        res = query(self.graph, "RETURN [x IN range(1, 10) | range(1, x)] AS result")
+        expected = [[[list(range(1, i + 1)) for i in range(1, 11)]]]
+        assert res.result_set == expected
+
+        res = query(self.graph, "RETURN [x IN range(1, 10) WHERE x > 5] AS result")
+        assert res.result_set == [[[6, 7, 8, 9, 10]]]
+
+        res = query(self.graph, "RETURN [x IN range(1, 10) WHERE x < 5] AS result")
+        assert res.result_set == [[[1, 2, 3, 4]]]
+
+        res = query(self.graph, "RETURN [x IN range(1, 10) WHERE x = 5] AS result")
+        assert res.result_set == [[[5]]]
+
+        res = query(self.graph, "RETURN [x IN range(1, 10) WHERE x < 0] AS result")
+        assert res.result_set == [[[]]]
+
+        res = query(self.graph, "RETURN [x IN range(1, 10) WHERE x > 0] AS result")
+        assert res.result_set == [[[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]]
+
+        res = query(self.graph, "RETURN [x IN range(1, 10) WHERE x < -5] AS result")
+        assert res.result_set == [[[]]]
+
+    def test_list_comprehension_non_list_source(self):
+        # A null source gives null, like reduce() and the quantifiers; it is not
+        # UNWIND, where null means "no rows".
+        for q in [
+            "RETURN [x IN null | x] AS result",
+            "RETURN [x IN null WHERE x > 1] AS result",
+            "WITH null AS l RETURN [x IN l | x + 1] AS result",
+        ]:
+            assert query(self.graph, q).result_set == [[None]], q
+
+        # A scalar source is a type error, not a one-element list.
+        for q in [
+            "RETURN [x IN 5 | x] AS result",
+            "WITH 'a' AS l RETURN [x IN l | x] AS result",
+        ]:
+            query_exception(self.graph, q, "Type mismatch: expected List or Null but was")
+
+        # Empty lists and ranges still give [].
+        assert query(self.graph, "RETURN [x IN [] | x] AS result").result_set == [[[]]]
+        assert query(self.graph, "RETURN [x IN range(1, 0) | x] AS result").result_set == [[[]]]
+
+        # The error names the type the way C does (and typeOf() does): Edge and
+        # Vectorf32, not Relationship and VecF32.
+        query(self.graph, "CREATE (:TypeNameA)-[:TYPE_NAME_R]->(:TypeNameB)", write=True)
+        for src, name in [("r", "Edge"), ("vecf32([1.0])", "Vectorf32"), ("n", "Node")]:
+            query_exception(self.graph, 
+                f"MATCH (n:TypeNameA)-[r:TYPE_NAME_R]->() RETURN [x IN {src} | x]",
+                f"Type mismatch: expected List or Null but was {name}")
+        res = query(self.graph, "MATCH (n:TypeNameA)-[r:TYPE_NAME_R]->() RETURN typeOf(r), typeOf(vecf32([1.0])), typeOf(n)")
+        assert res.result_set == [["Edge", "Vectorf32", "Node"]]
+        query(self.graph, "MATCH (n:TypeNameA)-[r:TYPE_NAME_R]->(m) DELETE r, n, m", write=True)

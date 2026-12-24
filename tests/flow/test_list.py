@@ -1,6 +1,9 @@
 import pytest
 from common import *
 from redis.client import NEVER_DECODE
+from hypothesis import given, settings, strategies as st
+
+from checked_query import query, query_exception, text_st, at_least_1_text_st
 
 GRAPH_ID = "graph_list"
 
@@ -84,6 +87,28 @@ class testGraphList(FlowTestsBase):
             assert sorted(self.db.list_graphs()) == sorted(graphs)
         finally:
             con.delete(*graphs, *others)
+
+    @settings(deadline=None)
+    @given(st.lists(at_least_1_text_st, unique=True))
+    def test_graph_list_random_names(self, a):
+        # Starts from an empty keyspace and leaves it empty, so the other
+        # tests in this class see no stray keys.
+        con = self.env.getConnection()
+        try:
+            for i in a:
+                self.db.select_graph(i).query("RETURN 1")
+                con.set(f"ng:{i}", "ng")
+            graphs = self.db.list_graphs()
+
+            assert len(graphs) == len(a)
+            for i in a:
+                assert i in graphs
+        finally:
+            for i in a:
+                con.delete(f"ng:{i}")
+                if i in self.db.list_graphs():
+                    self.db.select_graph(i).delete()
+
 
 # tests the list datatype
 class testList(FlowTestsBase):
@@ -1595,3 +1620,167 @@ class testInListFilter(FlowTestsBase):
         assert self.graph.query(q, {'ls': ls}).result_set[0][0] == 60
         q = "MATCH (n:F) WHERE n.x IN $ls RETURN count(n)"
         assert self.graph.query(q, {'ls': list(range(30, 130))}).result_set[0][0] == 70
+
+
+# Slicing, concatenation, IN and the list functions, checked against Python's
+# own list operations. Every query goes through checked_query.query, which also
+# runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testListOperations(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("list_operations")
+
+    def test_list_range(self):
+        res = query(self.graph, "RETURN [1, 2, 3][null..1] AS r")
+        assert res.result_set == [[None]]
+        res = query(self.graph, "RETURN [1, 2, 3][1..null] AS r")
+        assert res.result_set == [[None]]
+        res = query(self.graph, "RETURN [1, 2, 3][..] AS r")
+        assert res.result_set == [[[1, 2, 3]]]
+
+    def test_list_range_bound_errors(self):
+        # A bound that fails to parse used to be read as a missing bound, so the
+        # slice ran as [..2] / [1..] instead of failing.
+        query_exception(self.graph, "RETURN [1, 2, 3][abs()..2]", "Received 0 arguments to function 'abs'")
+        query_exception(self.graph, "RETURN [1, 2, 3][1..abs()]", "Received 0 arguments to function 'abs'")
+        for q in ["RETURN [1, 2, 3][1+..2]", "RETURN [1, 2, 3][1..2+]", "RETURN [1, 2, 3][(1..2]"]:
+            query_exception(self.graph, q, "Invalid input")
+
+    @given(st.integers(-10, 10), st.integers(-10, 10))
+    def test_prop_list_range(self, a, b):
+        res = query(self.graph, f"RETURN [1, 2, 3, 4, 5][{a}..{b}] AS r")
+        assert res.result_set == [[[1, 2, 3, 4, 5][a:b]]]
+        res = query(self.graph, "RETURN [1, 2, 3, 4, 5][$from..$to] AS r", params={"from": a, "to": b})
+        assert res.result_set == [[[1, 2, 3, 4, 5][a:b]]]
+
+        res = query(self.graph, f"RETURN [1, 2, 3, 4, 5][{a}..] AS r")
+        assert res.result_set == [[[1, 2, 3, 4, 5][a:]]]
+        res = query(self.graph, f"RETURN [1, 2, 3, 4, 5][..{a}] AS r")
+        assert res.result_set == [[[1, 2, 3, 4, 5][:a]]]
+
+    @given(
+        st.lists(st.booleans() | st.integers(-10, 10) | text_st),
+        st.lists(st.booleans() | st.integers(-10, 10) | text_st),
+    )
+    def test_list_concat(self, a, b):
+        res = query(self.graph, "RETURN $a + $b", params={"a": a, "b": b})
+        assert res.result_set == [[a + b]]
+
+    @given(
+        st.lists(st.booleans() | st.integers(-10, 10) | text_st),
+        st.booleans() | st.integers(-10, 10) | text_st,
+    )
+    def test_list_append(self, a, b):
+        res = query(self.graph, "RETURN $a + $b", params={"a": a, "b": b})
+        assert res.result_set == [[a + [b]]]
+
+    def test_in_list(self):
+        for value in [True, False, [1]]:
+            res = query(self.graph, "RETURN $p IN [$p]", params={"p": value})
+            assert res.result_set == [[True]]
+
+    @given(st.lists(st.integers(-10, 10) | text_st), st.integers(-10, 10) | text_st)
+    def test_prop_in_list(self, a, b):
+        res = query(self.graph, "RETURN $b IN $a", params={"a": a, "b": b})
+        assert res.result_set == [[b in a]]
+
+    @given(
+        st.none()
+        | text_st
+        | st.lists(
+            st.none()
+            | st.booleans()
+            | st.integers(-10, 10)
+            | text_st
+            | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
+        )
+    )
+    def test_list_size(self, a):
+        res = query(self.graph, "RETURN size($a)", params={"a": a})
+        assert res.result_set == [[len(a) if a is not None else None]]
+
+    @given(
+        st.none()
+        | st.lists(
+            st.none()
+            | st.booleans()
+            | st.integers(-10, 10)
+            | text_st
+            | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
+        )
+    )
+    def test_list_head(self, a):
+        res = query(self.graph, "RETURN head($a)", params={"a": a})
+        assert res.result_set == [[a[0] if a else None]]
+
+    @given(
+        st.none()
+        | st.lists(
+            st.none()
+            | st.booleans()
+            | st.integers(-10, 10)
+            | text_st
+            | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
+        )
+    )
+    def test_list_last(self, a):
+        res = query(self.graph, "RETURN last($a)", params={"a": a})
+        assert res.result_set == [[a[-1] if a else None]]
+
+    @given(
+        st.none()
+        | st.lists(
+            st.none()
+            | st.booleans()
+            | st.integers(-10, 10)
+            | text_st
+            | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
+        )
+    )
+    def test_list_tail(self, a):
+        res = query(self.graph, "RETURN tail($a)", params={"a": a})
+        if a is None:
+            assert res.result_set == [[None]]
+        elif len(a) == 0:
+            assert res.result_set == [[[]]]
+        else:
+            assert res.result_set == [[a[1:]]]
+
+    @given(
+        st.none()
+        | st.lists(
+            st.none()
+            | st.booleans()
+            | st.integers(-10, 10)
+            | text_st
+            | st.lists(st.none() | st.booleans() | st.integers(-10, 10) | text_st)
+        )
+    )
+    def test_list_reverse(self, a):
+        res = query(self.graph, "RETURN reverse($a)", params={"a": a})
+        assert res.result_set == [[a[::-1] if a is not None else None]]
+
+    def test_nested_list(self):
+        lparen = "[" * 100
+        rparen = "]" * 100
+        res = query(self.graph, f"RETURN {lparen}1{rparen}")
+        expected = [1]
+        for _ in range(100):
+            expected = [expected]
+        assert res.result_set == [expected]
+
+    def test_list_argument_type_check_is_not_per_row_linear(self):
+        """A function taking `List<Any>` (size, head, last, ...) must not walk the
+        list to type-check it: every element is accepted, and the walk made each
+        call O(len), so reading one large list variable per row was quadratic.
+        100k elements x 100k rows took tens of seconds before the fix and
+        milliseconds after; the 10s ceiling is generous. The ceiling is the query's
+        own TIMEOUT, so a regression fails at 10s instead of running to the end."""
+        for expr in ["size(ns)", "head(ns)", "last(ns)"]:
+            q = f"WITH range(0, 99999) AS ns UNWIND range(0, 99999) AS i RETURN count({expr})"
+            try:
+                res = self.graph.query(q, timeout=10_000)
+            except ResponseError as e:
+                raise AssertionError(f"{expr} per row is quadratic: {e}") from e
+            assert res.result_set == [[100000]], q

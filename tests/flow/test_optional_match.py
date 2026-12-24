@@ -1,6 +1,7 @@
 from common import *
 from index_utils import create_node_range_index
 import re
+from checked_query import delete_graph, query, query_exception
 
 nodes = {}
 GRAPH_ID = "optional_match"
@@ -483,3 +484,92 @@ class testOptionalFlow(FlowTestsBase):
         assert "Node By Label Scan | (o:O)" in plan
 
         g.delete()
+
+
+# OPTIONAL MATCH null-merge and filter-placement regressions. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testOptionalMatchChecked(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("optional_match_checked")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_optional_match_null_merge(self):
+        """Test that explicitly-bound Null values from OPTIONAL MATCH survive
+        correctly through env merge operations.
+
+        When OPTIONAL MATCH produces no results, the unmatched variables are
+        explicitly bound to Null.  The env merge function must propagate these
+        bound-Null values (instead of skipping them because the value is Null),
+        so that downstream operators see the correct Null rather than a stale
+        value from a prior operation.
+        """
+        # Create two :A nodes; only the first has an outgoing :R edge.
+        query(self.graph,
+            "CREATE (:A {v: 1})-[:R]->(:B {v: 10}), (:A {v: 2})",
+            write=True,
+        )
+
+        # OPTIONAL MATCH binds b to a Node for v=1 and to Null for v=2.
+        # The MERGE clause triggers env.merge() internally when joining the
+        # match result env back into the input env.
+        res = query(self.graph,
+            """
+            MATCH (a:A)
+            OPTIONAL MATCH (a)-[:R]->(b)
+            MERGE (c:C {v: a.v})
+            RETURN a.v AS av, b.v AS bv, c.v AS cv
+            ORDER BY av
+            """,
+            write=True,
+            compare_results=False,
+        )
+
+        assert res.result_set == [
+            [1, 10, 1],
+            [2, None, 2],
+        ]
+
+        # Also test aggregation with an optional-match variable as a grouping key.
+        # The aggregate operator calls acc.merge(&key) during finalization; if
+        # bound-Null is not propagated correctly the Null group may show a stale
+        # value instead of Null.
+        res = query(self.graph,
+            """
+            MATCH (a:A)
+            OPTIONAL MATCH (a)-[:R]->(b)
+            RETURN b.v AS bv, collect(a.v) AS vs
+            ORDER BY vs
+            """,
+        )
+
+        assert res.result_set == [
+            [10, [1]],
+            [None, [2]],
+        ]
+
+    def test_call_optional_match_filter_wrapped_aggregate_inherits_only_outputs(self):
+        """An aggregate under a wrapper (`LIMIT`) in the left branch exposes only
+        its own outputs to the OPTIONAL MATCH, so the filter on `n` must not be
+        pushed onto an Argument that carries a discarded variable's id."""
+        query(self.graph, "UNWIND range(1, 3) AS i CREATE (:A:B {id: i})", write=True)
+
+        res = query(self.graph,
+            "UNWIND [1] AS a UNWIND [1] AS b WITH count(*) AS k LIMIT 1"
+            " OPTIONAL MATCH (n:A:B {id: 3}) RETURN n.id"
+        )
+        assert res.result_set == [[3]]
+
+    def test_optional_match_filter_after_projection_copy_to_another_slot(self):
+        """`WITH 1 AS k ORDER BY c` carries `c` through the projection from one
+        slot to another. The OPTIONAL MATCH after it inherits the slot the copy is
+        written to, not the one it was read from, which the next scan reuses."""
+        query(self.graph, "CREATE (:A:B {id: 3})", write=True)
+
+        res = query(self.graph,
+            "UNWIND [1] AS a UNWIND [1] AS b UNWIND [1] AS c WITH 1 AS k ORDER BY c"
+            " OPTIONAL MATCH (n:A:B {id: 3}) RETURN n.id"
+        )
+        assert res.result_set == [[3]]

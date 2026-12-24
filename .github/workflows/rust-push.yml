@@ -187,7 +187,7 @@ jobs:
       - name: Generate test matrix
         id: set-matrix
         run: |
-          echo "test_files=$(jq -Rc '[., inputs] | map(select(length > 0))' flow_tests_done.txt)" >> $GITHUB_OUTPUT
+          python3 tests/flow/test_matrix_split.py >> "$GITHUB_OUTPUT"
   coverage:
     runs-on: ubuntu-latest
     container: ghcr.io/falkordb/falkordb-build:latest
@@ -221,15 +221,14 @@ jobs:
             TEST_OBJECTS="$TEST_OBJECTS -object $bin"
           done
           echo "Additional coverage objects: $TEST_OBJECTS"
-          # Snapshot coverage here, before the e2e/TCK suites run below, so
+          # Snapshot coverage here, before the TCK suite runs below, so
           # cargo test's own profraw can be reported as its own Codecov flag
-          # (unit-tests) instead of being indistinguishable from e2e coverage.
+          # (unit-tests) instead of being indistinguishable from TCK coverage.
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov-unit.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov-unit.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov-unit.txt.all
           lcov --ignore-errors unused -r codecov-unit.txt.all -o codecov-unit.txt
           . /data/venv/bin/activate
-          pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
-          TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          pytest tests/tck/test_tck.py -s
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov.txt.all
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt

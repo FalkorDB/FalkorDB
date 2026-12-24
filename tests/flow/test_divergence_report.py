@@ -25,7 +25,9 @@ class testDivergenceReport(FlowTestsBase):
 
         # Makes a replica writable, process-wide, and ends by making that
         # replica resync. On CI's shared services container that would
-        # reconfigure replication for every other class in the cell.
+        # reconfigure replication for every other class in the cell. This check
+        # is also what makes tests/flow/test_matrix_split.py run the file on a
+        # server of its own.
         if os.getenv("FALKORDB_USE_SERVICE"):
             pytest.skip("needs a server of its own, not the shared service")
 

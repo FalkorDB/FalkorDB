@@ -1,4 +1,5 @@
 from common import *
+from checked_query import query, delete_graph
 from index_utils import wait_for_indices_to_sync
 
 GRAPH_ID = "node_by_id"
@@ -496,3 +497,26 @@ class testNodeByIDFlow(FlowTestsBase):
         assert g.query(q).result_set == [[0, 101, 7]]
 
         g.delete()
+
+
+# Matching a node by id() against the same match by property. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testMatchNodeById(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("match_node_by_id")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_match_node_by_id(self):
+        query(self.graph, "UNWIND range(0, 1000) AS x CREATE (n:N {v: x})", write=True)
+
+        q1 = "MATCH (n) WHERE id(n) = 1000 RETURN n.v"
+        q2 = "MATCH (n) WHERE n.v = 1000 RETURN n.v"
+        res1 = query(self.graph, q1)
+        res2 = query(self.graph, q2)
+
+        assert res1.result_set == res2.result_set == [[1000]]
+        assert "NodeByIdSeek" in str(self.graph.explain(q1))
+        assert "NodeByIdSeek" not in str(self.graph.explain(q2))

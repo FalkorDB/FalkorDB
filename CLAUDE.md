@@ -49,25 +49,19 @@ CXX=clang++ cargo clippy --all-targets
 cargo test -p graph
 ```
 
-**E2E and function tests (Python):**
-```bash
-# Activate virtualenv first
-source venv/bin/activate
-RELEASE=1 pytest tests/test_e2e.py tests/test_functions.py -vv
-```
-
 **TCK (Technology Compatibility Kit) tests:**
 ```bash
-# Run all passing TCK tests
-RELEASE=1 TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+# Run all TCK tests
+RELEASE=1 pytest tests/tck/test_tck.py -s
 
 # Run specific TCK test subset
 TCK_INCLUDE=tests/tck/features/expressions/list pytest tests/tck/test_tck.py -s
 ```
 
-**MVCC and concurrency tests:**
+**MVCC and concurrency tests** are flow tests:
 ```bash
-RELEASE=1  pytest tests/test_mvcc.py tests/test_concurrency.py -vv
+RELEASE=1 VERBOSE=0 TEST=test_mvcc ./flow.sh
+RELEASE=1 VERBOSE=0 TEST=test_concurrency ./flow.sh
 ```
 
 **Flow tests:**

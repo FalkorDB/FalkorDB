@@ -3,6 +3,24 @@ from cmath import isinf, isnan
 from common import *
 import json
 import math
+from decimal import Decimal
+from typing import Counter, Optional
+from enum import IntFlag
+from itertools import product
+from random import choice
+import string
+from hypothesis import given, settings, strategies as st
+
+from checked_query import (
+    query,
+    query_exception,
+    assert_result_set_equal_no_order,
+    assert_float_equal,
+    assert_nrm_rows,
+    delete_graph,
+    text_st,
+    at_least_1_text_st,
+)
 
 people = ["Roi", "Alon", "Ailon", "Boaz"]
 
@@ -3039,3 +3057,887 @@ class testFunctionCallsFlow(FlowTestsBase):
 
         # the server is still responsive
         assert self.graph.query("RETURN 1").result_set == [[1]]
+
+
+class CustomNumber:
+    def __init__(self, value):
+        self.value = value
+
+    def __add__(self, other):
+        return CustomNumber(self.value + other.value)
+
+    def __sub__(self, other):
+        return CustomNumber(self.value - other.value)
+
+    def __mul__(self, other):
+        return CustomNumber(self.value * other.value)
+
+    def __truediv__(self, other):
+        if isinstance(self.value, int) and isinstance(other.value, int):
+            return CustomNumber(self.value // other.value)
+        return CustomNumber(self.value / other.value)
+
+    def __mod__(self, other):
+        return CustomNumber(self.value % other.value)
+
+
+def shannon_entropy(data):
+    n = len(data)
+    counts = Counter(data)
+    probabilities = [count / n for count in counts.values()]
+
+    return -sum(p * math.log2(p) for p in probabilities if p > 0)
+
+
+def round_away_from_zero(num):
+    if num > 0:
+        return math.floor(num + 0.5)
+    else:
+        return math.ceil(num - 0.5)
+
+
+def signum(x):
+    return (x > 0) - (x < 0)
+
+
+# Scalar, string and numeric functions and operators, checked against Python's
+# own arithmetic and string operations. Every query goes through
+# checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+class testFunctionsAgainstPython(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("functions_against_python")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_return_values(self):
+        res = query(self.graph, "RETURN null")
+        assert res.result_set == [[None]]
+
+        for b in [True, False]:
+            res = query(self.graph, f"RETURN {b}")
+            assert res.result_set == [[1 if b else 0]]
+
+        for i in range(0, 100):
+            for sign in ["", "-", "- ", "+", "+ "]:
+                res = query(self.graph, f"RETURN {sign}{i}")
+                assert res.result_set == [[eval(f"{sign}{i}")]]
+
+                res = query(self.graph, f"RETURN {sign}{i / 10.0}")
+                assert res.result_set == [[eval(f"{sign}{i / 10.0}")]]
+
+                # test number in hex format 0x...
+                n = hex(i)
+                res = query(self.graph, f"RETURN {sign}{n}")
+                assert res.result_set == [[eval(f"{sign}{n}")]]
+
+                # Test engineering notation
+                eng_notation = f"{sign}{i / 10.0:e}"
+                res = query(self.graph, f"RETURN {eng_notation} AS literal")
+                assert res.result_set == [[eval(f"{eng_notation}")]]
+
+        # Test specific cases
+        res = query(self.graph, "RETURN .5 AS literal")
+        assert res.result_set == [[0.5]]
+
+        res = query(self.graph, "RETURN -.5 AS literal")
+        assert res.result_set == [[-0.5]]
+
+        res = query(self.graph, "RETURN 1e-3 AS literal")
+        assert res.result_set == [[0.001]]
+
+        res = query(self.graph, "RETURN -1e3 AS literal")
+        assert res.result_set == [[-1000.0]]
+
+        res = query(self.graph, "RETURN 'Avi'")
+        assert res.result_set == [["Avi"]]
+
+        res = query(self.graph, "RETURN []")
+        assert res.result_set == [[[]]]
+
+        res = query(self.graph, "RETURN ['Avi', [1, 2]]")
+        assert res.result_set == [[["Avi", [1, 2]]]]
+
+        res = query(self.graph, "RETURN {}")
+        assert res.result_set == [[{}]]
+
+        res = query(self.graph, "RETURN {a: 'Avi', b: 42}")
+        assert res.result_set == [[{"a": "Avi", "b": 42}]]
+
+        res = query(self.graph, "WITH 1 AS a, 'Avi' AS b RETURN b, a")
+        assert res.result_set == [["Avi", 1]]
+
+        query_exception(self.graph, "RETURN 0/0 AS a", "Division by zero")
+
+        query_exception(self.graph, "RETURN 1/0 AS a", "Division by zero")
+
+        res = query(self.graph, "RETURN 0.0/0.0 AS a")
+        assert math.isnan(res.result_set[0][0])
+
+        res = query(self.graph, "RETURN 0.1/0.0 AS a")
+        assert res.result_set == [[float("inf")]]
+
+        res = query(self.graph, "RETURN 0.0/0 AS a")
+        assert math.isnan(res.result_set[0][0])
+
+        res = query(self.graph, "RETURN 0.1/0 AS a")
+        assert res.result_set == [[float("inf")]]
+
+        res = query(self.graph, "RETURN 0/0.0 AS a")
+        assert math.isnan(res.result_set[0][0])
+
+        res = query(self.graph, "RETURN 1/0.0 AS a")
+        assert res.result_set == [[float("inf")]]
+
+    def test_numerical_bases(self):
+        for i in range(0, 100):
+            for sign in ["", "-", "- ", "+", "+ "]:
+                n = oct(i)
+                res = query(self.graph, f"RETURN {sign}{n}")
+                assert res.result_set == [[eval(f"{sign}{n}")]]
+
+                n = bin(i)
+                res = query(self.graph, f"RETURN {sign}{n}")
+                assert res.result_set == [[eval(f"{sign}{n}")]]
+
+    def test_operators(self):
+        for op in ["and", "or"]:
+            for a in [True, False]:
+                for b in [True, False]:
+                    res = query(self.graph, f"RETURN {a} {op} {b}")
+                    assert res.result_set == [[1 if eval(f"{a} {op} {b}") else 0]]
+
+        for op1 in ["and", "or"]:
+            for op2 in ["and", "or"]:
+                for a in [True, False]:
+                    for b in [True, False]:
+                        for c in [True, False]:
+                            res = query(self.graph, f"RETURN {a} {op1} {b} {op2} {c}")
+                            assert res.result_set == [
+                                [1 if eval(f"{a} {op1} {b} {op2} {c}") else 0]
+                            ]
+
+        for a in [True, False]:
+            for b in [True, False]:
+                res = query(self.graph, f"RETURN {a} = {b}")
+                assert res.result_set == [[1 if a == b else 0]]
+
+        for a in range(-10, 10):
+            for b in range(-10, 10):
+                res = query(self.graph, f"RETURN {a} = {b}")
+                assert res.result_set == [[1 if a == b else 0]]
+
+        for a in range(-10, 10):
+            for b in range(-10, 10):
+                res = query(self.graph, f"RETURN {a} + {b}")
+                assert res.result_set == [[a + b]]
+
+                res = query(self.graph, f"RETURN {a} * {b}")
+                assert res.result_set == [[a * b]]
+
+                if a != 0:
+                    res = query(self.graph, f"RETURN {a} ^ {b}")
+                    assert res.result_set == [[float("{:.15g}".format(pow(a, b)))]]
+
+                if a >= 0 and b > 0:
+                    res = query(self.graph, f"RETURN {a} % {b}")
+                    assert res.result_set == [[a % b]]
+
+                res = query(self.graph, f"RETURN {a} + {b} * ({a} + {b})")
+                assert res.result_set == [[a + b * (a + b)]]
+
+        for op1 in ["+", "-", "*", "/", "%"]:
+            for op2 in ["+", "-", "*", "/", "%"]:
+                for op3 in ["+", "-", "*", "/", "%"]:
+                    for op4 in ["+", "-", "*", "/", "%"]:
+                        for n1 in [2, 2.0]:
+                            for n2 in [4, 4.0]:
+                                for n3 in [8, 8.0]:
+                                    for n4 in [16, 16.0]:
+                                        for n5 in [32, 32.0]:
+                                            res = query(self.graph, 
+                                                f"RETURN {n1} {op1} {n2} {op2} {n3} {op3} {n4} {op4} {n5}"
+                                            )
+                                            assert res.result_set == [
+                                                [
+                                                    eval(
+                                                        f"CustomNumber({n1}) {op1} CustomNumber({n2}) {op2} CustomNumber({n3}) {op3} CustomNumber({n4}) {op4} CustomNumber({n5})"
+                                                    ).value
+                                                ]
+                                            ]
+
+        for i, a in enumerate([True, 1, "Avi", [1]]):
+            res = query(self.graph, f"RETURN {{a0: true, a1: 1, a2: 'Avi', a3: [1]}}.a{i}")
+            assert res.result_set == [[a]]
+
+            res = query(self.graph, f"RETURN {{a: {{a0: true, a1: 1, a2: 'Avi', a3: [1]}}}}.a.a{i}")
+            assert res.result_set == [[a]]
+
+        for a in range(5):
+            res = query(self.graph, f"RETURN [][{a}]")
+            assert res.result_set == [[None]]
+
+            res = query(self.graph, f"RETURN [0, 1, 2, 3, 4][{a}]")
+            assert res.result_set == [[[0, 1, 2, 3, 4][a]]]
+
+            res = query(self.graph, f"RETURN [[0, 1, 2, 3, 4]][0][{a}]")
+            assert res.result_set == [[[0, 1, 2, 3, 4][a]]]
+
+        res = query(self.graph, f"UNWIND [NULL, true, false, 1, 'Avi', [], {{}}] AS x RETURN x IS NULL")
+        assert res.result_set == [
+            [True],
+            [False],
+            [False],
+            [False],
+            [False],
+            [False],
+            [False],
+        ]
+
+    @given(st.integers(-100, 100)) # | st.decimals(-100, 100, places=13))
+    def test_prop_toInteger(self, x):
+        x = float(x) if isinstance(x, Decimal) else x
+        res = query(self.graph, f"RETURN toInteger({x}), toInteger('{x}')")
+        if isinstance(x, float):
+            assert res.result_set == [[int(math.floor(x)), int(math.floor(x))]]
+        else:
+            assert res.result_set == [[int(x), int(x)]]
+
+    def test_literals(self):
+        for i in range(-100, 101):
+            hex_representation = hex(i)
+            res = query(self.graph, f"RETURN {hex_representation} AS literal")
+            assert res.result_set == [[i]]
+
+        # octal representation with leading zero, old format
+        res = query(self.graph, "RETURN 02613152366 AS literal")
+        assert res.result_set == [[372036854]]
+
+        res = query(self.graph, "RETURN .2 AS literal")
+        assert res.result_set == [[0.2]]
+
+        res = query(self.graph, "RETURN -.2 AS literal")
+        assert res.result_set == [[-0.2]]
+
+    @given(st.none() | text_st, st.none() | text_st)
+    def test_split(self, a, b):
+        res = query(self.graph, "RETURN split($a, $b)", params={"a": a, "b": b})
+        if a is None or b is None:
+            assert res.result_set == [[None]]
+        elif b == "":
+            if a == "":
+                assert res.result_set == [[[""]]]
+            else:
+                assert res.result_set == [[list(a)]]
+        else:
+            if a == "":
+                assert res.result_set == [[[""]]]
+            else:
+                assert res.result_set == [[a.split(b) if a else []]]
+
+    @given(st.none() | text_st)
+    def test_letter_casing(self, a):
+        res = query(self.graph, "RETURN toUpper($a)", params={"a": a})
+        assert res.result_set == [[a.upper() if a is not None else None]]
+
+    def test_add(self):
+        res = query(self.graph, "RETURN null + 1 AS name")
+        assert res.result_set == [[None]]
+
+        res = query(self.graph, "RETURN 1 + null AS name")
+        assert res.result_set == [[None]]
+
+        res = query(self.graph, "RETURN 9223372036854775807 + 2 AS name")
+        assert res.result_set == [[-9223372036854775807]]
+
+        res = query(self.graph, "RETURN 1 + 1 AS name")
+        assert res.result_set == [[2]]
+
+        res = query(self.graph, "RETURN 1.0 + 1.0 AS name")
+        assert res.result_set == [[2.0]]
+
+        res = query(self.graph, "RETURN 1.1 + 1 AS name")
+        assert res.result_set == [[2.1]]
+
+        res = query(self.graph, "RETURN 1 + 1.1 AS name")
+        assert res.result_set == [[2.1]]
+
+        res = query(self.graph, "RETURN [1] + [1] AS name")
+        assert res.result_set == [[[1, 1]]]
+
+        res = query(self.graph, "RETURN [1] + 1 AS name")
+        assert res.result_set == [[[1, 1]]]
+
+        res = query(self.graph, "RETURN [] + 1 AS name")
+        assert res.result_set == [[[1]]]
+
+        res = query(self.graph, "RETURN 'a' + [1, 2 ,3] AS name")
+        assert res.result_set == [[["a", 1, 2, 3]]]
+
+        res = query(self.graph, "RETURN 'a' + 'b' + 'c' AS name")
+        assert res.result_set == [["abc"]]
+
+        res = query(self.graph, "RETURN 'a' + 'b' + 1 AS name")
+        assert res.result_set == [["ab1"]]
+
+        res = query(self.graph, "RETURN 'a' + 'b' + 0.100000 AS name")
+        assert res.result_set == [["ab0.100000"]] or res.result_set == [["ab0.1"]]
+
+        res = query(self.graph, "RETURN 'a' + True AS name")
+        assert res.result_set == [["atrue"]]
+
+        query_exception(self.graph, "RETURN {} + 1 AS name", "Cannot merge a map with a non-map value")
+
+    @given(st.none() | text_st, st.none() | text_st)
+    def test_starts_with(self, a, b):
+        res = query(self.graph, "RETURN $a STARTS WITH $b", params={"a": a, "b": b})
+        assert res.result_set == [
+            [a.startswith(b) if a is not None and b is not None else None]
+        ]
+
+    @given(st.none() | text_st, st.none() | text_st)
+    def test_ends_with(self, a, b):
+        res = query(self.graph, "RETURN $a ENDS WITH $b", params={"a": a, "b": b})
+        assert res.result_set == [
+            [a.endswith(b) if a is not None and b is not None else None]
+        ]
+
+    @given(st.none() | text_st, st.none() | text_st)
+    def test_contains(self, a, b):
+        res = query(self.graph, "RETURN $a CONTAINS $b", params={"a": a, "b": b})
+        assert res.result_set == [[b in a if a is not None and b is not None else None]]
+
+    @given(st.none() | text_st, st.none() | text_st, st.none() | text_st)
+    def test_replace(self, a, b, c):
+        res = query(self.graph, "RETURN replace($a, $b, $c)", params={"a": a, "b": b, "c": c})
+        assert res.result_set == [
+            [a.replace(b, c) if a is not None and b is not None and c is not None else None]
+        ]
+
+    def test_regex_matches(self):
+        res = query(self.graph, "RETURN 'abc' =~ 'a.*' AS result")
+        assert res.result_set == [[True]]
+
+        res = query(self.graph, "RETURN 'abc' =~ 'd.*' AS result")
+        assert res.result_set == [[False]]
+
+        res = query(self.graph, "RETURN 'abc' =~ 'a.*c' AS result")
+        assert res.result_set == [[True]]
+
+        res = query(self.graph, "RETURN 'abc' =~ 'a.*d' AS result")
+        assert res.result_set == [[False]]
+
+        res = query(self.graph, "RETURN 'abc' =~ '^a.*c$' AS result")
+        assert res.result_set == [[True]]
+
+        res = query(self.graph, "RETURN 'abc' =~ '^d.*c$' AS result")
+        assert res.result_set == [[False]]
+
+        # Null handling
+        res = query(self.graph, "RETURN null =~ 'a.*' AS result")
+        assert res.result_set == [[None]]
+
+        res = query(self.graph, "RETURN 'abc' =~ null AS result")
+        assert res.result_set == [[None]]
+
+    @given(st.none() | text_st, st.none() | st.integers(-10, 10))
+    def test_left(self, a, b):
+        if a is None:
+            res = query(self.graph, "RETURN left($a, $b)", params={"a": a, "b": b})
+            assert res.result_set == [[None]]
+        elif b is None or b < 0:
+            query_exception(self.graph, 
+                "RETURN left($a, $b)",
+                "length must be a non-negative integer",
+                params={"a": a, "b": b},
+            )
+        else:
+            res = query(self.graph, "RETURN left($a, $b)", params={"a": a, "b": b})
+            assert res.result_set == [[a[:b]]]
+
+    @given(st.none() | text_st)
+    def test_ltrim(self, a):
+        res = query(self.graph, "RETURN ltrim($a)", params={"a": a})
+        assert res.result_set == [[a.lstrip(" ") if a is not None else None]]
+
+    @given(st.none() | text_st, st.none() | st.integers(-10, 10))
+    def test_right(self, a, b):
+        if a is None:
+            res = query(self.graph, "RETURN right($a, $b)", params={"a": a, "b": b})
+            assert res.result_set == [[None]]
+        elif b is None or b < 0:
+            query_exception(self.graph, 
+                "RETURN right($a, $b)",
+                "length must be a non-negative integer",
+                params={"a": a, "b": b},
+            )
+        else:
+            res = query(self.graph, "RETURN right($a, $b)", params={"a": a, "b": b})
+            assert res.result_set == [[a[-b:] if b > 0 else ""]]
+
+    @given(st.none() | text_st, st.integers(-10, 10), st.none() | st.integers(-10, 10))
+    def test_substring(self, a, b, c):
+        q = "RETURN substring($a, $b)" if c is None else "RETURN substring($a, $b, $c)"
+        if a is None:
+            res = query(self.graph, q, params={"a": a, "b": b, "c": c})
+            assert res.result_set == [[None]]
+        elif b < 0:
+            query_exception(self.graph, 
+                q, "start must be a non-negative integer", params={"a": a, "b": b, "c": c}
+            )
+        elif b >= len(a):
+            res = query(self.graph, q, params={"a": a, "b": b, "c": c})
+            assert res.result_set == [[a[b : (b + c if c is not None else None)]]]
+        elif c is not None and c < 0:
+            query_exception(self.graph, 
+                q, "length must be a non-negative integer", params={"a": a, "b": b, "c": c}
+            )
+        else:
+            res = query(self.graph, q, params={"a": a, "b": b, "c": c})
+            assert res.result_set == [[a[b : (b + c if c is not None else None)]]]
+
+    @given(st.lists(text_st), text_st)
+    def test_string_join(self, a, b):
+        q = "RETURN string.join($a, $b)" if b else "RETURN string.join($a)"
+        if a is None:
+            res = query(self.graph, q, params={"a": a, "b": b})
+            assert res.result_set == [[None]]
+        else:
+            res = query(self.graph, q, params={"a": a, "b": b})
+            assert res.result_set == [[(b if b else "").join(a)]]
+
+    def test_string_match_regex(self):
+        res = query(self.graph, "RETURN string.matchRegEx(null, null) AS name")
+        assert res.result_set == [[[]]]
+
+        res = query(self.graph, "RETURN string.matchRegEx('foo bar', null) AS name")
+        assert res.result_set == [[[]]]
+
+        res = query(self.graph, "RETURN string.matchRegEx(null, '.*') AS name")
+        assert res.result_set == [[[]]]
+
+        res = query(self.graph, "RETURN string.matchRegEx('foo bar', '.*') AS name")
+        assert res.result_set == [[[["foo bar"]]]]
+
+        res = query(self.graph, "RETURN string.matchRegEx('foo bar', '[a-z]+\\s+[a-z]+') AS name")
+        assert res.result_set == [[[["foo bar"]]]]
+
+        ## multiple groups
+        res = query(self.graph, "RETURN string.matchRegEx('foo bar', '([a-z]+)\\s+([a-z]+)') AS name")
+        assert res.result_set == [[[["foo bar", "foo", "bar"]]]]
+
+    def test_string_replace_regex(self):
+        # the replacement is copied literally, as C does: `$` is never a group reference
+        cases = [
+            ("foo-bar baz-qux", "(?<first>[a-z]+)-(?<last>[a-z]+)", "$first $last", "$first $last $first $last"),  # named groups: Rust-only syntax
+            ("foo-bar baz-qux", "([a-z]+)-([a-z]+)", "$1 $2", "$1 $2 $1 $2"),
+            ("foo-bar baz-qux", "([a-z]+)-([a-z]+)", "${1}_${2}", "${1}_${2} ${1}_${2}"),
+            ("foo-bar baz-qux", "(\\w+)-(\\w+)", "${1}_${2}", "${1}_${2} ${1}_${2}"),
+            ("123", "(\\w+)-(\\w+)", "${1}_${2}", "123"),
+            # issue #2929
+            ("price: X", "X", "$5", "price: $5"),
+            ("abc", "b", "$0x", "a$0xc"),
+            ("abc", "b", "[$0]", "a[$0]c"),
+            ("a-b", "(a)-(b)", "$2$1", "$2$1"),
+            ("x", "x", "$$", "$$"),
+            ("a1b2", "[0-9]", "$&", "a$&b$&"),
+        ]
+        for text, pattern, repl, expected in cases:
+            res = query(self.graph, 
+                "RETURN string.replaceRegEx($t, $p, $r) AS name",
+                params={"t": text, "p": pattern, "r": repl},
+            )
+            assert res.result_set == [[expected]], (text, pattern, repl)
+            # bind-time compiled path (literal pattern/replacement)
+            lit = lambda x: "'" + x.replace("\\", "\\\\") + "'"
+            res = query(self.graph, 
+                f"RETURN string.replaceRegEx({lit(text)}, {lit(pattern)}, {lit(repl)}) AS name"
+            )
+            assert res.result_set == [[expected]], (text, pattern, repl)
+
+        ## broken regex
+        query_exception(self.graph, 
+            "RETURN string.replaceRegEx('foo bar', '**', 'a') AS name", "Invalid regex"
+        )
+
+    @given(st.none() | st.integers(-100, 100) | st.decimals(-100, 100, places=13))
+    def test_abs(self, a):
+        a = float(a) if isinstance(a, Decimal) else a
+        res = query(self.graph, "RETURN abs($a)", params={"a": a})
+        assert res.result_set == [[abs(a) if a is not None else None]]
+
+    @given(st.none() | st.integers(-100, 100) | st.decimals(-100, 100, places=13))
+    def test_ceil(self, a):
+        a = float(a) if isinstance(a, Decimal) else a
+        res = query(self.graph, "RETURN ceil($a)", params={"a": float(a) if a is not None else None})
+        assert res.result_set == [[math.ceil(a) if a is not None else None]]
+
+    def test_e(self):
+        res = query(self.graph, "RETURN e()")
+        assert res.result_set == [[2.71828182845905e0]]
+
+    def test_exp(self):
+        res = query(self.graph, "RETURN exp(1) AS name")
+        assert res.result_set == [[2.71828182845905]]
+
+        res = query(self.graph, "RETURN exp(0) AS name")
+        assert res.result_set == [[1]]
+
+        res = query(self.graph, "RETURN exp(-1) AS name")
+        assert res.result_set == [[0.367879441171442]]
+
+        res = query(self.graph, "RETURN exp(-1.0) AS name")
+        assert res.result_set == [[0.367879441171442]]
+
+        res = query(self.graph, "RETURN exp(null) AS name")
+        assert res.result_set == [[None]]
+
+    @given(st.none() | st.integers(-100, 100) | st.floats(-100, 100, allow_subnormal=False))
+    def test_floor(self, a):
+        res = query(self.graph, "RETURN floor($a)", params={"a": a})
+        assert res.result_set == [[math.floor(a) if a is not None else None]]
+
+    def test_log(self):
+        res = query(self.graph, "RETURN log(1) AS name")
+        assert res.result_set == [[0]]
+
+        res = query(self.graph, "RETURN log(1.0) AS name")
+        assert res.result_set == [[0]]
+
+        res = query(self.graph, "RETURN log(0) AS name")
+        assert res.result_set == [[float("-inf")]]
+
+        res = query(self.graph, "RETURN log(-1) AS name")
+        assert math.isnan(res.result_set[0][0])
+
+        res = query(self.graph, "RETURN log(null) AS name")
+        assert res.result_set == [[None]]
+
+    def test_log10(self):
+        res = query(self.graph, "RETURN log10(1) AS name")
+        assert res.result_set == [[0]]
+
+        res = query(self.graph, "RETURN log10(1.0) AS name")
+        assert res.result_set == [[0]]
+
+        res = query(self.graph, "RETURN log10(0) AS name")
+        assert res.result_set == [[float("-inf")]]
+
+        res = query(self.graph, "RETURN log10(-1) AS name")
+        assert math.isnan(res.result_set[0][0])
+
+        res = query(self.graph, "RETURN log10(null) AS name")
+        assert res.result_set == [[None]]
+
+    def test_pow(self):
+        res = query(self.graph, "RETURN pow(2, 3) AS name")
+        assert res.result_set == [[8]]
+
+        res = query(self.graph, "RETURN pow(2.0, 3) AS name")
+        assert res.result_set == [[8.0]]
+
+        res = query(self.graph, "RETURN pow(2.0, 3.0) AS name")
+        assert res.result_set == [[8.0]]
+
+        res = query(self.graph, "RETURN pow(2, 3.0) AS name")
+        assert res.result_set == [[8.0]]
+
+        res = query(self.graph, "RETURN pow(2, -3) AS name")
+        assert res.result_set == [[0.125]]
+
+        res = query(self.graph, "RETURN pow(2, 0) AS name")
+        assert res.result_set == [[1]]
+
+        res = query(self.graph, "RETURN pow(-2, 3) AS name")
+        assert res.result_set == [[-8]]
+
+        res = query(self.graph, "RETURN pow(-2, -3) AS name")
+        assert res.result_set == [[-0.125]]
+
+        res = query(self.graph, "RETURN pow(-2, 0) AS name")
+        assert res.result_set == [[1]]
+
+        res = query(self.graph, "RETURN pow(null, 3) AS name")
+        assert res.result_set == [[None]]
+
+        res = query(self.graph, "RETURN pow(3, null) AS name")
+        assert res.result_set == [[None]]
+
+    def test_pow_operator_propagates_errors(self):
+        res = query(self.graph, "RETURN 2 ^ 3, 2 ^ -1, null ^ 2, 2 ^ null")
+        assert res.result_set == [[8.0, 0.5, None, None]]
+
+        # An operand's error must not be dropped.
+        query_exception(self.graph, "RETURN 2 ^ (1/0)", "Division by zero")
+        query_exception(self.graph, "RETURN (1/0) ^ 3", "Division by zero")
+
+        # Non-numeric operands are a type error, like pow().
+        for q in ["RETURN 'a' ^ 2", "RETURN 2 ^ 'a'", "RETURN null ^ 'a'"]:
+            query_exception(self.graph, 
+                q, "Type mismatch: expected Integer, Float, or Null but was String"
+            )
+        query_exception(self.graph, 
+            "UNWIND [1, 2] AS x RETURN x ^ true",
+            "Type mismatch: expected Integer, Float, or Null but was Boolean",
+        )
+
+        # The optimizer must not fold this predicate to constant true and drop
+        # the filter: it is a type error at runtime (C errors too).
+        query_exception(self.graph, 
+            "UNWIND [1, 2] AS x WITH x WHERE x ^ true RETURN x",
+            "Type mismatch",
+        )
+
+    def test_rand(self):
+        data = []
+        for _ in range(1000):
+            res = query(self.graph, "RETURN rand()", compare_results=False)
+            data.append(res.result_set[0][0])
+            assert res.result_set[0][0] >= 0.0
+            assert res.result_set[0][0] < 1.0
+        assert shannon_entropy(data) > 0.9  # Check for randomness
+
+    @given(st.none() | st.integers(-100, 100) | st.floats(-100, 100, allow_subnormal=False))
+    def test_round(self, a):
+        res = query(self.graph, "RETURN round($a)", params={"a": a})
+        assert res.result_set == [[round_away_from_zero(a) if a is not None else None]]
+
+    @given(st.none() | st.integers(-100, 100) | st.floats(-100, 100, allow_subnormal=False))
+    def test_sign(self, a):
+        res = query(self.graph, "RETURN sign($a)", params={"a": a})
+        assert res.result_set == [[signum(a) if a is not None else None]]
+        # sign() returns an Integer even for a Float argument (Python's
+        # -1 == -1.0, so check the type too).
+        if a is not None:
+            assert type(res.result_set[0][0]) is int
+
+    def test_sign_float_special_values(self):
+        res = query(self.graph, 
+            "RETURN sign(-2.5), sign(2.5), sign(0.0), sign(-0.0), sign(0.0/0.0), "
+            "sign(1.0/0.0), sign(-1.0/0.0), sign(1e-300)"
+        )
+        assert res.result_set == [[-1, 1, 0, 0, 0, 1, -1, 1]]
+        assert all(type(v) is int for v in res.result_set[0])
+
+    def test_sqrt(self):
+        res = query(self.graph, "RETURN sqrt(4) AS result")
+        assert res.result_set == [[2]]
+
+        res = query(self.graph, "RETURN sqrt(4.0) AS result")
+        assert res.result_set == [[2.0]]
+
+        res = query(self.graph, "RETURN sqrt(0) AS result")
+        assert res.result_set == [[0]]
+
+        res = query(self.graph, "RETURN sqrt(-1) AS result")
+        assert math.isnan(res.result_set[0][0])
+
+        res = query(self.graph, "RETURN sqrt(-1.0) AS result")
+        assert math.isnan(res.result_set[0][0])
+
+        res = query(self.graph, "RETURN sqrt(null) AS result")
+        assert res.result_set == [[None]]
+
+    @given(st.integers(-100, 100), st.integers(-100, 100))
+    def test_range(self, a, b):
+        res = query(self.graph, "RETURN range($a, $b)", params={"a": a, "b": b})
+        assert res.result_set == [[list(range(a, b + 1))]]
+
+    @given(st.integers(-10, 10), st.integers(-100, 10), st.integers(-10, 10))
+    def test_range_step(self, a, b, c):
+        if c == 0:
+            query_exception(self.graph, 
+                "RETURN range($a, $b, $c)",
+                "ArgumentError: step argument to range() can't be 0",
+                params={"a": a, "b": b, "c": c},
+            )
+            return
+        res = query(self.graph, "RETURN range($a, $b, $c)", params={"a": a, "b": b, "c": c})
+        if c > 0:
+            if a == b:
+                assert res.result_set == [[[a]]]
+            else:
+                assert res.result_set == [[[i for i in range(a, b + 1, c)]]]
+        else:
+            assert res.result_set == [[[i for i in range(a, b - 1, c)]]]
+
+    def test_case(self):
+        res = query(self.graph, "RETURN CASE 1 + 2 WHEN 'a' THEN 1 END")
+        assert res.result_set == [[None]]
+        res = query(self.graph, "RETURN CASE WHEN 1 = 2 THEN 1 END")
+        assert res.result_set == [[None]]
+        res = query(self.graph, "RETURN CASE WHEN '1 = 2' THEN 1 END")
+        assert res.result_set == [[1]]
+        res = query(self.graph, "RETURN CASE 1 + 2 WHEN 'a' THEN 1 ELSE 2 END")
+        assert res.result_set == [[2]]
+        res = query(self.graph, "RETURN CASE WHEN 1 = 3 THEN 1 ELSE 2 END")
+        assert res.result_set == [[2]]
+        res = query(self.graph, "RETURN CASE 1 + 2 WHEN 3 THEN 1 + 2 WHEN 2 THEN 2 ELSE 2 END")
+        assert res.result_set == [[3]]
+        res = query(self.graph, 
+            "RETURN CASE WHEN False THEN 1 WHEN 1 = 1 THEN 1 + 1 WHEN 3 = 3 THEN 3 ELSE 2 END"
+        )
+        assert res.result_set == [[2]]
+
+
+class Type(IntFlag):
+    NULL = 1
+    BOOL = 2
+    INT = 4
+    FLOAT = 8
+    STRING = 16
+    LIST = 32
+    MAP = 64
+    NODE = 128
+    RELATIONSHIP = 256
+    PATH = 512
+
+all_types = [
+    Type.NULL,
+    Type.BOOL,
+    Type.INT,
+    Type.FLOAT,
+    Type.STRING,
+    Type.LIST
+]
+
+# Nesting cap for random LIST values. Without one the recursion has no bound,
+# and the old `str([...])` form re-quoted every nested level, doubling its
+# backslashes each time: a rare deep draw built a multi-GB query string and the
+# CI runner OOM-killed pytest partway through this file.
+MAX_LIST_DEPTH = 3
+
+def random_value(type, depth=0):
+    if type == Type.NULL:
+        return "null"
+    elif type == Type.BOOL:
+        return choice(["true", "false"])
+    elif type == Type.INT:
+        return str(choice(range(-1000, 1000)))
+    elif type == Type.FLOAT:
+        return str(choice(list(map(lambda x: x / 10, range(-1000, 1000)))))
+    elif type == Type.STRING:
+        return f"\"{''.join(choice(string.ascii_letters + string.digits) for _ in range(choice(range(0, 100))))}\""
+    elif type == Type.LIST:
+        element_types = all_types if depth < MAX_LIST_DEPTH else [t for t in all_types if t != Type.LIST]
+        elements = [random_value(choice(element_types), depth + 1) for _ in range(choice(range(0, 10)))]
+        return f"[{', '.join(elements)}]"
+    elif isinstance(type, Optional):
+        return choice([random_value(type.__args__[0], depth), None])
+    return None
+
+def is_valid_type(actual_type, expected_type):
+    if isinstance(expected_type, Type):
+        return actual_type & expected_type
+    return actual_type & expected_type.__args__[0]
+
+def validate_function(graph, func, expected_args_type):
+    if len(expected_args_type) == 0:
+        query = f"RETURN {func}()"
+        try:
+            graph.query(query)
+            assert True
+        except Exception as e:
+            assert False, f"Function {func} should accept no arguments but raised an error: {e}"
+        
+        query = f"RETURN {func}(null)"
+        try:
+            graph.query(query)
+            assert False
+        except Exception as e:
+            assert "Received 1 arguments to function" in str(e), f"Function {func} should not accept null as an argument but raised an error: {e}"
+
+    args_type = []
+    for _ in range(len(expected_args_type)):
+        args_type.append(all_types)
+    for args_type in product(*args_type):
+        args = [x for x in [random_value(arg_type) for arg_type in args_type] if x is not None]
+        is_unexpected = False
+        for (arg_type, expected_type) in zip(args_type, expected_args_type):
+            if not is_valid_type(arg_type, expected_type):
+                is_unexpected = True
+                break
+        if not is_unexpected:
+            args.append("null")
+            query = f"RETURN {func}({', '.join(args)})"
+            try:
+                graph.query(query)
+                assert False
+            except Exception as e:
+                most = len(expected_args_type)
+                assert f"Received {len(args)} arguments to function '{func}', expected at most {most}" in str(e)
+            least = len([x for x in expected_args_type if isinstance(x, Type)])
+            while len(args) > least:
+                args.pop()
+            while len(args) > 0:
+                args.pop()
+                query = f"RETURN {func}({', '.join(args)})"
+                try:
+                    graph.query(query)
+                    assert False
+                except Exception as e:
+                    least = len([x for x in expected_args_type if isinstance(x, Type)])
+                    assert f"Received {len(args)} arguments to function '{func}', expected at least {least}" in str(e)
+        else:
+            query = f"RETURN {func}({', '.join(args)})"
+            try:
+                graph.query(query)
+                assert False
+            except Exception as e:
+                assert True
+
+
+# Every function refuses arguments of a type it does not take, and too many or
+# too few arguments, with C's arity message. validate_function draws a random
+# value of every type for every argument position.
+class testFunctionArity(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("function_arity")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    @pytest.mark.parametrize("name, types", [
+        ("tointeger", [Type.STRING | Type.BOOL | Type.INT | Type.FLOAT | Type.NULL]),
+        ("tofloat", [Type.STRING | Type.INT | Type.FLOAT | Type.NULL]),
+        ("tostring", [Type.STRING | Type.INT | Type.BOOL | Type.NULL]),
+        ("size", [Type.LIST | Type.STRING | Type.NULL]),
+        ("head", [Type.LIST | Type.NULL]),
+        ("last", [Type.LIST | Type.NULL]),
+        ("tail", [Type.LIST | Type.NULL]),
+        ("reverse", [Type.LIST | Type.STRING | Type.NULL]),
+        ("substring", [Type.STRING | Type.NULL, Type.INT, Optional[Type.INT]]),
+        ("split", [Type.STRING | Type.NULL, Type.STRING | Type.NULL]),
+        ("tolower", [Type.STRING | Type.NULL]),
+        ("toupper", [Type.STRING | Type.NULL]),
+        ("replace", [Type.STRING | Type.NULL, Type.STRING | Type.NULL, Type.STRING | Type.NULL]),
+        ("left", [Type.STRING | Type.NULL, Type.INT | Type.NULL]),
+        ("ltrim", [Type.STRING | Type.NULL]),
+        ("right", [Type.STRING | Type.NULL, Type.INT | Type.NULL]),
+        ("string.join", [Type.LIST | Type.NULL, Optional[Type.STRING]]),
+        ("abs", [Type.INT | Type.FLOAT | Type.NULL]),
+        ("ceil", [Type.INT | Type.FLOAT | Type.NULL]),
+        ("e", []),
+        ("exp", [Type.INT | Type.FLOAT | Type.NULL]),
+        ("floor", [Type.INT | Type.FLOAT | Type.NULL]),
+        ("log", [Type.INT | Type.FLOAT | Type.NULL]),
+        ("log10", [Type.INT | Type.FLOAT | Type.NULL]),
+        ("pow", [Type.INT | Type.FLOAT | Type.NULL, Type.INT | Type.FLOAT | Type.NULL]),
+        ("rand", []),
+        ("round", [Type.INT | Type.FLOAT | Type.NULL]),
+        ("sign", [Type.INT | Type.FLOAT | Type.NULL]),
+        ("sqrt", [Type.INT | Type.FLOAT | Type.NULL]),
+        ("range", [Type.INT, Type.INT, Optional[Type.INT]]),
+        ("keys", [Type.MAP | Type.NODE | Type.RELATIONSHIP | Type.NULL]),
+        ("toBoolean", [Type.BOOL | Type.STRING | Type.INT | Type.NULL])
+    ])
+    def test_functions(self, name, types):
+        validate_function(self.graph, name, types)
+
+    def test_regex_functions(self):
+        validate_function(self.graph, "string.matchRegEx", [Type.STRING | Type.NULL, Type.STRING | Type.NULL])
+        validate_function(self.graph, "string.replaceRegEx", [Type.STRING | Type.NULL, Type.STRING | Type.NULL, Optional[Type.STRING | Type.NULL]])

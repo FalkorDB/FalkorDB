@@ -1,4 +1,5 @@
 from common import *
+from checked_query import delete_graph, query, query_exception
 
 GRAPH_ID = "parser"
 
@@ -335,3 +336,54 @@ class testParser(FlowTestsBase):
         except:
             pass
 
+
+# Syntax and lexing edge cases checked through checked_query.query, which also runs every read on GRAPH.RO_QUERY and GRAPH.RECORD and compares the results.
+class testParserEdgeCases(FlowTestsBase):
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph("parser_edge_cases")
+
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
+
+    def test_syntax_outside_the_grammar_is_rejected(self):
+        # Each of these used to parse and run.
+        query_exception(self.graph, "RETURN abs(-1,)", "Invalid input")
+        query_exception(self.graph, "MATCH MATCH (n) RETURN n", "Invalid input")
+        query_exception(self.graph, "LOAD CSV WITH FROM 'file://x.csv' AS r RETURN r", "Invalid input")
+        query(self.graph, "CREATE (:SetBracket {x: 1})", write=True)
+        query_exception(self.graph, "MATCH (n:SetBracket) SET [n).x = 5", "Invalid input")
+        query_exception(self.graph, "MATCH (n:SetBracket) REMOVE [n).x", "Invalid input")
+        res = query(self.graph, "MATCH (n:SetBracket) RETURN n.x")
+        assert res.result_set == [[1]]
+        query(self.graph, "MATCH (n:SetBracket) DELETE n", write=True)
+
+    def test_predicates_after_is_null(self):
+        res = query(self.graph, "RETURN 1 IS NULL IN [false], 1 IS NOT NULL = true, null IS NULL IS NOT NULL")
+        assert res.result_set == [[True, True, True]]
+
+    def test_parentheses(self):
+        lparen = "(" * 10000
+        rparen = ")" * 10000
+        res = query(self.graph, f"RETURN {lparen}1{rparen}")
+        assert res.result_set == [[1]]
+
+    def test_literal_lexing_matches_c(self):
+        # Lexer and literal cases that differed from the C implementation (#2909).
+        assert query(self.graph, "UNWIND [1, 2] AS x\r\nRETURN x").result_set == [[1], [2]]
+        assert query(self.graph, "RETURN 0e5, 0E1, 0e-2").result_set == [[0.0, 0.0, 0.0]]
+        assert query(self.graph, "RETURN -0x08000000000000000").result_set == [
+            [-9223372036854775808]
+        ]
+        query_exception(self.graph, "RETURN 9223372036854775808.x", "Integer overflow")
+        query_exception(self.graph, "RETURN 9223372036854775808[0]", "Integer overflow")
+        query_exception(self.graph, "RETURN '\\u+041'", "Invalid unicode escape")
+
+    def test_block_comments(self):
+        # A block comment ends at the first `*/`, not at the first `/` (#2901).
+        assert query(self.graph, "RETURN 5 /* a/ -1 //*/").result_set == [[5]]
+        assert query(self.graph, "RETURN 1 /* a/b */ + 1").result_set == [[2]]
+        # A lone `/` is division, and an unterminated `/*` is not a comment.
+        query_exception(self.graph, "RETURN 1 /", "Invalid input")
+        query_exception(self.graph, "RETURN 1 /* never closed", "Invalid input")

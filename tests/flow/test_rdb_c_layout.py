@@ -42,7 +42,8 @@ class testRdbCLayout():
     def setup_class(cls):
         cls.env, cls.db = Env()
         # These read the RDB off disk, which the shared services container does not
-        # expose to the test process.
+        # expose to the test process. This check is also what makes
+        # tests/flow/test_matrix_split.py run the file on a server of its own.
         if os.getenv("FALKORDB_USE_SERVICE"):
             pytest.skip("needs a server of its own, not the shared service")
         cls.con = cls.env.getConnection()

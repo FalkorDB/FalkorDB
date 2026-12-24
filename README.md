@@ -425,10 +425,6 @@ pip install -r tests/requirements.txt
 
 - run unit tests with `cargo test -p graph`
 
-- run e2e and function tests with `pytest tests/test_e2e.py tests/test_functions.py -vv`
-
-- run MVCC and concurrency tests with `pytest tests/test_mvcc.py tests/test_concurrency.py -vv`
-
 - run flow tests with `./flow.sh`
 
 - run tck tests with `pytest tests/tck/test_tck.py -s`
@@ -437,12 +433,6 @@ There is an option to run only part of the TCK tests and stop on the first fail
 
 ```bash
 TCK_INCLUDE=tests/tck/features/expressions/list pytest tests/tck/test_tck.py -s
-```
-
-To run all passing TCK tests use:
-
-```bash
-TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
 ```
 
 ## LICENSE
