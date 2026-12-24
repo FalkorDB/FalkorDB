@@ -111,11 +111,12 @@ jobs:
 
       # Changes coverage cannot see run every file: the toolchain and images
       # (build/, deps/, native-deps/), the workflows the flow tests run in,
-      # the flow harness and its list, and Cargo manifests. So does any file
+      # the flow harness, and Cargo manifests. So does any file
       # under tests/flow/ that is not a flow test file (a helper, fixture,
       # data file, or test_matrix_split.py), and a shared helper at the
-      # top of tests/ (conftest.py, record.py...). A changed listed test file is
-      # selected by the action itself.
+      # top of tests/ (conftest.py, record.py...). A changed flow test file is
+      # selected by the action itself, and an added or renamed one by "Pick the
+      # scope" below.
       - name: Changes that need every flow test
         id: paths
         run: |
@@ -166,7 +167,13 @@ jobs:
             exit 0
           fi
           # Only flow files: the matrix split matches them against its own list.
-          tests=$(grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" | jq -Rnc '[inputs]' || true)
+          # A flow test file this pull request adds or renames has no coverage
+          # recorded, so Auryn cannot select it by the code it reaches: add it
+          # here. It runs, and nothing else has to.
+          { grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" || true
+            git diff --diff-filter=AR --name-only HEAD^1 HEAD | grep -E '^tests/flow/test_[^/]*\.py$' || true
+          } | sort -u > "$RUNNER_TEMP/selected.txt"
+          tests=$(jq -Rnc '[inputs]' < "$RUNNER_TEMP/selected.txt")
           echo "scope=selected" >> "$GITHUB_OUTPUT"
           echo "tests=${tests:-[]}" >> "$GITHUB_OUTPUT"
           echo "$(jq length <<< "${tests:-[]}") flow test files run." | tee -a "$GITHUB_STEP_SUMMARY"
