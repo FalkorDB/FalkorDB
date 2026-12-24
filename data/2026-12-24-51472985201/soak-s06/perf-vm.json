@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "check": "soak-s06",
+  "vm_name": "gce-gh-51472985201-84-32504",
+  "zone": "us-central1-a",
+  "machine_type": "n4-standard-16",
+  "fallback_used": false,
+  "create_error": null,
+  "command_exit": 0,
+  "timed_out": false,
+  "pmu": null
+}
