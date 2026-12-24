@@ -30,8 +30,9 @@ shard_runner = load(RUN_SHARD, "flow_run_shard")
 
 def outputs(*args):
     """The script's `name=value` lines, as $GITHUB_OUTPUT would get them."""
-    out = subprocess.run([sys.executable, str(SPLIT), *args], check=True,
-                         capture_output=True, text=True).stdout
+    out = subprocess.run(
+        [sys.executable, str(SPLIT), *args], check=True, capture_output=True, text=True
+    ).stdout
     return {k: json.loads(v) for k, v in (line.split("=", 1) for line in out.splitlines())}
 
 
@@ -58,7 +59,7 @@ def test_the_shard_count_follows_the_seconds():
 
 def test_shards_are_numbered_and_balanced():
     files = [f"tests/flow/test_{i}.py" for i in range(9)]
-    seconds = dict(zip(files, [90, 80, 70, 60, 50, 40, 30, 20, 10]))  # 450 s
+    seconds = dict(zip(files, [90, 80, 70, 60, 50, 40, 30, 20, 10], strict=True))  # 450 s
     shards = split.pack(files, seconds, 150)
     assert [s["index"] for s in shards] == [1, 2, 3]
     assert {s["count"] for s in shards} == {3}
@@ -131,6 +132,225 @@ def test_the_runner_reads_pytests_counts(tmp_path):
     junit.write_text(
         '<?xml version="1.0" encoding="utf-8"?><testsuites>'
         '<testsuite name="pytest" errors="1" failures="2" skipped="3" tests="10"/>'
-        "</testsuites>")
+        "</testsuites>"
+    )
     assert shard_runner.counts(junit) == (4, 2, 1, 3)
     assert shard_runner.counts(tmp_path / "missing.xml") is None
+
+
+# ── the runner: timeouts, recovery, the exit status ─────────────────────────
+
+
+def fake_flow_sh(root, body):
+    """A ./flow.sh in `root` that runs `body` as Python, as flow.sh execs pytest."""
+    (root / "fake_pytest.py").write_text(body)
+    flow = root / "flow.sh"
+    flow.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{root / "fake_pytest.py"}"\n')
+    flow.chmod(0o755)
+
+
+def gone(pid, timeout=10):
+    import os
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_timed_out_file_runs_its_exit_hooks_and_leaves_nothing_running(tmp_path, monkeypatch):
+    # The exit hook stands for tests/infra/docker.py's, which stops the containers
+    # a spawned Env() made: SIGTERM would skip it. The child stands for a server
+    # pytest started that outlives it: it ignores SIGINT, so only the kill after
+    # the grace period ends it.
+    marker, child_pid = tmp_path / "exit-hook-ran", tmp_path / "child.pid"
+    fake_flow_sh(
+        tmp_path,
+        f"""
+import atexit, subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", '''
+import os, signal, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+open({str(child_pid)!r}, "w").write(str(os.getpid()))
+time.sleep(300)
+'''])
+atexit.register(lambda: open({str(marker)!r}, "w").write("ran"))
+time.sleep(300)
+""",
+    )
+    monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(shard_runner, "STOP_GRACE_SECONDS", 3)
+    code, seconds = shard_runner.run_file("tests/flow/test_x.py", 2, str(tmp_path / "j.xml"))
+    assert code is None  # timed out
+    assert marker.read_text() == "ran"
+    assert gone(int(child_pid.read_text()))
+    assert seconds < 30
+
+
+class FakeServices(shard_runner.Services):
+    """Services whose servers are scripted: `script` maps a call ("health",
+    "changes", "restart") to the answers it gives in turn, the last one repeated;
+    an exception instance is raised."""
+
+    def __init__(self, script):
+        self.script = {k: list(v) for k, v in script.items()}
+        self.calls = []
+
+    def answer(self, name, default):
+        self.calls.append(name)
+        answers = self.script.get(name)
+        if not answers:
+            return default
+        a = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(a, BaseException):
+            raise a
+        return a
+
+    def snapshot(self):
+        pass
+
+    def health(self):
+        return self.answer("health", None)
+
+    def changes(self):
+        return self.answer("changes", {})
+
+    def restart(self):
+        return self.answer("restart", None)
+
+    def logs_since(self, since, directory):
+        pass
+
+
+def run_main(tmp_path, monkeypatch, services, files=("tests/flow/a.py", "tests/flow/b.py")):
+    """run_shard.main() on `files` with a flow.sh that passes and `services`;
+    (exit status, results JSON)."""
+    import pytest
+
+    fake_flow_sh(tmp_path, "pass\n")
+    monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(shard_runner, "Services", lambda args: services)
+    monkeypatch.setenv("SHARD_FILES", json.dumps(list(files)))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    results = tmp_path / "results.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_shard.py",
+            "--name",
+            "shard",
+            "--services",
+            "--results",
+            str(results),
+            "--logs",
+            str(tmp_path / "logs"),
+        ],
+    )
+    with pytest.raises(SystemExit) as exit_:
+        shard_runner.main()
+    return exit_.value.code, json.loads(results.read_text())
+
+
+def test_a_settings_read_that_fails_restarts_the_servers_and_the_shard_goes_on(
+    tmp_path, monkeypatch
+):
+    # After the first file the settings can't be read (as when a file takes the
+    # default user's rights); after the restart they can.
+    services = FakeServices({"changes": [PermissionError("NOPERM"), {}]})
+    code, out = run_main(tmp_path, monkeypatch, services)
+    assert code == 0
+    assert [f["result"] for f in out["files"]] == ["passed", "passed"]
+    assert out["restarts"] == [
+        {"after": "tests/flow/a.py", "why": "the settings could not be read"}
+    ]
+    assert out["broken"] is None
+
+
+def test_a_restart_that_raises_marks_the_rest_not_run_and_still_reports(tmp_path, monkeypatch):
+    services = FakeServices(
+        {
+            "health": ["the server does not answer"],
+            "restart": [subprocess.CalledProcessError(1, "docker restart")],
+        }
+    )
+    code, out = run_main(tmp_path, monkeypatch, services)
+    assert code == 1
+    assert [f["result"] for f in out["files"]] == ["passed", "not run"]
+    assert "CalledProcessError" in out["broken"]
+
+
+def test_servers_that_break_after_the_last_file_fail_the_shard(tmp_path, monkeypatch):
+    # Every file passed, and there is no file left to mark "not run".
+    services = FakeServices(
+        {"health": ["the server does not answer"], "restart": ["the server does not answer"]}
+    )
+    code, out = run_main(tmp_path, monkeypatch, services, files=("tests/flow/a.py",))
+    assert [f["result"] for f in out["files"]] == ["passed"]
+    assert out["broken"]
+    assert code == 1
+
+
+class FakeClient:
+    def __init__(self, udf):
+        self.udf, self.commands = list(udf), []
+
+    def config_get(self, pattern):
+        return {"maxmemory": "0"}
+
+    def execute_command(self, *args):
+        self.commands.append(args)
+        if args[:2] == ("GRAPH.CONFIG", "GET"):
+            return [["CACHE_SIZE", 25]]
+        if args == ("ACL", "LIST"):
+            return ["user default on nopass ~* &* +@all"]
+        if args == ("GRAPH.UDF", "LIST"):
+            return [["library_name", name, "functions", []] for name in self.udf]
+        if args == ("GRAPH.UDF", "FLUSH"):
+            self.udf = []
+            return "OK"
+        raise AssertionError(args)
+
+
+def udf_services(master, replica):
+    import types
+
+    services = shard_runner.Services.__new__(shard_runner.Services)
+    services.redis = types.SimpleNamespace(RedisError=Exception)
+    services.master, services.replica = ("falkordb", 6379), ("replica", 6379)
+    services.client = lambda addr: master if addr == services.master else replica
+    return services
+
+
+def test_a_udf_library_left_on_the_server_is_flushed():
+    master, replica = FakeClient([]), FakeClient([])
+    services = udf_services(master, replica)
+    services.baseline = {
+        "master": services.settings(services.master),
+        "replica": services.settings(services.replica),
+    }
+    # GRAPH.UDF is a write command, LIST included: the read-only replica is not asked.
+    assert ("GRAPH.UDF", "LIST") not in replica.commands
+    master.udf = ["Lib"]  # as a file stopped after loading one leaves it
+    changes = services.changes()
+    assert changes == {"master": {"udf": {"libraries": (["Lib"], [])}}}
+    assert services.set_back(changes)
+    assert ("GRAPH.UDF", "FLUSH") in master.commands
+    assert services.changes() == {}
+
+
+def test_a_udf_library_the_snapshot_had_is_not_flushed():
+    master = FakeClient(["Kept"])
+    services = udf_services(master, FakeClient([]))
+    services.baseline = {
+        "master": services.settings(services.master),
+        "replica": services.settings(services.replica),
+    }
+    master.udf = []
+    assert not services.set_back(services.changes())  # so the servers restart instead
+    assert ("GRAPH.UDF", "FLUSH") not in master.commands
