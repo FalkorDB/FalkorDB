@@ -1565,11 +1565,7 @@ impl<T> Dup<Self> for Matrix<T> {
         } else {
             None
         };
-        let dup_pending = if pending {
-            self.has_pending.load(Ordering::Relaxed)
-        } else {
-            false
-        };
+        let dup_pending = pending && self.has_pending.load(Ordering::Relaxed);
         Self {
             m: Arc::new(Handle(unsafe {
                 let mut m: MaybeUninit<GrB_Matrix> = MaybeUninit::uninit();

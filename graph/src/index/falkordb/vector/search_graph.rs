@@ -107,6 +107,11 @@ impl VectorSearchGraph {
         }
     }
 
+    /// The longest list a record may have: ⌈1.1R⌉ links.
+    pub const fn max_links(&self) -> usize {
+        self.max_links
+    }
+
     /// What this graph says of `id`. A tombstone wins over a record: a deleted record keeps its
     /// links until the merge.
     pub fn entry(

@@ -1,6 +1,7 @@
 import os
 
 from common import *
+from infra.env import uses_existing_service
 from time import sleep
 
 GRAPH_ID = "attr_id_space"
@@ -14,16 +15,13 @@ class testAttributeIdSpace(FlowTestsBase):
             pytest.skip("replication timing is unreliable under sanitizers")
 
         # This test repoints the replica with REPLICAOF and forces EFFECTS_THRESHOLD to 0,
-        # both of which are process-wide. On CI's shared services container that would
-        # reconfigure replication and effect routing for every other class in the cell, so
-        # skip there rather than corrupt them.
-        #
-        # The classifier cannot route this for us on `main`: `useSlaves` is explicitly not
-        # spawn-forcing, and the behavioural opt-out (`SPAWN_ONLY_FILES` in
-        # tests/flow/test_matrix_split.py) arrives with #2450. Once that lands, add this
-        # file there and drop the skip.
-        if os.getenv("FALKORDB_USE_SERVICE"):
-            pytest.skip("needs a server of its own, not the shared service")
+        # both of which are process-wide: on CI's shared services container that would
+        # reconfigure replication and effect routing for every other class in the cell.
+        # It also points the replica at "localhost", which in a container, or on an
+        # existing server elsewhere, is not the master. So it runs only on a server it
+        # starts itself on this machine (flow.sh, and CI's coverage cells).
+        if os.getenv("FALKORDB_TEST_IMAGE") or uses_existing_service():
+            pytest.skip("needs a local server of its own: repoints the replica at localhost")
 
         # enableDebugCommand: test02 reloads via DEBUG RELOAD, which redis refuses
         # by default.

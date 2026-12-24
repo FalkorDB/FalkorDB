@@ -39,9 +39,8 @@ use std::sync::OnceLock;
 /// What a kernel measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Metric {
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
     Euclidean,
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4322"))]
     Cosine,
     Ip,
 }
@@ -149,8 +148,9 @@ impl Kernel {
             .then_some(Self { metric, level })
     }
 
+    /// This kernel's level. Tests only.
+    #[cfg(test)]
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
     pub const fn level(self) -> Level {
         self.level
     }
@@ -172,7 +172,6 @@ impl Kernel {
     /// # Panics
     /// If `c` is not as long as `q`.
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
     pub fn one(
         self,
         q: &[f32],
@@ -190,7 +189,6 @@ impl Kernel {
     ///
     /// # Panics
     /// If `norms` or `out` is not as long as `candidates`, or a candidate is not as long as `q`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4314"))]
     pub fn many(
         self,
         q: &[f32],

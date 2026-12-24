@@ -160,7 +160,6 @@ tests check that they change nothing and ask for the lines the batch read reads.
 
 -- RUST graph/src/graph/prefetch.rs `prefetch_line` [NOT COVERED] one prefetch instruction (prfm, prefetcht0/1), a hint with no result; tested through prefetch_lines_asks_for_every_line_its_range_touches
 -- RUST graph/src/graph/attribute_store.rs `AttributeStore::prefetch_vectors` [NOT COVERED] hints only, no result; tested by a_prefetch_changes_nothing_any_version_reads (every version reads the same, no count change, no allocation) and a_prefetch_asks_for_the_lines_a_read_reads
--- RUST graph/src/graph/attribute_store.rs `AttributeStore::prefetch_slots` [NOT COVERED] hints only, no result; tested by a_prefetch_changes_nothing_any_version_reads and a_prefetch_asks_for_the_lines_a_read_reads
--- RUST graph/src/graph/attribute_store.rs `AttributeStore::prefetch_blocks_and_slots` [NOT COVERED] hints only; its result is each id's block and slot, read as DataBlock::get reads them; tested through prefetch_vectors and prefetch_slots by a_prefetch_asks_for_the_lines_a_read_reads
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::prefetch_blocks_and_slots` [NOT COVERED] hints only; its result is each id's block and slot, read as DataBlock::get reads them; tested through prefetch_vectors by a_prefetch_asks_for_the_lines_a_read_reads
 
 end VectorIndex.AttributeBatchRead

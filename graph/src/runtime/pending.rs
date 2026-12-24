@@ -195,7 +195,7 @@ where
                 // One member the index cannot answer for sends the whole set
                 // to a single scan, so the lookups gathered so far are unused.
                 use_index = false;
-                lookups = Vec::new();
+                lookups.clear();
             }
         }
     }
