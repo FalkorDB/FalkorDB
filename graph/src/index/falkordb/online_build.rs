@@ -30,6 +30,7 @@
 //! [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
 //! [`MvccGraph::commit_indexer_batch`]: crate::graph::mvcc_graph::MvccGraph::commit_indexer_batch
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -40,8 +41,9 @@ use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
 use crate::mvcc_stats::{self, Event};
 use crate::threadpool::ThreadPool;
+use parking_lot::Mutex;
 #[cfg(test)]
-use parking_lot::{FairMutex, FairMutexGuard, Mutex};
+use parking_lot::{FairMutex, FairMutexGuard};
 
 /// What the builder needs of the host its graphs live in: one for every graph, given to the builder
 /// as it starts ([`start`]). The Redis module's takes the GIL; this crate's tests have one of
@@ -325,6 +327,71 @@ impl Builder {
     }
 }
 
+/// Runs a task on the build pool (`Builder::spawn`, #4321). It must not wait for the task.
+pub type Spawn = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+/// How many items one [`fan_out`] task takes.
+pub const TASK_ITEMS: usize = 16;
+
+/// What one fan-out's tasks share.
+struct FanOut<W, R> {
+    work: W,
+    /// Each task's result, by task, until the last task takes them all.
+    results: Box<[Mutex<Option<R>>]>,
+    /// Tasks not finished.
+    left: AtomicUsize,
+    then: Mutex<Option<Box<dyn FnOnce(Vec<R>) + Send>>>,
+}
+
+/// Runs `work` on the pool over `0..items`, then `then` with what each task returned.
+///
+/// One task takes [`TASK_ITEMS`] items, and the task that finishes last runs `then` on its thread,
+/// as a [`Job`] submits its next batch. The pool has `spawn` and no join, and no task waits for
+/// another, so a pool of one thread finishes. With no items, `then` runs at once, with none.
+///
+/// `then` gets the results in task order (the task over the first items first), whatever order
+/// the tasks finish in. A task that panics stops the fan-out, and `then` is dropped, never run.
+pub fn fan_out<R: Send + 'static>(
+    spawn: &Spawn,
+    items: usize,
+    work: impl Fn(Range<usize>) -> R + Send + Sync + 'static,
+    then: impl FnOnce(Vec<R>) + Send + 'static,
+) {
+    let tasks = items.div_ceil(TASK_ITEMS);
+    if tasks == 0 {
+        then(Vec::new());
+        return;
+    }
+    let fan_out = Arc::new(FanOut {
+        work,
+        results: (0..tasks).map(|_| Mutex::new(None)).collect(),
+        left: AtomicUsize::new(tasks),
+        then: Mutex::new(Some(Box::new(then))),
+    });
+    for task in 0..tasks {
+        let fan_out = Arc::clone(&fan_out);
+        let range = task * TASK_ITEMS..items.min((task + 1) * TASK_ITEMS);
+        spawn(Box::new(move || {
+            *fan_out.results[task].lock() = Some((fan_out.work)(range));
+            // AcqRel: the last task sees every other task's result.
+            if fan_out.left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let take = |result: &Mutex<Option<R>>| result.lock().take().expect("a result");
+                let results = fan_out.results.iter().map(take).collect();
+                let then = fan_out.then.lock().take();
+                then.expect("the last task runs `then` once")(results);
+            }
+        }));
+    }
+}
+
+/// A pool of `threads` threads, as the builder's.
+#[cfg(test)]
+#[must_use]
+pub fn test_spawn(threads: usize) -> Spawn {
+    let pool = ThreadPool::new(threads);
+    Arc::new(move |task| pool.spawn(task, None))
+}
+
 /// The build of one generation of one index: one batch at a time on its builder's pool, until that
 /// generation is `Ready` or gone, or a batch's version is refused ([`Step::Failed`]).
 pub(crate) struct Job {
@@ -592,9 +659,41 @@ impl Sizing {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::channel;
     use std::thread;
 
     use super::*;
+
+    /// Each item once, and `then` after all of them, with the tasks' results in task order. It
+    /// starts the next fan-out, which a pool of one thread runs once the last task returns. The
+    /// first starts from a task on the pool, as a build job's does: a fan-out that waited for its
+    /// tasks would hold the only thread.
+    #[test]
+    fn the_last_task_runs_what_comes_next() {
+        for threads in [1, 2, 4] {
+            let spawn = test_spawn(threads);
+            let (sender, receiver) = channel();
+            let runs: Arc<Vec<AtomicUsize>> =
+                Arc::new((0..33).map(|_| AtomicUsize::new(0)).collect());
+            let (counted, next) = (Arc::clone(&runs), Arc::clone(&spawn));
+            let work = move |range: Range<usize>| {
+                let start = range.start;
+                range.for_each(|item| _ = counted[item].fetch_add(1, Ordering::Relaxed));
+                start
+            };
+            let first = Arc::clone(&spawn);
+            spawn(Box::new(move || {
+                fan_out(&first, 33, work, move |starts| {
+                    let seen: Vec<usize> =
+                        runs.iter().map(|run| run.load(Ordering::Relaxed)).collect();
+                    let seen = (seen, starts);
+                    fan_out(&next, 16, |_| {}, move |_| sender.send(seen).unwrap());
+                });
+            }));
+            let seen = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(seen, (vec![1; 33], vec![0, 16, 32]), "{threads} threads");
+        }
+    }
 
     /// A test's batch up to the builder's floor is fixed; above it, the builder's own sizing
     /// capped at it, so its catch-up is limited as a build's own is.
