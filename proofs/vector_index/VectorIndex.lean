@@ -6,3 +6,5 @@ import VectorIndex.Graph
 import VectorIndex.LinkBlocks
 import VectorIndex.SearchGraph
 import VectorIndex.Search
+import VectorIndex.Linker
+import VectorIndex.Insert

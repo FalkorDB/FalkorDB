@@ -2,6 +2,7 @@ import os
 
 from common import *
 from constraint_utils import *
+from infra.env import uses_existing_service
 
 GRAPH_ID = "rdb_c_layout"
 
@@ -40,11 +41,13 @@ class testRdbCLayout():
 
     @classmethod
     def setup_class(cls):
+        # These read the RDB off the server's disk, which only a server started on
+        # this machine shares with the test process: in a container, or on an
+        # existing server, the file is somewhere else. So they run only on a server
+        # they start themselves (flow.sh, and CI's coverage cells).
+        if os.getenv("FALKORDB_TEST_IMAGE") or uses_existing_service():
+            pytest.skip("needs a local server of its own: reads the RDB off its disk")
         cls.env, cls.db = Env()
-        # These read the RDB off disk, which the shared services container does not
-        # expose to the test process.
-        if os.getenv("FALKORDB_USE_SERVICE"):
-            pytest.skip("needs a server of its own, not the shared service")
         cls.con = cls.env.getConnection()
         # LZF would defeat every assertion here: a compressed payload contains
         # none of the literals or word framing being looked for.

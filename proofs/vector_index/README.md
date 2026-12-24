@@ -9,6 +9,8 @@ This project holds the Lean side of the native vector index (#4030). Its parts:
 - [`VectorIndex/LinkBlocks.lean`](VectorIndex/LinkBlocks.lean) models the packed link blocks of `graph/src/index/falkordb/vector/link_blocks.rs`. It proves that a block reads back the lists it holds, and that an edit changes one list. The pages above the blocks, copy-on-write and bytes are not modelled; the Rust tests check them.
 - [`VectorIndex/SearchGraph.lean`](VectorIndex/SearchGraph.lean) models `VectorSearchGraph`'s edits over `Graph`: what each does to every id's entry and links, and that the entry point keeps its record.
 - [`VectorIndex/Search.lean`](VectorIndex/Search.lean) holds #4314's claims, copied unchanged, and models the KNN search of `graph/src/index/falkordb/vector/search.rs` over `Graph`. It proves both: the search returns at most k ids, each once, each live (`SearchSound`), and on one connected graph with n records, min k n of them (`SearchComplete`), whatever the distances.
+- [`VectorIndex/Linker.lean`](VectorIndex/Linker.lean) lists the rules that choose links (`graph/src/index/falkordb/vector/linker.rs`) for the coverage gate. It has no model: #4315's claim holds whatever links they choose, and their tests check them.
+- [`VectorIndex/Insert.lean`](VectorIndex/Insert.lean) holds #4315's claim, copied unchanged, and models the writes of `graph/src/index/falkordb/vector/insert.rs` as edits of `SearchGraph.lean`'s stored graph. It proves that a write changes one id's entry and no other's (`WriteEntries`), whatever links it picks.
 
 Build it with `lake build` here, or `bash proofs/lean_ci.sh vector_index` from the repository root. It needs Lean core only, no Mathlib.
 

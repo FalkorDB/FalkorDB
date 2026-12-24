@@ -439,12 +439,6 @@ There is an option to run only part of the TCK tests and stop on the first fail
 TCK_INCLUDE=tests/tck/features/expressions/list pytest tests/tck/test_tck.py -s
 ```
 
-To run all passing TCK tests use:
-
-```bash
-TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
-```
-
 ## LICENSE
 
 Unless otherwise noted, FalkorDB is dual-licensed under the [Server Side Public

@@ -97,7 +97,7 @@ def best (prefer : EntityId → EntityId → Bool) : List EntityId → Option En
 
 -- RUST graph/src/index/falkordb/vector/search.rs `Beam::insert` [MODELLED] Search.insertBeam: insertBeam_mem, insertBeam_nodup, insertBeam_length, insertBeam_keeps, addBatch_spec; the Rust's `kept` heap: below w it keeps every candidate, at w a candidate replaces the farthest if before it, else it is skipped; that the heap's top is `best` by `before` turned round rests on `Ord` for `Ordered` being `row_order`'s total order, which Lean's Float cannot state; tested by the_heaps_expand_as_a_sorted_list_does
 -- RUST graph/src/index/falkordb/vector/search.rs `Beam::new` [MODELLED] Search.searchGraph: the empty list each graph's search starts from; the heaps' reserve is not modelled; tested by any_ef_runtime_and_k_are_searched
--- RUST graph/src/index/falkordb/vector/search.rs `Beam::expand_next` [MODELLED] Search.nextOf: nextOf_spec, nextOf_none (the nearest candidate kept and not expanded yet); the Rust pops `unexpanded`'s nearest and stops once it is after the farthest kept: nextOf's candidate when `row_order` is a total order, which Lean's Float cannot state; tested by the_heaps_expand_as_a_sorted_list_does (heaps against a list in row_order, expansion by expansion)
+-- RUST graph/src/index/falkordb/vector/search.rs `Beam::expand_next` [MODELLED] Search.nextOf: nextOf_spec, nextOf_none (the nearest candidate kept and not expanded yet, returned whole; the model returns its id); the Rust pops `unexpanded`'s nearest and stops once it is after the farthest kept: nextOf's candidate when `row_order` is a total order, which Lean's Float cannot state; tested by the_heaps_expand_as_a_sorted_list_does (heaps against a list in row_order, expansion by expansion)
 def insertBeam (w : Nat) (before : EntityId → EntityId → Bool) (beam : List EntityId) (x : EntityId) :
     List EntityId :=
   if beam.length < w then x :: beam
@@ -135,15 +135,16 @@ def fuel (k : Nat) : Nat := 2 ^ 64 + k
 
 -- RUST graph/src/index/falkordb/vector/search.rs `row_order` [MODELLED] #4030's rowBefore (Statements.lean) on f64: a NaN last, partial_cmp, then the id; tested by rows_are_ordered_as_row_before
 -- RUST graph/src/index/falkordb/vector/search.rs `Candidate::order` [MODELLED] Search.before, #4030's rowBefore on (id, kernel distance as f64): (key, id), the key `distance_key`'s; tested against `row_order` by the_heaps_expand_as_a_sorted_list_does
+-- RUST graph/src/index/falkordb/vector/search.rs `Candidate::order_with` [NOT COVERED] the order of a prune's and a repair's candidates, equal distances by a hash of the ids; tested by a_list_keeps_one_copy_and_owners_differ_in_which and a_repair_spreads_its_links_over_copies
 -- RUST graph/src/index/falkordb/vector/search.rs `distance_key` [MODELLED] Search.before: a u32 in `row_order`'s order on distances (a NaN after every number, −0.0 equal to +0.0); tested against `row_order` on ±0, ±1, 2, ±∞, ±the least subnormal and NaN by the_heaps_expand_as_a_sorted_list_does
--- RUST graph/src/index/falkordb/vector/search.rs `Candidate::new` [MODELLED] Search.before: a candidate's place in the order, its key computed once; the vector is not modelled
+-- RUST graph/src/index/falkordb/vector/search.rs `Candidate::new` [MODELLED] Search.before: a candidate's place in the order, its key computed once; the vector and the distance kept beside the key are not modelled
 -- RUST graph/src/index/falkordb/vector/search.rs `<Ordered as Ord>::cmp` [MODELLED] Search.before: `Candidate::order`, for the heaps; tested by the_heaps_expand_as_a_sorted_list_does
 -- RUST graph/src/index/falkordb/vector/search.rs `<Ordered as PartialOrd>::partial_cmp` [MODELLED] Search.before: `cmp`, always Some
 -- RUST graph/src/index/falkordb/vector/search.rs `<Ordered as PartialEq>::eq` [MODELLED] Search.before: `cmp` is Equal, the same id in one graph's search
 /-- The candidates' order: `rowBefore` on (id, kernel distance). -/
 def before (score : EntityId → Float) (a b : EntityId) : Bool := rowBefore (a, score a) (b, score b)
 
--- RUST graph/src/index/falkordb/vector/search.rs `Searcher::search_graph` [CONDITIONAL] Search.searchGraph, Search.loop, Search.gather: loop_spec, searchGraph_sound (each once, each live here), searchGraph_complete (at least min k n on a connected graph alone); VectorSearchGraph's `entry` and `links` are #4313's `Graph` (their CONDITIONAL rows in SearchGraph.lean); the ids met, a hash set, are `St.met`; `Beam` is `insertBeam`'s list with `nextOf`'s pick (its MODELLED rows); every live record has a vector of the dimension (#4030's L1), else it is skipped
+-- RUST graph/src/index/falkordb/vector/search.rs `Searcher::search_graph` [CONDITIONAL] Search.searchGraph, Search.loop, Search.gather: loop_spec, searchGraph_sound (each once, each live here), searchGraph_complete (at least min k n on a connected graph alone); VectorSearchGraph's `entry` and `links` are #4313's `Graph` (their CONDITIONAL rows in SearchGraph.lean); the ids met, a hash set, are `St.met`; `Beam` is `insertBeam`'s list with `nextOf`'s pick (its MODELLED rows); every live record has a vector of the dimension (#4030's L1), else it is skipped; the `expanded` it fills for an insert is not modelled, tested by the_expanded_ids_hold_the_closest_found
 def searchGraph (w : Nat) (score : EntityId → Float) (k : Nat) (newer : Stack) (g : Graph) :
     List EntityId :=
   match g.entryPoint with
@@ -644,6 +645,8 @@ theorem search_complete (ef : Nat) (score rescore : Array Float → EntityId →
 
 /-! ## Rows with no model of their own -/
 
+-- RUST graph/src/index/falkordb/vector/search.rs `Searcher::new` [NOT COVERED] the query, its norm and empty buffers; tested by any_ef_runtime_and_k_are_searched
+-- RUST graph/src/index/falkordb/vector/search.rs `expanded` [NOT COVERED] the ids one graph's search expands, for an insert to pick links from; #4315's claim holds whatever it picks; tested by the_expanded_ids_hold_the_closest_found
 -- RUST graph/src/index/falkordb/vector/search.rs `metric_name` [NOT COVERED] the kernel's metric to `vec_distance`'s name; every test checks each row's score against `vec_distance::distance` bit for bit
 
 end VectorIndex.Search
