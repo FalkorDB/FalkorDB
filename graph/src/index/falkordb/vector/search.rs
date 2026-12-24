@@ -167,7 +167,7 @@ impl<'version> Candidate<'version> {
     }
 
     /// `row_order` on (kernel distance, id).
-    pub(super) fn order(
+    fn order(
         &self,
         other: &Self,
     ) -> Ordering {

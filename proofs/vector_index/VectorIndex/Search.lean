@@ -135,7 +135,7 @@ def fuel (k : Nat) : Nat := 2 ^ 64 + k
 
 -- RUST graph/src/index/falkordb/vector/search.rs `row_order` [MODELLED] #4030's rowBefore (Statements.lean) on f64: a NaN last, partial_cmp, then the id; tested by rows_are_ordered_as_row_before
 -- RUST graph/src/index/falkordb/vector/search.rs `Candidate::order` [MODELLED] Search.before, #4030's rowBefore on (id, kernel distance as f64): (key, id), the key `distance_key`'s; tested against `row_order` by the_heaps_expand_as_a_sorted_list_does
--- RUST graph/src/index/falkordb/vector/search.rs `Candidate::order_with` [NOT COVERED] the order of an insert's prune, equal distances by a hash of the ids; tested by a_list_keeps_one_copy_and_owners_differ_in_which
+-- RUST graph/src/index/falkordb/vector/search.rs `Candidate::order_with` [NOT COVERED] the order of a prune's and a repair's candidates, equal distances by a hash of the ids; tested by a_list_keeps_one_copy_and_owners_differ_in_which and a_repair_spreads_its_links_over_copies
 -- RUST graph/src/index/falkordb/vector/search.rs `distance_key` [MODELLED] Search.before: a u32 in `row_order`'s order on distances (a NaN after every number, −0.0 equal to +0.0); tested against `row_order` on ±0, ±1, 2, ±∞, ±the least subnormal and NaN by the_heaps_expand_as_a_sorted_list_does
 -- RUST graph/src/index/falkordb/vector/search.rs `Candidate::new` [MODELLED] Search.before: a candidate's place in the order, its key computed once; the vector and the distance kept beside the key are not modelled
 -- RUST graph/src/index/falkordb/vector/search.rs `<Ordered as Ord>::cmp` [MODELLED] Search.before: `Candidate::order`, for the heaps; tested by the_heaps_expand_as_a_sorted_list_does
