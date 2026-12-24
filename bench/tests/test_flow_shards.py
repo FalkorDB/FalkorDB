@@ -149,21 +149,19 @@ def fake_flow_sh(root, body):
     flow.chmod(0o755)
 
 
-def gone(pid, timeout=10):
+def gone(pid):
     import os
-    import time
 
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.1)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
     return False
 
 
-def test_a_timed_out_file_runs_its_exit_hooks_and_leaves_nothing_running(tmp_path, monkeypatch):
+def test_a_timed_out_file_runs_its_exit_hooks_and_leaves_nothing_running(
+    tmp_path, monkeypatch, capsys
+):
     # The exit hook stands for tests/infra/docker.py's, which stops the containers
     # a spawned Env() made: SIGTERM would skip it. The child stands for a server
     # pytest started that outlives it: it ignores SIGINT, so only the kill after
@@ -185,11 +183,16 @@ time.sleep(300)
     )
     monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
     monkeypatch.setattr(shard_runner, "STOP_GRACE_SECONDS", 3)
-    code, seconds = shard_runner.run_file("tests/flow/test_x.py", 2, str(tmp_path / "j.xml"))
+    code, seconds = shard_runner.run_file(
+        "tests/flow/test_x.py", 2, str(tmp_path / "j.xml"), "shard 1/1"
+    )
     assert code is None  # timed out
     assert marker.read_text() == "ran"
-    assert gone(int(child_pid.read_text()))
+    assert gone(int(child_pid.read_text()))  # already, when run_file returns
     assert seconds < 30
+    # Annotated when it timed out, before the stopping, which can take minutes.
+    out = capsys.readouterr().out
+    assert "::error title=tests/flow/test_x.py::tests/flow/test_x.py timed out after 2 s" in out
 
 
 class FakeServices(shard_runner.Services):
@@ -212,7 +215,7 @@ class FakeServices(shard_runner.Services):
         return a
 
     def snapshot(self):
-        pass
+        return self.answer("snapshot", None)
 
     def health(self):
         return self.answer("health", None)
@@ -283,6 +286,14 @@ def test_a_restart_that_raises_marks_the_rest_not_run_and_still_reports(tmp_path
     assert code == 1
     assert [f["result"] for f in out["files"]] == ["passed", "not run"]
     assert "CalledProcessError" in out["broken"]
+
+
+def test_servers_not_ready_before_the_first_file_mark_every_file_not_run(tmp_path, monkeypatch):
+    services = FakeServices({"snapshot": ["the replica is not linked (role slave, link down)"]})
+    code, out = run_main(tmp_path, monkeypatch, services)
+    assert code == 1
+    assert [f["result"] for f in out["files"]] == ["not run", "not run"]
+    assert out["broken"].startswith("the servers were not ready before the first file")
 
 
 def test_servers_that_break_after_the_last_file_fail_the_shard(tmp_path, monkeypatch):

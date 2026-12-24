@@ -64,6 +64,9 @@ SERVER_WAIT_SECONDS = 90
 # 10 seconds each) and saves their logs.
 STOP_GRACE_SECONDS = 120
 
+# How long the processes SIGKILL was sent to get to be gone.
+KILL_WAIT_SECONDS = 10
+
 
 def log(msg):
     print(msg, flush=True)
@@ -130,11 +133,18 @@ class Services:
         return why
 
     def snapshot(self):
-        why = self.wait_healthy()
-        if why:
-            raise SystemExit(f"error: the shared service is not ready: {why}")
-        self.baseline = {"master": self.settings(self.master),
-                         "replica": self.settings(self.replica)}
+        """Take the settings every file is checked against; None, or why the
+        servers are not ready. Never raises, as check(): the shard still
+        writes its report, every file "not run"."""
+        try:
+            why = self.wait_healthy()
+            if why:
+                return why
+            self.baseline = {"master": self.settings(self.master),
+                             "replica": self.settings(self.replica)}
+            return None
+        except Exception as e:  # noqa: BLE001 - see the docstring
+            return f"the settings could not be read: {e.__class__.__name__}: {e}"
 
     def changes(self):
         """{server: {kind: {key: (now, then)}}} for every setting off the baseline."""
@@ -270,8 +280,12 @@ def counts(junit):
     return total - failures - errors - skipped, failures, errors, skipped
 
 
-def run_file(path, timeout, junit):
-    """Run one file with ./flow.sh. Returns (exit code or None on timeout, seconds)."""
+def run_file(path, timeout, junit, shard):
+    """Run one file with ./flow.sh. Returns (exit code or None on timeout, seconds).
+
+    A timeout is annotated as it happens, before the up to two minutes of
+    stopping the file: a job that hits its own deadline meanwhile still names
+    the file."""
     env = dict(os.environ, TEST=path, FAIL_FAST="1")
     env["PYTEST_ADDOPTS"] = f"{env.get('PYTEST_ADDOPTS', '')} --junitxml={junit}".strip()
     start = time.monotonic()
@@ -279,6 +293,7 @@ def run_file(path, timeout, junit):
     try:
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        log(f"::error title={path}::{path} timed out after {timeout} s in {shard}")
         stop_group(proc, STOP_GRACE_SECONDS)
         code = None
     return code, round(time.monotonic() - start, 1)
@@ -311,8 +326,14 @@ def stop_group(proc, grace):
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
-        pass
+        pass  # the group ended between the last check and the kill: nothing to kill
     proc.wait()
+    # A signal is sent, not done: wait until the killed processes are gone.
+    deadline = time.monotonic() + KILL_WAIT_SECONDS
+    while group_alive(proc.pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if group_alive(proc.pid):
+        log(f"a process of the stopped file is still there after {KILL_WAIT_SECONDS} s")
 
 
 def keep_logs(path, logs_dir):
@@ -365,10 +386,11 @@ def main():
         raise SystemExit("error: SHARD_FILES is empty")
     os.makedirs(args.logs, exist_ok=True)
     services = Services(args) if args.services else None
-    if services:
-        services.snapshot()
-
     results, restarts, broken = [], [], None
+    if services:
+        why = services.snapshot()
+        if why:
+            broken = f"the servers were not ready before the first file: {why}"
     tmp = tempfile.mkdtemp(prefix="shard-")
     for i, path in enumerate(files):
         r = {"file": path, "result": "not run", "exit_code": None, "passed": None,
@@ -384,7 +406,7 @@ def main():
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         log(f"::group::{path}")
         junit = os.path.join(tmp, f"{i}.xml")
-        code, r["seconds"] = run_file(path, args.file_timeout, junit)
+        code, r["seconds"] = run_file(path, args.file_timeout, junit, args.name)
         log("::endgroup::")
         r["exit_code"] = code
         c = counts(junit)
@@ -406,8 +428,8 @@ def main():
                     services.logs_since(since, dest)
                 except Exception as e:  # noqa: BLE001 - the logs are extra; the result is not
                     log(f"{path}: the servers' logs could not be saved: {e}")
-            what = "timed out" if code is None else f"failed (exit {code})"
-            log(f"::error title={path}::{path} {what} in {args.name}")
+            if code is not None:  # a timeout was annotated when it happened
+                log(f"::error title={path}::{path} failed (exit {code}) in {args.name}")
 
         if services:
             why = services.check(path)
