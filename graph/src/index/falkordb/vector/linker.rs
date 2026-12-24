@@ -48,7 +48,6 @@ pub struct WriteOptions {
     pub m: usize,
     /// How many candidates an insert's search keeps: R for W and the fold, max(efConstruction / 2,
     /// R) for main.
-    #[expect(dead_code, reason = "no caller until #4315")]
     pub l_build: usize,
 }
 
