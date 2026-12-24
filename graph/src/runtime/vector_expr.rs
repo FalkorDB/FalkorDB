@@ -45,7 +45,7 @@ use arcstr::ArcStr;
 use crate::parser::ast::{ExprIR, Variable};
 use crate::runtime::batch::{Batch, BatchRow, Column, NullBitmap, classify_exact_column};
 use crate::runtime::eval::{ExprEval, ExprNode, counts_comprehension};
-use crate::runtime::functions::FnType;
+use crate::runtime::functions::{FnType, rand_column};
 use crate::runtime::runtime::Runtime;
 use crate::runtime::value::Value;
 use crate::runtime::vectorized::{
@@ -274,6 +274,10 @@ impl<'a> VectorEval<'a> {
                     .flatten()
                 {
                     return Ok(column);
+                }
+                // Still one draw per row, but the generator is found once.
+                if func.name == "rand" && node.num_children() == 0 {
+                    return Ok(ExprColumn::Floats(rand_column(len), NullBitmap::none(len)));
                 }
                 self.eval_function(node, batch, rows)
             }

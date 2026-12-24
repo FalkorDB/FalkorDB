@@ -129,6 +129,49 @@ theorem evalFunction_sound (f : Fn (V F)) (cs : List (E (V F))) (col : EC F)
   simpa [callOf, callFn, hw, bind, Except.bind] using hg
 end
 
+/-! ## `rand()` (vector_expr.rs: `Floats(rand_column(len), NullBitmap::none(len))`) -/
+
+/-- The `rand()` arm: `len` draws held as `Floats` with no nulls. A draw is what `f`, the
+registry's `rand` (`Ok(Value::Float(draw))`, functions/math.rs), returns on no arguments; like
+every `Fn.call` the model is one value per call, and the arm draws once per row as the
+per-row call does. The other branches are only for an `f` that is not the registry's. -/
+def randLane (f : Fn (V F)) (len : Nat) : Except String (EC F) :=
+  match callOf f [] with
+  | .ok (.float x) => .ok (.floats (List.replicate len x) (Bits.none len))
+  | .ok v => .ok (.values (List.replicate len v))
+  | .error e => .error e
+
+/-- For the registry's `rand` (validates `[]`, returns a float) the arm is exactly a `Floats`
+column of `len` draws and an all-valid null bitmap. -/
+theorem randLane_floats (f : Fn (V F)) (x : F) (len : Nat) (hv : f.validate [] = .ok ())
+    (hc : f.call [] = .ok (.float x)) :
+    randLane f len = .ok (.floats (List.replicate len x) (Bits.none len)) := by
+  simp [randLane, callOf, hv, hc, bind, Except.bind]
+
+/-- **The `rand()` column = the per-row call, at every row** (the guard: no struct form, not a
+write). -/
+theorem randLane_sound (rt : RT F) (c : Compound (V F)) (envOf : Nat → Option (Nat → Option (V F)))
+    (f : Fn (V F)) (rows : List Nat) (col : EC F) (hs : f.structFn = none) (hw : f.write = false)
+    (h : randLane f rows.length = .ok col) :
+    col.WF rows.length ∧ ∀ i (hi : i < rows.length),
+      evalNode (coreOps rt) (ev0 rt) c (envOf rows[i]) (.func f []) = .ok (col.get i) := by
+  have hrow : ∀ i, evalNode (coreOps rt) (ev0 rt) c (envOf i) (.func f []) = callOf f [] := by
+    intro i
+    simp [evalNode, Ev.fromRuntime, Ev.rt, hs, evalList, callFn, callOf, hw, bind, Except.bind]
+  unfold randLane at h
+  split at h
+  · rename_i x hx
+    simp only [Except.ok.injEq] at h; subst h
+    refine ⟨by simp [EC.WF, Bits.none], fun i hi => ?_⟩
+    rw [hrow, hx]
+    simp [EC.get, Bits.isNull_none, hi]
+  · rename_i v _ hx
+    simp only [Except.ok.injEq] at h; subst h
+    refine ⟨by simp [EC.WF], fun i hi => ?_⟩
+    rw [hrow, hx]
+    simp [EC.get, hi]
+  · simp at h
+
 /-! ## `eval_has_labels` -/
 
 /-- `Runtime::node_has_label` (runtime.rs). -/
