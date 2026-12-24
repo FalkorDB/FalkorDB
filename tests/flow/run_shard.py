@@ -32,7 +32,8 @@ about the file that ran.
 
 Results:
 - a table in $GITHUB_STEP_SUMMARY: each file's result, its passed, failed and
-  skipped tests, and its seconds;
+  skipped tests, and its seconds, then the restarts and, if the servers broke,
+  why the shard failed;
 - the same as JSON in --results, which CI uploads as an artifact;
 - an error annotation for each failed file. A file whose tests all skipped
   shows as "skipped" in the table and the JSON, with no annotation: several
@@ -299,12 +300,21 @@ def run_file(path, timeout, junit, shard):
     return code, round(time.monotonic() - start, 1)
 
 
-def group_alive(pgid):
+def signal_group(pgid, sig):
+    """Send `sig` to the process group; False when none of it is running.
+
+    A process that has exited but is not yet reaped stays in its group: Linux
+    takes a signal for it and drops it, macOS refuses one (EPERM) when every
+    process in the group is such. Either way there is nothing left to stop."""
     try:
-        os.killpg(pgid, 0)
+        os.killpg(pgid, sig)
         return True
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
+
+
+def group_alive(pgid):
+    return signal_group(pgid, 0)
 
 
 def stop_group(proc, grace):
@@ -315,18 +325,18 @@ def stop_group(proc, grace):
     so tests/infra/docker.py stops the containers a spawned Env() made, which
     are not in the group, and saves their logs. SIGTERM would skip those hooks.
     What is still there after `grace` (pytest's own servers included, which can
-    outlive it) is killed, so the next file never starts beside this one's."""
-    os.killpg(proc.pid, signal.SIGINT)
+    outlive it) is killed, so the next file never starts beside this one's.
+
+    The file may end between the timeout and the first signal: then nothing
+    takes the signals, and the stop is only the wait for its exit status."""
+    signal_group(proc.pid, signal.SIGINT)
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
         proc.poll()  # reap pytest, or its pid keeps the group alive
         if not group_alive(proc.pid):
             break
         time.sleep(0.2)
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass  # the group ended between the last check and the kill: nothing to kill
+    signal_group(proc.pid, signal.SIGKILL)
     proc.wait()
     # A signal is sent, not done: wait until the killed processes are gone.
     deadline = time.monotonic() + KILL_WAIT_SECONDS
@@ -348,7 +358,7 @@ def keep_logs(path, logs_dir):
 
 # ── the shard ───────────────────────────────────────────────────────────────
 
-def summary(name, results, restarts):
+def summary(name, results, restarts, broken):
     icon = {"passed": "✅", "failed": "❌", "timeout": "⏱️", "skipped": "⚠️", "not run": "⛔"}
     lines = [f"### {name}", "",
              "| File | Result | Passed | Failed | Skipped | Seconds |",
@@ -363,6 +373,9 @@ def summary(name, results, restarts):
     if restarts:
         lines.append(f"The servers were restarted {len(restarts)} time(s), after: "
                      + ", ".join(f"`{f}` ({why})" for f, why in restarts) + ".")
+        lines.append("")
+    if broken:
+        lines.append(f"⛔ The shard failed: {broken}.")
         lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -446,7 +459,7 @@ def main():
            "restarts": [{"after": f, "why": w} for f, w in restarts], "broken": broken}
     with open(args.results, "w") as f:
         json.dump(out, f, indent=1)
-    table = summary(args.name, results, restarts)
+    table = summary(args.name, results, restarts, broken)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write(table)

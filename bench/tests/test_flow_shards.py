@@ -8,9 +8,13 @@ a test that silently stops running, in the merge queue as well.
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SPLIT = ROOT / "tests" / "flow" / "test_matrix_split.py"
@@ -150,8 +154,6 @@ def fake_flow_sh(root, body):
 
 
 def gone(pid):
-    import os
-
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -195,6 +197,25 @@ time.sleep(300)
     assert "::error title=tests/flow/test_x.py::tests/flow/test_x.py timed out after 2 s" in out
 
 
+@pytest.mark.parametrize("reaped", [True, False], ids=["reaped", "not reaped"])
+def test_a_file_that_ends_as_its_timeout_fires_is_stopped_without_an_error(reaped):
+    # The file ends between the wait's timeout and the first signal. Reaped, its
+    # group is gone (ESRCH); exited but not yet reaped, macOS refuses to signal
+    # it (EPERM), where Linux takes the signal and drops it.
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    if reaped:
+        proc.wait()
+    else:
+        while not subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(proc.pid)], capture_output=True, text=True
+        ).stdout.startswith("Z"):
+            time.sleep(0.05)
+    start = time.monotonic()
+    shard_runner.stop_group(proc, 30)
+    assert proc.returncode == 0
+    assert time.monotonic() - start < 10  # nothing waited for the grace period
+
+
 class FakeServices(shard_runner.Services):
     """Services whose servers are scripted: `script` maps a call ("health",
     "changes", "restart") to the answers it gives in turn, the last one repeated;
@@ -233,8 +254,6 @@ class FakeServices(shard_runner.Services):
 def run_main(tmp_path, monkeypatch, services, files=("tests/flow/a.py", "tests/flow/b.py")):
     """run_shard.main() on `files` with a flow.sh that passes and `services`;
     (exit status, results JSON)."""
-    import pytest
-
     fake_flow_sh(tmp_path, "pass\n")
     monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
     monkeypatch.setattr(shard_runner, "Services", lambda args: services)
@@ -288,15 +307,19 @@ def test_a_restart_that_raises_marks_the_rest_not_run_and_still_reports(tmp_path
     assert "CalledProcessError" in out["broken"]
 
 
-def test_servers_not_ready_before_the_first_file_mark_every_file_not_run(tmp_path, monkeypatch):
+def test_servers_not_ready_before_the_first_file_mark_every_file_not_run(
+    tmp_path, monkeypatch, capsys
+):
     services = FakeServices({"snapshot": ["the replica is not linked (role slave, link down)"]})
     code, out = run_main(tmp_path, monkeypatch, services)
     assert code == 1
     assert [f["result"] for f in out["files"]] == ["not run", "not run"]
     assert out["broken"].startswith("the servers were not ready before the first file")
+    # The job summary says why, not only the results JSON and the annotation.
+    assert f"⛔ The shard failed: {out['broken']}." in capsys.readouterr().out
 
 
-def test_servers_that_break_after_the_last_file_fail_the_shard(tmp_path, monkeypatch):
+def test_servers_that_break_after_the_last_file_fail_the_shard(tmp_path, monkeypatch, capsys):
     # Every file passed, and there is no file left to mark "not run".
     services = FakeServices(
         {"health": ["the server does not answer"], "restart": ["the server does not answer"]}
@@ -305,6 +328,7 @@ def test_servers_that_break_after_the_last_file_fail_the_shard(tmp_path, monkeyp
     assert [f["result"] for f in out["files"]] == ["passed"]
     assert out["broken"]
     assert code == 1
+    assert f"⛔ The shard failed: {out['broken']}." in capsys.readouterr().out
 
 
 class FakeClient:
