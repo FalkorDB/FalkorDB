@@ -324,30 +324,46 @@ def lastWins (acc : List (List Char × RV)) : List (List Char × RV) → List (L
     lastWins (if acc.any (·.1 == k) then acc.map (fun p => if p.1 == k then (k, v) else p)
       else acc ++ [(k, v)]) r
 
-/-- The recursive arms, each behind its depth check `b` (:321, :399). -/
-def runShape (_H : Heap) (b : Bool) (conv : JsV → R RV) : Shape → R RV
+-- RUST graph/src/udf/type_convert.rs `max_array_len` [PROVEN] Marshal.maxArrayLen (`JS_HEAP_SIZE` 0 counts as 2^32; `size_of::<JSValue>()` = 16 on the 64-bit targets): maxArrayLen_default, maxArrayLen_unlimited; the `L` of fromLevel / fromF / fromJs
+/-- `max_array_len()` (#4471): as many elements as a heap of `JS_HEAP_SIZE` bytes holds, at one
+16-byte `JSValue` each. -/
+def maxArrayLen (heapSize : Nat) : Nat := (if 0 < heapSize then heapSize else 2 ^ 32) / 16
+
+theorem maxArrayLen_default : maxArrayLen 268435456 = 16777216 := by decide
+theorem maxArrayLen_unlimited : maxArrayLen 0 = 268435456 := by decide
+
+-- RUST graph/src/udf/type_convert.rs `udf_array_length_error` [PROVEN] Marshal.lenErr: shape_len_err, fromJs_long_array
+/-- `udf_array_length_error()` (#4471). -/
+def lenErr : String := "UDF result holds an array longer than the JS heap could, see JS_HEAP_SIZE"
+
+/-- The recursive arms, each behind its depth check `b` (:321, :399); an array (list or vecf32)
+is then refused when longer than `L` = `max_array_len()` (#4471), before any element is read. -/
+def runShape (L : Nat) (b : Bool) (conv : JsV → R RV) : Shape → R RV
   | .done r => some r
-  | .list items => if b then R.err nestErr else R.bind (listLoop conv items) fun xs => R.ok (.list xs)
-  | .vec items => if b then R.err nestErr else some (fromVec items)
+  | .list items => if b then R.err nestErr else if L < items.length then R.err lenErr else
+      R.bind (listLoop conv items) fun xs => R.ok (.list xs)
+  | .vec items => if b then R.err nestErr else if L < items.length then R.err lenErr else
+      some (fromVec items)
   | .map ps => if b then R.err nestErr else
       R.bind (listLoop conv ((keptProps ps).map (·.2))) fun xs =>
         R.ok (.map (lastWins [] (((keptProps ps).map (unesc ·.1)).zip xs)))
 
--- RUST graph/src/udf/type_convert.rs `js_to_value_level` [PROVEN] Marshal.fromLevel = runShape ∘ classify (array :321, entity class :352, plain object :399 depth checks; classifyObj): shape_leaf_indep, shape_chk_err, shape_ext, shape_total, shape_kid_err, shape_mono, plain_obj_is_map, fromJs_entity, forged_path_marker_is_map, fromJs_num, fromJs_big, fromJs_kind (path arm removed by #2976: pathLoop_err gone); fromJs_dup_key_last_wins (lastWins = OrderMap::from_iter, #4162); plain-object keys read in `obj.keys()` order (index keys ascending, then insertion order): index_keys_first, index_keys_ascending, index_keys_numeric, index_key_boundaries, fromJs_map_key_order; point coordinates narrowed to f32: fromJs_point, point_lat_0_1, narrow32_cases
-/-- `js_to_value_level(val, depth)` with `b = depth >= MAX_UDF_VALUE_NESTING`. -/
-def fromLevel (H : Heap) (b : Bool) (conv : JsV → R RV) (v : JsV) : R RV :=
-  runShape H b conv (classify (deref H v))
+-- RUST graph/src/udf/type_convert.rs `js_to_value_level` [PROVEN] Marshal.fromLevel = runShape ∘ classify (array :346, entity class :383, plain object depth checks; classifyObj; #4471: array length checked against max_array_len after the depth check and the vecf32 marker read): shape_len_err, fromJs_long_array, shape_leaf_indep, shape_chk_err, shape_ext, shape_total, shape_kid_err, shape_mono, plain_obj_is_map, fromJs_entity, forged_path_marker_is_map, fromJs_num, fromJs_big, fromJs_kind (path arm removed by #2976: pathLoop_err gone); fromJs_dup_key_last_wins (lastWins = OrderMap::from_iter, #4162); plain-object keys read in `obj.keys()` order (index keys ascending, then insertion order): index_keys_first, index_keys_ascending, index_keys_numeric, index_key_boundaries, fromJs_map_key_order; point coordinates narrowed to f32: fromJs_point, point_lat_0_1, narrow32_cases
+/-- `js_to_value_level(val, depth)` with `b = depth >= MAX_UDF_VALUE_NESTING` and
+`L = max_array_len()`. -/
+def fromLevel (L : Nat) (H : Heap) (b : Bool) (conv : JsV → R RV) (v : JsV) : R RV :=
+  runShape L b conv (classify (deref H v))
 
 -- RUST graph/src/udf/type_convert.rs `with_stack` [AXIOMATISED] stacker::maybe_grow (psm stack-switching FFI): runs f and returns its result on a fresh segment when the stack is low; transparent in the model (one fromF/toF level = one with_stack call)
 -- RUST graph/src/udf/type_convert.rs `js_to_value_at` [PROVEN] Marshal.fromF: fromF_eq_run, fromStep, Step.run_frames, run_past_cap, run_eq_uncapped, run_mono; fromF_nestArr_ok, fromF_nestArr_err
 /-- `js_to_value_at` at depth `d` with `f` frames left (:263-268). -/
-def fromF (H : Heap) (cap : Option Nat) : Nat → Nat → JsV → R RV
+def fromF (L : Nat) (H : Heap) (cap : Option Nat) : Nat → Nat → JsV → R RV
   | 0, _, _ => none
-  | f + 1, d, v => fromLevel H (chk cap d) (fromF H cap f (d + 1)) v
+  | f + 1, d, v => fromLevel L H (chk cap d) (fromF L H cap f (d + 1)) v
 
 -- RUST graph/src/udf/type_convert.rs `js_to_value` [PROVEN] Marshal.fromJs (= fromF at depth 0, any QuickJS heap): fromJs_frames, fromJs_past_cap, self_array_error, fromJs_nestArr_ok, fromJs_nestArr_past, advisory_array_error, fromJs_needs_all_frames (#3336); neg_zero_rt, vecf32_rt, forged_node_marker_is_map, forged_edge_marker_is_map, forged_path_marker_is_map, stale_node_is_map, fromJs_entity (#2976 fixed the forged-marker BUG), internal_keys_dropped
 /-- `js_to_value` (:253): `js_to_value_at(val, 0)`; `MarshalCap.fromJs_frames` shows `MAX + 1`
     frames always suffice (for any heap, cyclic ones included), so the `none` arm is unreachable. -/
-def fromJs (H : Heap) (v : JsV) : Except String RV := Rget (fromF H (some MAX) (MAX + 1) 0 v)
+def fromJs (L : Nat) (H : Heap) (v : JsV) : Except String RV := Rget (fromF L H (some MAX) (MAX + 1) 0 v)
 
 end AlgoUdf.Marshal

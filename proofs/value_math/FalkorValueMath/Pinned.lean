@@ -140,12 +140,16 @@ theorem null_property_top_only {F : Type} :
   simp [validateProperty, validateListProperty, validateItems, validateItem, isValidProperty,
     MAX_VALUE_NESTING]
 
-/-- The nesting cap is inclusive: a list at depth `MAX_VALUE_NESTING` is accepted, one level
-further is refused. -/
+/-- The nesting cap is inclusive: since #4471 it is `check_nesting`'s, not the validator's. A list
+built around a value `MAX_VALUE_NESTING - 1` deep (so `MAX` deep) is built, one level further is
+refused; the validator accepts any depth it is handed. -/
 theorem list_depth_cap {F : Type} :
-    validateListProperty (F := F) [] MAX_VALUE_NESTING = .ok () ∧
-    validateListProperty (F := F) [] (MAX_VALUE_NESTING + 1) = .error .nesting := by
-  simp [validateListProperty, validateItems]
+    FalkorCore.Nest.fits [FalkorCore.Nest.nest (.null : FalkorCore.V F) (MAX_VALUE_NESTING - 1)] = .ok () ∧
+    FalkorCore.Nest.fits [FalkorCore.Nest.nest (.null : FalkorCore.V F) MAX_VALUE_NESTING] ≠ .ok () ∧
+    validateListProperty (F := F) [] = .ok () := by
+  refine ⟨(FalkorCore.Nest.fits_nest _).2 (by decide), fun h => ?_, rfl⟩
+  have := (FalkorCore.Nest.fits_nest _).1 h
+  simp [MAX_VALUE_NESTING, FalkorCore.Nest.MAX_VALUE_NESTING] at this
 
 /-! ### `toInteger` -/
 

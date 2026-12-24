@@ -17,6 +17,8 @@ A bug is **confirmed** only if a repro against the real Rust shows it, and it is
 ## Functions & expressions
 
 - **W2-strlist-3**: `=~` matches substrings: `'abc' =~ 'b'` is true, where openCypher says false (`functions/internal.rs:107-112`, `eval.rs:1367-1368`; live on add693e1a; the local C build rejects `=~` outright, "FalkorDB does not currently support =~").
+- **#4471 nesting cap, `size(<comprehension>)`** (Lean only, not run live): `check_nesting` runs when a comprehension builds its list but not on the counting path `size([...])` takes, so `RETURN size([x IN [1] | reduce(acc = [], i IN range(1, 4095) | [acc])])` gives 1 while the list itself is refused ("Value nesting exceeds the maximum depth of 4096"). Lean `functions_str_list` `comprehensionCount_eq_size_fails`.
+- **#4471 nesting cap, `properties(n)`** (Lean only, not run live): a property 4096 lists deep is still stored (`validate_property` no longer bounds depth) and `keys(n)` lists it, but `properties(n)` now refuses the map around it: `CREATE (n) SET n.v = reduce(acc = [], i IN range(1, 4095) | [acc]) RETURN properties(n)` errors (before #4471 it returned the map). Lean `functions_str_list` `Entity.keys_eq_props_keys_fails`.
 - Conversion divergences (live on add693e1a, no Rust test):
   - `toInteger('1e3')` gives 1000 (C null);
   - `toInteger(' 12')` gives null (C 12);

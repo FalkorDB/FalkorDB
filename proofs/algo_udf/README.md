@@ -40,7 +40,7 @@ Yes, for every value C round-trips, within the limits listed here (an integral f
 - integers within the i64 range, nodes, relationships, points whose coordinates are f32 (a point's `latitude`/`longitude` are stored as f32, so a JS value is narrowed on the way back: `fromJs_point`, `point_lat_0_1`): `int_roundtrip`, `node_rt`, `rel_rt`, `point_rt`;
 - datetimes whose millisecond value fits a JS `Date` (`|ts * 1000| ≤ 8.64e15`): `datetime_rt`. Beyond that `new Date(ms)` is invalid and the value does not round-trip;
 - floats: `float_rt_iff`; `-0.0` stays a float (`neg_zero_rt`);
-- vectors, including ones holding ±inf: `vecf32_rt`, `vecf32_inf_rt`;
+- vectors, including ones holding ±inf: `vecf32_rt`, `vecf32_inf_rt`. Since #4471 an array is at most `max_array_len()` = `JS_HEAP_SIZE / 16` long (`Marshal.maxArrayLen`, the `L` of `fromJs`), which any array the JS heap holds is; a longer one is `udf_array_length_error()` before anything is allocated (`fromJs_long_array`);
 - maps with a key named `constructor`: `constructor_key_roundtrips`.
 
 A few changes are shared with C and are not bugs: an integral float comes back as an integer (`integral_float_becomes_int`), a `__proto__` key is dropped (`proto_key_dropped`), and array-index keys come first, ascending by value, then the other keys in insertion order, as `obj.keys()` lists them (`index_keys_first`, `index_keys_ascending`, `fromJs_map_key_order`). An object holding both `a` and its escaped form `__falkor_esc_a` gives one key `a`, in its first place, with the last value (`fromJs_dup_key_last_wins`; `lastWins` models `OrderMap::from_iter`, #4162).

@@ -103,6 +103,8 @@ Each bug has a Rust repro test (`graph/tests/lean_functions_str_list.rs`, run lo
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
 | C (W2-strlist-3) | `regexMatches_unanchored` | `=~` matches substrings: `'abc' =~ 'b'` is `true`; openCypher requires a whole-string match. C rejects `=~` | **Open** |
+| #4471-a | `comprehensionCount_eq_size_fails` | `size([x IN [1] \| reduce(acc = [], i IN range(1, 4095) \| [acc])])` is 1 although building that list fails the nesting check (the counting path skips `check_nesting`) | **Open** (PR #4471) |
+| #4471-b | `Entity.keys_eq_props_keys_fails` | a stored property 4096 deep: `keys(n)` lists it, `properties(n)` is the nesting error | **Open** (PR #4471) |
 
 C bugs recorded for comparison:
 
