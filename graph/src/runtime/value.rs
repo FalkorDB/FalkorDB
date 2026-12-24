@@ -128,7 +128,8 @@ fn check_nested_children<'a>(
 }
 
 /// How many levels the list, map or path `container` nests, `[]` and `{}`
-/// being one; an error once that is known to exceed `limit`.
+/// being one; an error once that is known to exceed `limit`. A path is one
+/// level and is not walked: it holds nodes and relationships only.
 ///
 /// One call per level, each on a stack with room for it (see
 /// [`stacker::maybe_grow`]), so at most `limit` calls deep. A list or map held
@@ -158,7 +159,7 @@ fn height_within(
         };
     }
     let tallest_child = match container {
-        Value::List(items) | Value::Path(items) => tallest(items.iter(), limit - 1, measured)?,
+        Value::List(items) => tallest(items.iter(), limit - 1, measured)?,
         Value::Map(map) => tallest(map.values(), limit - 1, measured)?,
         _ => 0,
     };
@@ -3235,6 +3236,19 @@ mod nesting_tests {
         let big = Value::List(Arc::new((0..1_000_000).map(Value::Int).collect()));
         let refs = vec![big; 1_000_000];
         assert_eq!(check_nesting(&refs), Ok(()));
+    }
+
+    #[test]
+    fn a_path_is_not_walked() {
+        // `[[i IN range(1, 1000000) | p]]` for a path of a million entries.
+        // Walked at each reference this would not finish.
+        let path = Value::Path(Arc::new(
+            (0..1_000_000_u64)
+                .map(|id| Value::Node(id.into()))
+                .collect(),
+        ));
+        let refs = Value::List(Arc::new(thin_vec![path; 1_000_000]));
+        assert_eq!(check_nesting([&refs]), Ok(()));
     }
 
     #[test]
