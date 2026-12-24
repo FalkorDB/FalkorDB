@@ -149,6 +149,7 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_count` [NOT COVERED] a counter of the records no tombstone hides, kept beside the map and not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstone_count` [NOT COVERED] the roaring crate's count; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::entry_point` [NOT COVERED] a field read; tested by a_graph_reads_back_what_its_edits_wrote
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::max_links` [NOT COVERED] a field read; tested by a_reverse_link_uses_the_room_then_prunes
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::shrink_to_fit` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_equals_the_allocators_live_bytes
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::memory_usage` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_equals_the_allocators_live_bytes
 
