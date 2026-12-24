@@ -40,12 +40,13 @@ class testRdbCLayout():
 
     @classmethod
     def setup_class(cls):
+        # These read the RDB off the server's disk, which only a local server shares
+        # with the test process: in a CI container cell, shared or of its own, the
+        # file is inside the container. So they run where the server is local
+        # (flow.sh, and CI's coverage cells) and skip in every container cell.
+        if os.getenv("FALKORDB_TEST_IMAGE"):
+            pytest.skip("needs a local server: reads the RDB off its disk")
         cls.env, cls.db = Env()
-        # These read the RDB off disk, which the shared services container does not
-        # expose to the test process. This check is also what makes
-        # tests/flow/test_matrix_split.py run the file on a server of its own.
-        if os.getenv("FALKORDB_USE_SERVICE"):
-            pytest.skip("needs a server of its own, not the shared service")
         cls.con = cls.env.getConnection()
         # LZF would defeat every assertion here: a compressed payload contains
         # none of the literals or word framing being looked for.
