@@ -29,8 +29,10 @@ Results:
 - a table in $GITHUB_STEP_SUMMARY: each file's result, its passed, failed and
   skipped tests, and its seconds;
 - the same as JSON in --results, which CI uploads as an artifact;
-- an error annotation for each failed file, and a warning for a file whose
-  tests all skipped: it ran nothing, and in its own job that went unnoticed;
+- an error annotation for each failed file. A file whose tests all skipped
+  shows as "skipped" in the table and the JSON, with no annotation: several
+  files skip on purpose (in a release build, or under a sanitizer), and a
+  warning on every run would be read as noise;
 - the logs of each failed file in --logs/<file>/: flow.sh empties
   tests/flow/logs at every start, so they are moved out before the next file.
 """
@@ -319,8 +321,6 @@ def main():
                 services.logs_since(since, dest)
             what = "timed out" if code is None else f"failed (exit {code})"
             log(f"::error title={path}::{path} {what} in {args.name}")
-        elif r["result"] == "skipped":
-            log(f"::warning title={path}::every test in {path} skipped in {args.name}")
 
         if services:
             why = services.health()
