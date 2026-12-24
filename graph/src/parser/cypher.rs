@@ -3104,7 +3104,9 @@ impl<'a> Parser<'a> {
         let has_details = optional_match_token!(self.lexer, LBrace);
         let (alias, types, attrs, var_len) = if has_details {
             let alias = self.parse_alias_or_unnamed();
-            let mut types = HashSet::new();
+            // An OrderSet drops a repeated type but keeps the written order,
+            // so the plan is the same in every server process.
+            let mut types = OrderSet::default();
             if optional_match_token!(self.lexer, Colon) {
                 types.extend(self.parse_relationship_types()?);
             }
@@ -4398,6 +4400,38 @@ mod tests {
             let (params, rest) = Parser::new(query).parse_parameters().unwrap();
             assert!(params.is_empty(), "{query:?}");
             assert_eq!(rest.trim_start(), query);
+        }
+    }
+
+    // Repeated relationship types are dropped in the order they were written,
+    // so every server process plans `[r:R2|R1|R2]` the same way.
+    #[test]
+    fn relationship_types_keep_written_order() {
+        with_functions();
+        for (query, expected) in [
+            (
+                "MATCH (a)-[r:R2|R1|R2|R3|R1]->(b) RETURN r",
+                vec!["R2", "R1", "R3"],
+            ),
+            ("MATCH (a)-[r:R1|R1|R2|R2]->(b) RETURN r", vec!["R1", "R2"]),
+            ("MATCH (a)-[:Z|:A|Z|M]->(b) RETURN a", vec!["Z", "A", "M"]),
+            (
+                "MATCH (a)-[:F|E|D|C|B|A|F]->(b) RETURN a",
+                vec!["F", "E", "D", "C", "B", "A"],
+            ),
+        ] {
+            let QueryIR::Query { clauses, .. } = Parser::new(query).parse().unwrap() else {
+                panic!("{query:?} did not parse into a query");
+            };
+            let Some(QueryIR::Match { pattern, .. }) = clauses.first() else {
+                panic!("{query:?} does not start with a MATCH");
+            };
+            let types = pattern.relationships()[0]
+                .types
+                .iter()
+                .map(ArcStr::as_str)
+                .collect::<Vec<_>>();
+            assert_eq!(types, expected, "{query:?}");
         }
     }
 }
