@@ -66,6 +66,7 @@ def Stored.insertTombstones (g : Stored) (ids : EntityId → Bool) : Stored :=
   { g with tombstones := fun x => g.tombstones x || ids x }
 
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `for_each_id` [NOT COVERED] a walk over the roaring crate's bitmaps, the set `insertTombstones` reads; tested by a_graph_reads_back_what_its_edits_wrote, with ids past u32
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstones` [NOT COVERED] a field read; the fold reads it, tested by a_fold_keeps_every_ids_newest_entry
 
 /-- Called on an id that has a record; the Rust panics on any other. -/
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::set_entry_point` [CONDITIONAL] setEntryPoint_holds; LinkBlocks is a map
@@ -160,6 +161,7 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `Links::iter` [NOT COVERED] an iterator over the stored list; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `treemap_bytes` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_equals_the_allocators_live_bytes
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_ids` [NOT COVERED] an iterator over the blocks; tested by a_graph_reads_back_what_its_edits_wrote
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_set` [NOT COVERED] the blocks' bits as a roaring set, `LinkBlocks::id_set`; tested against the records read back by a_graph_reads_back_what_its_edits_wrote, and by a_record_set_holds_each_record_across_every_boundary
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstone_ids` [NOT COVERED] an iterator over the bitmaps; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_count` [NOT COVERED] a counter of the records no tombstone hides, kept beside the map and not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstone_count` [NOT COVERED] the roaring crate's count; tested by a_graph_reads_back_what_its_edits_wrote

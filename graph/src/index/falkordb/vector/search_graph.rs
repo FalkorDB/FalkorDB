@@ -259,9 +259,19 @@ impl VectorSearchGraph {
             .chain(wide.into_iter().flatten())
     }
 
+    /// The ids with a record, a deleted one's included, as a set: the blocks' bits, read whole.
+    pub fn record_set(&self) -> RoaringTreemap {
+        either_width!(&self.records, blocks => blocks.id_set())
+    }
+
     /// Ascending.
     pub fn tombstone_ids(&self) -> impl Iterator<Item = u64> {
         self.tombstones.iter()
+    }
+
+    /// The ids with a tombstone, as one set.
+    pub const fn tombstones(&self) -> &RoaringTreemap {
+        &self.tombstones
     }
 
     /// How many ids' entry is a record. With [`Self::tombstone_count`], each id counts once.
@@ -385,6 +395,7 @@ mod tests {
             .map(|id| (id, links_of(graph, id).expect("a listed record has links")))
             .collect();
         let tombstones: BTreeSet<u64> = graph.tombstone_ids().collect();
+        assert!(graph.record_set().iter().eq(records.keys().copied()));
         let live = records.keys().filter(|id| !tombstones.contains(id));
         assert_eq!(graph.record_count(), live.count() as u64);
         assert_eq!(graph.tombstone_count(), tombstones.len() as u64);
@@ -595,6 +606,30 @@ mod tests {
         let mut graph = VectorSearchGraph::new(16);
         graph.insert_record(u64::MAX, &[0]);
         assert!(graph.record_ids().eq([u64::MAX]));
+    }
+
+    /// A record set is read a block's bits at a time: ids on either side of a block, a page, one of
+    /// roaring's 65,536-id containers and 2³², a deleted record's included. A graph's root spans
+    /// its lowest id to its highest, so each stretch is a graph of its own.
+    #[test]
+    fn a_record_set_holds_each_record_across_every_boundary() {
+        for ids in [
+            &[0, 31, 32, 2_047, 2_048, 65_535, 65_536, 5 << 16 | 7][..],
+            &[
+                PAST_U32 - 65_537,
+                PAST_U32 - 1,
+                PAST_U32,
+                PAST_U32 + (3 << 16),
+            ],
+            &[u64::MAX - (2 << 16), u64::MAX - 31, u64::MAX],
+        ] {
+            let mut graph = VectorSearchGraph::new(16);
+            for &id in ids {
+                graph.insert_record(id, &[]);
+            }
+            graph.insert_tombstone(ids[1]);
+            assert!(graph.record_set().iter().eq(ids.iter().copied()));
+        }
     }
 
     /// The last 4-byte id is `u32::MAX`. The first past it, as a record or as a link, widens the
