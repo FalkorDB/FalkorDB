@@ -1,6 +1,7 @@
 import os
 
 from common import *
+from infra.env import uses_existing_service
 from time import sleep
 
 GRAPH_ID = "attr_id_space"
@@ -16,11 +17,11 @@ class testAttributeIdSpace(FlowTestsBase):
         # This test repoints the replica with REPLICAOF and forces EFFECTS_THRESHOLD to 0,
         # both of which are process-wide: on CI's shared services container that would
         # reconfigure replication and effect routing for every other class in the cell.
-        # It also points the replica at "localhost", which in a container of its own is
-        # not the master. So it runs where the server is local (flow.sh, and CI's
-        # coverage cells) and skips in every container cell.
-        if os.getenv("FALKORDB_TEST_IMAGE"):
-            pytest.skip("needs a local server: repoints the replica at localhost")
+        # It also points the replica at "localhost", which in a container, or on an
+        # existing server elsewhere, is not the master. So it runs only on a server it
+        # starts itself on this machine (flow.sh, and CI's coverage cells).
+        if os.getenv("FALKORDB_TEST_IMAGE") or uses_existing_service():
+            pytest.skip("needs a local server of its own: repoints the replica at localhost")
 
         # enableDebugCommand: test02 reloads via DEBUG RELOAD, which redis refuses
         # by default.
