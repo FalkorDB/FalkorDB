@@ -108,11 +108,15 @@ two), no query or server is needed. Write one `#[ignore]`d test that builds and
 uses each candidate, and read two counters that the test build already has:
 
 - **Instructions:** `crate::graph::graphblas::instr::read_instr()`, before and
-  after. macOS only; elsewhere it returns `None`.
+  after. macOS only; elsewhere it returns `None`. On Linux, give each candidate its
+  own test, run each under `perf stat -e instructions:u`, and subtract a run that
+  only does the setup.
 - **Bytes held:** `crate::graph::shared_vector::counting_allocator`. Call
   `start()`, build the structure, and read `live_bytes()` and `allocations()`
   while it is alive. It counts this thread's Rust allocations and shows what is
-  held, not the peak. GraphBLAS memory is not in it: use `memory_usage()` there.
+  held, not the peak. Keep the inputs alive until you have read it: freeing one that
+  was allocated before `start()` lowers the count, even below zero. GraphBLAS memory
+  is not in it: use `memory_usage()` there.
 
 ```bash
 cargo test --release -p graph --lib <test_name> -- --ignored --nocapture --test-threads=1
