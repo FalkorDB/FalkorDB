@@ -195,6 +195,10 @@ size it can reach. Give both in the PR's "Local review" note.
 
 - Ask first whether it has to exist. A count, an iterator or a GraphBLAS
   operation often does the job.
+- Pass an iterator along instead of collecting into a new structure just to loop
+  over it, filter it or count it. Collect when you need to sort, go over
+  expensive results more than once, or release a borrow or lock before changing
+  the source. Say which in a comment if it isn't clear.
 - A set of node or relationship ids is a `RoaringTreemap`, as in `id_space.rs`
   and `attribute_store.rs`. Keep it one from end to end: combine sets with union
   and difference, and don't copy one into a `Vec` or a hash set to filter it or
