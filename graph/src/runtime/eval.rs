@@ -1937,6 +1937,7 @@ impl<'a> ExprEval<'a> {
             node_cap,
             rel_types,
             min_hops,
+            directed,
         ))
     }
 
@@ -1970,6 +1971,7 @@ impl<'a> ExprEval<'a> {
         _node_cap: u64,
         rel_types: &[ArcStr],
         min_hops: u32,
+        directed: bool,
     ) -> Value {
         use crate::graph::graph::{NodeId, RelationshipId};
 
@@ -1977,10 +1979,10 @@ impl<'a> ExprEval<'a> {
         let dst = u64::from(dst_id);
 
         // src == dst with min_hops > 0 (the zero-hop case is handled by the
-        // caller): a cyclic path back to the same node is not matched,
-        // mirroring the prior unidirectional behaviour.
+        // caller): return the shortest cycle back to the same node, as
+        // allShortestPaths already does, instead of Null.
         if src == dst {
-            return Value::Null;
+            return Self::bfs_shortest_cycle(g, src_id, max_level, rel_types, min_hops, directed);
         }
 
         // (parent, depth) per visited node, keyed only by visited nodes
@@ -2086,6 +2088,166 @@ impl<'a> ExprEval<'a> {
         }
 
         Value::Path(Arc::new(path))
+    }
+
+    /// Shortest cycle through `src_id` for a same-node `shortestPath()`.
+    ///
+    /// Directed: level BFS following outgoing edges; the first edge back to
+    /// `src` closes a shortest directed cycle.
+    ///
+    /// Undirected: BFS tree from `src`, labelling each node by the first
+    /// edge of its tree path. A non-tree edge joining nodes with different
+    /// labels (or `src` itself) closes a cycle through `src` whose two
+    /// tree paths are edge-disjoint except at `src`. This rejects reusing
+    /// a single undirected edge as a two-hop cycle (the tree edge back to
+    /// the parent is never a candidate), while parallel edges and longer
+    /// cycles such as a triangle are found. Edge ids are carried through
+    /// reconstruction so parallel relationships stay distinct.
+    fn bfs_shortest_cycle(
+        g: &crate::graph::graph::Graph,
+        src_id: crate::graph::graph::NodeId,
+        max_level: u64,
+        rel_types: &[ArcStr],
+        min_hops: u32,
+        directed: bool,
+    ) -> Value {
+        use crate::graph::graph::{EdgeDirection, NodeId, RelationshipId};
+
+        let src = u64::from(src_id);
+        let min_level = u64::from(min_hops);
+        // node -> (parent, edge from parent, depth, first edge from src)
+        let mut parent: rustc_hash::FxHashMap<
+            u64,
+            (u64, Option<RelationshipId>, u64, Option<RelationshipId>),
+        > = rustc_hash::FxHashMap::default();
+        parent.insert(src, (src, None, 0, None));
+        let mut front: Vec<u64> = vec![src];
+        let mut depth: u64 = 0;
+        // Undirected best cycle: (length, from, to, closing edge).
+        let mut best: Option<(u64, u64, u64, RelationshipId)> = None;
+
+        let build_path = |parent: &rustc_hash::FxHashMap<
+            u64,
+            (u64, Option<RelationshipId>, u64, Option<RelationshipId>),
+        >,
+                          from: u64,
+                          to: u64,
+                          closing: RelationshipId|
+         -> Value {
+            // src -> ... -> from, then `closing` to `to`, then to -> ... -> src.
+            let mut left_nodes: Vec<u64> = vec![from];
+            let mut left_edges: Vec<RelationshipId> = Vec::new();
+            let mut cur = from;
+            while cur != src {
+                let &(par, edge, _, _) = parent.get(&cur).expect("BFS parent chain broken");
+                left_edges.push(edge.expect("non-root BFS node has a parent edge"));
+                cur = par;
+                left_nodes.push(cur);
+            }
+            left_nodes.reverse();
+            left_edges.reverse();
+            let mut right_nodes: Vec<u64> = Vec::new();
+            let mut right_edges: Vec<RelationshipId> = Vec::new();
+            cur = to;
+            while cur != src {
+                right_nodes.push(cur);
+                let &(par, edge, _, _) = parent.get(&cur).expect("BFS parent chain broken");
+                right_edges.push(edge.expect("non-root BFS node has a parent edge"));
+                cur = par;
+            }
+            right_nodes.push(src);
+            let mut path: ThinVec<Value> =
+                ThinVec::with_capacity((left_nodes.len() + right_nodes.len()) * 2);
+            path.push(Value::Node(NodeId::from(left_nodes[0])));
+            for (i, &edge) in left_edges.iter().enumerate() {
+                path.push(Value::Relationship(edge));
+                path.push(Value::Node(NodeId::from(left_nodes[i + 1])));
+            }
+            path.push(Value::Relationship(closing));
+            for (i, &node) in right_nodes.iter().enumerate() {
+                path.push(Value::Node(NodeId::from(node)));
+                if i < right_edges.len() {
+                    path.push(Value::Relationship(right_edges[i]));
+                }
+            }
+            Value::Path(Arc::new(path))
+        };
+
+        while !front.is_empty() && depth < max_level {
+            if let Some((best_len, _, _, _)) = best
+                && 2 * depth + 1 >= best_len
+            {
+                break;
+            }
+            let mut next: Vec<u64> = Vec::new();
+            for &cur in &front {
+                let cur_node = NodeId::from(cur);
+                let (_, cur_parent_edge, _, cur_first) = *parent.get(&cur).expect("frontier node");
+                let direction = if directed {
+                    EdgeDirection::Outgoing
+                } else {
+                    EdgeDirection::Both
+                };
+                for (edge_src, edge_dst, edge_id) in
+                    g.get_node_relationships_by_type(cur_node, rel_types, direction)
+                {
+                    let nb = if directed {
+                        if edge_src != cur_node {
+                            continue;
+                        }
+                        u64::from(edge_dst)
+                    } else if edge_src == cur_node {
+                        u64::from(edge_dst)
+                    } else {
+                        u64::from(edge_src)
+                    };
+                    if directed {
+                        if nb == src {
+                            if depth + 1 >= min_level {
+                                return build_path(&parent, cur, src, edge_id);
+                            }
+                            continue;
+                        }
+                        if !parent.contains_key(&nb) && depth + 1 < max_level {
+                            parent.insert(nb, (cur, Some(edge_id), depth + 1, None));
+                            next.push(nb);
+                        }
+                        continue;
+                    }
+                    // Undirected.
+                    if Some(edge_id) == cur_parent_edge {
+                        continue;
+                    }
+                    if let Some(&(_, nb_parent_edge, nb_depth, nb_first)) = parent.get(&nb) {
+                        if Some(edge_id) == nb_parent_edge {
+                            continue;
+                        }
+                        // Different first edges: the two tree paths meet
+                        // only at src. `cur == src` (first edge None) also
+                        // qualifies, e.g. a parallel edge or a self-loop.
+                        if cur == src || cur_first != nb_first {
+                            let len = depth + nb_depth + 1;
+                            if len >= min_level
+                                && len <= max_level
+                                && best.is_none_or(|(best_len, _, _, _)| len < best_len)
+                            {
+                                best = Some((len, cur, nb, edge_id));
+                            }
+                        }
+                    } else if depth + 1 < max_level {
+                        let first = if cur == src { Some(edge_id) } else { cur_first };
+                        parent.insert(nb, (cur, Some(edge_id), depth + 1, first));
+                        next.push(nb);
+                    }
+                }
+            }
+            front = next;
+            depth += 1;
+        }
+
+        best.map_or(Value::Null, |(_, from, to, closing)| {
+            build_path(&parent, from, to, closing)
+        })
     }
 
     pub(crate) fn eval_map_projection<R: RowView + ?Sized>(

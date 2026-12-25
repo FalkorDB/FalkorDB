@@ -177,3 +177,74 @@ class testShortestPath(FlowTestsBase):
             except redis.ResponseError as e:
                 assert "A shortestPath requires bound nodes" in str(e)
 
+
+    def test08_same_node_shortest_path(self):
+        # Same-node scalar shortestPath returns the shortest cycle instead
+        # of NULL, matching allShortestPaths.
+        graph = self.db.select_graph("shortest_path_same_node")
+        try:
+            graph.delete()
+        except Exception:
+            pass
+        graph.query(
+            """
+            CREATE (a {v: 1})-[:T]->(a)
+            CREATE (b {v: 2})-[:T]->(c {v: 3})-[:T]->(b)
+            CREATE (d {v: 4})-[:T]->(e {v: 5})-[:T]->(f {v: 6})-[:T]->(d)
+            CREATE (g {v: 7})-[:T]->(h {v: 8})
+            CREATE (i {v: 9})-[:T]->(j {v: 10})
+            CREATE (i)-[:T]->(j)
+            CREATE (k {v: 11})-[:T]->(l {v: 12})-[:T]->(m {v: 13})-[:T]->(k)
+            """
+        )
+
+        def length(query):
+            return graph.query(query).result_set
+
+        # Reporter case: directed self-loop, incoming pattern.
+        assert length(
+            "MATCH (a {v: 1}), (b {v: 1}) RETURN length(shortestPath((a)<-[:T*1..2]-(b)))"
+        ) == [[1]]
+        # Directed 2-cycle and 3-cycle; 3-cycle beyond max hops is NULL.
+        assert length(
+            "MATCH (a {v: 2}), (b {v: 2}) RETURN length(shortestPath((a)-[:T*1..2]->(b)))"
+        ) == [[2]]
+        assert length(
+            "MATCH (a {v: 4}), (b {v: 4}) RETURN length(shortestPath((a)-[:T*1..3]->(b)))"
+        ) == [[3]]
+        assert length(
+            "MATCH (a {v: 4}), (b {v: 4}) RETURN length(shortestPath((a)-[:T*1..2]->(b)))"
+        ) == [[None]]
+        # No cycle back, and wrong relationship type.
+        assert length(
+            "MATCH (a {v: 7}), (b {v: 7}) RETURN length(shortestPath((a)-[:T*1..4]->(b)))"
+        ) == [[None]]
+        assert length(
+            "MATCH (a {v: 1}), (b {v: 1}) RETURN length(shortestPath((a)-[:FAKE*1..2]->(b)))"
+        ) == [[None]]
+        # Undirected single edge must not be reused as a two-hop cycle.
+        assert length(
+            "MATCH (a {v: 7}), (b {v: 7}) RETURN length(shortestPath((a)-[:T*1..4]-(b)))"
+        ) == [[None]]
+        # Undirected parallel edges form a two-hop cycle with distinct rels.
+        res = graph.query(
+            "MATCH (a {v: 9}), (b {v: 9}) WITH shortestPath((a)-[:T*1..4]-(b)) AS p "
+            "RETURN length(p), [r IN relationships(p) | id(r)]"
+        ).result_set
+        assert res[0][0] == 2
+        assert len(set(res[0][1])) == 2
+        # Undirected triangle is a three-hop cycle.
+        assert length(
+            "MATCH (a {v: 11}), (b {v: 11}) RETURN length(shortestPath((a)-[:T*1..4]-(b)))"
+        ) == [[3]]
+        # Undirected self-loop, and triangle beyond max hops.
+        assert length(
+            "MATCH (a {v: 1}), (b {v: 1}) RETURN length(shortestPath((a)-[:T*1..2]-(b)))"
+        ) == [[1]]
+        assert length(
+            "MATCH (a {v: 11}), (b {v: 11}) RETURN length(shortestPath((a)-[:T*1..2]-(b)))"
+        ) == [[None]]
+        # Zero minimum still returns the single-node path.
+        assert length(
+            "MATCH (a {v: 7}), (b {v: 7}) RETURN length(shortestPath((a)-[:T*0..4]->(b)))"
+        ) == [[0]]
