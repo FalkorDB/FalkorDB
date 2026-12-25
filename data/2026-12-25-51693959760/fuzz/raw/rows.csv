@@ -1,0 +1,123 @@
+phase,side,run,extra,name,value
+control,candidate,0,0,no_freeze,1
+control,candidate,0,0,no_timeouts_while_waiting,1
+control,candidate,0,0,writers_dont_starve,1
+control,candidate,0,0,quiet_graphs_stay_fast,1
+control,candidate,0,0,requests_drain,1
+control,candidate,0,0,no_error_replies,1
+control,candidate,0,0,writes_add_up,1
+control,candidate,0,0,upsert_edges_complete,1
+control,candidate,0,0,server_stays_up,1
+control-build,candidate,0,0,g0 nodes_s,2.918
+control-build,candidate,0,0,g0 edges_s,6.215
+control-build,candidate,0,0,g1 nodes_s,0.29
+control-build,candidate,0,0,g1 edges_s,1.215
+control,candidate,0,0,lookup p99_ms,2.4
+control,candidate,0,0,filter-sort p99_ms,3.1
+control,candidate,0,0,distinct p99_ms,4.0
+control,candidate,0,0,scan-lookup p99_ms,65.6
+control,candidate,0,0,cheap read timeouts,0
+control,candidate,0,0,all read timeouts,0
+control,candidate,0,0,worst ping ms,23.9
+control,baseline,1,0,no_freeze,1
+control,baseline,1,0,no_timeouts_while_waiting,1
+control,baseline,1,0,writers_dont_starve,1
+control,baseline,1,0,quiet_graphs_stay_fast,1
+control,baseline,1,0,requests_drain,1
+control,baseline,1,0,no_error_replies,1
+control,baseline,1,0,writes_add_up,1
+control,baseline,1,0,upsert_edges_complete,1
+control,baseline,1,0,server_stays_up,1
+control-build,baseline,1,0,g0 nodes_s,3.098
+control-build,baseline,1,0,g0 edges_s,6.292
+control-build,baseline,1,0,g1 nodes_s,0.289
+control-build,baseline,1,0,g1 edges_s,1.159
+control,baseline,1,0,lookup p99_ms,2.4
+control,baseline,1,0,filter-sort p99_ms,3.1
+control,baseline,1,0,distinct p99_ms,4.6
+control,baseline,1,0,scan-lookup p99_ms,66.1
+control,baseline,1,0,cheap read timeouts,0
+control,baseline,1,0,all read timeouts,0
+control,baseline,1,0,worst ping ms,39.9
+control,baseline,2,0,no_freeze,1
+control,baseline,2,0,no_timeouts_while_waiting,1
+control,baseline,2,0,writers_dont_starve,1
+control,baseline,2,0,quiet_graphs_stay_fast,1
+control,baseline,2,0,requests_drain,1
+control,baseline,2,0,no_error_replies,1
+control,baseline,2,0,writes_add_up,1
+control,baseline,2,0,upsert_edges_complete,1
+control,baseline,2,0,server_stays_up,1
+control-build,baseline,2,0,g0 nodes_s,2.981
+control-build,baseline,2,0,g0 edges_s,6.093
+control-build,baseline,2,0,g1 nodes_s,0.287
+control-build,baseline,2,0,g1 edges_s,1.129
+control,baseline,2,0,lookup p99_ms,2.4
+control,baseline,2,0,filter-sort p99_ms,3.0
+control,baseline,2,0,distinct p99_ms,5.3
+control,baseline,2,0,scan-lookup p99_ms,63.1
+control,baseline,2,0,cheap read timeouts,0
+control,baseline,2,0,all read timeouts,0
+control,baseline,2,0,worst ping ms,17.4
+control,candidate,3,0,no_freeze,1
+control,candidate,3,0,no_timeouts_while_waiting,1
+control,candidate,3,0,writers_dont_starve,1
+control,candidate,3,0,quiet_graphs_stay_fast,1
+control,candidate,3,0,requests_drain,1
+control,candidate,3,0,no_error_replies,1
+control,candidate,3,0,writes_add_up,1
+control,candidate,3,0,upsert_edges_complete,1
+control,candidate,3,0,server_stays_up,1
+control-build,candidate,3,0,g0 nodes_s,2.935
+control-build,candidate,3,0,g0 edges_s,6.111
+control-build,candidate,3,0,g1 nodes_s,0.275
+control-build,candidate,3,0,g1 edges_s,1.173
+control,candidate,3,0,lookup p99_ms,2.4
+control,candidate,3,0,filter-sort p99_ms,3.0
+control,candidate,3,0,distinct p99_ms,4.2
+control,candidate,3,0,scan-lookup p99_ms,64.7
+control,candidate,3,0,cheap read timeouts,0
+control,candidate,3,0,all read timeouts,0
+control,candidate,3,0,worst ping ms,34.1
+build,candidate,0,0,edges_ms,1556.0
+build,candidate,0,0,nodes_ms,719.0
+build,candidate,0,0,probe_1_ms,0.289
+build,candidate,0,0,probe_100_ms,0.439
+build,baseline,1,0,edges_ms,1517.0
+build,baseline,1,0,nodes_ms,736.0
+build,baseline,1,0,probe_1_ms,0.24
+build,baseline,1,0,probe_100_ms,0.4
+build,baseline,2,0,edges_ms,1529.0
+build,baseline,2,0,nodes_ms,769.0
+build,baseline,2,0,probe_1_ms,0.335
+build,baseline,2,0,probe_100_ms,0.468
+build,candidate,3,0,edges_ms,1506.0
+build,candidate,3,0,nodes_ms,722.0
+build,candidate,3,0,probe_1_ms,0.306
+build,candidate,3,0,probe_100_ms,0.49
+finding (ok),candidate,,0,control no_freeze,1
+finding (ok),baseline,,0,control no_freeze,1
+finding (ok),candidate,,0,control no_timeouts_while_waiting,1
+finding (ok),baseline,,0,control no_timeouts_while_waiting,1
+finding (ok),candidate,,0,control writers_dont_starve,1
+finding (ok),baseline,,0,control writers_dont_starve,1
+finding (ok),candidate,,0,control quiet_graphs_stay_fast,1
+finding (ok),baseline,,0,control quiet_graphs_stay_fast,1
+finding (ok),candidate,,0,control requests_drain,1
+finding (ok),baseline,,0,control requests_drain,1
+finding (ok),candidate,,0,control no_error_replies,1
+finding (ok),baseline,,0,control no_error_replies,1
+finding (ok),candidate,,0,control writes_add_up,1
+finding (ok),baseline,,0,control writes_add_up,1
+finding (ok),candidate,,0,control upsert_edges_complete,1
+finding (ok),baseline,,0,control upsert_edges_complete,1
+finding (ok),candidate,,0,control server_stays_up,1
+finding (ok),baseline,,0,control server_stays_up,1
+finding (ok),candidate,,0,build edge phase,1531.0
+finding (ok),baseline,,0,build edge phase,1523.0
+finding (ok),candidate,,0,build node phase,720.5
+finding (ok),baseline,,0,build node phase,752.5
+finding (ok),candidate,,0,build edge query 1 row,0.297
+finding (ok),baseline,,0,build edge query 1 row,0.287
+finding (ok),candidate,,0,build edge query 100 rows,0.465
+finding (ok),baseline,,0,build edge query 100 rows,0.434

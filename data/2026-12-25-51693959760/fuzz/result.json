@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "check": "fuzz",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "no check broke on the candidate",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:4d32663a18b623886d2952c51b36db53b0172030078c1068c83cbb64e5d99d67",
+    "commit": "be4e723432691e50442869094059137f81d4956c",
+    "label": "main@be4e723"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:c8284fd40c7168bd248df89ff18ab405630a91ca0db60fe56882cbd18e88a73d",
+    "commit": "a038a1ea2ec4dc80509b9a857807f488ba9dec26",
+    "label": "6.4.0"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-25T00:29:35Z",
+  "finished": "2026-12-25T00:50:58Z",
+  "findings": [],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.json"
+  ]
+}
