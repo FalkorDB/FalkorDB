@@ -231,6 +231,12 @@ what the review found, what was fixed, what was declined and why. A correction
 to a review goes in that note (or in the reply that declines a bot finding),
 not into `REVIEW.md`.
 
+After opening a PR, and after each push to it, wait for the AI reviews (Copilot,
+CodeRabbit) to finish and read their new comments. Check each one against the
+code. Fix the real problems, and reply on every thread with the fix or the reason
+for declining. Decline hardening of rare paths. Stop when a round finds nothing on
+a normal path; don't push again only to satisfy a bot.
+
 ## Issues, PRs and dependencies
 
 - Every PR closes an issue, and each PR in a stack closes its own. CI checks PRs
