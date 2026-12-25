@@ -15,9 +15,11 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SPLIT = ROOT / "tests" / "flow" / "test_matrix_split.py"
+WORKFLOWS = ROOT / ".github" / "workflows"
 RUN_SHARD = ROOT / "tests" / "flow" / "run_shard.py"
 
 
@@ -214,6 +216,23 @@ def test_a_file_that_ends_as_its_timeout_fires_is_stopped_without_an_error(reape
     shard_runner.stop_group(proc, 30)
     assert proc.returncode == 0
     assert time.monotonic() - start < 10  # nothing waited for the grace period
+
+
+def test_every_job_container_that_runs_the_shards_reaps_exited_processes():
+    # A job container's first process is `tail -f /dev/null`, which reaps
+    # nothing: what a stopped file leaves would stay in its process group as
+    # exited processes, and stop_group() would wait out its grace for them.
+    # --init makes docker-init that first process.
+    jobs = [
+        (path.name, name, job.get("container"))
+        for path in sorted(WORKFLOWS.glob("*.yml"))
+        for name, job in (yaml.safe_load(path.read_text()).get("jobs") or {}).items()
+        if any("run_shard.py" in (step.get("run") or "") for step in job.get("steps") or [])
+    ]
+    assert jobs, "no job runs run_shard.py: the search is wrong"
+    for workflow, name, container in jobs:
+        options = container.get("options", "") if isinstance(container, dict) else ""
+        assert "--init" in options.split(), f"{workflow}, job {name}: its container has no --init"
 
 
 class FakeServices(shard_runner.Services):

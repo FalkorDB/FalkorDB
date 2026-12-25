@@ -96,7 +96,13 @@ jobs:
     if: ${{ inputs.shards != '[]' }}
     name: ${{ inputs.flavour }}-flow shard ${{ matrix.shard.index }}/${{ matrix.shard.count }} (${{ inputs.server }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    container: ${{ inputs.build_image }}
+    container:
+      image: ${{ inputs.build_image }}
+      # --init makes docker-init the container's first process, and it reaps
+      # exited processes. Without it that is `tail -f /dev/null`, which never
+      # does: what a stopped file leaves would stay in its process group, and
+      # run_shard.py would wait out its whole grace period for it.
+      options: --init
     permissions:
       contents: read
     # A shard holds about five minutes of tests, and each file has a timeout

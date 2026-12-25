@@ -314,6 +314,10 @@ def signal_group(pgid, sig):
 
 
 def group_alive(pgid):
+    """True while a process of the group is left, an exited one included until
+    it is reaped. The CI jobs run with `docker --init`, whose first process
+    reaps the file's orphans; without it they would count here until the job
+    ends."""
     return signal_group(pgid, 0)
 
 

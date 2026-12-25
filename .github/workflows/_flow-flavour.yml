@@ -100,7 +100,11 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
-      options: --volume /var/run/docker.sock:/var/run/docker.sock
+      # --init makes docker-init the container's first process, and it reaps
+      # exited processes. Without it that is `tail -f /dev/null`, which never
+      # does: what a stopped file leaves would stay in its process group, and
+      # run_shard.py would wait out its whole grace period for it.
+      options: --init --volume /var/run/docker.sock:/var/run/docker.sock
     permissions:
       contents: read
       packages: read
@@ -241,7 +245,8 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
-      options: --volume /var/run/docker.sock:/var/run/docker.sock
+      # --init: as in the services job, so exited processes are reaped.
+      options: --init --volume /var/run/docker.sock:/var/run/docker.sock
     permissions:
       contents: read
       packages: read
