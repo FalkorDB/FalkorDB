@@ -162,8 +162,8 @@ Paths are under `graph/src/`. A query goes through the stages in this order:
 
 ### Replication
 
-When a replica applies a `GRAPH.EFFECT`, it uses the ids the primary sent. It may
-check them (is this id live? was it ever allocated?), but it never works out
+When a replica applies a `GRAPH.EFFECT`, it uses the ids the primary sent. It
+checks them (is this id live? was it ever allocated?), but it never works out
 which id it would have chosen: the C and Rust engines reuse freed ids in
 different orders. `GRAPH.BULK` is different: it replicates as the command itself,
 so its id allocation has to stay deterministic.
@@ -200,8 +200,10 @@ size it can reach. Give both in the PR's "Local review" note.
   and difference, and don't copy one into a `Vec` or a hash set to filter it or
   walk it. A `Vec` of ids fits when order or duplicates matter, or when the list
   has a small fixed limit; a small, short-lived membership set may be a hash set.
-- Keep state per node, not per path or per successor. Cloning a visited set for
-  each successor holds one copy for each path.
+- Keep state per path only when the answer needs it, as variable-length
+  traversal does for the relationships a path has used. Otherwise keep it per
+  node. Even then, share or undo the state instead of cloning it for each
+  successor.
 - Compare bytes as well as instructions. 50,000 consecutive ids hold 524 KB in a
   `Vec<u64>` that grew to fit them, and 8.7 KB in a `RoaringTreemap`.
 - When the arithmetic doesn't settle which structure to use, measure both: the

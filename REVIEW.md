@@ -46,7 +46,7 @@ sequence of them, or a workflow event.
 - **A collection that grows with the graph.** For a new `Vec`, hash set or
   `collect()` of ids or rows, ask for its bytes and its work per id at full size,
   and why an iterator, a count or a `RoaringTreemap` does not fit. State
-  cloned for each path is a finding, and so is a bitmap copied out id by id,
+  cloned for each path when the answer doesn't need it is a finding, and so is a bitmap copied out id by id,
   unless order, duplicates or a small fixed limit require it.
 - **Performance work** needs benchmark numbers against C, not a claim, and its
   cost on a normal graph as well as on the shape it speeds up.
