@@ -202,8 +202,11 @@ size it can reach. Give both in the PR's "Local review" note.
   has a small fixed limit; a small, short-lived membership set may be a hash set.
 - Keep state per node, not per path or per successor. Cloning a visited set for
   each successor holds one copy for each path.
-- Compare bytes as well as instructions. 50,000 ids take 400 KB in a `Vec<u64>`;
-  as a bitmap in the vector index's fold (#4487) they take 8.7 KB.
+- Compare bytes as well as instructions. 50,000 consecutive ids hold 524 KB in a
+  `Vec<u64>` that grew to fit them, and 8.7 KB in a `RoaringTreemap`.
+- When the arithmetic doesn't settle which structure to use, measure both: the
+  `bench` skill's "Comparing two data structures" counts instructions per id and
+  bytes held, without a server or a query.
 
 ## Lean proofs
 

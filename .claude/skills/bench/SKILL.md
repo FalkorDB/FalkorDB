@@ -1,6 +1,6 @@
 ---
 name: bench
-description: Run the bench/ per-query performance, regression and coverage loop against the C module. Use when asked to benchmark queries, check for perf regressions, or compare p99/memory with C.
+description: Run the bench/ per-query performance, regression and coverage loop against the C module. Use when asked to benchmark queries, check for perf regressions, compare p99/memory with C, or choose between two data structures by instructions and bytes held.
 ---
 
 # Bench loop
@@ -100,6 +100,43 @@ server, pid and query text.
 - Run-to-run noise is ~1-2% on instructions and wider on cycles; micro-queries
   (<400k instr) can read 1.07x on a single shot. The instruction ratio over three
   reps is the stable signal.
+
+## Comparing two data structures
+
+For a choice inside the `graph` crate (a `Vec` or a `RoaringTreemap`, one map or
+two), no query or server is needed. Write one `#[ignore]`d test that builds and
+uses each candidate, and read two counters that the test build already has:
+
+- **Instructions:** `crate::graph::graphblas::instr::read_instr()`, before and
+  after. macOS only; elsewhere it returns `None`.
+- **Bytes held:** `crate::graph::shared_vector::counting_allocator`. Call
+  `start()`, build the structure, and read `live_bytes()` and `allocations()`
+  while it is alive. It counts this thread's Rust allocations and shows what is
+  held, not the peak. GraphBLAS memory is not in it: use `memory_usage()` there.
+
+```bash
+cargo test --release -p graph --lib <test_name> -- --ignored --nocapture --test-threads=1
+```
+
+- **Report both numbers.** One alone can pick the wrong structure. 50,000
+  consecutive ids, added one at a time: a `Vec<u64>` holds 524,288 bytes and costs
+  12 instructions an id to build and 6 to walk; a `RoaringTreemap` holds 8,672
+  bytes and costs 104 and 92.
+- **Measure the whole path** the code takes: build, combine and every walk. The
+  structure that walks faster can cost more to build.
+- **Use real sizes and id patterns:** small, typical and the largest it must
+  serve, with dense and scattered ids. A bitmap's size depends on the pattern.
+- The instruction counter covers the whole process, so keep `--test-threads=1`
+  and run one measurement at a time.
+- Build inputs outside the measured part, pass inputs and results through
+  `std::hint::black_box`, and take the median of five runs.
+- A library's default path can be its slow one, so try its bulk operations before
+  ruling a structure out.
+
+Then check the winner on a real query with the loop above. Put the numbers in the
+PR's "Local review" note, and leave a one-off test out of the commit.
+`graph/src/graph/graphblas/me_delta_bench.rs` is an example worth keeping: its
+numbers explain a design choice in the code.
 
 ## Finding the current improvement targets
 

@@ -1,6 +1,6 @@
 ---
 name: build
-description: Build FalkorDB (Rust code plus its native GraphBLAS/RediSearch dependencies), and run formatting/lint checks. Use when asked to build or compile the project, set up native dependencies for the first time, regenerate the GraphBLAS PreJIT kernels, fix a build/compile/lint error, or run cargo fmt/clippy.
+description: Build FalkorDB (Rust code plus its native GraphBLAS, LAGraph and RediSearch dependencies), and run formatting/lint checks. Use when asked to build or compile the project, set up native dependencies for the first time, regenerate the GraphBLAS PreJIT kernels, fix a build/compile/lint error, or run cargo fmt/clippy.
 allowed-tools: Bash
 ---
 
