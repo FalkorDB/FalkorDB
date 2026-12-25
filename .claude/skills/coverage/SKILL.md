@@ -8,7 +8,7 @@ allowed-tools: Bash
 
 LLVM source-based coverage (`-C instrument-coverage`) over the same suites CI
 runs. `llvm-profdata`/`llvm-cov` must match the LLVM that built the binary —
-the devcontainer ships `llvm-profdata-22`/`llvm-cov-22`; locally use whatever
+the devcontainer ships `llvm-profdata-23`/`llvm-cov-23`; locally use whatever
 suffix matches your LLVM (drop the suffix if you only have one). Also needs
 `lcov` (`brew install lcov` / `apt install lcov`).
 
@@ -43,10 +43,10 @@ for bin in $(RUSTFLAGS="$COV_RUSTFLAGS" cargo test -p graph --no-run 2>&1 \
 done
 
 # merge the .profraw files and export lcov (libfalkordb.dylib on macOS)
-llvm-profdata-22 merge --sparse $(find . -name "*.profraw") -o cov.profdata
-llvm-cov-22 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov.txt.all
+llvm-profdata-23 merge --sparse $(find . -name "*.profraw") -o cov.profdata
+llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov.txt.all
 lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
-llvm-cov-22 report --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS   # console summary
+llvm-cov-23 report --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS   # console summary
 ```
 
 Narrow the run when you don't need whole-project numbers:
@@ -57,7 +57,7 @@ Narrow the run when you don't need whole-project numbers:
 
 ## Running outside a devcontainer
 
-The versioned `llvm-*-22` tools and `venv` at `/data/venv` live in the
+The versioned `llvm-*-23` tools and `venv` at `/data/venv` live in the
 devcontainer. To reproduce the exact CI environment from a plain host, run
 the same sequence inside the container image:
 
@@ -74,10 +74,10 @@ docker run --rm -v $(pwd):/workspace -w /workspace falkordb-dev bash -c "
   pytest tests/tck/test_tck.py -s
   TEST_OBJECTS=''
   for bin in \$(RUSTFLAGS=\"\$CF\" cargo test -p graph --no-run 2>&1 | grep -w Executable | grep -oE 'target/debug/deps/[^)]+'); do TEST_OBJECTS=\"\$TEST_OBJECTS -object \$bin\"; done
-  llvm-profdata-22 merge --sparse \$(find . -name '*.profraw') -o cov.profdata
-  llvm-cov-22 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so \$TEST_OBJECTS > codecov.txt.all
+  llvm-profdata-23 merge --sparse \$(find . -name '*.profraw') -o cov.profdata
+  llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so \$TEST_OBJECTS > codecov.txt.all
   lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
-  llvm-cov-22 report --instr-profile cov.profdata target/debug/libfalkordb.so \$TEST_OBJECTS
+  llvm-cov-23 report --instr-profile cov.profdata target/debug/libfalkordb.so \$TEST_OBJECTS
 "
 ```
 
@@ -89,5 +89,3 @@ docker run --rm -v $(pwd):/workspace -w /workspace falkordb-dev bash -c "
 - Browse locally with `genhtml codecov.txt -o cov_html`.
 - Flow tests require the instrumented debug build to exist first.
 - Outside the devcontainer, the first run is slow because it builds the image.
-
-If coverage fails, report the errors clearly and help diagnose.

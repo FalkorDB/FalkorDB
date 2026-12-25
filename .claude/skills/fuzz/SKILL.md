@@ -12,11 +12,12 @@ full local sequence below end-to-end.
 
 ## 1. Toolchain setup (one-time / per environment)
 
-`cargo-fuzz` requires the nightly toolchain plus LLVM tools:
+`cargo-fuzz` requires the nightly toolchain plus LLVM tools. Select nightly per
+command (`cargo +nightly`, or `RUSTUP_TOOLCHAIN=nightly ./fuzz.sh`) rather than
+with `rustup default`, which changes every project on the machine:
 
 ```bash
-rustup default nightly
-rustup component add llvm-tools-preview
+rustup toolchain install nightly --component llvm-tools-preview
 cargo install cargo-fuzz --version <CARGO_FUZZ_VERSION> --locked
 ```
 Check the currently-pinned `CARGO_FUZZ_VERSION` in `.github/workflows/rust-pr.yml`
@@ -47,15 +48,15 @@ flag with macOS's linker):
 ```bash
 export RUSTFLAGS="-C link-arg=-Wl,--allow-multiple-definition"   # Linux/CI only
 
-CXX=clang++ CARGO_PROFILE_RELEASE_LTO=false cargo fuzz run fuzz_target_runtime -- -max_total_time=<seconds>
-CXX=clang++ CARGO_PROFILE_RELEASE_LTO=false cargo fuzz cmin fuzz_target_runtime      # minimize the corpus
-CXX=clang++ CARGO_PROFILE_RELEASE_LTO=false cargo fuzz coverage fuzz_target_runtime  # generate coverage data
+CXX=clang++ CARGO_PROFILE_RELEASE_LTO=false cargo +nightly fuzz run fuzz_target_runtime -- -max_total_time=<seconds>
+CXX=clang++ CARGO_PROFILE_RELEASE_LTO=false cargo +nightly fuzz cmin fuzz_target_runtime      # minimize the corpus
+CXX=clang++ CARGO_PROFILE_RELEASE_LTO=false cargo +nightly fuzz coverage fuzz_target_runtime  # generate coverage data
 ```
 Then render an HTML coverage report. Resolve `llvm-cov` from the active Rust
 toolchain (via `llvm-tools-preview`) rather than a system one, exactly as CI
 does, to avoid version skew; the target triple differs by OS:
 ```bash
-LLVM_COV=$(find "$(rustc --print sysroot)" -name llvm-cov -type f | head -1)
+LLVM_COV=$(find "$(rustc +nightly --print sysroot)" -name llvm-cov -type f | head -1)
 
 # Linux
 "$LLVM_COV" show -format=html -instr-profile=fuzz/coverage/fuzz_target_runtime/coverage.profdata \
@@ -73,7 +74,7 @@ LLVM_COV=$(find "$(rustc --print sysroot)" -name llvm-cov -type f | head -1)
 A failing run writes a repro case to `fuzz/artifacts/fuzz_target_runtime/`.
 Reproduce and debug it directly:
 ```bash
-cargo fuzz run fuzz_target_runtime fuzz/artifacts/fuzz_target_runtime/<crash-file>
+cargo +nightly fuzz run fuzz_target_runtime fuzz/artifacts/fuzz_target_runtime/<crash-file>
 ```
 Combine with the `debug` skill (lldb/gdb, panic behavior) once you can
 reproduce it — cargo-fuzz binaries are plain executables you can attach a

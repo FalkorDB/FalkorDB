@@ -7,7 +7,7 @@ allowed-tools: Bash
 # Test
 
 All Python suites require the virtualenv. Locally it's `./venv` (create once
-with `python3 -m venv venv && pip install -r tests/requirements.txt`); inside
+with `python3 -m venv venv && venv/bin/pip install -r tests/requirements.txt`); inside
 the devcontainer/CI it lives at `/data/venv`. The activation lines below fall
 back between the two so they work in either environment. The module must be
 built first (`cargo build`, see the `build` skill) for anything that loads
@@ -72,9 +72,8 @@ spawned per test class by `tests/infra`.
 
 - CI (`rust-pr.yml`) runs all of the above per PR/push, plus fuzzing and
   coverage — see the `fuzz`, `profile`, and `coverage` skills for those.
-- Some flow tests against the replica (`-svc`) are known-flaky under
-  ASAN/coverage instrumentation due to a pre-existing concurrency race
-  (`atomic_refcell` "already mutably borrowed"); if only those fail under
-  those configurations, re-run before treating it as a regression.
-
-If tests fail, analyze the output and help the user understand what went wrong.
+- Call a failure flaky only when an open issue names that test and that symptom.
+- "Behaviour is unchanged" is a claim about results. Show it by running the
+  queries on both builds, and against the C engine (`:edge-c`) where parity is
+  claimed; a diff or an identical `GRAPH.EXPLAIN` does not show it. Build the two
+  sides in separate target directories and check with `cmp` that the modules differ.
