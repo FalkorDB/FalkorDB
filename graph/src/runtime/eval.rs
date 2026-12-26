@@ -235,28 +235,56 @@ impl NeighborIter {
 
     /// Returns the neighbours of `node`. The returned slice is valid until
     /// the next call to `neighbors`.
+    ///
+    /// Polls the query timeout/memory limits while filling the buffer: a
+    /// single node can have millions of neighbours, and buffering its whole
+    /// row must not run unchecked before the caller's per-relationship
+    /// checks get a chance to run.
     fn neighbors(
         &mut self,
+        rt: &Runtime<'_>,
         node: u64,
-    ) -> &[u64] {
+    ) -> Result<&[u64], String> {
         self.buf.clear();
+        let mut collected: u64 = 0;
         for it in &mut self.fwd {
             it.seek(node, node);
             for (_, col) in it.by_ref() {
                 self.buf.push(col);
+                collected += 1;
+                if collected.is_multiple_of(SHORTEST_PATH_CHECK_INTERVAL) {
+                    rt.check_timeout()?;
+                    rt.check_mem_capacity()?;
+                }
             }
         }
         for it in &mut self.bwd {
             it.seek(node, node);
             for (_, col) in it.by_ref() {
                 self.buf.push(col);
+                collected += 1;
+                if collected.is_multiple_of(SHORTEST_PATH_CHECK_INTERVAL) {
+                    rt.check_timeout()?;
+                    rt.check_mem_capacity()?;
+                }
             }
         }
         if self.dedup {
+            // The sort itself cannot be interrupted; for a large row, check
+            // the limits on both sides of it so an expired query stops here
+            // instead of going on to expand the row.
+            let large_row = collected > SHORTEST_PATH_CHECK_INTERVAL;
+            if large_row {
+                rt.check_timeout()?;
+                rt.check_mem_capacity()?;
+            }
             self.buf.sort_unstable();
             self.buf.dedup();
+            if large_row {
+                rt.check_timeout()?;
+            }
         }
-        &self.buf
+        Ok(&self.buf)
     }
 }
 
@@ -2027,7 +2055,7 @@ impl<'a> ExprEval<'a> {
             let depth = if expand_fwd { df } else { db } + 1;
             next.clear();
             for &cur in front {
-                for &nb in nbrs.neighbors(cur) {
+                for &nb in nbrs.neighbors(rt, cur)? {
                     // Polled per relationship, not per level: one node with
                     // millions of relationships must not run unchecked.
                     iters += 1;
