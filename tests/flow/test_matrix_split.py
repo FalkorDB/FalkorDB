@@ -35,11 +35,24 @@ suitable for `>> $GITHUB_OUTPUT`.
 `--only FILE` keeps only the entries FILE names, one test file per line as
 Auryn's test selection prints them (`tests/flow/test_xyz.py`, the .py always
 there); the pull-request run passes it (rust-pr.yml, `select-tests`). Either
-bucket may then be empty: its matrix jobs skip on `[]`."""
+bucket may then be empty: its matrix jobs skip on `[]`.
+
+`shards=<json>` packs the same files into shards, one CI job each (see
+tests/flow/run_shard.py), so a job's start-up is paid per shard rather than
+per file. For each flavour that runs the flow tests (release, a-sanitizer,
+coverage) it holds three lists of shards: `services` and `spawn` for the image
+vehicle's two buckets, `all` for the artifact vehicle's single matrix. A shard
+is {"index", "count", "seconds", "files"}. Files are packed longest first into
+the shard with the least work so far, by their seconds in
+tests/flow/durations.json; a file the table does not know counts as its
+flavour's median, so a stale table only unbalances the shards. The shard count
+aims at `--shard-seconds` of tests each (default 300)."""
 
 import json
+import math
 import os
 import re
+import statistics
 import sys
 
 # GitHub Actions caps one workflow run's matrix at 256 jobs and drops the rest
@@ -48,6 +61,11 @@ import sys
 # its own budget and runs both buckets on one architecture.
 GHA_MATRIX_CAP = 256
 MAX_ARCHS = 1
+
+# The flavours the flow tests run under, as the callers name them, and the
+# seconds of tests a shard aims at (`--shard-seconds`).
+FLAVOURS = ("release", "a-sanitizer", "coverage")
+SHARD_SECONDS = 300
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -147,6 +165,57 @@ def needs_spawn(path):
     return False
 
 
+def durations():
+    """{flavour: {file: seconds}} from tests/flow/durations.json."""
+    path = os.path.join(REPO_ROOT, "tests", "flow", "durations.json")
+    with open(path, encoding="utf-8") as f:
+        table = json.load(f)
+    return {flavour: table.get(flavour, {}) for flavour in FLAVOURS}
+
+
+def pack(files, seconds, target):
+    """Pack `files` into shards of about `target` seconds of tests each.
+
+    `seconds` maps a file to its run time; a file it lacks counts as the
+    median of the times it has. Longest first, each file goes to the shard
+    with the least work so far. Every file lands in exactly one shard, which
+    is checked here: a file no shard runs is a test that silently stops
+    running."""
+    if not files:
+        return []
+    known = [s for s in seconds.values() if s is not None]
+    default = statistics.median(known) if known else 1
+    # A file under a second still costs its start-up: count it as one.
+    cost = {f: max(seconds.get(f, default), 1) for f in files}
+    count = max(1, min(len(files), math.ceil(sum(cost.values()) / target)))
+    shards = [{"seconds": 0, "files": []} for _ in range(count)]
+    for f in sorted(files, key=lambda f: (-cost[f], f)):
+        shard = min(shards, key=lambda s: s["seconds"])
+        shard["files"].append(f)
+        shard["seconds"] += cost[f]
+    packed = [f for s in shards for f in s["files"]]
+    if sorted(packed) != sorted(files) or len(set(packed)) != len(packed):
+        raise SystemExit("error: shard packing lost or repeated a file")
+    return [
+        {"index": i + 1, "count": count, "seconds": round(s["seconds"]),
+         "files": sorted(s["files"])}
+        for i, s in enumerate(sorted(shards, key=lambda s: -s["seconds"]))
+    ]
+
+
+def shards_for(services, spawn, target):
+    """The `shards` output: {flavour: {"services", "spawn", "all": [shard]}}."""
+    table = durations()
+    return {
+        flavour: {
+            "services": pack(services, table[flavour], target),
+            "spawn": pack(spawn, table[flavour], target),
+            "all": pack(services + spawn, table[flavour], target),
+        }
+        for flavour in FLAVOURS
+    }
+
+
 def main():
     os.chdir(REPO_ROOT)
     args = sys.argv[1:]
@@ -159,8 +228,15 @@ def main():
         with open(args[i + 1]) as f:
             only = {line.strip() for line in f if line.strip()}
         del args[i:i + 2]
+    target = SHARD_SECONDS
+    if "--shard-seconds" in args:
+        i = args.index("--shard-seconds")
+        target = int(args[i + 1])
+        del args[i:i + 2]
+        if target <= 0:
+            sys.exit("error: --shard-seconds must be positive")
     if args:
-        sys.exit(f"usage: {sys.argv[0]} [--list | --only FILE]")
+        sys.exit(f"usage: {sys.argv[0]} [--list | [--only FILE] [--shard-seconds N]]")
 
     services, spawn = [], []
     for entry in flow_files():
@@ -177,14 +253,22 @@ def main():
     # `test_files` is the union for callers that don't care about the split
     # (coverage-flow runs against a locally-built .so, no docker involved).
     print(f"test_files={json.dumps(services + spawn)}")
+    shards = shards_for(services, spawn, target)
+    print(f"shards={json.dumps(shards)}")
     # On stderr so it shows up in the GHA log without polluting $GITHUB_OUTPUT.
     print(f"  services: {len(services)}, spawn: {len(spawn)}", file=sys.stderr)
+    for flavour, buckets in shards.items():
+        counts = ", ".join(f"{bucket} {len(s)}" for bucket, s in buckets.items())
+        print(f"  {flavour} shards: {counts}", file=sys.stderr)
 
     # GitHub caps a workflow run at 256 matrix jobs and SILENTLY DROPS the
     # over-budget cells — the ceiling arrives as tests quietly ceasing to run,
     # not as a red X. Each _flow-flavour.yml call runs both buckets on one
     # architecture. Fail loudly instead, so the cap announces itself the first
     # time it is reached.
+    #
+    # rust-push.yml still runs one cell per file (`test_files`), so the file
+    # count is the worst case; a call of the shard matrices is far below it.
     worst_case = (len(services) + len(spawn)) * MAX_ARCHS
     if worst_case > GHA_MATRIX_CAP:
         print(
