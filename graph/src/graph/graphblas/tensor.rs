@@ -1743,9 +1743,11 @@ pub struct Iter<'a> {
     base: BaseIter,
     src: u64,
     dest: u64,
-    /// Buffered, ascending edge ids for the current multi-edge pair.
-    buf: Vec<u64>,
-    buf_pos: usize,
+    /// Live stream of ascending edge ids for the current multi-edge pair.
+    /// Streamed, not buffered: a pair can hold millions of parallel edges,
+    /// and collecting them before the first yield would allocate unchecked
+    /// between a caller's timeout/memory polls.
+    ids: Option<versioned_matrix::Iter<BoolExtract>>,
 }
 
 impl<'a> Iter<'a> {
@@ -1764,8 +1766,7 @@ impl<'a> Iter<'a> {
             },
             src: 0,
             dest: 0,
-            buf: Vec::new(),
-            buf_pos: 0,
+            ids: None,
         }
     }
 
@@ -1778,8 +1779,8 @@ impl<'a> Iter<'a> {
     /// first, so doing it per row makes the scan cost far more than the rows
     /// it visits.
     ///
-    /// The buffered multi-edge ids belong to the pair the iterator was sitting
-    /// on, so they are dropped here — after a seek the next `next()` must start
+    /// The multi-edge id stream belongs to the pair the iterator was sitting
+    /// on, so it is dropped here — after a seek the next `next()` must start
     /// from the new range.
     pub fn seek(
         &mut self,
@@ -1790,8 +1791,7 @@ impl<'a> Iter<'a> {
             BaseIter::Forward(it) => it.seek(min_row, max_row),
             BaseIter::Backward(it) => it.seek(min_row, max_row),
         }
-        self.buf.clear();
-        self.buf_pos = 0;
+        self.ids = None;
     }
 }
 
@@ -1799,11 +1799,12 @@ impl Iterator for Iter<'_> {
     type Item = (u64, u64, u64);
 
     fn next(&mut self) -> Option<Self::Item> {
-        // Drain buffered (ascending) edge ids for the current multi-edge pair.
-        if self.buf_pos < self.buf.len() {
-            let id = self.buf[self.buf_pos];
-            self.buf_pos += 1;
-            return Some((self.src, self.dest, id));
+        // Drain the current multi-edge pair's ids, ascending, one at a time.
+        if let Some(ids) = &mut self.ids {
+            if let Some((_, id)) = ids.next() {
+                return Some((self.src, self.dest, id));
+            }
+            self.ids = None;
         }
 
         // Next base pair, oriented as (src, dest) with its inline value.
@@ -1835,23 +1836,19 @@ impl Iterator for Iter<'_> {
 
             if inline == MULTI_EDGE {
                 // Multi-edge pair: all ids live in `me`, already in ascending
-                // column (edge-id) order.
+                // column (edge-id) order. Stream them live, as `get` does,
+                // instead of collecting the pair first.
                 let (block, key) = compound_key(self.src, self.dest);
-                self.buf.clear();
-                if let Some(me) = self.t.me_block(block) {
-                    for (_, id) in me.iter(key, key) {
-                        self.buf.push(id);
-                    }
-                }
+                let mut ids = self.t.me_block(block).map(|me| me.iter(key, key));
                 // Promotion completeness says a MULTI_EDGE pair always has ids in
                 // `me`. If one does not — a corrupt or partially decoded tensor —
                 // skip the pair rather than panicking on a read path, which is what
                 // `get` already does for a missing block.
-                let Some(&id) = self.buf.first() else {
+                let Some((_, id)) = ids.as_mut().and_then(Iterator::next) else {
                     debug_assert!(false, "MULTI_EDGE pair ({src}, {dest}) has no ids in `me`");
                     continue;
                 };
-                self.buf_pos = 1;
+                self.ids = ids;
                 return Some((self.src, self.dest, id));
             }
             return Some((self.src, self.dest, inline));
@@ -2823,7 +2820,7 @@ mod tests {
     /// live deltas rather than a freshly committed tensor.
     ///
     /// Deltas matter here because the two paths reach `me` differently: `iter`
-    /// buffers a row's identifiers, these count them through a shared cursor
+    /// streams a pair's identifiers, these count them through a shared cursor
     /// that is re-seeked, and a re-seek is exactly where a skipped delta layer
     /// would show up as a lost edge.
     #[test]
@@ -2890,5 +2887,31 @@ mod tests {
             "fixture is not exercising deletion: no edge was removed"
         );
         check(&t, "pending add and delete");
+    }
+    /// Multi-edge ids stream in ascending order between single-edge pairs,
+    /// forward and backward, and a seek mid-pair drops the remainder.
+    #[test]
+    fn iter_streams_multi_edge_ids_and_seek_drops_remainder() {
+        ensure_init();
+        let mut t = Tensor::new(8, 8);
+        t.set_all_from_slices(
+            &[0, 0, 0, 0, 1, 2],
+            &[1, 2, 2, 2, 2, 3],
+            &[10, 20, 21, 22, 30, 40],
+        );
+        t.wait();
+        assert_eq!(
+            t.iter(0, 0, false).collect::<Vec<_>>(),
+            vec![(0, 1, 10), (0, 2, 20), (0, 2, 21), (0, 2, 22)]
+        );
+        assert_eq!(
+            t.iter(2, 2, true).collect::<Vec<_>>(),
+            vec![(0, 2, 20), (0, 2, 21), (0, 2, 22), (1, 2, 30)]
+        );
+        let mut it = t.iter(0, 0, false);
+        assert_eq!(it.next(), Some((0, 1, 10)));
+        assert_eq!(it.next(), Some((0, 2, 20)));
+        it.seek(2, 2);
+        assert_eq!(it.collect::<Vec<_>>(), vec![(2, 3, 40)]);
     }
 }
