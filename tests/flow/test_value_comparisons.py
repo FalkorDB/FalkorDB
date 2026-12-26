@@ -94,6 +94,11 @@ class testValueComparison(FlowTestsBase):
         actual_result = self.graph.query(query)
         assert actual_result.result_set[0][0] == None
 
+        # A negation whose result is null is also a valid boolean operand (#4042).
+        query = """RETURN true AND -null"""
+        actual_result = self.graph.query(query)
+        self.env.assertEqual(actual_result.result_set[0][0], None)
+
         # Test two NULL values
         query = """RETURN NULL AND NULL"""
         actual_result = self.graph.query(query)
@@ -122,6 +127,11 @@ class testValueComparison(FlowTestsBase):
         query = """RETURN NULL OR NULL"""
         actual_result = self.graph.query(query)
         assert actual_result.result_set[0][0] == None
+
+        # A negated parameter that is null is a valid operand (#4042).
+        query = """RETURN -$p OR false"""
+        actual_result = self.graph.query(query, params={"p": None})
+        self.env.assertEqual(actual_result.result_set[0][0], None)
 
     # Verify that XOR conditions on true, false, and NULL values evaluate appropriately
     def test_XOR_truth_tables(self):
@@ -156,6 +166,11 @@ class testValueComparison(FlowTestsBase):
         query = """RETURN NOT NULL"""
         actual_result = self.graph.query(query)
         assert actual_result.result_set[0][0] == None
+
+        # A negation whose result is null is a valid operand (#4042).
+        query = """RETURN NOT -null"""
+        actual_result = self.graph.query(query)
+        self.env.assertEqual(actual_result.result_set[0][0], None)
 
     def test_coalesce(self):
         query = """MATCH (n) RETURN COALESCE(n.a, n.b, n.c)"""
