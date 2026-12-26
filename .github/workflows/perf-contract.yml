@@ -12,7 +12,7 @@ on:
     # Everything these tests read: the toolset, the suites not yet moved into
     # bench/, every workflow some tests parse: the perf ones (this file
     # included), rust-pr.yml, benchmark-cov.yml and release-tag.yml, and the
-    # flow-test shard scripts.
+    # flow-test shard scripts and the workflows that run them.
     paths:
       - "bench/**"
       - "tests/perf/**"
@@ -24,6 +24,8 @@ on:
       - "tests/flow/test_matrix_split.py"
       - "tests/flow/run_shard.py"
       - "tests/flow/durations.json"
+      - ".github/workflows/_flow-flavour.yml"
+      - ".github/workflows/_flow-artifact.yml"
   merge_group:
 
 permissions:
