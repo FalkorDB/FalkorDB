@@ -322,12 +322,20 @@ fn js_to_value_level(
 
     // BigInt → Int
     if val.is_big_int() {
+        let ctx = val.ctx().clone();
         let big_int = val
+            .clone()
             .try_into_big_int()
             .map_err(|_| "Failed to convert BigInt".to_string())?;
         let i = big_int
             .to_i64()
             .map_err(|_| "BigInt out of i64 range".to_string())?;
+        let round_trip = rquickjs::BigInt::from_i64(ctx.clone(), i)
+            .and_then(|b| b.into_js(&ctx))
+            .map_err(|_| "Failed to convert BigInt".to_string())?;
+        if !val.strict_eq(&round_trip) {
+            return Err("BigInt out of i64 range".to_string());
+        }
         return Ok(Value::Int(i));
     }
 
@@ -680,6 +688,36 @@ mod nesting_tests {
                 panic!("an array converts to a list");
             };
             assert_eq!(items.len(), 100_000);
+        });
+    }
+
+    #[test]
+    fn bigint_outside_i64_range_returns_error() {
+        in_js_on_worker_stack(|ctx| {
+            for script in [
+                "2n ** 63n",
+                "2n ** 64n + 3n",
+                "-(2n ** 63n) - 1n",
+                "-(2n ** 64n)",
+            ] {
+                let val: JsValue = ctx.eval(script).unwrap();
+                assert_eq!(
+                    js_to_value(val),
+                    Err("BigInt out of i64 range".to_string()),
+                    "{script}"
+                );
+            }
+
+            for (script, expected) in [
+                ("2n ** 63n - 1n", i64::MAX),
+                ("-(2n ** 63n)", i64::MIN),
+                ("0n", 0),
+                ("42n", 42),
+                ("-42n", -42),
+            ] {
+                let val: JsValue = ctx.eval(script).unwrap();
+                assert_eq!(js_to_value(val), Ok(Value::Int(expected)), "{script}");
+            }
         });
     }
 }
