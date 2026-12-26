@@ -279,6 +279,10 @@ const LIST_LOOP_CHUNK: usize = BATCH_SIZE;
 /// Smallest chunk the columnar path is tried on. Below it, building a batch
 /// costs more than the per-element tree walks it saves.
 const LIST_LOOP_VECTOR_MIN: usize = 16;
+/// Relationships visited between query timeout/memory checks in the
+/// `shortestPath` searches; mirrors `PATH_ALGO_CHECK_INTERVAL` in
+/// `functions::algo_procedures`.
+const SHORTEST_PATH_CHECK_INTERVAL: u64 = 1024;
 
 /// The body of one list comprehension (`[x IN l WHERE p | e]`) or quantifier
 /// (`any(x IN l WHERE p)`) evaluation, run over the list a chunk at a time by
@@ -1927,7 +1931,8 @@ impl<'a> ExprEval<'a> {
         } else {
             NeighborIter::new(&g, rel_types, false)
         };
-        Ok(self.bfs_shortest_path(
+        self.bfs_shortest_path(
+            rt,
             &g,
             &mut fwd_nbrs,
             &mut bwd_nbrs,
@@ -1938,7 +1943,7 @@ impl<'a> ExprEval<'a> {
             rel_types,
             min_hops,
             directed,
-        ))
+        )
     }
 
     /// Bidirectional BFS to find a single shortest path between two nodes.
@@ -1962,6 +1967,7 @@ impl<'a> ExprEval<'a> {
     #[allow(clippy::too_many_arguments)]
     fn bfs_shortest_path(
         &self,
+        rt: &Runtime<'_>,
         g: &crate::graph::graph::Graph,
         fwd_nbrs: &mut NeighborIter,
         bwd_nbrs: &mut NeighborIter,
@@ -1972,7 +1978,7 @@ impl<'a> ExprEval<'a> {
         rel_types: &[ArcStr],
         min_hops: u32,
         directed: bool,
-    ) -> Value {
+    ) -> Result<Value, String> {
         use crate::graph::graph::{NodeId, RelationshipId};
 
         let src = u64::from(src_id);
@@ -1982,7 +1988,9 @@ impl<'a> ExprEval<'a> {
         // caller): return the shortest cycle back to the same node, as
         // allShortestPaths already does, instead of Null.
         if src == dst {
-            return Self::bfs_shortest_cycle(g, src_id, max_level, rel_types, min_hops, directed);
+            return Self::bfs_shortest_cycle(
+                rt, g, src_id, max_level, rel_types, min_hops, directed,
+            );
         }
 
         // (parent, depth) per visited node, keyed only by visited nodes
@@ -1995,6 +2003,7 @@ impl<'a> ExprEval<'a> {
         let mut f_front: Vec<u64> = vec![src];
         let mut b_front: Vec<u64> = vec![dst];
         let mut next: Vec<u64> = Vec::new();
+        let mut iters: u64 = 0;
         let mut df: u64 = 0; // completed forward depth
         let mut db: u64 = 0; // completed backward depth
 
@@ -2003,8 +2012,11 @@ impl<'a> ExprEval<'a> {
         let mut meet: Option<(u64, u64)> = None;
 
         while meet.is_none() {
+            // One timeout check per level: a large reachable component
+            // must not hold the worker past the query deadline.
+            rt.check_timeout()?;
             if f_front.is_empty() || b_front.is_empty() || df + db >= max_level {
-                return Value::Null;
+                return Ok(Value::Null);
             }
             let expand_fwd = f_front.len() <= b_front.len();
             let (front, own, other, nbrs) = if expand_fwd {
@@ -2016,6 +2028,13 @@ impl<'a> ExprEval<'a> {
             next.clear();
             for &cur in front {
                 for &nb in nbrs.neighbors(cur) {
+                    // Polled per relationship, not per level: one node with
+                    // millions of relationships must not run unchecked.
+                    iters += 1;
+                    if iters.is_multiple_of(SHORTEST_PATH_CHECK_INTERVAL) {
+                        rt.check_timeout()?;
+                        rt.check_mem_capacity()?;
+                    }
                     // Not using the Entry API: the common case is an
                     // already-visited neighbour, which Entry would allocate
                     // a hash slot probe closure for; contains+insert reads
@@ -2067,7 +2086,7 @@ impl<'a> ExprEval<'a> {
 
         // Enforce min_hops: path must have at least min_hops edges
         if (path_nodes.len() - 1) < min_hops as usize {
-            return Value::Null;
+            return Ok(Value::Null);
         }
 
         // Build alternating node/relationship path
@@ -2087,7 +2106,7 @@ impl<'a> ExprEval<'a> {
             path.push(Value::Node(to));
         }
 
-        Value::Path(Arc::new(path))
+        Ok(Value::Path(Arc::new(path)))
     }
 
     /// Shortest cycle through `src_id` for a same-node `shortestPath()`.
@@ -2104,13 +2123,14 @@ impl<'a> ExprEval<'a> {
     /// cycles such as a triangle are found. Edge ids are carried through
     /// reconstruction so parallel relationships stay distinct.
     fn bfs_shortest_cycle(
+        rt: &Runtime<'_>,
         g: &crate::graph::graph::Graph,
         src_id: crate::graph::graph::NodeId,
         max_level: u64,
         rel_types: &[ArcStr],
         min_hops: u32,
         directed: bool,
-    ) -> Value {
+    ) -> Result<Value, String> {
         use crate::graph::graph::{EdgeDirection, NodeId, RelationshipId};
 
         let src = u64::from(src_id);
@@ -2125,6 +2145,7 @@ impl<'a> ExprEval<'a> {
         let mut depth: u64 = 0;
         // Undirected best cycle: (length, from, to, closing edge).
         let mut best: Option<(u64, u64, u64, RelationshipId)> = None;
+        let mut iters: u64 = 0;
 
         let build_path = |parent: &rustc_hash::FxHashMap<
             u64,
@@ -2174,6 +2195,8 @@ impl<'a> ExprEval<'a> {
         };
 
         while !front.is_empty() && depth < max_level {
+            // One timeout check per level, as in the bidirectional search.
+            rt.check_timeout()?;
             if let Some((best_len, _, _, _)) = best
                 && 2 * depth + 1 >= best_len
             {
@@ -2191,6 +2214,13 @@ impl<'a> ExprEval<'a> {
                 for (edge_src, edge_dst, edge_id) in
                     g.get_node_relationships_by_type(cur_node, rel_types, direction)
                 {
+                    // Polled per relationship, not per level: one node with
+                    // millions of relationships must not run unchecked.
+                    iters += 1;
+                    if iters.is_multiple_of(SHORTEST_PATH_CHECK_INTERVAL) {
+                        rt.check_timeout()?;
+                        rt.check_mem_capacity()?;
+                    }
                     let nb = if directed {
                         if edge_src != cur_node {
                             continue;
@@ -2204,7 +2234,7 @@ impl<'a> ExprEval<'a> {
                     if directed {
                         if nb == src {
                             if depth + 1 >= min_level {
-                                return build_path(&parent, cur, src, edge_id);
+                                return Ok(build_path(&parent, cur, src, edge_id));
                             }
                             continue;
                         }
@@ -2245,9 +2275,9 @@ impl<'a> ExprEval<'a> {
             depth += 1;
         }
 
-        best.map_or(Value::Null, |(_, from, to, closing)| {
+        Ok(best.map_or(Value::Null, |(_, from, to, closing)| {
             build_path(&parent, from, to, closing)
-        })
+        }))
     }
 
     pub(crate) fn eval_map_projection<R: RowView + ?Sized>(
