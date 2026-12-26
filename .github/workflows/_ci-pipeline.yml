@@ -132,7 +132,7 @@ jobs:
             echo "Every flow test: $(echo "$hit" | tr '\n' ' ')changed."
           fi
 
-      # Auryn 1.4.0 runs flow files as tests (FalkorDB/Auryn#1057). If this step
+      # Auryn runs flow files as tests (1.4.0+, FalkorDB/Auryn#1057). If this step
       # fails, the run falls back to every file.
       #
       # run-all-above: never by count. Auryn also lists tests it finds in the
@@ -147,9 +147,9 @@ jobs:
         id: auryn
         if: ${{ steps.paths.outputs.all != 'true' }}
         continue-on-error: true
-        uses: FalkorDB/auryn-test-impact@51dce304eaba87f83998f0ea38148ddb28b7cff6 # v1.6.5
+        uses: FalkorDB/auryn-test-impact@633e0ab147922af0d9d6790ba70dddad46fb0271 # v1.10.0
         with:
-          auryn-version: "1.4.0"
+          auryn-version: "1.9.6"
           runners: flow
           run-all-above: "100000"
           comment: "false"
