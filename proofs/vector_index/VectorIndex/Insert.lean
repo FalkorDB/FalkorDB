@@ -16,8 +16,12 @@ A write edits the stored graph (`Stored`, in `SearchGraph.lean`) in this order:
 | `applyAll` | the edits of one step, one after the other |
 | `insert` | `GraphWriter::insert`: a record's removal and its repairs, the new record, its reverse links |
 | `tombstone` | `GraphWriter::insert_tombstone` |
+| `tombstonesAtOnce` | `GraphWriter::insert_tombstones`: `tombstone` for each id with a record, the rest at once |
+| `insertAsIs` | `GraphWriter::insert_as_is`: a record a newer graph decides, with the links given |
 
 What the model leaves out:
+- Which ids a newer graph decides: the writer never scores, relinks or edits them, which only the
+  choices read.
 - Which links are chosen. `Choice` holds the edits, any at all, as a function of the graph they
   start from. So the claim holds whatever the search, the prune, the repair and the guard pick.
 - The in-links `GraphWriter` keeps, which only the choices read.
@@ -47,7 +51,7 @@ def apply (g : Stored) : Edit → Stored
   | .links id links => if (g.records id).isSome then g.setLinks id links else g
   | .entryPoint id => if (g.records id).isSome then g.setEntryPoint id else g
 
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::set_or_prune` [CONDITIONAL] Insert.applyAll: applyAll_entry, whatever the prune leaves; as GraphWriter::set_links; the links it leaves are tested by a_reverse_link_uses_the_room_then_prunes and a_prune_replaces_a_dead_link_and_the_guard_asks_the_neighbours
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::set_or_prune` [CONDITIONAL] Insert.applyAll: applyAll_entry, whatever the prune leaves; as GraphWriter::set_links; the links it leaves are tested by a_reverse_link_uses_the_room_then_prunes, a_prune_replaces_a_dead_link_and_the_guard_asks_the_neighbours and a_prune_keeps_ids_a_newer_graph_decides_while_there_is_room; the live ids a decided id cut past the room led to go to the guard, tested by the same
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::guard` [CONDITIONAL] Insert.applyAll: applyAll_entry; as GraphWriter::set_links; what it keeps reachable is tested by rewrites_strand_no_id
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::relink` [CONDITIONAL] Insert.applyAll: applyAll_entry; as GraphWriter::set_links; its choice is tested by a_stranded_id_goes_to_the_closest_host_with_room_or_a_link_to_spare and the_last_resort_looks_at_a_capped_number_of_records
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::link_from` [CONDITIONAL] Insert.applyAll: applyAll_entry; as GraphWriter::relink
@@ -68,7 +72,7 @@ structure Choice where
 def remove (c : Choice) (g : Stored) (x : EntityId) : Stored :=
   applyAll (g.removeRecord x) (c.repairs (g.removeRecord x) x)
 
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::insert` [CONDITIONAL] Insert.insert: insert_entry, writeEntries (#4315's WriteEntries), for any choice of links; VectorSearchGraph's edits are `Stored`'s (their CONDITIONAL rows in SearchGraph.lean); tested by an_id_is_what_its_last_write_made_it
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::insert` [CONDITIONAL] Insert.insert: insert_entry, writeEntries (#4315's WriteEntries), for any choice of links; VectorSearchGraph's edits are `Stored`'s (their CONDITIONAL rows in SearchGraph.lean); tested by an_id_is_what_its_last_write_made_it; its refusal of an id a newer graph decides by an_id_a_newer_graph_decides_is_not_inserted
 def insert (c : Choice) (g : Stored) (x : EntityId) : Stored :=
   let cleared := if (g.records x).isSome then remove c g x else g
   let written := cleared.insertRecord x (c.links cleared x)
@@ -116,6 +120,41 @@ theorem tombstone_entry (c : Choice) (g : Stored) (x y : EntityId) :
     (tombstone c g x).toGraph.entry y = if y = x then some .tombstone else g.toGraph.entry y := by
   rw [tombstone, applyAll_entry, insertTombstone_entry]
 
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::insert_tombstones` [CONDITIONAL] Insert.tombstonesAtOnce: tombstonesAtOnce_entry, the entries `tombstone` one at a time gives; the ids with a record, which the Rust reads as it goes, are those of `g`, as a tombstone removes no record; VectorSearchGraph::insert_tombstones is `Stored.insertTombstones` (its row in SearchGraph.lean); tested by tombstones_at_once_are_tombstones_one_at_a_time
+/-- `GraphWriter::insert_tombstones`: `tombstone` for each id with a record, then all at once. -/
+def tombstonesAtOnce (c : Choice) (g : Stored) (ids : List EntityId) : Stored :=
+  ((ids.filter fun x => (g.records x).isSome).foldl (tombstone c) g).insertTombstones
+    fun x => decide (x ∈ ids)
+
+theorem tombstonesAtOnce_entry (c : Choice) (g : Stored) (ids : List EntityId) (y : EntityId) :
+    (tombstonesAtOnce c g ids).toGraph.entry y
+      = if y ∈ ids then some .tombstone else g.toGraph.entry y := by
+  suffices h : ∀ (ws : List EntityId) (p : Stored), (∀ x ∈ ws, x ∈ ids) →
+      ((ws.foldl (tombstone c) p).insertTombstones fun x => decide (x ∈ ids)).toGraph.entry y
+        = if y ∈ ids then some .tombstone else p.toGraph.entry y by
+    exact h _ g (fun x hx => (List.mem_filter.mp hx).1)
+  intro ws
+  induction ws with
+  | nil => intro p _; simp [insertTombstones_entry]
+  | cons w rest ih =>
+    intro p hw
+    rw [List.foldl_cons, ih (tombstone c p w) (fun x hx => hw x (by simp [hx])), tombstone_entry]
+    by_cases hy : y = w
+    · simp [hy, hw w (by simp)]
+    · simp [hy]
+
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::insert_as_is` [CONDITIONAL] Insert.insertAsIs: insertAsIs_entry, insertAsIs_links; VectorSearchGraph::insert_record is `Stored.insertRecord` (its CONDITIONAL row in SearchGraph.lean); that a newer graph must decide the id is tested by an_id_no_newer_graph_decides_is_not_written_as_it_is; the links kept by ids_a_newer_graph_decides_are_passed_and_never_read
+/-- An id a newer graph decides, written as it is: a record with the links given. -/
+def insertAsIs (g : Stored) (x : EntityId) (links : List EntityId) : Stored := g.insertRecord x links
+
+theorem insertAsIs_entry (g : Stored) (x y : EntityId) (links : List EntityId) :
+    (insertAsIs g x links).toGraph.entry y = if y = x then some .record else g.toGraph.entry y :=
+  insertRecord_entry g x y links
+
+theorem insertAsIs_links (g : Stored) (x y : EntityId) (links : List EntityId) :
+    (insertAsIs g x links).toGraph.links y = if y = x then links else g.toGraph.links y :=
+  insertRecord_links g x y links
+
 /-- A stored graph with `g`'s entries and entry point. -/
 def store (g : Graph) : Stored :=
   { records := fun id => (g.entry id).map fun _ => g.links id
@@ -141,16 +180,19 @@ theorem writeEntries (c : Choice) :
 The links a write picks, which the claim does not depend on. Each row names the test that checks it.
 -/
 
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::new` [NOT COVERED] lists the linkers of a graph it does not change; tested by the_same_writes_give_the_same_lists
--- RUST graph/src/index/falkordb/vector/insert.rs `InLinks::count` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it
--- RUST graph/src/index/falkordb/vector/insert.rs `InLinks::add` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it
--- RUST graph/src/index/falkordb/vector/insert.rs `InLinks::remove` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::over_main` [NOT COVERED] as GraphWriter::new, with counts; tested by the_same_writes_give_the_same_lists
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::with` [NOT COVERED] reads the in-links of a graph it does not change; tested by the_same_writes_give_the_same_lists
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::linkers` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::new` [NOT COVERED] as GraphWriter::with, keeping the linkers; tested by the_same_writes_give_the_same_lists
+-- RUST graph/src/index/falkordb/vector/insert.rs `InLinks::count` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it and the_same_writes_give_the_same_lists, whose rewriting writer lists half the ids
+-- RUST graph/src/index/falkordb/vector/insert.rs `InLinks::add` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it and the_same_writes_give_the_same_lists, whose rewriting writer lists half the ids
+-- RUST graph/src/index/falkordb/vector/insert.rs `InLinks::remove` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it and the_same_writes_give_the_same_lists, whose rewriting writer lists half the ids
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::over_main` [NOT COVERED] as GraphWriter::rewriting, with no id; tested by the_same_writes_give_the_same_lists
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::rewriting` [NOT COVERED] as GraphWriter::with, counting the linkers, and keeping them for the ids given; tested by the_same_writes_give_the_same_lists, which checks every id's linkers
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::with` [NOT COVERED] reads the in-links (the_same_writes_give_the_same_lists); an entry point that is not live (a newer graph decides it) moves, and the new one links to what the old one led to: what no live record links to first, in its room or in place of a spare link, then the rest while it has room: entry-point and list edits, which change no entry (apply_entry); tested by an_entry_point_a_newer_graph_decides_hands_over_while_it_can and a_dead_entry_points_hand_over_keeps_a_closed_group_reachable, with both writers, and ids_a_newer_graph_decides_are_passed_and_never_read
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::newer` [NOT COVERED] a field read; tested by ids_a_newer_graph_decides_are_passed_and_never_read
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::newer_has` [NOT COVERED] `VectorSearchGraph::entry` in each newer graph, as the search's `met` reads it; tested by ids_a_newer_graph_decides_are_passed_and_never_read
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::linkers` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it and the_same_writes_give_the_same_lists, whose rewriting writer lists half the ids
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::graph` [NOT COVERED] a field read; every test reads through it
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::into_graph` [NOT COVERED] a field moved out
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::is_live` [NOT COVERED] `VectorSearchGraph::entry` is a record; tested by an_id_is_what_its_last_write_made_it
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::is_live` [NOT COVERED] `VectorSearchGraph::entry` is a record and no newer graph has an entry; tested by an_id_is_what_its_last_write_made_it and ids_a_newer_graph_decides_are_passed_and_never_read
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::live_ids` [NOT COVERED] an iterator over the records; tested by the_entry_point_moves_to_the_middle_and_the_old_one_stays_findable
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::links` [NOT COVERED] a copy of the stored list; tested by an_id_is_what_its_last_write_made_it
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::replace_dead` [NOT COVERED] the live ids a list leads to; tested by a_prune_replaces_a_dead_link_and_the_guard_asks_the_neighbours and a_rewrite_relinks_what_a_dead_link_led_to
