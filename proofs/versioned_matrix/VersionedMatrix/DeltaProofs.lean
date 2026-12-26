@@ -423,6 +423,7 @@ theorem len_filter_mem {m d : Layer} (hm : m.Nodup) (hd : d.Nodup) (hsub : ∀ p
   refine (List.perm_ext_iff_of_nodup (nodup_filter hm _) hd).2 ?_
   intro a; rw [mem_filter_dec]; exact ⟨fun h => h.2, fun h => ⟨hsub a h, h⟩⟩
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::nvals` [PROVEN] nvals_eq (no underflow, exact count under Inv)
 /-- **`nvals`** (:800): `|m| + |dp| − |dm|` is the size of the logical matrix,
 and the `u64` subtraction cannot underflow (`|dm| ≤ |m|`). -/
 theorem nvals_eq {v : VM} (h : Inv v) :

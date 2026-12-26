@@ -5,26 +5,28 @@ people = ["Roi", "Alon", "Ailon", "Boaz", "Tal", "Omri", "Ori"]
 
 
 class testGraphMultiPatternQueryFlow(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
 
-    def populate_graph(self):
+    @classmethod
+    def populate_graph(cls):
          # Create entities
         nodes = []
         for p in people:
             nodes.append(Node(labels="person", properties={"name": p}))
 
-        self.graph.query(f"CREATE {','.join(map(str, nodes))}")
+        cls.graph.query(f"CREATE {','.join(map(str, nodes))}")
 
     # Connect a single node to all other nodes.
     def test01_connect_node_to_rest(self):
         query = """MATCH(r:person {name:"Roi"}), (f:person) WHERE f.name <> r.name CREATE (r)-[:friend]->(f) RETURN count(f)"""
         actual_result = self.graph.query(query)
         friend_count = actual_result.result_set[0][0]
-        self.env.assertEqual(friend_count, 6)
-        self.env.assertEqual(actual_result.relationships_created, 6)
+        assert friend_count == 6
+        assert actual_result.relationships_created == 6
 
     def test02_verify_cartesian_product_streams_reset(self):
         # See https://github.com/RedisGraph/RedisGraph/issues/249
@@ -37,7 +39,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         for q in queries:
             actual_result = self.graph.query(q)
             records_count = len(actual_result.result_set)
-            self.env.assertEqual(records_count, expected_resultset_size)
+            assert records_count == expected_resultset_size
 
 
     def test03_reset_nested_cartesian_product(self):
@@ -74,8 +76,8 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         query = """MATCH(a:person), (b:person) WHERE a.name <> b.name CREATE (a)-[f:friend]->(b) RETURN count(f)"""
         actual_result = self.graph.query(query)
         friend_count = actual_result.result_set[0][0]
-        self.env.assertEqual(friend_count, 42)
-        self.env.assertEqual(actual_result.relationships_created, 42)
+        assert friend_count == 42
+        assert actual_result.relationships_created == 42
     
     # Perform a cartesian product of 3 sets.
     def test05_cartesian_product(self):
@@ -88,7 +90,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         for q, c in queries.items():
             actual_result = self.graph.query(q)
             friend_count = actual_result.result_set[0][0]
-            self.env.assertEqual(friend_count, c)
+            assert friend_count == c
 
     def test06_multiple_create_clauses(self):
         queries = ["""CREATE (:a {v:1}), (:b {v:2, z:3}), (:c), (:a)-[:r0 {k:9}]->(:b), (:c)-[:r1]->(:d)""",
@@ -96,9 +98,9 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
                    """CREATE (:a {v:1}), (:b {v:2, z:3}) CREATE (:c), (:a)-[:r0 {k:9}]->(:b) CREATE (:c)-[:r1]->(:d)"""]
         for q in queries:
             actual_result = self.graph.query(q)
-            self.env.assertEqual(actual_result.relationships_created, 2)
-            self.env.assertEqual(actual_result.properties_set, 4)
-            self.env.assertEqual(actual_result.nodes_created, 7)
+            assert actual_result.relationships_created == 2
+            assert actual_result.properties_set == 4
+            assert actual_result.nodes_created == 7
 
     # A cartesian product must stream its right-hand branches rather than
     # cross-multiplying them into one materialized set: over N nodes a 4-way
@@ -117,12 +119,12 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         try:
             # 1001^4 rows: the query must hit its deadline, not run to completion
             g.query(q, timeout=1)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as error:
-            self.env.assertContains("Query timed out", str(error))
+            assert "Query timed out" in str(error)
         # Generous bound: streaming gives up in single-digit milliseconds, while
         # materializing the branches took over two minutes.
-        self.env.assertLess(time.time() - start, 10)
+        assert time.time() - start < 10
 
         # Nor may LIMIT pay for the product before emitting a row. Each branch is
         # still materialized in full (3 x 1001 rows), but only the combinations
@@ -130,8 +132,8 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         # of 1001^3 of them.
         start = time.time()
         res = g.query(q + " LIMIT 1")
-        self.env.assertEqual(len(res.result_set), 1)
-        self.env.assertLess(time.time() - start, 10)
+        assert len(res.result_set) == 1
+        assert time.time() - start < 10
 
         g.delete()
 
@@ -162,11 +164,11 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
             ("MATCH (a:A) MATCH (b:B), (c:B) WHERE size([(a)-->(d) | d]) > 0 RETURN count(*)", [[4]]),
         ]
         for q, expected in cases:
-            self.env.assertEqual(g.query(q).result_set, expected, message=q)
+            assert g.query(q).result_set == expected, q
 
         # Across components the check becomes a hash join, as it does in C.
         plan = str(g.explain("MATCH (b:B), (c:B {v: b.v}) RETURN b.v, c.v"))
-        self.env.assertContains("Value Hash Join", plan)
+        assert "Value Hash Join" in plan
         g.delete()
 
     def test09_match_clauses_have_their_own_relationship_uniqueness_scope(self):
@@ -188,7 +190,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
             ("MATCH ()-[r1:R]->()-[r2:R]->() RETURN count(*)", [[0]]),
         ]
         for q, expected in cases:
-            self.env.assertEqual(g.query(q).result_set, expected, message=q)
+            assert g.query(q).result_set == expected, q
         g.delete()
 
     def test10_later_match_with_several_components_reads_earlier_variables(self):
@@ -204,7 +206,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
             ("MATCH (u:V)-[r:E]->(v:V) WITH u, v, r MATCH (u)-[:E]-(x:V), (v)-[:E]-(y:V) RETURN count(*)", [[4]]),
         ]
         for q, expected in cases:
-            self.env.assertEqual(g.query(q).result_set, expected, message=q)
+            assert g.query(q).result_set == expected, q
 
         # a MATCH that shares no variable with the one before it is a Cartesian
         # Product with it, also when it holds a traversal or has a WHERE
@@ -213,7 +215,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
             "MATCH (x) WHERE true MATCH (r:V)-[]->(f) RETURN count(*)",
             "MATCH (r:V)-[]->(f) WHERE true MATCH (x) RETURN count(*)",
         ]:
-            self.env.assertEqual(g.query(q).result_set, [[6]], message=q)
+            assert g.query(q).result_set == [[6]], q
         g.delete()
 
     def test11_create_clause_sees_variables_of_the_previous_create(self):
@@ -221,13 +223,13 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         g = self.db.select_graph("multi_pattern_create")
         self.env.cmd("DEL", g.name)
         res = g.query("CREATE (a) CREATE (b {x: id(a)}) RETURN b.x, id(a)")
-        self.env.assertEqual(res.result_set[0][0], res.result_set[0][1])
-        self.env.assertEqual(res.nodes_created, 2)
+        assert res.result_set[0][0] == res.result_set[0][1]
+        assert res.nodes_created == 2
         res = g.query("CREATE (a {v:1}) CREATE (b {x: a.v}) RETURN b.x")
-        self.env.assertEqual(res.result_set, [[1]])
+        assert res.result_set == [[1]]
         res = g.query("CREATE (a)-[:R]->(b) CREATE (a)-[:S]->(c) RETURN count(*)")
-        self.env.assertEqual(res.result_set, [[1]])
-        self.env.assertEqual(res.nodes_created, 3)
+        assert res.result_set == [[1]]
+        assert res.nodes_created == 3
         g.delete()
 
     def test12_match_after_a_where_pattern_predicate_is_its_own_clause(self):
@@ -237,9 +239,9 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         self.env.cmd("DEL", g.name)
         g.query("CREATE (a:A)-[:Q]->(:Z), (a)-[:R]->(m:M)-[:R]->(c:C), (m)-[:R]->(:C)")
         q = "MATCH (a:A) WHERE (a)-[:Q]->() MATCH (a)-[:R]->(m)-[:R]->(c) RETURN "
-        self.env.assertEqual(g.query(q + "count(*)").result_set, [[2]])
+        assert g.query(q + "count(*)").result_set == [[2]]
         res = g.query(q + "id(c) ORDER BY id(c)")
-        self.env.assertEqual(len(res.result_set), 2)
+        assert len(res.result_set) == 2
         g.delete()
 
     def test13_lifted_relationship_attrs_see_every_parallel_edge(self):
@@ -250,7 +252,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         self.env.cmd("DEL", g.name)
         g.query("CREATE (a:A)-[:R {w:0}]->(b:B), (a)-[:R {w:2}]->(b), (:C)-[:S {w:2}]->(:D)")
         q = "MATCH (c)-[s:S]->(d), (x)-[:R {w: s.w}]->(y) RETURN count(*)"
-        self.env.assertEqual(g.query(q).result_set, [[1]])
+        assert g.query(q).result_set == [[1]]
 
         # Lifting an endpoint's predicate must not evaluate it once more than
         # the plan did before: main averages 0.5 here, and lifting it from both
@@ -262,7 +264,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         q = "MATCH (a)-[r:E]->(b {v: a.v + toInteger(rand() * 2)}) RETURN count(*)"
         for _ in range(runs):
             total += g.query(q).result_set[0][0]
-        self.env.assertGreater(total / runs, 0.35)
+        assert total / runs > 0.35
         g.delete()
 
     def test14_earlier_clause_predicate_stays_with_its_node(self):
@@ -277,7 +279,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
             "MATCH (n0) WHERE n0.v = 1 MATCH (n0)<-[:R]-(n1) WHERE n1.v = 0 RETURN n0.v, n1.v",
             "MATCH (n0 {v: 1}) MATCH (n1:B {v: 0})-[:R]->(n0) RETURN n0.v, n1.v",
         ]:
-            self.env.assertEqual(g.query(q).result_set, [[1, 0]], message=q)
+            assert g.query(q).result_set == [[1, 0]], q
         g.delete()
 
     def test15_hash_join_does_not_pair_rows_of_different_outer_rows(self):
@@ -297,11 +299,11 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
             "MATCH (n0:B) WITH n0 MATCH (x), (y) WHERE y.v = x.v AND x.v = n0.v RETURN count(*)",
             "MATCH (n0:B) CALL { WITH n0 MATCH (x {v: n0.v}), (y) WHERE y.v = x.v RETURN x, y } RETURN count(*)",
         ]:
-            self.env.assertEqual(g.query(q).result_set, [[18]], message=q)
-            self.env.assertContains("Value Hash Join", str(g.explain(q)), message=q)
+            assert g.query(q).result_set == [[18]], q
+            assert "Value Hash Join" in str(g.explain(q)), q
         # an uncorrelated join is still a hash join
         plan = g.explain("MATCH (x), (y) WHERE y.v = x.v RETURN count(*)")
-        self.env.assertContains("Value Hash Join", str(plan))
+        assert "Value Hash Join" in str(plan)
         g.delete()
 
     def test15b_writing_subquery_with_join_sees_earlier_invocations_writes(self):
@@ -313,9 +315,9 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         g.query("CREATE (:N {v:1})")
         q = ("UNWIND [1, 2] AS x CALL { WITH x MATCH (a:N), (b:N) WHERE a.v = b.v "
              "CREATE (:N {v:1}) RETURN a } RETURN count(*)")
-        self.env.assertContains("Value Hash Join", str(g.explain(q)))
-        self.env.assertEqual(g.query(q).result_set, [[5]])
-        self.env.assertEqual(g.query("MATCH (n:N) RETURN count(n)").result_set, [[6]])
+        assert "Value Hash Join" in str(g.explain(q))
+        assert g.query(q).result_set == [[5]]
+        assert g.query("MATCH (n:N) RETURN count(n)").result_set == [[6]]
         g.delete()
 
     def test16_relationship_variable_cannot_be_named_by_a_later_match(self):
@@ -332,13 +334,13 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         ]:
             try:
                 g.query(q)
-                self.env.assertTrue(False, message=q)
+                assert False, q
             except ResponseError as e:
-                self.env.assertContains("Cannot use the same relationship variable", str(e), message=q)
+                assert "Cannot use the same relationship variable" in str(e), q
         # a projected relationship is a new binding and stays usable
         res = g.query("MATCH ()-[r]->() WITH r MATCH (a)-[r]->(b) "
                       "RETURN DISTINCT id(r), id(a), id(b) ORDER BY id(r)")
-        self.env.assertEqual(res.result_set, [[0, 0, 1], [1, 1, 0]])
+        assert res.result_set == [[0, 0, 1], [1, 1, 0]]
         g.delete()
 
     def test17_inline_filter_after_unwind_waits_for_its_node(self):
@@ -361,7 +363,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
                                         (post)-[:HAS_TAG]->(t:Tag {{id:100}}),
                                         (post)-[:HAS_TAG]->(tag:Tag)
                                   RETURN count(post)""")
-                self.env.assertEqual(res.result_set, [[3]], depth=1)
+                assert res.result_set == [[3]]
 
             res = g.query("""MATCH (person:Person {id:1})-[:KNOWS]-(friend)
                              WITH collect(friend) AS friends
@@ -369,7 +371,7 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
                              MATCH (f)<-[:HAS_CREATOR]-(post:Post), (post)-[:HAS_TAG]->(t:Tag {id:100})
                              MATCH (post)-[:HAS_CREATOR]->(z:Person)
                              RETURN count(post)""")
-            self.env.assertEqual(res.result_set, [[2]], depth=1)
+            assert res.result_set == [[2]]
         finally:
             g.delete()
 
@@ -394,5 +396,5 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
             ("MATCH (b {v:1})-[:R]->(c), (b {w:2}) RETURN b.v, b.w", [[1, 2]]),
         ]
         for q, expected in cases:
-            self.env.assertEqual(g.query(q).result_set, expected, message=q)
+            assert g.query(q).result_set == expected, q
         g.delete()

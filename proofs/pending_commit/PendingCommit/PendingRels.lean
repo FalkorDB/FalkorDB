@@ -27,6 +27,7 @@ theorem grp_created (p : P) (rid f to t t' : Nat) :
     grp (createdRel p rid f to t) t' = if t' = t then grp p t ++ [(rid, f, to)] else grp p t' := by
   simp only [grp, createdRel, fget_fset]; split <;> simp
 
+-- RUST graph/src/runtime/pending.rs `Pending::created_relationship` [PROVEN] PS.createdRel_spec
 /-- **`createdRel_spec`**: a fresh id keeps `RelInv` and is then reported
 created, with its type and endpoints. -/
 theorem createdRel_spec (p : P) (h : RelInv p) (rid f to t : Nat) (hf : fget p.relTypes rid = none) :
@@ -78,6 +79,7 @@ theorem inj_of_nodup_map {α β : Type} {f : α → β} : ∀ {l : List α}, (l.
     · exact absurd ⟨x, hx, e⟩ hnd.1
     · exact inj_of_nodup_map hnd.2 hx hy e
 
+-- RUST graph/src/runtime/pending.rs `Pending::get_created_relationship_endpoints` [PROVEN] PS.createdEndpoints_spec
 /-- **`createdEndpoints_spec`**: under `RelInv` the lookup finds the entry. -/
 theorem createdEndpoints_spec (p : P) (h : RelInv p) (rid f to t : Nat) (hm : (rid, f, to) ∈ grp p t) :
     createdEndpoints p rid = some (f, to) := by
@@ -220,6 +222,7 @@ theorem mem_collect (p : P) (hk : (p.relsByType.map (·.1)).Nodup) (id : Nat) (x
       rw [hf] at hm
       exact ⟨(t, es), mem_of_fget _ _ _ hf, e, ⟨hm, hi⟩, rfl, rfl⟩
 
+-- RUST graph/src/runtime/pending.rs `Pending::remove_pending_relationships_for_node` [PROVEN] PS.removeRels_spec, removeRels_none_incident, removeRelsG_spec, foldl_rmStep_taken || CancelSpec discharged: CancelRust.cancelN_spec/cancelR_spec (deletePendingNode_spec_rust, removeRelsG_spec_rust); drops an emptied created_rels_by_type group, the type is registered at commit from cancelled_relationships since #3461 (PC.stCancelTypes_registers; StagedBugs.bug3447_cascade_drops_type_key still shows the dropped key; BUG #3447 fixed, effects_emit_apply relIdsCovered_after_commit); #3967 relationship_types_fit checked before any undo (abstract fit guard): removeRelsG_type_refused, CancelRust.removeRelsG_type_refused_rust, fit_full
 /-- **`removeRels_spec`**: `remove_pending_relationships_for_node` removes
 exactly the edges incident on the node — from `created_rels_by_type`,
 `created_rel_types`, `new_relationships_attrs` and `deleted_relationships` —

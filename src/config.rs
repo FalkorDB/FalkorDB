@@ -24,7 +24,7 @@
 //!   module arg parsing                    GRAPH.CONFIG SET / GET
 //! ```
 //!
-//! - **GIL-guarded configs** are declared via `lazy_static` and wrapped in
+//! - **GIL-guarded configs** are declared via `LazyLock` and wrapped in
 //!   `ValkeyGILGuard`, ensuring safe access from the Redis main thread.
 //!   Most are immutable after module load (flagged `IMMUTABLE` in the
 //!   `valkey_module!` macro); the ones C also lets change at run-time are
@@ -41,41 +41,42 @@
 use crate::commands::config_cmd::{
     ConfigValue, UNKNOWN_FIELD, apply_config_set, check_timeout_constraints, validate_config_set,
 };
-use lazy_static::lazy_static;
 use std::fs::{self, File};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use valkey_module::{Context, ValkeyGILGuard};
 
 // ── Redis module-level configurations (set via moduleArgs) ──
 
-lazy_static! {
-    pub static ref CONFIGURATION_IMPORT_FOLDER: ValkeyGILGuard<String> =
-        ValkeyGILGuard::new("/var/lib/FalkorDB/import/".into());
-    pub static ref CONFIGURATION_CACHE_SIZE: ValkeyGILGuard<i64> = ValkeyGILGuard::new(25.into());
-    pub static ref CONFIGURATION_THREAD_COUNT: ValkeyGILGuard<i64> = ValkeyGILGuard::new(0.into());
-    /// Number of RediSearch background worker threads (e.g. TIERED vector-index
-    /// HNSW migration jobs). 0 = disabled: tiered inserts stay in the flat
-    /// buffer (KNN still correct), no async migration.
-    pub static ref CONFIGURATION_INDEX_WORKER_THREADS: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(0.into());
-    /// Workers in the native index's background build pool (feature `index-falkordb`), which runs
-    /// the indexer batches of every index `CREATE INDEX` leaves `Building`. Load-time only. Not
-    /// listed by `GRAPH.CONFIG`, whose list mirrors the C engine's.
-    pub static ref CONFIGURATION_INDEX_BUILD_THREAD_COUNT: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(1.into());
-    pub static ref CONFIGURATION_NODE_CREATION_BUFFER: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(graph::graph::graph::DEFAULT_NODE_CREATION_BUFFER as i64);
-    pub static ref CONFIGURATION_VKEY_MAX_ENTITY_COUNT: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(100_000.into());
-    pub static ref CONFIGURATION_DELAY_INDEXING: ValkeyGILGuard<bool> = ValkeyGILGuard::new(false);
-    pub static ref CONFIGURATION_TEMP_FOLDER: ValkeyGILGuard<String> =
-        ValkeyGILGuard::new("/tmp".into());
-    pub static ref CONFIGURATION_JS_HEAP_SIZE: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(256 * 1024 * 1024_i64);
-    pub static ref CONFIGURATION_JS_STACK_SIZE: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(1024 * 1024_i64);
-}
+pub static CONFIGURATION_IMPORT_FOLDER: LazyLock<ValkeyGILGuard<String>> =
+    LazyLock::new(|| ValkeyGILGuard::new("/var/lib/FalkorDB/import/".into()));
+pub static CONFIGURATION_CACHE_SIZE: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(25));
+pub static CONFIGURATION_THREAD_COUNT: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(0));
+/// Number of RediSearch background worker threads (e.g. TIERED vector-index
+/// HNSW migration jobs). 0 = disabled: tiered inserts stay in the flat
+/// buffer (KNN still correct), no async migration.
+pub static CONFIGURATION_INDEX_WORKER_THREADS: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(0));
+/// Workers in the native index's background build pool, which runs
+/// the indexer batches of every index `CREATE INDEX` leaves `Building`. Load-time only. Not
+/// listed by `GRAPH.CONFIG`, whose list mirrors the C engine's.
+pub static CONFIGURATION_INDEX_BUILD_THREAD_COUNT: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(1));
+pub static CONFIGURATION_NODE_CREATION_BUFFER: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(graph::graph::graph::DEFAULT_NODE_CREATION_BUFFER as i64));
+pub static CONFIGURATION_VKEY_MAX_ENTITY_COUNT: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(100_000));
+pub static CONFIGURATION_DELAY_INDEXING: LazyLock<ValkeyGILGuard<bool>> =
+    LazyLock::new(|| ValkeyGILGuard::new(false));
+pub static CONFIGURATION_TEMP_FOLDER: LazyLock<ValkeyGILGuard<String>> =
+    LazyLock::new(|| ValkeyGILGuard::new("/tmp".into()));
+pub static CONFIGURATION_JS_HEAP_SIZE: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(256 * 1024 * 1024_i64));
+pub static CONFIGURATION_JS_STACK_SIZE: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(1024 * 1024_i64));
 
 // ── Runtime-configurable atomics ──
 
@@ -137,6 +138,24 @@ pub static BOLT_PORT: AtomicI64 = AtomicI64::new(65535);
 /// Highest accepted `MAX_INFO_QUERIES`, and its default. Larger values are
 /// clamped rather than rejected, matching C's `Config_cmd_info_max_queries_set`.
 pub const MAX_INFO_QUERIES_CAP: i64 = 1000;
+
+// ── Registered maxima ──
+//
+// The upper end of each config's range as registered with Redis, which checks
+// it on `CONFIG SET graph.<name>` and on every `graph.<name>` line of the config
+// file. `CONFIG REWRITE` saves the current value as such a line, so the module
+// argument and `GRAPH.CONFIG SET` refuse anything above the maximum too:
+// otherwise the next start refuses the line and the server does not come up.
+// C has no maximum here, and writes no `graph.` lines.
+
+/// Highest `CACHE_SIZE`.
+pub const CACHE_SIZE_MAX: i64 = 1000;
+/// Highest `THREAD_COUNT`, `INDEX_WORKER_THREADS` and `INDEX_BUILD_THREAD_COUNT`.
+pub const THREAD_COUNT_MAX: i64 = 1024;
+/// Highest `NODE_CREATION_BUFFER`, 2^30.
+pub const NODE_CREATION_BUFFER_MAX: i64 = 1 << 30;
+/// Highest `JS_HEAP_SIZE` and `JS_STACK_SIZE`, 4GB.
+pub const JS_SIZE_MAX: i64 = 1 << 32;
 
 pub fn get_thread_count(ctx: &Context) -> i64 {
     let val = *CONFIGURATION_THREAD_COUNT.lock(ctx);
@@ -252,19 +271,29 @@ fn validate_load_only(
 ) -> Option<Result<LoadArg, String>> {
     // C's `_Config_ParsePositiveInteger` / `_Config_ParseNonNegativeInteger`:
     // a decimal `long long` (so `-0` is 0 and 2^63 is out of range), then a sign
-    // check.
+    // check. Configs registered with Redis are also held to their registered
+    // maximum, which C does not have (see "Registered maxima" above).
     let int = parse_config_i64(value);
     let positive = int.filter(|v| v.is_positive());
     let non_negative = int.filter(|v| !v.is_negative());
     let checked = match name {
-        "CACHE_SIZE" => positive.map(LoadArg::CacheSize),
-        "THREAD_COUNT" => positive.map(LoadArg::ThreadCount),
+        "CACHE_SIZE" => positive
+            .filter(|&v| v <= CACHE_SIZE_MAX)
+            .map(LoadArg::CacheSize),
+        "THREAD_COUNT" => positive
+            .filter(|&v| v <= THREAD_COUNT_MAX)
+            .map(LoadArg::ThreadCount),
+        // Not registered with Redis, so never saved by `CONFIG REWRITE`.
         "OMP_THREAD_COUNT" => positive.map(LoadArg::OmpThreadCount),
-        "NODE_CREATION_BUFFER" => non_negative.map(LoadArg::NodeCreationBuffer),
-        "INDEX_WORKER_THREADS" => non_negative.map(LoadArg::IndexWorkerThreads),
-        // This engine's own: the native index's build pool, 1 to 1024 workers as registered.
+        "NODE_CREATION_BUFFER" => non_negative
+            .filter(|&v| v <= NODE_CREATION_BUFFER_MAX)
+            .map(LoadArg::NodeCreationBuffer),
+        "INDEX_WORKER_THREADS" => non_negative
+            .filter(|&v| v <= THREAD_COUNT_MAX)
+            .map(LoadArg::IndexWorkerThreads),
+        // This engine's own: the native index's build pool.
         "INDEX_BUILD_THREAD_COUNT" => positive
-            .filter(|&v| v <= 1024)
+            .filter(|&v| v <= THREAD_COUNT_MAX)
             .map(LoadArg::IndexBuildThreadCount),
         "IMPORT_FOLDER" => Some(LoadArg::ImportFolder(value.to_string())),
         "TEMP_FOLDER" => {
@@ -418,5 +447,7 @@ mod tests {
             Ok(ConfigValue::Uint(5))
         ));
         assert!(validate_config_set("JS_HEAP_SIZE", " 1048576").is_ok());
+        assert!(validate_config_set("JS_HEAP_SIZE", " 4294967296").is_ok());
+        assert!(validate_config_set("JS_HEAP_SIZE", " 4294967297").is_err());
     }
 }

@@ -35,6 +35,7 @@ def record (cmp : α → α → Ordering) (w : α → F) (gtF ltF : F → F → 
       let rs2 := ins cmp found rs1
       (rs2, if rs2.length == k then w (rs2.getLastD found) else bound)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `record_found_path` [PROVEN] RecordFound.record_one, record_one_len, record_zero (drop heavier / replace lighter / append tie), record_k (<= k kept, ascending by cmp, members old or new, rejected exactly when full and not Less than the worst), ins_sorted; cmp abstract (transitive on not-Greater, antisymmetric = AlgoPaths.cmpFound_swap), gtF/ltF abstract f64 tests
 /-- **PROVEN** (`path_count = 1`): keep the one path that compares `Less` than the current best
 (or the first one), and move the bound to its weight; otherwise nothing changes. -/
 theorem record_one (cmp : α → α → Ordering) (w : α → F) (gtF ltF : F → F → Bool)

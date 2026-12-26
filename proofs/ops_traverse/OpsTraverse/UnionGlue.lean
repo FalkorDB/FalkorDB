@@ -22,6 +22,7 @@ open OpsTraverse OpsTraverse.UnionStream
 
 /-! ## `relationship_tensors` and the iterator builders -/
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `relationship_tensors` [PROVEN] UnionGlue.relationshipTensors: relationshipTensors_none, relationshipTensors_some (existing types in order, None iff none exist)
 /-- The tensors of `types` that exist, in type order; `None` when none do. -/
 def relationshipTensors {T Ty : Type} (get : Ty → Option T) (types : List Ty) : Option (List T) :=
   let ts := types.filterMap get
@@ -58,6 +59,8 @@ theorem relationshipTensors_some {T Ty : Type} (get : Ty → Option T) (types : 
     obtain ⟨t, ht, hg⟩ := List.mem_filterMap.1 hx
     exact ⟨t, ht, hg⟩
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `build_unrestricted_iter` [PROVEN] UnionGlue.buildUnrestricted: buildUnrestricted_spec (untyped = adjacency iterator, single type = its structural iterator, none when the type is absent; several types never reach it, debug_assert)
+-- RUST graph/src/runtime/ops/cond_traverse.rs `build_transposed_iter` [PROVEN] UnionGlue.buildUnrestricted over the transposed sources (adjacency transpose / tensor matrix_t): buildUnrestricted_spec
 /-- `build_unrestricted_iter` / `build_transposed_iter`: untyped is the adjacency (transposed) iterator,
 a single type is that type's iterator (`None` when the type does not exist). The other types of a
 longer list are never read: `debug_assert!(types.len() <= 1)` (:307, :342), several types go
@@ -69,6 +72,8 @@ def buildUnrestricted {I Ty : Type} (adj : I) (rel : Ty → Option I) : List Ty 
 theorem buildUnrestricted_spec {I Ty : Type} (adj : I) (rel : Ty → Option I) (t : Ty) :
     buildUnrestricted adj rel [] = some adj ∧ buildUnrestricted adj rel [t] = rel t := ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `build_transposed_union_iter` [PROVEN] UnionGlue.buildUnion + transposedPairs_spec (transposed union swapped back = the forward pair set, each pair once), union_bwd_emit_directed_iff
+-- RUST graph/src/runtime/ops/cond_traverse.rs `build_union_iter` [PROVEN] UnionGlue.buildUnion: buildUnion_spec (one iterator per existing type, none iff no type exists); fwdOkOf_multi
 /-- `build_union_iter` / `build_transposed_union_iter`: one iterator per existing type, `None` when
 no type exists; `UnionIter::new` leaves every head empty. -/
 def buildUnion {T I Ty : Type} (get : Ty → Option T) (iter : T → I) (types : List Ty) :
@@ -182,6 +187,7 @@ theorem foldl_eadd (n : Nat) (F : Pat) (rest : List VM.VM) :
     rw [List.foldl_cons, ih]
     simp [eadd, or_assoc]
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `TraversalMatrix::delta_lmxm_into` [PROVEN] UnionGlue.deltaInto: deltaInto_eff (= F * (A1 + .. + Ak) on the pattern: first type into f, the rest from a copy of the frontier, OR-ed; each layer set via GBWDelta.deltaLmxm_eff under VM.Inv), deltaInto_union_singleton; replaces the MxmSpec hypothesis for this fn (#3492)
 /-- `TraversalMatrix::delta_lmxm_into` (cond_traverse.rs): one `delta_lmxm`, or for the union
 the first type into `f` and each further type, from a copy of the original frontier, OR-ed in. -/
 noncomputable def deltaInto (n : Nat) (F : Pat) : TMat → Pat
@@ -261,6 +267,7 @@ def unionStream (S : Graph → List (Nat × Nat)) (gs : List Graph) (p : Nat × 
   UnionStream.drain (UnionStream.meas (UnionStream.seek p (UnionStream.new (gs.map S))) + 1)
     (UnionStream.seek p (UnionStream.new (gs.map S)))
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::expand_union_row` [PROVEN] UnionGlue.expandUnionRow: union_emit_directed_iff, union_emit_bidir_iff (= emit_*_iff on the union graph), union_collapse_directed_keys_nodup (a pair joined by several types once), processPairs_seek (seek loses nothing pcond admits), unionStream_spec
 /-- `expand_union_row` (forward block over `fwd`, reverse over `rev`): the single-type blocks
 over the union stream; the graph the edges are read from is every type's edges. -/
 noncomputable def expandUnionRow (S : Graph → List (Nat × Nat)) (gs : List Graph) (p : Nat × Nat → Bool)

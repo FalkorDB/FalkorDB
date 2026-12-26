@@ -36,7 +36,7 @@ Yes, for every lane:
 - **Comparisons.** `compareColumns_agree`: `compare_columns` equals the per-row comparison at every row. That holds for the int lane, the float lane, int→float promotion, a flipped constant (`5 < n.x` evaluated as `n.x > 5`), the pairwise lanes and the generic `compare_value` loop. NaN makes every ordering false and `<>` true, as in the per-row path.
 - **Arithmetic.** `arithmetic_agree`: the int and float lanes equal `Value` arithmetic row by row, including the *first* error. A zero divisor sends `/` and `%` to the generic lane, and so does `i64::MIN / -1` for `/` (`Int / Int` is `checked_div` and raises "integer overflow in division", `div_min_neg_one`, `intStage_min_div_neg_one`, `arithmetic_min_div_neg_one`; `i64::MIN % -1` is still 0, `rem_min_neg_one`). `Int ⊕ Int` never takes the float lane.
 - **`CASE`.** `caseCol_agree` gives the same result, and `caseArm_then_only_on_hits` proves the laziness that matters in practice: in `CASE WHEN n.d <> 0 THEN 1 / n.d ELSE 0 END`, the `THEN` is only evaluated on rows whose `WHEN` matched, so the query can't divide by zero.
-- **The rest.** `NOT` (`negate_agree`), scalar function folding (`foldCall_agree`), variable reads (`evalVariable_agree`) and the Filter mask (`filterPass_agree`).
+- **The rest.** `NOT` (`negate_agree`), scalar function folding (`foldCall_agree`; a UDF or volatile call is never folded, `evalFunction_udf_per_row`), a row-independent map or list literal built once per batch (`rowIndep_vars` + `evalNode_frame`, the `rowOnce` field of `CoreBridge.lawful`), variable reads (`evalVariable_agree`) and the Filter mask (`filterPass_agree`).
 
 `eval_sound` ties these together: for every expression tree, whatever column `VectorEval::eval` returns equals the per-row evaluator on each row. The guards send each node to exactly one arm or to `eval_per_row`.
 
@@ -91,7 +91,7 @@ The entries below are hazards, none reachable from Cypher today. They are record
 
 One more difference that isn't counted as a bug: columnar `CASE` or `AND` can report a different row's error message than the per-row path. Both paths still raise an error.
 
-This project has no CONDITIONAL rows.
+CONDITIONAL rows (#3437): `materialize_node_property_exact`, `eval_property` and `VectorEval::eval` (through its `eval_property` arm) rest on `hlook` in `IntLane.matNodeExact_eq`: the committed lookup `byIdxN` equals unpacking the packed lookup, i.e. `SpanRef::get` is lookup-then-`unpack` (proved in proofs/pending_commit `Content.spanGet_eq`, not linked to this project's store model).
 
 ## Files
 
@@ -114,18 +114,21 @@ This project has no CONDITIONAL rows.
 | `AndOrLane.lean`, `CaseLane.lean`, `FuncLane.lean`, `HasLabelsFn.lean`, `LaneWF.lean` | `eval_and_or`, `eval_case`, `eval_function`, `eval_has_labels` (and the registry's `hasLabels`) against `ExprEval`; every lane returns `len` rows |
 | `CoreBridge.lean` | the `Lawful` instance over a batch (`lawful`, `vec_sound`) |
 | `RuntimeReads.lean` | the runtime's attribute reads: bulk fetch = per-row read (`matNode_eq`, `matRel_eq`, `propReads`) |
+| `IntLane.lean` | #3437 integer-lane property fetch: `get_int_attrs_by_idx_batch_into` (`intBatch_sound`) and `materialize_node_property_exact` = `classify_exact_column` of the `Value` fetch (`matNodeExact_eq`, which takes `hlook`: the committed lookup equals unpacking the packed one; not proven from a shared store model, so `materialize_node_property_exact` and `eval_property` are CONDITIONAL on it) |
 | `EvalBatch.lean` | expr_semantics' `BatchLaws` for `eval_batch`, discharged |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project imports `../core` (the engine value) and `../expr_semantics` (the expression tree and `ExprEval`) through Lake path dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 166 rows: 66 in `batch.rs`, 39 in `batched_result_emitter.rs`, 26 in `vector_expr.rs`, 22 in `row.rs`, 7 in `vectorized.rs`, 4 in `runtime.rs` (the `materialize_*` reads) and 2 in `eval.rs` (`eval_batch`).
+The project has 166 coverage rows: 66 in `batch.rs`, 39 in `batched_result_emitter.rs`, 26 in `vector_expr.rs`, 22 in `row.rs`, 7 in `vectorized.rs`, 4 in `runtime.rs` (the `materialize_*` reads) and 2 in `eval.rs` (`eval_batch`).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 148 |
+| PROVEN | 146 |
+| CONDITIONAL | 3 |
 | MODELLED | 16 |
 | NOT COVERED | 2 |
 
@@ -153,7 +156,7 @@ bash proofs/coverage.sh               # repo-wide coverage report
 
 **When you change `batch.rs`, `row.rs`, `vectorized.rs`, `vector_expr.rs` or `batched_result_emitter.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its model in the matching `Columnar/*.lean` file, including the `file:line` in that file's header table.
 3. Re-run the build.
 

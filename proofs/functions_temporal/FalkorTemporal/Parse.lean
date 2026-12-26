@@ -29,6 +29,7 @@ def ymd (y : Int) (m d : Nat) (s : String) : Except String Int :=
 compact branches (temporal.rs). `Char.isDigit` is ASCII `'0'..='9'`. -/
 def allDigits (s : String) : Bool := s.toList.all Char.isDigit
 
+-- RUST graph/src/runtime/functions/temporal.rs `parse_date_string` [PROVEN] Parse.parseDate (chrono/parse in Chrono structure): parseDate_ok (soundness), parseDate_negative, parseDate_compact_rejects, parseDate_compact_ok_allDigits, compact_junk_examples, parseDate_week_first (#3125 1ea868116)
 /-- `parse_date_string` (temporal.rs). -/
 def parseDate (s : String) : Except String Int :=
   if s.contains 'W' then C.parseWeek s
@@ -127,6 +128,7 @@ theorem parseDate_negative (s : String) (hW : s.contains 'W' = false) (h : s.sta
 def optPart (parts : List String) (i : Nat) (err : String) : Except String Nat :=
   if parts.length > i then pU32 C (parts.getD i "") err else .ok 0
 
+-- RUST graph/src/runtime/functions/temporal.rs `parse_time_string` [PROVEN] Parse.parseTime: parseTime_ok (result < 86400), parseTime_compact_rejects (#3125 1ea868116)
 /-- `parse_time_string` (temporal.rs). -/
 def parseTime (s0 : String) : Except String Nat :=
   let s := (s0.splitOn ".").headD s0
@@ -235,6 +237,7 @@ theorem compact_junk_examples :
    parseDate_compact_rejects C _ (by simp) (by simp) (by simp) (by decide),
    parseDate_compact_rejects C _ (by simp) (by simp) (by simp) (by decide)⟩
 
+-- RUST graph/src/runtime/functions/temporal.rs `parse_datetime_string` [PROVEN] Parse.parseDatetime: parseDatetime_ok, parseDatetime_noT
 /-- `parse_datetime_string` (temporal.rs): split at the first `T`. -/
 def parseDatetime (s : String) : Except String (Int × Nat) :=
   match s.splitOn "T" with
@@ -314,6 +317,7 @@ def timeOpt (tp : Option String) (a : DurAcc) : Except String DurAcc :=
   | none => .ok a
   | some tp => timeLoop C tp.toList "" a
 
+-- RUST graph/src/runtime/functions/temporal.rs `parse_duration_string` [PROVEN] Parse.parseDuration/dateLoop/timeLoop: parseDuration_weeks, parseDuration_noP; #2987 checked W/D: dateLoop_week_overflow, dateLoop_day_overflow, dateLoop_days_i64, week_string_overflow_errors; W2-temporal-8 fixed (counterexample removed in bbee75955; the last revision that has them is 17ccc5412)
 def parseDuration (s0 : String) : Except String (Int × Int × Int × Int × Int × Int × Int) :=
   if s0.startsWith "P" then
     let s := String.ofList (s0.toList.drop 1)

@@ -19,6 +19,7 @@ open FalkorCore ValueOrder FalkorCore.Laws ValueOrder.SC
 
 /-! ## `sort_cmp_f32` -/
 
+-- RUST graph/src/runtime/value.rs `sort_cmp_f32` [PROVEN] Main.scF32: Main.scF32_key (-0.0 < 0.0, NaNs equal on top), Main.scF32_lw, Main.signed_zeros_apart, signed_zeros_apart_nested; history pre14e341_vec_zero_eq_but_hash_differs
 /-- `sort_cmp_f32` (value.rs). -/
 def scF32 (a b : F) : Ordering :=
   match fpcmp a b with
@@ -106,6 +107,13 @@ theorem scMain_total (a b d : V) (wa : wf a = true) (wb : wf b = true) (wd : wf 
   have pb : Pn (vsize a + vsize b + vsize d) b := ⟨by omega, wb⟩
   have pd : Pn (vsize a + vsize b + vsize d) d := ⟨by omega, wd⟩
   exact ⟨L.refl a pa, L.swap a b pa pb, L.trans a b d pa pb pd⟩
+
+/-- The `Arc::ptr_eq` arms of `sort_cmp` (#4236) answer `Equal` for a list, path or map
+against the same allocation, at any depth of the walk. Two pointers to one allocation are
+one value, and the walk gives that value `Equal` against itself, so the shortcut never
+changes the answer. -/
+theorem scMain_ptr_eq_arm (a : V) (wa : wf a = true) : scMain a a = .eq :=
+  (scMain_total a a a wa wa wa).1
 
 /-- The NaN/2^53 inputs that broke `compare_value` are ordered by `sort_cmp`: NaN is above
 every number and equal to itself, `2^53+1 > 2^53.0`, `{a:1,b:1} < {a:1,b:2}` with
@@ -272,6 +280,7 @@ theorem signed_zeros_apart :
 
 /-! ## The sorts that use it -/
 
+-- RUST graph/src/runtime/ops/sort.rs `OrderedKey::cmp_key` [PROVEN] Main.cmpKey (sort_cmp, DESC = swap; #2912 b033aecc6): Main.cmpKey_total (total preorder either direction)
 /-- `OrderedKey::cmp_key` (ops/sort.rs): `sort_cmp`, reversed for DESC. -/
 def cmpKey (desc : Bool) (a b : V) : Ordering :=
   if desc then (scMain a b).swap else scMain a b
@@ -308,6 +317,7 @@ def Col.get : Col → Nat → V
   | .nodeIds v, i => .node (v.getD i 0)
   | .unbound, _ => .null
 
+-- RUST graph/src/runtime/batch.rs `Column::compare_at` [PROVEN] Main.compareAt (Ints cmpI, Floats sort_cmp_f64, Values/ids sort_cmp): Main.compareAt_eq_scMain (every lane = sort_cmp on get), Main.scMain_total
 /-- `Column::compare_at` (batch.rs): raw lanes, else `sort_cmp` on `get`. -/
 def compareAt : Col → Nat → Nat → Ordering
   | .ints v, a, b => cmpI (v.getD a 0) (v.getD b 0)
@@ -320,6 +330,7 @@ fast paths sort exactly like the `Values` path, and like `list.sort`). -/
 theorem compareAt_eq_scMain (c : Col) (a b : Nat) : compareAt c a b = scMain (c.get a) (c.get b) := by
   cases c <;> rfl
 
+-- RUST graph/src/runtime/batch.rs `Batch::compare_rows_at` [PROVEN] Main.compareRowsAt: Main.compareRowsAt_eq_scMain (Unbound ties, else sort_cmp)
 /-- `Batch::compare_rows_at` (batch.rs): Unbound columns tie, else `sort_cmp`. -/
 def compareRowsAt (c : Col) (a b : Nat) : Ordering :=
   match c with

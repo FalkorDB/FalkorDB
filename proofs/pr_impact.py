@@ -4,7 +4,8 @@
 The proofs are hand-written Lean models of the Rust code, so a change to a
 proven function can leave its model, and every theorem about it, describing
 code that no longer exists. This script finds those functions from a git diff
-and the COVERAGE.tsv rows, without building any Lean.
+and the coverage rows (the `-- RUST` comments in the Lean files, see
+coverage.sh), without building any Lean.
 
 Usage:
   proofs/pr_impact.py --repo <checkout> --base <sha> --head <sha>
@@ -17,16 +18,16 @@ the proofs may come from another branch than the code under review.
 Reported:
   changed   production fns whose body the diff touches and that have a
             PROVEN / CONDITIONAL / MODELLED row: their model may be stale
-  added     new production fns no COVERAGE.tsv row lists
-  removed   fns the diff deletes or renames that still have rows
+  added     new production fns no coverage row names
+  removed   fns the diff deletes, renames or moves to another scope that still
+            have rows
 A fn spans from its `fn` line (or the topmost attribute above it that changes
 behaviour, such as `#[cfg]`) to its closing brace, so a diff that only adds a
 lint or inlining attribute such as `#[allow(..)]`, or a doc comment, touches no fn.
-Fns are matched to rows by (file, name), the row's line only breaking ties
-between same-name fns of one file.
+A row names its fn with its scope (`MergeOp::new`), so same-name fns of one file
+keep their own rows.
 """
 import argparse
-import glob
 import json
 import os
 import re
@@ -57,8 +58,9 @@ def tree(repo, sha, root):
 
 
 def fns_of(proofs, root, rel):
-    """[(line, name, is_test)] for one Rust file of an extracted tree, via
-    coverage.sh --fns, so test detection matches the coverage gate exactly."""
+    """[(line, name, is_test, kind, row name)] for one Rust file of an extracted
+    tree, via coverage.sh --fns, so test detection and row names match the
+    coverage gate exactly. kind is test, prod or extern (needs no row)."""
     if not os.path.exists(os.path.join(root, rel)):
         return []
     out = subprocess.run([os.path.join(proofs, 'coverage.sh'), '--fns', rel],
@@ -66,8 +68,8 @@ def fns_of(proofs, root, rel):
                          check=True, capture_output=True, text=True).stdout
     res = []
     for l in out.splitlines():
-        line, name, kind = l.split('\t')
-        res.append((int(line), name, kind == 'test'))
+        line, name, kind, row = l.split('\t')
+        res.append((int(line), name, kind == 'test', kind, row))
     return res
 
 
@@ -345,7 +347,7 @@ def ends_of(fns, lines):
     `fn` inside a string or comment owns nothing."""
     code, cont = lex(lines)
     spans = []
-    for i, (start, name, _) in enumerate(fns):
+    for i, (start, name, *_) in enumerate(fns):
         if not re.search(r'\bfn\s+' + re.escape(name) + r'\b', code[start - 1]):
             spans.append((start, start, start - 1, frozenset()))   # not a real fn: owns nothing
             continue
@@ -375,7 +377,7 @@ def owners(fns, ends, line):
     attribute on it applies to. Innermost, so code after a nested fn still
     belongs to the outer fn."""
     res, body, cosmetic = set(), None, False
-    for i, (start, _, _) in enumerate(fns):
+    for i, (start, *_) in enumerate(fns):
         lead, first, last, behavioural = ends[i]
         if line in behavioural:
             res.add(i)
@@ -395,32 +397,40 @@ def owner(fns, ends, line):
 
 
 def load_rows(proofs):
-    rows = defaultdict(list)  # (file, fn) -> [row]
-    for tsv in sorted(glob.glob(os.path.join(proofs, '*', 'COVERAGE.tsv'))):
-        project = os.path.basename(os.path.dirname(tsv))
-        for n, l in enumerate(open(tsv), 1):
-            if l.startswith('#') or l.startswith('file\t') or not l.strip():
-                continue
-            f = l.rstrip('\n').split('\t')
-            if len(f) < 4:
-                continue
-            bucket = f[3].strip().upper().replace('_', ' ')
-            # bare identifier, normalised exactly as coverage.sh's resolve():
-            # `CondTraverseOp::new` -> `new`, `a/b` -> `a`, `T.f` -> `f`, `f(x)` -> `f`
-            name = f[1].strip().split('/')[0].split('::')[-1].split('.')[-1].split('(')[0].strip()
-            rows[(f[0].strip().lstrip('./'), name)].append(dict(project=project, line=int(f[2]) if f[2].isdigit() else 0,
-                                           bucket=bucket, lean=f[4] if len(f) > 4 else '',
-                                           tsv=f'proofs/{project}/COVERAGE.tsv:{n}'))
+    """{file: {row name: [row]}}, read by coverage.sh --rows."""
+    out = subprocess.run([os.path.join(proofs, 'coverage.sh'), '--rows'],
+                         check=True, capture_output=True, text=True).stdout
+    rows = defaultdict(lambda: defaultdict(list))
+    for l in out.splitlines():
+        file, fn, bucket, lean, project, at = l.split('\t')
+        # `f/Arm` is one match arm of `f`
+        rows[file][fn.split('/')[0]].append(dict(project=project, row=fn, bucket=bucket.strip().upper().replace('_', ' '),
+                                                 lean=lean, at=f'proofs/{at}'))
     return rows
 
 
-def pick(rows, line, same_name):
-    """Rows for one fn; with several same-name fns in a file keep the rows
-    nearest its base line."""
-    if len(same_name) <= 1 or not rows:
-        return rows
-    near = min(abs(r['line'] - line) for r in rows)
-    return [r for r in rows if abs(r['line'] - line) == near]
+def without_type_args(name):
+    """`Matrix<u64>::new` -> `Matrix::new`: a row may name a fn either way."""
+    out, d = '', 0
+    for i, c in enumerate(name):
+        if c == '<':
+            d += 1
+        elif c == '>' and name[i - 1:i] != '-':
+            d -= 1
+        elif d == 0:
+            out += c
+    return name if name.startswith('<') else out
+
+
+def rows_of(file_rows, fn):
+    """The rows of one fn of fns_of()."""
+    return file_rows.get(fn[4]) or file_rows.get(without_type_args(fn[4]), [])
+
+
+def twin(fn, others, same_name, k):
+    """The index in `others` of the fn that is `fn` on the other side of the diff: the
+    one with its row name, else the k-th of its bare name."""
+    return next((i for i in same_name if others[i][4] == fn[4]), same_name[min(k, len(same_name) - 1)])
 
 
 def show(repo, sha, rel):
@@ -461,55 +471,53 @@ def _analyse(repo, base, head, proofs, base_root, head_root):
             for ln in range(os_, os_ + oc):   # a pure insertion (-N,0) removes no old line
                 touched_old.update(owners(old_fns, old_ends, ln))
         old_names = defaultdict(list)
-        for i, (ln, nm, t) in enumerate(old_fns):
+        for i, (_, nm, *_) in enumerate(old_fns):
             old_names[nm].append(i)
         new_names = defaultdict(list)
-        for i, (ln, nm, t) in enumerate(new_fns):
+        for i, (_, nm, *_) in enumerate(new_fns):
             new_names[nm].append(i)
 
         # A body edit shows on the new side; a deletion inside a fn only on the old.
         seen = set()
         for i in sorted(touched_new):
-            ln, nm, test = new_fns[i]
+            ln, nm, test = new_fns[i][:3]
             if nm not in old_names:
                 continue
-            k = new_names[nm].index(i)
-            oi = old_names[nm][min(k, len(old_names[nm]) - 1)]
+            oi = twin(new_fns[i], old_fns, old_names[nm], new_names[nm].index(i))
             seen.add(oi)
             if test and old_fns[oi][2]:
                 continue                          # a test fn on both sides; a fn made test-only still counts
-            r = [x for x in pick(rows.get((old_rel, nm), []), old_fns[oi][0], old_names[nm]) if x['bucket'] in CHECKED]
+            r = [x for x in rows_of(rows[old_rel], old_fns[oi]) if x['bucket'] in CHECKED]
             if r:
                 changed.append(dict(file=new_rel, fn=nm, line=ln, rows=r))
         for oi in sorted(touched_old - seen):
-            ln, nm, test = old_fns[oi]
+            ln, nm, test = old_fns[oi][:3]
             if nm not in new_names:
                 continue
-            k = old_names[nm].index(oi)
-            ni = new_names[nm][min(k, len(new_names[nm]) - 1)]
+            ni = twin(old_fns[oi], new_fns, new_names[nm], old_names[nm].index(oi))
             if test and new_fns[ni][2]:
                 continue
-            r = [x for x in pick(rows.get((old_rel, nm), []), ln, old_names[nm]) if x['bucket'] in CHECKED]
+            r = [x for x in rows_of(rows[old_rel], old_fns[oi]) if x['bucket'] in CHECKED]
             if r and not any(c['fn'] == nm and c['file'] == new_rel and c['line'] == new_fns[ni][0]
                              for c in changed):
                 changed.append(dict(file=new_rel, fn=nm, line=new_fns[ni][0], rows=r))
+        # A new production fn whose row name no row has. One that only moved to
+        # another scope is `removed` below, under the name its row still has.
+        old_rows, old_quals = rows[old_rel], {f[4] for f in old_fns}
+        new_quals = {f[4] for f in new_fns}
         for nm, idx in new_names.items():
-            extra = len(idx) - len(old_names.get(nm, []))
-            prod = [i for i in idx if not new_fns[i][2]]
-            # a new fn sharing a name with a listed one is still unlisted unless there is a
-            # row for each production occurrence
-            if extra > 0 and prod and len(rows.get((new_rel, nm), [])) < len(prod):
-                for i in idx[-extra:]:
-                    if not new_fns[i][2]:
-                        added.append(dict(file=new_rel, fn=nm, line=new_fns[i][0]))
-        for nm, idx in old_names.items():
-            if len(idx) > len(new_names.get(nm, [])) and rows.get((old_rel, nm)):
-                removed.append(dict(file=old_rel, fn=nm, line=old_fns[idx[0]][0],
-                                    rows=rows[(old_rel, nm)]))
-            elif old_rel != new_rel and rows.get((old_rel, nm)) and not rows.get((new_rel, nm)):
-                # the file moved: its rows still name the old path
-                removed.append(dict(file=old_rel, fn=nm, line=old_fns[idx[0]][0],
-                                    rows=rows[(old_rel, nm)]))
+            if len(idx) <= len(old_names.get(nm, [])):
+                continue
+            for i in idx:
+                f = new_fns[i]
+                if f[3] == 'prod' and f[4] not in old_quals and not rows_of(rows[new_rel], f):
+                    added.append(dict(file=new_rel, fn=nm, line=f[0]))
+        for f in old_fns:
+            r = rows_of(old_rows, f)
+            # gone from the file, or the file moved and its rows still name the old path
+            if r and (f[4] not in new_quals or (old_rel != new_rel and not rows_of(rows[new_rel], f))):
+                if not any(x['rows'] is r for x in removed):
+                    removed.append(dict(file=old_rel, fn=f[1], line=f[0], rows=r))
     return dict(base=base, head=head, changed=changed, added=added, removed=removed)
 
 

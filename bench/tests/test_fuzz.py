@@ -1821,6 +1821,17 @@ def test_a_background_save_still_running_when_the_wait_ends_is_unfinished(monkey
     assert _bgsave_events(saving, late_stop, monkeypatch, clock) == [
         ("bgsave_stuck", "still saving after 300 s")
     ]
+    # the last wait starts before the limit and the stop ends it after: still stuck
+    stop_after_limit = types.SimpleNamespace(wait=lambda timeout: True, is_set=lambda: True)
+    clock = itertools.chain([0.0, 299.8], itertools.repeat(300.2))
+    assert _bgsave_events(saving, stop_after_limit, monkeypatch, clock) == [
+        ("bgsave_stuck", "still saving after 300 s")
+    ]
+    # ... and a stop that ends the wait before the limit: unfinished
+    clock = itertools.chain([0.0, 299.8], itertools.repeat(299.9))
+    assert _bgsave_events(saving, stop_after_limit, monkeypatch, clock) == [
+        ("bgsave_unfinished", "the epoch ended")
+    ]
     done = {"rdb_bgsave_in_progress": 0, "rdb_last_bgsave_status": "ok"}
     assert _bgsave_events(done, threading.Event(), monkeypatch) == [("bgsave_done", None)]
 

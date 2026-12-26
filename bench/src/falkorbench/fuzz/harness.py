@@ -942,7 +942,9 @@ def bgsave(r, stop, ev):
         if not info.get("rdb_bgsave_in_progress"):
             break
         if stop.wait(0.5):
-            stopped = True
+            # a stop seen only after the limit passed (the last wait spans it) ended nothing:
+            # the save was already over its 300 s
+            stopped = now() - t0 < 300
             break
     if info.get("rdb_bgsave_in_progress"):
         if stopped:

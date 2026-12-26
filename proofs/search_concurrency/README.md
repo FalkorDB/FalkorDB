@@ -38,7 +38,7 @@ No. `Mvcc.lean` models each atomic step of the Rust (read, fork a private versio
 **4. Is a new index always populated?**
 
 - **Yes.** `create_index` bumps the generation whenever the label already has an index, so the old job fails `is_ticket_current` at its next batch and the new job indexes everything. `main_operational_complete` proves, over every interleaving of any number of `CREATE INDEX`es on a label with the batches of every populate job, that an OPERATIONAL index has every field in every batch. The proof is an inductive invariant (`MInv`, `reach_inv`): at most one job owns the current generation, it holds the current field list, and the batches before its cursor are complete. `main_lost_order_complete` replays the second-index interleaving.
-- **One remaining window.** The theorem excludes the moment between `Indexer::create_index` storing the entry and `populate_index` taking its ticket. In that window the entry has no pending ticket, so it looks OPERATIONAL while the new field is in no document (`store_window_operational_incomplete`). The window is a few instructions long and has not been seen on a live server.
+- **No window (#3680).** `create_index` builds a fresh entry (`fork_for_ddl`) that owes its population with the ticket already counted (`owe_population`), and the population starts once the version is published (`publish_indexes` → `populate_owed_index`). So `operational_complete_always` drops the `owed = false` hypothesis: an OPERATIONAL index has every field populated in every reachable state (`store_window_fixed` replays the trace).
 
 The ticket counters themselves are proven sound (`inc_inv`, `dec_inv`, `bump_inv`, `release_exact`, `operational_iff`, `stale_release_isolated`).
 
@@ -63,8 +63,9 @@ The ticket counters themselves are proven sound (`inc_inv`, `dec_inv`, `bump_inv
 | `no_cycle`, `all_programs_ordered` | The lock order rules out deadlock, and every locking path follows it | `Locks.lean` |
 | `drain_no_lost_message` | The `write_loop` hand-off never strands a queued write (2 producers, exhaustive) | `Locks.lean` |
 | `unchecked_fork_cannot_write` | In every reachable state a thread with an unchecked fork can neither mutate nor commit | `Mvcc.lean` |
-| `main_operational_complete` | An OPERATIONAL index has every field populated, over every interleaving of index creations and populate batches, except the store-to-ticket window (the theorem assumes `owed = false`; see "One remaining window", `store_window_operational_incomplete`) | `Guarded.lean` | Eraser-style locksets: which locks every access to shared state holds (`consistent`, `h1_fork_vs_populate_race`) |
-| `Tickets.lean` |
+| `main_operational_complete` | An OPERATIONAL index has every field populated, over every interleaving of index creations and populate batches once the owed population has started (`owed = false`) | `Tickets.lean` |
+| `operational_complete_always` | Since #3680 the same with no window: an entry owing its population is never OPERATIONAL (`store_window_fixed`) | `Tickets.lean` |
+| `consistent`, `h1_fork_vs_populate_race` | Eraser-style locksets: which locks every access to shared state holds | `Guarded.lean` |
 | `within_in_time`, `second_call_reports_straggler`, `left_behind_workers_exit` | `threadpool.rs`: named workers; `shutdown_within` returns in time, keeps a stuck worker and reports it on every later call until it exits, and leaks none; one bug stays open (`within_blocks_behind_shutdown`) | `PoolWithin.lean` |
 | `never_stuck_3014`, `main_never_blocks` | The main thread never blocks on a full queue | `Locks.lean` |
 | `release_exactly_once`, `count_eq_live` | Every admitted query releases its queue slot exactly once; the counter equals live queries | `Pool.lean` |
@@ -105,19 +106,20 @@ A 40-second stress run (`repro/stress.py`: 3 writers, 6 readers, `GRAPH.DELETE`,
 | `Pool.lean` | `threadpool.rs` and `QueueSlot`: `shutdown_drains`, `acquire_bounded`, `release_exactly_once`, `count_eq_live` |
 | `Guarded.lean` | Eraser-style locksets: which locks every access to shared state holds (`consistent`, `h1_fork_vs_populate_race`) |
 | `Tickets.lean` | Index population tickets (`Slots`): counter soundness, `main_operational_complete` |
-| `Search.lean` | `Document::set` with RediSearch as a hypothesis structure, vector and fulltext option parsing: `docSet_vector_sound`, `doc_always_accepted`, `rust_eq_c` |
+| `Search.lean` | `Document::set` with RediSearch as a hypothesis structure (#3751: Range fields never reach it; `Field::new` has no array sub-fields), `createIndexRs` (a Range-only label creates no RediSearch index; #4254: a statement taking a narrow spec past 32 fulltext fields builds a fresh one, `createIndexRs_widen`), vector and fulltext option parsing: `docSet_vector_sound`, `doc_always_accepted`, `rust_eq_c` |
 | `Knn.lean` | `vector_query_nodes`/`vector_query_edges` with the `k` clamp: `alloc_bounded`, `candidates_topk` |
 | `Once.lean` | Set-once globals in `thread_id.rs` and `storage/registry.rs`, and the `POOL_THREAD` cell |
-| `Glue.lean` | `graph_core.rs` C name rules (`upToNul_idem`, `cGraphName_eq_lossy_key`) and the graph registry (`registerGraph_*`, `renameGraph_moves`) |
+| `Glue.lean` | `graph_core.rs` C name rules (`upToNul_idem`, `cGraphName_eq_lossy_key`) and the graph registry (`registerGraph_*`; `rename_graph` is gone since #2782, the registry being keyed by graph identity — redis_layer `GraphCore`) |
 | `Exec.lean` | `ThreadedGraph` constructors, `WriteQueryOk::modified`, `execute_query`/`execute_profile` write detection and admission hand-off (`execQuery_read`, `execQuery_write_keeps_slot`), `compute_effective_timeout`, the two replies |
 | `Session.lean` | `QuerySession`'s own state and drop order, `check_fork` (`checkFork_verdict`), the GIL guard (`acquire_nested`, `acquire_drop`), `must_run_inline`, `reauthorize_write`, `MvccGraph::new`/`from_graph`/`Drop`, `CommitOp::next`'s lock path |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 No path dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 126 rows, from `src/graph_core.rs`, `src/query_session.rs`, `graph/src/graph/mvcc_graph.rs`, `threadpool.rs`, the index files and a few others:
+The project has 126 coverage rows, from `src/graph_core.rs`, `src/query_session.rs`, `graph/src/graph/mvcc_graph.rs`, `threadpool.rs`, the index files and a few others:
 
 | Bucket | Rows |
 |---|---|
@@ -129,7 +131,7 @@ No path dependencies.
 
 - **CONDITIONAL (none left):** `Session.checkFork` has two outcomes only.
 - **AXIOMATISED:** thin wrappers over the Redis module API (blocking and unblocking clients, thread-safe contexts, the GIL lock and unlock, replication, string helpers), and `Index::add_document`, whose RediSearch behaviour is the `RediSearch` hypothesis structure in `Search.lean` (a whole document is rejected or accepted).
-- **Formerly MODELLED / NOT COVERED (31 rows, now PROVEN in `Glue`, `Exec`, `Session`, `Search`):** the C name helpers, `register_graph`/`rename_graph`, the `ThreadedGraph` constructors, `execute_query`/`execute_profile`/`profile_sync`, `compute_effective_timeout`, the two replies, the `QuerySession` constructors, accessors, release and drop order, `Gil::acquire`/`drop`, `must_run_inline`, `reauthorize_write`, `MvccGraph::new`/`from_graph`/`Drop`, the `Field` constructors and `CommitOp::next` (its lock path, with the #3226 property refuted).
+- **Formerly MODELLED / NOT COVERED (31 rows, now PROVEN in `Glue`, `Exec`, `Session`, `Search`):** the C name helpers, `register_graph`, the `ThreadedGraph` constructors, `execute_query`/`execute_profile`/`profile_sync`, `compute_effective_timeout`, the two replies, the `QuerySession` constructors, accessors, release and drop order, `Gil::acquire`/`drop`, `must_run_inline`, `reauthorize_write`, `MvccGraph::new`/`from_graph`/`Drop`, the `Field` constructors and `CommitOp::next` (its lock path, with the #3226 property refuted).
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across projects.
 
@@ -153,7 +155,7 @@ bash proofs/coverage.sh                      # repo-wide coverage report
 
 **When you change `src/graph_core.rs`, `src/query_session.rs`, `mvcc_graph.rs`, `threadpool.rs`, `locks.rs`, the population code in `graph.rs`/`indexer.rs`, or `Document::set` and the KNN queries:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match: a new locking path goes into `Locks.lean` and must pass `all_programs_ordered`; a new atomic step or a change to the fork/commit protocol goes into `Mvcc.step`.
 3. Re-run the build, and for a concurrency change re-run `repro/stress.py` against a live server.
 

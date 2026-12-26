@@ -7,7 +7,7 @@ This project covers two parts of the engine that users call directly:
 
 For the path searches it proves the answers are right: the shortest path really is shortest, and the enumeration finds every qualifying path. For the UDF layer it proves values survive the trip into JavaScript and back, and that deep or cyclic values give an error instead of a crash. Along the way it found a dozen places where Rust answers differently from C.
 
-The per-function Lean↔Rust map is `COVERAGE.tsv`. This README explains *what* is proven and *why it matters*.
+The per-function Lean↔Rust map is the `-- RUST` comments in the Lean files. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -37,13 +37,13 @@ For `pathCount ≥ 2`, `dfs_complete` assumes the bound only tightens as the sea
 
 Yes, for every value C round-trips, within the limits listed here (an integral float and a `__proto__` key change as in C; datetimes need the JS-Date bound). Take an identity UDF `function id(x) { return x; }`; then `RETURN mylib.id(v)` returns `v`:
 
-- integers within the i64 range, nodes, relationships, points: `int_roundtrip`, `node_rt`, `rel_rt`, `point_rt`;
+- integers within the i64 range, nodes, relationships, points whose coordinates are f32 (a point's `latitude`/`longitude` are stored as f32, so a JS value is narrowed on the way back: `fromJs_point`, `point_lat_0_1`): `int_roundtrip`, `node_rt`, `rel_rt`, `point_rt`;
 - datetimes whose millisecond value fits a JS `Date` (`|ts * 1000| ≤ 8.64e15`): `datetime_rt`. Beyond that `new Date(ms)` is invalid and the value does not round-trip;
 - floats: `float_rt_iff`; `-0.0` stays a float (`neg_zero_rt`);
-- vectors, including ones holding ±inf: `vecf32_rt`, `vecf32_inf_rt`;
+- vectors, including ones holding ±inf: `vecf32_rt`, `vecf32_inf_rt`. Since #4471 an array is at most `max_array_len()` = `JS_HEAP_SIZE / 16` long (`Marshal.maxArrayLen`, the `L` of `fromJs`), which any array the JS heap holds is; a longer one is `udf_array_length_error()` before anything is allocated (`fromJs_long_array`);
 - maps with a key named `constructor`: `constructor_key_roundtrips`.
 
-A few changes are shared with C and are not bugs: an integral float comes back as an integer (`integral_float_becomes_int`), a `__proto__` key is dropped (`proto_key_dropped`), and array-index keys come first (`index_keys_first`).
+A few changes are shared with C and are not bugs: an integral float comes back as an integer (`integral_float_becomes_int`), a `__proto__` key is dropped (`proto_key_dropped`), and array-index keys come first, ascending by value, then the other keys in insertion order, as `obj.keys()` lists them (`index_keys_first`, `index_keys_ascending`, `fromJs_map_key_order`). An object holding both `a` and its escaped form `__falkor_esc_a` gives one key `a`, in its first place, with the last value (`fromJs_dup_key_last_wins`; `lastWins` models `OrderMap::from_iter`, #4162).
 
 **4. Can a deep or cyclic value crash the server through a UDF?**
 
@@ -135,13 +135,14 @@ Shared with C, not reported: `maxIterations`, `samplingSize` and `maxLen` wrap a
 | `UdfNodeView.lean` | The runtime vs committed-graph view `create_js_node` reads (`node_differs_from_committed` fast path); property `RuntimeFirstNode` |
 | `UdfContext.lean` | Error messages, timeouts, script validation, context rebuild, the call bridge |
 | `UdfGlobals.lean` | The JS `falkor.register` bodies, globals, log strings |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 All `.lean` files except the root are under `AlgoUdf/`. The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 112 rows: `algo_procedures.rs` (61) and `graph/src/udf/` (51).
+The project has 112 coverage rows: `algo_procedures.rs` (61) and `graph/src/udf/` (51).
 
 | Bucket | Rows |
 |---|---|
@@ -152,7 +153,7 @@ The four AXIOMATISED rows are FFI: `extract_vector_f64`, `extract_vector_i64` an
 
 ## What the model does not cover
 
-- **Floating point.** f64 is abstract: only `==`, `<`, `floor`, `abs < 2^53` and `is_finite` are modelled. Path weights and costs are exact non-negative naturals. Rounding, NaN and inf (which Rust filters with `is_finite`) and negative weights are outside the model; negative weights are a documented precondition in C too.
+- **Floating point.** f64 is abstract (a non-integral value carries its bit pattern, which is what the f32 narrowing of a point's coordinates, `F64.narrow32`, rounds): only `==`, `<`, `floor`, `abs < 2^53` and `is_finite` are modelled. Path weights and costs are exact non-negative naturals. Rounding, NaN and inf (which Rust filters with `is_finite`) and negative weights are outside the model; negative weights are a documented precondition in C too.
 - **`pathCount ≥ 2`** completeness assumes `BoundMono`.
 - **LAGraph** is trusted: WCC/CDLP output is a dense vector of indices below n, the MSF component vector is dense, and pageRank rejects n = 0. These are hypotheses, not Lean axioms.
 - **QuickJS** behaviour is assumed: `__proto__` never becomes an own key, array-index keys list first, `JS_IsDate`/`JS_IsRegExp` test the internal class, `new Date(ms)` is NaN beyond ±8.64e15 ms.
@@ -172,7 +173,7 @@ bash proofs/coverage.sh             # repo-wide coverage report
 
 **When you change `algo_procedures.rs` or anything under `graph/src/udf/`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

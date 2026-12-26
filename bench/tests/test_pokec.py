@@ -1238,3 +1238,52 @@ def test_non_finite_exporter_values_are_not_measurements():
         "falkordb_latency_p99_us NaN\n"
     )
     assert metrics["per_query"] == {"q": {"p50_ms": 0.4}} and "p99_ms" not in metrics["overall"]
+
+
+def test_a_confirmed_regression_shows_the_medians_its_first_pass_judged():
+    """The verdict is per pass; a median over both passes could show a confirmed p95
+    regression at 0.6x (60 vs 100 here). The finding shows the first pass's medians."""
+    p95 = {
+        ("baseline", 1): [100.0, 100.0, 100.0],
+        ("candidate", 1): [140.0, 140.0, 20.0],  # one fast outlier
+        ("baseline", 2): [40.0, 40.0],  # the re-run ran on a faster machine state
+        ("candidate", 2): [60.0, 60.0],
+    }
+    runs = pass_runs(1, 3, candidate={"workload": "read"}, baseline={"workload": "read"})
+    runs += pass_runs(2, 2, candidate={"workload": "read"}, baseline={"workload": "read"})
+    for run in runs:
+        run.overall["p95_ms"] = p95[(run.side, run.pass_no)][run.rep - 1]
+    analysis = analyse(runs, rerun_done={("medium", "read")})
+    (finding,) = [
+        f
+        for f in analysis.findings
+        if f["name"].startswith("all queries") and f["metric"] == "p95_ms"
+    ]
+    assert finding["status"] == "regression"
+    assert (finding["candidate"], finding["baseline"]) == (140.0, 100.0)
+
+
+@pytest.mark.parametrize(
+    "rows, ready, says",
+    [
+        ([["User", "id", "OPERATIONAL"], ["User", "age", "OPERATIONAL"]], True, ""),
+        # the loader logs a failed CREATE INDEX and carries on: never accept that load
+        ([["User", "id", "OPERATIONAL"]], False, "the load created no index on User:age"),
+        ([], False, "the load created no index on User:id, User:age"),
+        (
+            [["User", "id", "OPERATIONAL"], ["User", "age", "UNDER CONSTRUCTION"]],
+            None,
+            "indexes not operational: {'User:id': 'OPERATIONAL', 'User:age': 'UNDER CONSTRUCTION'}",
+        ),
+        (OSError("connection refused"), None, "db.indexes() failed: connection refused"),
+    ],
+)
+def test_a_load_is_ready_only_with_both_of_its_indexes_operational(monkeypatch, rows, ready, says):
+    def query_rows(port, query, **kwargs):
+        assert "UNWIND properties" in query
+        if isinstance(rows, Exception):
+            raise rows
+        return rows
+
+    monkeypatch.setattr(pokec, "query_rows", query_rows)
+    assert pokec.load_indexes_ready(6379) == (ready, says)

@@ -114,13 +114,19 @@
 
 use arcstr::ArcStr;
 use std::cmp::Ordering;
+use std::mem::size_of_val;
+use std::ptr::from_ref;
 use std::sync::Arc;
 
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
 
-use super::graphblas::serialization::{Decode, Encode, Reader, Writer};
+use super::graphblas::serialization::{
+    Decode, Encode, Reader, Writer, check_count_fits, vec_for_entries,
+};
+use super::prefetch::{CacheLevel, prefetch_line, prefetch_lines};
 use super::schema::NameMap;
+use super::shared_vector::{SharedVector, VECTOR_HEADER_BYTES};
 use crate::runtime::value::Value;
 
 /// Highest `u16`, reserved as "no attribute".
@@ -256,6 +262,19 @@ const _: () = assert!(
 /// `floor / live` instead of 2x — at the 64-slot grain a 1024-entry floor let a
 /// 2-attribute block bloat 5x (measured) before compaction could fire.
 const COMPACT_MIN_ARENA: usize = 256;
+
+/// Ids [`AttributeStore::prefetch_vectors`] takes through its stages at a
+/// time: enough misses in flight to overlap, few enough that each stage's
+/// lines are still in cache when the next reads them. The spike's staged read
+/// and #4351 both used 32.
+const PREFETCH_BATCH: usize = 32;
+
+/// The most float bytes [`AttributeStore::prefetch_vectors`] asks for per
+/// vector. It prefetches at the dimension it is given without reading the
+/// vector's length, and CREATE accepts dimensions no vector can have, so a
+/// bound keeps its loop short; 64 KiB is 16,384 floats, more than a batch's
+/// share of any second-level cache.
+const MAX_PREFETCH_FLOAT_BYTES: usize = 1 << 16;
 
 /// Arena span descriptor for one entity. `cap == 0` means the entity has no
 /// attribute span (the equivalent of C's NULL AttributeSet); live spans have
@@ -805,6 +824,20 @@ impl<'a> SpanRef<'a> {
             .map(|pos| self.block.unpack(&entries[pos]))
     }
 
+    /// The out-of-line value of attribute `attr_idx`, borrowed from the block:
+    /// `None` when the span has no such attribute or holds it inline.
+    #[inline]
+    fn heap_value(
+        self,
+        attr_idx: u16,
+    ) -> Option<&'a Value> {
+        let entries = self.entries();
+        let attr = &entries[entries
+            .binary_search_by_key(&attr_idx, |attr| attr.id)
+            .ok()?];
+        (attr.tag == Tag::Heap).then(|| &self.block.heap[attr.heap_index()])
+    }
+
     fn iter(self) -> impl Iterator<Item = (u16, Value)> + 'a {
         let block = self.block;
         self.entries()
@@ -1086,12 +1119,27 @@ impl DataBlock {
 pub struct AttributeStore {
     /// Block-allocated per-entity attribute spans (COW across MVCC versions).
     data: DataBlock,
+    /// One past the highest entity id a decode may store, when set. A restore
+    /// payload names the entity of every span it carries, and the directory
+    /// grows to reach it, so an id the header's counts cannot account for is
+    /// refused before it sizes anything.
+    id_bound: Option<u64>,
 }
 
 impl AttributeStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty store for decoding a payload whose entity ids are all below
+    /// `id_bound` (see [`AttributeStore::id_bound`]).
+    #[must_use]
+    pub fn with_id_bound(id_bound: u64) -> Self {
+        Self {
+            id_bound: Some(id_bound),
+            ..Self::default()
+        }
     }
 
     /// Cheap snapshot clone for a new MVCC version: one root `Arc` bump, which
@@ -1115,6 +1163,159 @@ impl AttributeStore {
         attr_idx: u16,
     ) -> Option<Value> {
         self.data.get(key)?.get(attr_idx)
+    }
+
+    /// Integer-lane variant of [`Self::get_attrs_by_idx_batch_into`]: pushes
+    /// one `i64` per key into `out`, calling `on_null(i)` (and pushing a `0`
+    /// placeholder) where key `i` has no value or a null one. Reads the packed
+    /// payload directly, so no `Value` is built, classified or dropped per key.
+    ///
+    /// Returns `false` at the first value that is neither an integer nor null;
+    /// `out` then holds a partial result the caller discards.
+    pub fn get_int_attrs_by_idx_batch_into(
+        &self,
+        keys: &[u64],
+        attr_idx: u16,
+        out: &mut Vec<i64>,
+        mut on_null: impl FnMut(usize),
+    ) -> bool {
+        out.reserve(keys.len());
+        for (i, &key) in keys.iter().enumerate() {
+            let entry = self.data.get(key).and_then(|span| {
+                let entries = span.entries();
+                entries
+                    .binary_search_by_key(&attr_idx, |attr| attr.id)
+                    .ok()
+                    .map(|pos| entries[pos])
+            });
+            match entry {
+                Some(PackedAttr {
+                    tag: Tag::Int,
+                    payload,
+                    ..
+                }) => out.push(i64::from_le_bytes(payload)),
+                None | Some(PackedAttr { tag: Tag::Null, .. }) => {
+                    on_null(i);
+                    out.push(0);
+                }
+                Some(_) => return false,
+            }
+        }
+        true
+    }
+
+    /// Each id's `attr_idx` value at this version if it is a vecf32 of
+    /// `dimension` floats, borrowed from the version; `None` where the id has
+    /// no such value. Builds, clones and drops no `Value` and changes no count
+    /// (Constraint 1 of #4030): each handle is the one this version's block
+    /// holds. Its length is checked against the header with one predicted
+    /// branch, on the line [`Self::prefetch_vectors`] loads. Take its floats as
+    /// `&vector[..dimension]`, whose length is the index's own: `&vector[..]`
+    /// would take the loop bound from the header. The vector's squared norm,
+    /// [`SharedVector::squared_norm`] (#4310), is on the same header line.
+    ///
+    /// Run [`Self::prefetch_vectors`] on the same ids first to overlap the
+    /// batch's cache misses.
+    pub fn get_vector_attrs_by_idx_batch_into<'version>(
+        &'version self,
+        ids: &[u64],
+        attr_idx: u16,
+        dimension: usize,
+        out: &mut Vec<Option<&'version SharedVector>>,
+    ) {
+        out.extend(
+            ids.iter()
+                .map(|&id| match self.data.get(id)?.heap_value(attr_idx)? {
+                    Value::VecF32(vector) if vector.len() == dimension => Some(vector),
+                    _ => None,
+                }),
+        );
+    }
+
+    /// Starts loading what a following
+    /// [`Self::get_vector_attrs_by_idx_batch_into`] of the same ids reads, in
+    /// stages over batches of [`PREFETCH_BATCH`] ids. Each stage reads, for the
+    /// whole batch, what the stage before asked for, and asks for what the
+    /// next reads, so the batch's misses overlap:
+    /// 1. each id's block: its slot, arena and heap pointers;
+    /// 2. its slot;
+    /// 3. its attribute entries;
+    /// 4. the value its `attr_idx` entry points at;
+    /// 5. a vecf32's header line, and `dimension` floats into the second level
+    ///    ([`CacheLevel::L2`]), computed from the value's pointer: no float
+    ///    load waits for the header.
+    ///
+    /// The directory above the blocks is read, not prefetched. Changes
+    /// nothing, returns nothing and allocates nothing.
+    pub fn prefetch_vectors(
+        &self,
+        ids: &[u64],
+        attr_idx: u16,
+        dimension: usize,
+    ) {
+        let float_bytes = dimension
+            .saturating_mul(size_of::<f32>())
+            .min(MAX_PREFETCH_FLOAT_BYTES);
+        for batch in ids.chunks(PREFETCH_BATCH) {
+            let slots = self.prefetch_blocks_and_slots(batch);
+            let mut spans: [Option<SpanRef<'_>>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
+            for (span, located) in spans.iter_mut().zip(slots) {
+                let Some((block, &slot)) = located else {
+                    continue;
+                };
+                if slot.cap == 0 {
+                    continue;
+                }
+                let entries = SpanRef { block, slot }.entries();
+                prefetch_lines(
+                    entries.as_ptr().cast(),
+                    size_of_val(entries),
+                    CacheLevel::L1,
+                );
+                *span = Some(SpanRef { block, slot });
+            }
+            let mut values: [Option<&Value>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
+            for (value, span) in values.iter_mut().zip(spans) {
+                *value = span.and_then(|span| span.heap_value(attr_idx));
+                if let Some(value) = *value {
+                    prefetch_line(from_ref(value).cast(), CacheLevel::L1);
+                }
+            }
+            for value in values.into_iter().flatten() {
+                if let Value::VecF32(vector) = value {
+                    let floats = vector.as_ptr().cast::<u8>();
+                    prefetch_line(floats.wrapping_sub(VECTOR_HEADER_BYTES), CacheLevel::L1);
+                    prefetch_lines(floats, float_bytes, CacheLevel::L2);
+                }
+            }
+        }
+    }
+
+    /// Stages 1 and 2 of [`Self::prefetch_vectors`] for one batch: asks for
+    /// each id's block, then reads the block and asks for the id's slot.
+    /// Returns each id's block and slot, the slot not yet read; `None` where
+    /// the id has no block or its block no slot for it.
+    #[inline]
+    fn prefetch_blocks_and_slots(
+        &self,
+        batch: &[u64],
+    ) -> [Option<(&Block, &Slot)>; PREFETCH_BATCH] {
+        let mut blocks: [Option<&Block>; PREFETCH_BATCH] = [None; PREFETCH_BATCH];
+        for (block, &id) in blocks.iter_mut().zip(batch) {
+            *block = self.data.block(DataBlock::locate(id).0);
+            if let Some(block) = *block {
+                prefetch_lines(from_ref(block).cast(), size_of::<Block>(), CacheLevel::L1);
+            }
+        }
+        let mut slots = [None; PREFETCH_BATCH];
+        for ((located, block), &id) in slots.iter_mut().zip(blocks).zip(batch) {
+            *located =
+                block.and_then(|block| Some((block, block.slots.get(DataBlock::locate(id).1)?)));
+            if let Some((_, slot)) = *located {
+                prefetch_line(from_ref(slot).cast(), CacheLevel::L1);
+            }
+        }
+        slots
     }
 
     /// Batch variant of `get_attr_by_idx` for a list of keys with the same
@@ -1461,11 +1662,34 @@ impl Decode<19> for AttributeStore {
         count: u64,
         attr_limit: usize,
     ) -> Result<(), String> {
+        // An entity is an id and an attribute count: 16 bytes in C's layout (8 a word), 18 in
+        // the tagged one. A C payload ending in entities without attributes holds exactly 16
+        // bytes for each, so 16 is the bound.
+        check_count_fits(r, "entity", count, 16)?;
         for _ in 0..count {
             let entity_id = r.read_unsigned()?;
+            if let Some(bound) = self.id_bound
+                && entity_id >= bound
+            {
+                return Err(format!(
+                    "entity id {entity_id} is out of range: the graph has {bound} ids"
+                ));
+            }
             let attr_count = r.read_unsigned()?;
+            // A span's length is a u16 (`set_span`): past MAX_ATTRIBUTES entries it
+            // would be truncated to zero and the restore would silently lose the
+            // entity's attributes. This is checked before the ids are read, so a
+            // huge count is refused without decoding its entries; a repeated id is
+            // refused below.
+            if attr_count > MAX_ATTRIBUTES as u64 {
+                return Err(format!(
+                    "entity {entity_id} declares {attr_count} attributes, more than the {MAX_ATTRIBUTES} allowed"
+                ));
+            }
 
-            let mut entries: Vec<(u16, Value)> = Vec::with_capacity(attr_count as usize);
+            // Reserved for the attributes the entity says it has, so a load does not regrow this
+            // once per entity; refused first when the payload cannot hold that many.
+            let mut entries: Vec<(u16, Value)> = vec_for_entries(r, "attribute", attr_count, 16)?;
             for _ in 0..attr_count {
                 // Narrow with `try_from`, not `as`: the id is a u64 on the wire, and
                 // truncating first would turn an encoded 65_536 into 0, which then
@@ -1487,6 +1711,12 @@ impl Decode<19> for AttributeStore {
 
             if !entries.is_empty() {
                 entries.sort_by_key(|(idx, _)| *idx);
+                // The encoder writes each id once. A repeated one would be stored
+                // twice, so lookups are ambiguous, and a later SET merging into the
+                // span can push it past u16::MAX entries and wrap its length to 0.
+                if let Some(w) = entries.windows(2).find(|w| w[0].0 == w[1].0) {
+                    return Err(format!("entity {entity_id} repeats attribute {}", w[0].0));
+                }
                 self.data.set_span(entity_id, &mut entries);
             }
         }
@@ -1498,6 +1728,7 @@ impl Decode<19> for AttributeStore {
 mod tests {
     use super::*;
     use crate::graph::schema::NameList;
+    use crate::runtime::value::SharedVector;
 
     fn name(s: &str) -> ArcStr {
         ArcStr::from(s)
@@ -1628,7 +1859,7 @@ mod tests {
                     .into_iter()
                     .collect(),
             )),
-            Value::VecF32(Arc::new([1.0f32, -2.5].into_iter().collect())),
+            Value::VecF32(SharedVector::new(&[1.0, -2.5])),
         ];
         let mut store = TestStore::new();
         let pairs: Vec<(u16, Value)> = values
@@ -1864,6 +2095,32 @@ mod tests {
         assert_eq!(out, vec![Value::Int(1), Value::Null, Value::Null]);
     }
 
+    #[test]
+    fn batch_get_ints_reports_nulls_and_stops_at_a_non_int() {
+        let store = store_with(&[
+            (1, &[("a", Value::Int(7))]),
+            (2, &[("a", Value::Null)]),
+            (3, &[("b", Value::Int(2))]),
+            (4, &[("a", Value::Int(-9))]),
+            (5, &[("a", Value::Float(1.5))]),
+        ]);
+        let idx = store.get_attr_id(&name("a")).unwrap() as u16;
+
+        // An integer run, a null value, a missing attribute and an absent key:
+        // each of the last three calls `on_null` and leaves a 0 placeholder.
+        let (mut out, mut nulls) = (Vec::new(), Vec::new());
+        assert!(
+            store.get_int_attrs_by_idx_batch_into(&[1, 2, 3, 4, 99], idx, &mut out, |i| nulls
+                .push(i))
+        );
+        assert_eq!(out, vec![7, 0, 0, -9, 0]);
+        assert_eq!(nulls, vec![1, 2, 4]);
+
+        // A value that is neither an integer nor null ends the batch.
+        let mut out = Vec::new();
+        assert!(!store.get_int_attrs_by_idx_batch_into(&[1, 5, 4], idx, &mut out, |_| {}));
+    }
+
     /// First id of block `block_idx` under the default grain.
     fn id_in_block(block_idx: u64) -> u64 {
         block_idx * BLOCK_CAP as u64
@@ -2066,6 +2323,88 @@ mod tests {
         }
     }
 
+    /// A list-valued property's length is read before its elements: from a reader that cannot
+    /// say what is left (an RDB's), it reserves no more than the cap, and the missing element is
+    /// the error. Reserved as it stands, a length of `u64::MAX` would panic in
+    /// `ThinVec::with_capacity`.
+    #[test]
+    fn decode_with_count_refuses_a_list_length_the_stream_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(1); // one attribute
+        rec.write_unsigned(0); // attribute id
+        rec.write_unsigned(crate::graph::graphblas::serialization::si_type::T_ARRAY);
+        rec.write_unsigned(u64::MAX); // elements, and none follow
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        assert_eq!(
+            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
+            "replay: end"
+        );
+    }
+
+    /// A vector property carries its dimension in the first four bytes of its buffer, read before
+    /// the elements: one that the buffer cannot back has to be refused, not reserved for.
+    #[test]
+    fn decode_with_count_refuses_a_vector_dimension_the_buffer_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(1); // one attribute
+        rec.write_unsigned(0); // attribute id
+        rec.write_unsigned(crate::graph::graphblas::serialization::si_type::T_VECTOR_F32);
+        rec.write_buffer(&u32::MAX.to_le_bytes()); // dimension, and no element follows
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        assert_eq!(
+            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
+            "vector dim 4294967295 exceeds its buffer"
+        );
+    }
+
+    #[test]
+    fn decode_with_count_rejects_more_attributes_than_ids_exist() {
+        let mut store = AttributeStore::default();
+        // 65_536 entries for one valid id: the span length is a u16, so storing
+        // them would wrap it to zero and silently drop the entity's attributes.
+        let attrs: Vec<(u64, Value)> = (0..=MAX_ATTRIBUTES as u64)
+            .map(|_| (0, Value::Int(1)))
+            .collect();
+        let mut r = raw_span_stream(3, &attrs);
+        let err = store
+            .decode_with_count(&mut r, 1, MAX_ATTRIBUTES)
+            .expect_err("an entity with more attributes than ids was accepted");
+        assert!(err.contains("attributes"), "{err}");
+    }
+
+    #[test]
+    fn decode_with_count_rejects_a_repeated_attribute_id() {
+        // 65_535 copies of attribute 0 pass the count cap. Stored as they are, a
+        // later SET of attribute 1 merges them into a 65_536-entry span, whose
+        // u16 length wraps to zero and loses every property of the entity.
+        let attrs: Vec<(u64, Value)> = (0..MAX_ATTRIBUTES as u64)
+            .map(|_| (0, Value::Int(1)))
+            .collect();
+        let mut store = AttributeStore::default();
+        let mut r = raw_span_stream(3, &attrs);
+        let err = store
+            .decode_with_count(&mut r, 1, MAX_ATTRIBUTES)
+            .expect_err("a span repeating one attribute id was accepted");
+        assert!(err.contains("repeats attribute"), "{err}");
+
+        // Two copies are refused too: a well-formed encoder writes each id once.
+        let mut store = AttributeStore::default();
+        let mut r = raw_span_stream(3, &[(0, Value::Int(1)), (0, Value::Int(2))]);
+        assert!(store.decode_with_count(&mut r, 1, 2).is_err());
+    }
+
     #[test]
     fn decode_with_count_rejects_ids_too_large_for_u16() {
         let mut store = AttributeStore::default();
@@ -2174,6 +2513,25 @@ mod tests {
         );
     }
 
+    /// The entity id names a directory slot, and the directory grows to reach
+    /// it: 2^64 - 1 asked for an allocation of 2^55 bytes and aborted the
+    /// server. A store told how many ids the graph has refuses one outside.
+    #[test]
+    fn decode_with_count_refuses_an_entity_id_past_the_bound() {
+        let attrs = [(0, Value::Int(1))];
+        for id in [8, 1 << 40, u64::MAX] {
+            let mut store = AttributeStore::with_id_bound(8);
+            let err = store
+                .decode_with_count(&mut span_stream(id, &attrs), 1, 1)
+                .expect_err("an id past the bound was stored");
+            assert!(err.contains("out of range"), "unexpected error: {err}");
+        }
+        let mut store = AttributeStore::with_id_bound(8);
+        store
+            .decode_with_count(&mut span_stream(7, &attrs), 1, 1)
+            .unwrap();
+    }
+
     #[test]
     fn decode_with_count_drops_ids_beyond_the_dictionary() {
         let mut store = AttributeStore::default();
@@ -2265,5 +2623,557 @@ mod tests {
         assert_eq!(nth_live_id(&RoaringTreemap::new(), 0, 0), Some(0));
         let all: RoaringTreemap = (0u64..=5).collect();
         assert_eq!(nth_live_id(&all, 5, 0), None);
+    }
+
+    use crate::graph::prefetch::recording::prefetched;
+    use crate::graph::prefetch::{CACHE_LINE, CacheLevel};
+    use crate::graph::shared_vector::counting_allocator;
+    use std::mem::forget;
+
+    const DIMENSION: usize = 4;
+
+    fn vecf32(floats: &[f32]) -> Value {
+        Value::VecF32(SharedVector::new(floats))
+    }
+
+    /// `dimension` floats that name `seed`.
+    fn floats(
+        seed: u64,
+        dimension: usize,
+    ) -> Vec<f32> {
+        (0..dimension)
+            .map(|i| seed as f32 + i as f32 / 8.0)
+            .collect()
+    }
+
+    /// Every vecf32 handle in `store`'s blocks: its own address, its
+    /// allocation's and the allocation's holders, sorted. Read from the
+    /// blocks' heaps directly, never through a read path.
+    fn handles(store: &AttributeStore) -> Vec<(usize, usize, usize)> {
+        let mut handles: Vec<_> = store
+            .data
+            .root
+            .iter()
+            .flatten()
+            .flat_map(|page| page.blocks.iter().flatten())
+            .flat_map(|block| block.heap.iter())
+            .filter_map(|value| match value {
+                Value::VecF32(vector) => Some((
+                    from_ref(vector).addr(),
+                    vector.as_ptr().addr(),
+                    vector.holders(),
+                )),
+                _ => None,
+            })
+            .collect();
+        handles.sort_unstable();
+        handles
+    }
+
+    /// What a batch read returned for one id: the handle's address, its
+    /// allocation's, and the floats' bits.
+    type Read = Option<(usize, usize, Vec<u32>)>;
+
+    fn shown(out: &[Option<&SharedVector>]) -> Vec<Read> {
+        out.iter()
+            .map(|vector| {
+                vector.map(|vector| {
+                    (
+                        from_ref(vector).addr(),
+                        vector.as_ptr().addr(),
+                        vector.iter().map(|f| f.to_bits()).collect(),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Reads the same ids at two versions with `read` and checks Constraint 1:
+    /// each vector returned is a handle in that version's own blocks, holding
+    /// the vector written; an id the newer version did not rewrite gives the
+    /// same allocation at both; the read allocates nothing and changes no
+    /// holder count.
+    fn check_the_read_borrows(
+        read: impl for<'v> Fn(
+            &'v AttributeStore,
+            &[u64],
+            u16,
+            usize,
+            &mut Vec<Option<&'v SharedVector>>,
+        )
+    ) -> Result<(), String> {
+        let older = store_with(&[
+            (
+                0,
+                &[("v", vecf32(&floats(0, DIMENSION))), ("n", Value::Int(0))],
+            ),
+            (1, &[("v", vecf32(&floats(1, DIMENSION)))]),
+            (2, &[("v", vecf32(&floats(2, DIMENSION - 1)))]),
+            (3, &[("v", Value::Int(3))]),
+            (4, &[("n", Value::Int(4))]),
+            (70, &[("v", vecf32(&floats(70, DIMENSION)))]),
+            (5_000, &[("v", vecf32(&floats(5_000, DIMENSION)))]),
+        ]);
+        let v = older.get_attr_id(&name("v")).unwrap() as u16;
+        let n = older.get_attr_id(&name("n")).unwrap() as u16;
+        // The newer version rewrites 1's vector and 0's other attribute: block
+        // 0 is copied, so 0's vector gains a holder in the newer version's own
+        // heap. The blocks of 70 and 5,000 stay shared.
+        let mut newer = older.new_version();
+        newer
+            .insert_attrs(&FxHashMap::from_iter([
+                (1, vec![(v, vecf32(&floats(101, DIMENSION)))]),
+                (0, vec![(n, Value::Int(10))]),
+            ]))
+            .unwrap();
+
+        let ids = [0, 1, 2, 3, 4, 70, 5_000, 9_999, 1 << 40, u64::MAX, 0];
+        let seeds = |rewritten: bool| {
+            ids.map(|id| match id {
+                1 if rewritten => Some(101),
+                0 | 1 | 70 | 5_000 => Some(id),
+                _ => None,
+            })
+        };
+        let mut reads = Vec::new();
+        for (store, seeds) in [(&older, seeds(false)), (&newer, seeds(true))] {
+            let before = (handles(&older), handles(&newer));
+            let mut out = Vec::with_capacity(ids.len());
+            let count = counting_allocator::start();
+            read(store, &ids, v, DIMENSION, &mut out);
+            let (allocations, bytes) = (count.allocations(), count.live_bytes());
+            drop(count);
+            if allocations != 0 || bytes != 0 {
+                return Err(format!(
+                    "the read allocated {allocations} times, {bytes} bytes still live"
+                ));
+            }
+            if (handles(&older), handles(&newer)) != before {
+                return Err("the read changed a holder count".into());
+            }
+            let own = handles(store);
+            let read = shown(&out);
+            for ((id, seed), got) in ids.iter().zip(seeds).zip(&read) {
+                let want = seed.map(|seed| {
+                    floats(seed, DIMENSION)
+                        .iter()
+                        .map(|f| f.to_bits())
+                        .collect::<Vec<_>>()
+                });
+                if got.as_ref().map(|got| &got.2) != want.as_ref() {
+                    return Err(format!("id {id}: read {got:?}, wrote {want:?}"));
+                }
+                if let Some((handle, allocation, _)) = got
+                    && !own
+                        .iter()
+                        .any(|own| (own.0, own.1) == (*handle, *allocation))
+                {
+                    return Err(format!("id {id}: not a handle of this version's blocks"));
+                }
+            }
+            reads.push(read);
+        }
+        let (older, newer) = (&reads[0], &reads[1]);
+        for (index, id) in ids.iter().enumerate() {
+            let same = |read: &Read| read.as_ref().map(|read| read.1);
+            if matches!(id, 0 | 70 | 5_000) && same(&older[index]) != same(&newer[index]) {
+                return Err(format!("id {id}: another allocation at the newer version"));
+            }
+        }
+        // Not vacuous: block 0 was copied, so 0's handles differ while its
+        // allocation is the same; 70's block is shared, so its handle is too.
+        assert_ne!(older[0].as_ref().unwrap().0, newer[0].as_ref().unwrap().0);
+        assert_eq!(older[5].as_ref().unwrap().0, newer[5].as_ref().unwrap().0);
+        Ok(())
+    }
+
+    /// Constraint 1: the batch read borrows each version's own handle.
+    #[test]
+    fn a_vector_batch_read_borrows_the_versions_own_allocation() {
+        check_the_read_borrows(|store, ids, attr_idx, dimension, out| {
+            store.get_vector_attrs_by_idx_batch_into(ids, attr_idx, dimension, out);
+        })
+        .unwrap();
+    }
+
+    /// The controls: a read that copies each vector, and one that takes a
+    /// count on each, must fail the check.
+    #[test]
+    fn the_borrow_check_fails_on_a_read_that_copies_or_takes_a_count() {
+        let error = check_the_read_borrows(|store, ids, attr_idx, dimension, out| {
+            store.get_vector_attrs_by_idx_batch_into(ids, attr_idx, dimension, out);
+            for vector in out.iter_mut().flatten() {
+                *vector = Box::leak(Box::new(SharedVector::new(vector)));
+            }
+        })
+        .expect_err("a copying read must fail");
+        assert!(error.contains("allocated"), "{error}");
+        let error = check_the_read_borrows(|store, ids, attr_idx, dimension, out| {
+            store.get_vector_attrs_by_idx_batch_into(ids, attr_idx, dimension, out);
+            out.iter()
+                .flatten()
+                .for_each(|vector| forget(SharedVector::clone(vector)));
+        })
+        .expect_err("a read that takes a count must fail");
+        assert!(error.contains("holder count"), "{error}");
+    }
+
+    /// The read gives `None` for a vecf32 of another length, a value of
+    /// another type, an absent attribute and an absent id, and the vector
+    /// where the length is the dimension asked for.
+    #[test]
+    fn a_vector_batch_read_answers_only_the_dimension_asked() {
+        let store = store_with(&[
+            (1, &[("v", vecf32(&floats(1, 3)))]),
+            (2, &[("v", vecf32(&floats(2, 4)))]),
+            (3, &[("v", Value::String(ArcStr::from("v")))]),
+            (4, &[("w", vecf32(&floats(4, 3)))]),
+        ]);
+        let v = store.get_attr_id(&name("v")).unwrap() as u16;
+        let ids = [1, 2, 3, 4, 5];
+        for (dimension, held) in [
+            (3, [true, false, false, false, false]),
+            (4, [false, true, false, false, false]),
+        ] {
+            let mut out = Vec::new();
+            store.get_vector_attrs_by_idx_batch_into(&ids, v, dimension, &mut out);
+            assert_eq!(out.iter().map(Option::is_some).collect::<Vec<_>>(), held);
+            assert!(out.iter().flatten().all(|vector| vector.len() == dimension));
+        }
+        // `out` is appended to, as the store's other batch reads do.
+        let mut out = vec![None];
+        store.get_vector_attrs_by_idx_batch_into(&[2], v, 4, &mut out);
+        assert_eq!(out.len(), 2);
+    }
+
+    /// A small xorshift, so the versions below are the same on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(
+            &mut self,
+            bound: u64,
+        ) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % bound
+        }
+    }
+
+    /// Versions from seeded random writes, each from the one before: vectors
+    /// of two lengths set and rewritten, other values in their place, the
+    /// attribute removed, other attributes written, entities deleted; ids in
+    /// several blocks, both sides of a directory page, and past 2^21. The
+    /// first version is empty. Returns them with the vector attribute's id.
+    fn random_versions() -> (Vec<TestStore>, u16, Vec<u64>) {
+        let pool: Vec<u64> = (0..80)
+            .chain(4_090..4_100)
+            .chain((1 << 21)..(1 << 21) + 5)
+            .collect();
+        let mut rng = Rng(0x4376);
+        let mut store = TestStore::new();
+        let v = store.get_or_create_attr_id(&name("v"));
+        let n = store.get_or_create_attr_id(&name("n"));
+        let mut versions = vec![store.clone()];
+        for _ in 0..4 {
+            store = store.new_version();
+            for _ in 0..60 {
+                let id = pool[rng.below(pool.len() as u64) as usize];
+                let seed = rng.below(1_000);
+                let write = match rng.below(7) {
+                    0 | 1 => (v, vecf32(&floats(seed, DIMENSION))),
+                    2 => (v, vecf32(&floats(seed, DIMENSION + 1))),
+                    3 => (v, Value::Int(seed as i64)),
+                    4 => (v, Value::Null),
+                    5 => (n, Value::Int(seed as i64)),
+                    _ => {
+                        store.remove_all(&RoaringTreemap::from_iter([id]));
+                        continue;
+                    }
+                };
+                store
+                    .insert_attrs(&FxHashMap::from_iter([(id, vec![write])]))
+                    .unwrap();
+            }
+            versions.push(store.clone());
+        }
+        (versions, v, pool)
+    }
+
+    /// Calls `prefetch` on every version, with batches of several lengths,
+    /// other dimensions and another attribute, and checks that every version
+    /// then reads exactly what it read before, at both dimensions, with the
+    /// same handles and holder counts, and that the prefetch allocated
+    /// nothing.
+    fn check_prefetch_changes_nothing(
+        mut prefetch: impl FnMut(&AttributeStore, &[u64], u16, usize)
+    ) -> Result<(), String> {
+        let (versions, v, pool) = random_versions();
+        // Every id written, an id in a present block with no slot, ids in no
+        // block, past the root and at the top of the id space, and repeats.
+        let asked: Vec<u64> = pool
+            .iter()
+            .rev()
+            .copied()
+            .chain([63, 200, 9_999_999, 1 << 40, u64::MAX, 7, 7, 0])
+            .collect();
+        let state = |versions: &[TestStore]| {
+            versions
+                .iter()
+                .map(|version| {
+                    let mut reads = Vec::new();
+                    for dimension in [DIMENSION, DIMENSION + 1] {
+                        let mut out = Vec::new();
+                        version.get_vector_attrs_by_idx_batch_into(&asked, v, dimension, &mut out);
+                        reads.push(shown(&out));
+                    }
+                    (reads, handles(version))
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = state(&versions);
+
+        let count = counting_allocator::start();
+        for version in &versions {
+            for len in [
+                0,
+                1,
+                PREFETCH_BATCH - 1,
+                PREFETCH_BATCH,
+                PREFETCH_BATCH + 1,
+                asked.len(),
+            ] {
+                prefetch(version, &asked[..len], v, DIMENSION);
+            }
+            prefetch(version, &asked, v, DIMENSION + 1);
+            prefetch(version, &asked, v, 1 << 40);
+            prefetch(version, &asked, v + 1, DIMENSION);
+        }
+        let allocations = count.allocations();
+        drop(count);
+        if allocations != 0 {
+            return Err(format!("the prefetch allocated {allocations} times"));
+        }
+        let after = state(&versions);
+        for (index, (was, now)) in before.iter().zip(&after).enumerate() {
+            if was.0 != now.0 {
+                return Err(format!("version {index}: a read changed"));
+            }
+            if was.1 != now.1 {
+                return Err(format!("version {index}: a holder count changed"));
+            }
+        }
+        // Not vacuous: every version but the first holds asked vectors, and
+        // the versions differ.
+        assert!(
+            before
+                .iter()
+                .skip(1)
+                .all(|(reads, _)| reads[0].iter().any(Option::is_some))
+        );
+        assert!(before.windows(2).all(|pair| pair[0] != pair[1]));
+        Ok(())
+    }
+
+    /// After `prefetch_vectors`, every version reads exactly what it read
+    /// before; it allocates nothing.
+    #[test]
+    fn a_prefetch_changes_nothing_any_version_reads() {
+        check_prefetch_changes_nothing(|store, ids, attr_idx, dimension| {
+            store.prefetch_vectors(ids, attr_idx, dimension);
+        })
+        .unwrap();
+    }
+
+    /// The control: a prefetch that takes a count on each vector it reaches,
+    /// allocating nothing, must fail the same check on the count.
+    #[test]
+    fn the_prefetch_check_fails_on_a_prefetch_that_takes_a_count() {
+        let error = check_prefetch_changes_nothing(|store, ids, attr_idx, dimension| {
+            store.prefetch_vectors(ids, attr_idx, dimension);
+            for &id in ids {
+                if let Some(Value::VecF32(vector)) = store
+                    .data
+                    .get(id)
+                    .and_then(|span| span.heap_value(attr_idx))
+                {
+                    forget(vector.clone());
+                }
+            }
+        })
+        .expect_err("the control must fail");
+        assert!(error.contains("holder count changed"), "{error}");
+    }
+
+    /// At every version, the batch read answers what the single read holds:
+    /// the same vecf32 allocation where its length is the one asked, else
+    /// `None`, across deleted entities and removed and retyped attributes.
+    #[test]
+    fn a_vector_batch_read_agrees_with_the_single_read_at_every_version() {
+        let (versions, v, pool) = random_versions();
+        let asked: Vec<u64> = pool
+            .iter()
+            .copied()
+            .chain([63, 200, 9_999_999, u64::MAX])
+            .collect();
+        let mut answers = [0usize; 2];
+        for version in &versions {
+            for dimension in [DIMENSION, DIMENSION + 1, 3] {
+                let mut out = Vec::new();
+                version.get_vector_attrs_by_idx_batch_into(&asked, v, dimension, &mut out);
+                assert_eq!(out.len(), asked.len());
+                for (&id, read) in asked.iter().zip(&out) {
+                    let held = match version.get_attr_by_idx(id, v) {
+                        Some(Value::VecF32(vector)) if vector.len() == dimension => {
+                            Some(vector.as_ptr())
+                        }
+                        _ => None,
+                    };
+                    assert_eq!(
+                        read.map(SharedVector::as_ptr),
+                        held,
+                        "id {id}, d{dimension}"
+                    );
+                    answers[usize::from(read.is_some())] += 1;
+                }
+            }
+        }
+        // Not vacuous: both answers occur.
+        assert!(answers.iter().all(|&count| count > 0), "{answers:?}");
+    }
+
+    /// The lines from `start` through `start + bytes`, at `level`.
+    fn lines(
+        start: usize,
+        bytes: usize,
+        level: CacheLevel,
+    ) -> impl Iterator<Item = (usize, CacheLevel)> {
+        (start - start % CACHE_LINE..start + bytes)
+            .step_by(CACHE_LINE)
+            .map(move |line| (line, level))
+    }
+
+    /// The hints a batch read of `ids` needs, in the order `prefetch_vectors`
+    /// should ask for them: per batch of 32 ids, each stage across the batch
+    /// before the next; a field read alone at its own address (a slot, a
+    /// value, a header), a range by each of its lines (a block, the entries,
+    /// the floats). Computed from the blocks' fields directly.
+    fn lines_read(
+        store: &AttributeStore,
+        ids: &[u64],
+        attr_idx: u16,
+        dimension: usize,
+    ) -> Vec<(usize, CacheLevel)> {
+        use CacheLevel::{L1, L2};
+        let mut asked = Vec::new();
+        for batch in ids.chunks(PREFETCH_BATCH) {
+            let block = |id: u64| store.data.block((id / BLOCK_CAP as u64) as usize);
+            let slot = |id: u64| {
+                block(id)?
+                    .slots
+                    .get((id % BLOCK_CAP as u64) as usize)
+                    .map(|slot| (block(id).unwrap(), slot))
+            };
+            let span = |id: u64| {
+                slot(id)
+                    .filter(|(_, slot)| slot.cap != 0)
+                    .map(|(block, slot)| {
+                        (
+                            block,
+                            &block.arena[slot.offset as usize..][..slot.len as usize],
+                        )
+                    })
+            };
+            let value = |id: u64| {
+                let (block, entries) = span(id)?;
+                let entry = entries
+                    .iter()
+                    .find(|entry| entry.id == attr_idx && entry.tag == Tag::Heap)?;
+                Some(&block.heap[entry.heap_index()])
+            };
+            asked.extend(
+                batch
+                    .iter()
+                    .filter_map(|&id| block(id))
+                    .flat_map(|block| lines(from_ref(block).addr(), size_of::<Block>(), L1)),
+            );
+            asked.extend(
+                batch
+                    .iter()
+                    .filter_map(|&id| slot(id))
+                    .map(|(_, slot)| (from_ref(slot).addr(), L1)),
+            );
+            asked.extend(
+                batch
+                    .iter()
+                    .filter_map(|&id| span(id))
+                    .flat_map(|(_, entries)| {
+                        lines(entries.as_ptr().addr(), size_of_val(entries), L1)
+                    }),
+            );
+            asked.extend(
+                batch
+                    .iter()
+                    .filter_map(|&id| value(id))
+                    .map(|value| (from_ref(value).addr(), L1)),
+            );
+            for vector in batch.iter().filter_map(|&id| match value(id)? {
+                Value::VecF32(vector) => Some(vector),
+                _ => None,
+            }) {
+                let floats = vector.as_ptr().addr();
+                asked.push((floats - 64, L1));
+                asked.extend(lines(
+                    floats,
+                    (dimension * 4).min(MAX_PREFETCH_FLOAT_BYTES),
+                    L2,
+                ));
+            }
+        }
+        asked
+    }
+
+    /// The prefetch asks for the lines a batch read reads, one stage at a
+    /// time across the batch: each id's block, slot, entries and value into
+    /// the first level, then each vector's header line into the first and
+    /// its floats into the second, at the dimension asked whatever the
+    /// vector's length. An id stops where its path does.
+    #[test]
+    fn a_prefetch_asks_for_the_lines_a_read_reads() {
+        use CacheLevel::L2;
+        let store = store_with(&[
+            (1, &[("v", vecf32(&floats(1, 100)))]),
+            (2, &[("n", Value::Int(2)), ("v", vecf32(&floats(2, 100)))]),
+            (3, &[("n", Value::Int(3))]),
+            (4, &[("v", Value::Int(4))]),
+            (5, &[("v", vecf32(&floats(5, 3)))]),
+        ]);
+        let v = store.get_attr_id(&name("v")).unwrap() as u16;
+        // 40 is in block 0 with no slot, 9,999 in no block.
+        let asked = [2, 40, 1, 3, 9_999, 4, 5];
+        let expected = lines_read(&store, &asked, v, 100);
+        // Anchored by hand: 3 vectors of 100 floats from a line's start, 7
+        // lines each into the second level, the 3-float one too.
+        assert_eq!(expected.iter().filter(|line| line.1 == L2).count(), 3 * 7);
+        assert_eq!(
+            prefetched(|| store.prefetch_vectors(&asked, v, 100)),
+            expected
+        );
+
+        // Several batches, at every version of the random writes.
+        let (versions, v, pool) = random_versions();
+        let asked: Vec<u64> = pool
+            .iter()
+            .rev()
+            .copied()
+            .chain([9_999_999, 1 << 40])
+            .collect();
+        for version in &versions {
+            assert_eq!(
+                prefetched(|| version.prefetch_vectors(&asked, v, DIMENSION)),
+                lines_read(version, &asked, v, DIMENSION)
+            );
+        }
     }
 }

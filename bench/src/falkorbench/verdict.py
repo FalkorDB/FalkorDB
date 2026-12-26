@@ -551,13 +551,16 @@ def ordered(
     that fit, largest gain kept, least gain listed first; then the 10 info
     slots, filled by `notices` (queries that error, rows with no reading, rows
     that crossed once and not on the second run) before the per-class rows, and
-    listed by ratio, a row with none last."""
+    listed by ratio, a row with none last. The improvements that do not fit stay
+    in the list, after the ones that do: kit.select drops them, and kit.result
+    then says in `incomplete` that the findings were cut."""
     room = max(MAX_FINDINGS - len(regressions), 0)
-    gains = sorted(improvements, key=lambda f: f["ratio"] if f["ratio"] is not None else 1)[:room]
+    gains = sorted(improvements, key=lambda f: f["ratio"] if f["ratio"] is not None else 1)
     quiet = (notices + classes)[: kit.MAX_INFORMATIVE]
     return [
         *sorted(regressions, key=_badness, reverse=True),
-        *sorted(gains, key=_badness, reverse=True),
+        *sorted(gains[:room], key=_badness, reverse=True),
+        *gains[room:],
         *sorted(quiet, key=_badness, reverse=True),
     ]
 

@@ -17,9 +17,10 @@ Gates, PR against base, both bounds strict:
                 Rust allocation gate (verdict.HW_GATES), on the same counter.
 
 Both counters are deterministic for an image, so a crossing is a regression
-without a re-run. A side with no rows, or a row measured on the base and not on
-the PR, is an error: the gate fails, and a re-run clears an infrastructure
-failure. Which queries did not answer comes from `bench measure --failed-out`
+without a re-run. A side with no rows, or a row measured on one side and not the
+other (that side's failure does not explain), is an error: the gate fails, and a
+re-run clears an infrastructure failure. A row whose prerequisite (`needs`)
+failed on one side is not compared (info when it was the base's). Which queries did not answer comes from `bench measure --failed-out`
 on each side, by Pokec's rule: a query neither side answers is info (not
 supported on this branch: a query main added that the line's engine lacks), one
 the base answers and the PR does not is a regression, and one only the base
@@ -116,6 +117,24 @@ def judge(
     each side's failed queries ({"pr"|"base": {query: why}})."""
     findings, explained = answered(sources["measure"], failed or {})
     errors = []
+    # A row whose prerequisite (queries.py `needs`) failed on one side measured something
+    # else there than on the other (`edge create at 200k` without its 200k edges), so it is
+    # not compared. Failed on the PR, the prerequisite's own regression fails the gate;
+    # failed on the base, the row is info, as a query only the base fails is (answered()):
+    # an error would block every later queue run whenever the base fails it each time.
+    # Failed on both sides, both measured the same work, and the row is compared.
+    blocked_on = {
+        q.name: {
+            side for side, side_failed in (failed or {}).items() if set(q.needs) & set(side_failed)
+        }
+        for q in QUERIES
+    }
+    blocked = {name for name, sides in blocked_on.items() if len(sides) == 1}
+    for name in sorted(blocked):
+        if blocked_on[name] == {"base"} and name not in explained:
+            findings.append(
+                kit.finding(name_of(name), "completed", 1, None, "info", direction="lower_is_worse")
+            )
     unfinished = sorted(
         {
             q
@@ -136,6 +155,8 @@ def judge(
             continue
         unmeasured, no_baseline = [], []
         for query, base_row in base.items():
+            if query in blocked:
+                continue
             b = base_row.get(column)
             if b is None:
                 if "base" not in explained.get(query, ()):
@@ -154,6 +175,11 @@ def judge(
                 findings.append(
                     kit.finding(name_of(query), metric, c, b, status, threshold=tiers[0][0])
                 )
+        # A row only the PR has (`bench callgrind` skips a query and still exits 0) is no
+        # comparison either: unless the base's failure explains it, it has no baseline.
+        for query in sorted(set(pr) - set(base) - blocked):
+            if pr[query].get(column) is not None and "base" not in explained.get(query, ()):
+                no_baseline.append(query)
         if no_baseline:
             shown = ", ".join(no_baseline[:5]) + (" ..." if len(no_baseline) > 5 else "")
             errors.append(f"{len(no_baseline)} {source} row(s) with no baseline {column}: {shown}")

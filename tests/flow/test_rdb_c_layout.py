@@ -2,6 +2,7 @@ import os
 
 from common import *
 from constraint_utils import *
+from infra.env import uses_existing_service
 
 GRAPH_ID = "rdb_c_layout"
 
@@ -38,16 +39,19 @@ class testRdbCLayout():
     `src/serializers/encoder/v19/encode_schema.c` on the `master` branch.
     """
 
-    def __init__(self):
-        self.env, self.db = Env()
-        # These read the RDB off disk, which the shared services container does not
-        # expose to the test process.
-        if os.getenv("FALKORDB_USE_SERVICE"):
-            Environment.skip(None)
-        self.con = self.env.getConnection()
+    @classmethod
+    def setup_class(cls):
+        # These read the RDB off the server's disk, which only a server started on
+        # this machine shares with the test process: in a container, or on an
+        # existing server, the file is somewhere else. So they run only on a server
+        # they start themselves (flow.sh, and CI's coverage cells).
+        if os.getenv("FALKORDB_TEST_IMAGE") or uses_existing_service():
+            pytest.skip("needs a local server of its own: reads the RDB off its disk")
+        cls.env, cls.db = Env()
+        cls.con = cls.env.getConnection()
         # LZF would defeat every assertion here: a compressed payload contains
         # none of the literals or word framing being looked for.
-        self.con.execute_command("CONFIG", "SET", "rdbcompression", "no")
+        cls.con.execute_command("CONFIG", "SET", "rdbcompression", "no")
 
     def _reset(self):
         """Start from an empty keyspace.
@@ -74,13 +78,12 @@ class testRdbCLayout():
             # graph; it carries none of these labels, so it is not a confounder.
             keys = [k for k in self.con.execute_command("KEYS", "*")
                     if not str(k).startswith("telemetry")]
-            self.env.assertEquals(len(keys), 1,
-                message="exactly one user graph should exist while dumping; found "
+            assert len(keys) == 1, ("exactly one user graph should exist while dumping; found "
                         f"{keys}. Another graph with the same label would be "
                         "anchored on too")
         self.con.execute_command("SAVE")
-        directory = self.con.execute_command("CONFIG", "GET", "dir")[1]
-        filename = self.con.execute_command("CONFIG", "GET", "dbfilename")[1]
+        directory = self.con.config_get("dir")["dir"]
+        filename = self.con.config_get("dbfilename")["dbfilename"]
         with open(os.path.join(directory, filename), "rb") as f:
             return f.read()
 
@@ -126,18 +129,14 @@ class testRdbCLayout():
 
         blob = self._dump_bytes()
 
-        self.env.assertTrue(b"age\x00" in blob,
-            message="the bare attribute name must be written")
-        self.env.assertFalse(b"range:age\x00" in blob,
-            message="a `range:`-prefixed field name reached the RDB; C reads that "
+        assert b"age\x00" in blob, "the bare attribute name must be written"
+        assert not b"range:age\x00" in blob, ("a `range:`-prefixed field name reached the RDB; C reads that "
                     "name literally and can then no longer match a constraint to "
                     "its supporting index")
-        self.env.assertTrue(b"embedding\x00" in blob,
-            message="the bare vector field name must be written — asserting only the "
+        assert b"embedding\x00" in blob, ("the bare vector field name must be written — asserting only the "
                     "absence of the prefixed form would also pass if the encoder "
                     "dropped the field altogether")
-        self.env.assertFalse(b"vector:embedding\x00" in blob,
-            message="a `vector:`-prefixed field name reached the RDB")
+        assert not b"vector:embedding\x00" in blob, "a `vector:`-prefixed field name reached the RDB"
         graph.delete()
 
     def test02_constraint_block_matches_c_layout(self):
@@ -161,8 +160,7 @@ class testRdbCLayout():
         found = self._schema_words(self._dump_bytes(LABEL), LABEL)
 
         matches = [ws for ws in found if ws[:len(expected)] == expected]
-        self.env.assertEquals(len(matches), 1,
-            message="expected exactly one schema entry reading "
+        assert len(matches) == 1, ("expected exactly one schema entry reading "
                     f"{expected} (has_index, constraint count, type, field count); "
                     f"got {found}. A zero word between the type and the field count "
                     "is the status field, which C never writes -- it leaves C's "
@@ -171,8 +169,7 @@ class testRdbCLayout():
                     "one-constraint RDB parsed by luck")
         if matches:
             ids = matches[0][len(expected):len(expected) + n]
-            self.env.assertEquals(sorted(ids), list(range(n)),
-                message=f"the {n} words after the field count must be the "
+            assert sorted(ids) == list(range(n)), (f"the {n} words after the field count must be the "
                         f"constraint's attribute ids; got {ids}")
         graph.delete()
 
@@ -194,15 +191,13 @@ class testRdbCLayout():
 
         statuses = [r[0] for r in graph.query(
             "CALL db.constraints() YIELD status RETURN status").result_set]
-        self.env.assertEquals(statuses, ["FAILED"],
-            message="this test needs a FAILED constraint to be meaningful; "
+        assert statuses == ["FAILED"], ("this test needs a FAILED constraint to be meaningful; "
                     f"got {statuses}")
 
         found = self._schema_words(self._dump_bytes(LABEL), LABEL)
         # has_index=false, then a constraint count of zero.
         matches = [ws for ws in found if ws[:2] == [0, 0]]
-        self.env.assertEquals(len(matches), 1,
-            message="expected the schema to encode zero constraints, reading "
+        assert len(matches) == 1, ("expected the schema to encode zero constraints, reading "
                     f"[0, 0] for (has_index, constraint count); got {found}. A "
                     "count of 1 means the FAILED constraint was encoded, and C "
                     "would load it as active because its format has no field to "
@@ -236,8 +231,7 @@ class testRdbCLayout():
         self.db.select_graph(GRAPH_ID + "_udf").query("RETURN 1")
 
         blob = self._dump_bytes()
-        self.env.assertTrue(lib.encode() + b"\x00" in blob,
-            message="the UDF library name must be written NUL-terminated, as C's "
+        assert lib.encode() + b"\x00" in blob, ("the UDF library name must be written NUL-terminated, as C's "
                     f"`AUXSaveUDF_latest` does; found {lib!r} without a terminator, "
                     "which C reads as that name plus whatever bytes follow it")
         # The script needs the same treatment — C reads it as a C string too — but
@@ -247,9 +241,8 @@ class testRdbCLayout():
         # the *length prefix* redis writes before the bytes: it must count the
         # terminator.
         idx = blob.find(script.encode())
-        self.env.assertNotEqual(idx, -1, message="the UDF script must be in the RDB")
-        self.env.assertEquals(blob[idx - 1], len(script) + 1,
-            message=f"the UDF script's length prefix must count its NUL terminator: "
+        assert idx != -1, "the UDF script must be in the RDB"
+        assert blob[idx - 1] == len(script) + 1, (f"the UDF script's length prefix must count its NUL terminator: "
                     f"expected {len(script) + 1}, found {blob[idx - 1]}. A prefix of "
                     f"{len(script)} means the script was written unterminated, and C "
                     f"reads it as a C string")

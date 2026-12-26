@@ -23,14 +23,100 @@
 //! `allowDuplicate` boolean (default `true`).  Negative indices are
 //! normalised relative to the list length.
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_possible_wrap)]
-
 use super::{FnType, Functions, Type};
-use crate::runtime::{runtime::Runtime, value::Value};
+use crate::runtime::{
+    runtime::Runtime,
+    value::{CompareValue, DisjointOrNull, Value, check_nesting},
+};
+use ahash::RandomState;
 use arcstr::ArcStr;
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use thin_vec::{ThinVec, thin_vec};
+
+const DEDUP_LINEAR_LIMIT: usize = 16;
+
+/// Elements made of more values than this are not hashed. A list can hold the
+/// same list twice, so forty small ones can spell out 2^40 values.
+const DEDUP_HASH_LIMIT: usize = 4096;
+
+/// Takes one from `budget` for `value` and each value nested in it. `false`, and
+/// no further walk, once it runs out.
+fn within_budget(
+    value: &Value,
+    budget: &mut usize,
+) -> bool {
+    let Some(left) = budget.checked_sub(1) else {
+        return false;
+    };
+    *budget = left;
+    match value {
+        Value::List(items) | Value::Path(items) => {
+            items.iter().all(|item| within_budget(item, budget))
+        }
+        Value::Map(map) => map.values().all(|item| within_budget(item, budget)),
+        _ => true,
+    }
+}
+
+/// A list element as `list.dedup` compares it: [`Value::hash`] with
+/// [`Value::sort_cmp`] equality, the pair grouping and DISTINCT use. `Value::eq`
+/// won't do: it is not an equivalence, and calls `{a: null, b: 1}` and
+/// `{a: 0, b: 2}` equal.
+struct DedupKey<'a>(&'a Value);
+
+impl PartialEq for DedupKey<'_> {
+    fn eq(
+        &self,
+        other: &Self,
+    ) -> bool {
+        self.0.sort_cmp(other.0).is_eq()
+    }
+}
+
+impl Eq for DedupKey<'_> {}
+
+impl Hash for DedupKey<'_> {
+    fn hash<H: Hasher>(
+        &self,
+        state: &mut H,
+    ) {
+        // Equal elements hold equally many values, so either both are over the
+        // limit or neither is. Those over it share a bucket.
+        let mut budget = DEDUP_HASH_LIMIT;
+        if within_budget(self.0, &mut budget) {
+            self.0.hash(state);
+        }
+    }
+}
+
+/// The elements of `values` that `existing` does not hold, each once, in order.
+/// Short lists are scanned, which needs no table.
+fn distinct_from(
+    existing: &[Value],
+    values: &[Value],
+) -> ThinVec<Value> {
+    let mut result = ThinVec::<Value>::new();
+    if existing.len() + values.len() <= DEDUP_LINEAR_LIMIT {
+        for value in values {
+            let mut kept = existing.iter().chain(result.iter());
+            if !kept.any(|kept| kept.sort_cmp(value).is_eq()) {
+                result.push(value.clone());
+            }
+        }
+    } else {
+        let mut seen = HashSet::with_hasher(RandomState::new());
+        seen.extend(existing.iter().map(DedupKey));
+        for value in values {
+            if seen.insert(DedupKey(value)) {
+                result.push(value.clone());
+            }
+        }
+    }
+    result
+}
 
 /// The `start..end` span `list.remove(list, idx, count)` drops from a list of
 /// `len` elements: a negative `idx` counts from the end, and the span is
@@ -255,9 +341,17 @@ pub fn register(funcs: &mut Functions) {
                     if normalized < 0 || normalized > len {
                         return Ok(Value::List(Arc::clone(vs)));
                     }
-                    if !allow_dup && vs.contains(&val) {
+                    // A duplicate is an element `=` the value: not one whose
+                    // comparison is NULL, as it is for `[null] = [null]`.
+                    let is_dup = |v: &Value| {
+                        v.compare_value(&val) == (Ordering::Equal, DisjointOrNull::None)
+                    };
+                    if !allow_dup && vs.iter().any(is_dup) {
                         return Ok(Value::List(Arc::clone(vs)));
                     }
+                    // Checked only where a list is built: an index out of
+                    // range or a duplicate returns the list as it was.
+                    check_nesting([&val])?;
                     let pos = normalized as usize;
                     let mut result = ThinVec::with_capacity(vs.len() + 1);
                     result.extend_from_slice(&vs[..pos]);
@@ -310,15 +404,7 @@ pub fn register(funcs: &mut Functions) {
                     let to_insert: ThinVec<Value> = if allow_dup {
                         vals.iter().cloned().collect()
                     } else {
-                        let mut seen: ThinVec<Value> = vs.iter().cloned().collect();
-                        let mut filtered = ThinVec::new();
-                        for v in vals.iter() {
-                            if !seen.contains(v) {
-                                seen.push(v.clone());
-                                filtered.push(v.clone());
-                            }
-                        }
-                        filtered
+                        distinct_from(vs, vals)
                     };
                     let mut result = ThinVec::with_capacity(vs.len() + to_insert.len());
                     result.extend_from_slice(&vs[..pos]);
@@ -339,15 +425,7 @@ pub fn register(funcs: &mut Functions) {
         fn list_dedup(_, args) {
             match &args[0] {
                 Value::Null => Ok(Value::Null),
-                Value::List(vs) => {
-                    let mut seen = ThinVec::<Value>::new();
-                    for v in vs.iter() {
-                        if !seen.contains(v) {
-                            seen.push(v.clone());
-                        }
-                    }
-                    Ok(Value::List(Arc::new(seen)))
-                }
+                Value::List(vs) => Ok(Value::List(Arc::new(distinct_from(&[], vs)))),
                 _ => unreachable!(),
             }
         }
@@ -356,7 +434,113 @@ pub fn register(funcs: &mut Functions) {
 
 #[cfg(test)]
 mod tests {
-    use super::remove_span;
+    use super::{DEDUP_HASH_LIMIT, DEDUP_LINEAR_LIMIT, distinct_from, remove_span};
+    use crate::runtime::value::{SharedVector, Value};
+    use std::sync::Arc;
+    use thin_vec::thin_vec;
+
+    #[test]
+    fn dedup_preserves_first_occurrences_across_cutoff() {
+        for size in [
+            0,
+            DEDUP_LINEAR_LIMIT - 1,
+            DEDUP_LINEAR_LIMIT,
+            DEDUP_LINEAR_LIMIT + 1,
+            4096,
+        ] {
+            let values: Vec<_> = (0..size)
+                .rev()
+                .map(|i| Value::Int((i / 2) as i64))
+                .collect();
+            let expected: Vec<_> = (0..size.div_ceil(2))
+                .rev()
+                .map(|i| Value::Int(i as i64))
+                .collect();
+            assert_eq!(&distinct_from(&[], &values)[..], expected);
+        }
+    }
+
+    /// Duplicates are decided as DISTINCT decides them (and as C does), and the
+    /// same way below and above the cutoff.
+    #[test]
+    fn dedup_agrees_with_grouping_equality() {
+        let int = 1_i64 << 53;
+        let list = |value| Value::List(Arc::new(thin_vec![value]));
+        let vector = |value| Value::VecF32(SharedVector::new(&[value]));
+        let map = |a, b| {
+            Value::Map(Arc::new(
+                [("a".into(), a), ("b".into(), b)].into_iter().collect(),
+            ))
+        };
+        let same = [
+            (Value::Null, Value::Null),
+            (Value::Int(1), Value::Float(1.0)),
+            (Value::Int(0), Value::Float(-0.0)),
+            (Value::Float(f64::NAN), Value::Float(-f64::NAN)),
+            (list(Value::Null), list(Value::Null)),
+            (list(Value::Int(1)), list(Value::Float(1.0))),
+            (vector(f32::NAN), vector(f32::NAN)),
+            (
+                map(Value::Null, Value::Int(1)),
+                map(Value::Null, Value::Float(1.0)),
+            ),
+        ];
+        let distinct = [
+            (Value::Float(int as f64), Value::Int(int + 1)),
+            (list(Value::Float(int as f64)), list(Value::Int(int + 1))),
+            (vector(0.0), vector(-0.0)),
+            (
+                map(Value::Null, Value::Int(1)),
+                map(Value::Int(0), Value::Int(2)),
+            ),
+        ];
+        for (pairs, kept) in [(&same[..], 1), (&distinct[..], 2)] {
+            for (a, b) in pairs {
+                for padding in [0, DEDUP_LINEAR_LIMIT] {
+                    let mut values = vec![Value::Bool(false); padding];
+                    values.extend([a.clone(), b.clone()]);
+                    let result = distinct_from(&[], &values);
+                    assert_eq!(
+                        result.len(),
+                        kept + usize::from(padding > 0),
+                        "{a:?} and {b:?} after {padding} others"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An element over the hash limit is not hashed, and is still kept once.
+    #[test]
+    fn dedup_tells_large_elements_apart() {
+        let ints = |first, len: usize| {
+            let rest = std::iter::repeat_n(Value::Int(0), len - 1);
+            let items = std::iter::once(Value::Int(first)).chain(rest);
+            Value::List(Arc::new(items.collect()))
+        };
+        // a list of `len` integers holds `len + 1` values
+        for len in [DEDUP_HASH_LIMIT - 1, DEDUP_HASH_LIMIT] {
+            let values: Vec<_> = (0..40).map(|i| ints(i % 3, len)).collect();
+            assert_eq!(distinct_from(&[], &values)[..], values[..3]);
+            assert_eq!(distinct_from(&values[..1], &values)[..], values[1..3]);
+        }
+    }
+
+    /// `[x, x]` forty times over is forty lists, and 2^40 values to walk.
+    #[test]
+    fn dedup_does_not_walk_shared_lists_again_and_again() {
+        let mut shared = Value::List(Arc::new(thin_vec![Value::Int(1)]));
+        for _ in 0..40 {
+            shared = Value::List(Arc::new(thin_vec![shared.clone(), shared]));
+        }
+        let mut values = vec![Value::Bool(false); DEDUP_LINEAR_LIMIT];
+        values.extend([shared.clone(), shared.clone()]);
+        assert_eq!(distinct_from(&[], &values).len(), 2);
+        assert!(distinct_from(&values, &[]).is_empty());
+        // in two lists of one, so that only what they hold is shared
+        let wrap = |v: &Value| Value::List(Arc::new(thin_vec![v.clone()]));
+        assert_eq!(distinct_from(&[], &[wrap(&shared), wrap(&shared)]).len(), 1);
+    }
 
     #[test]
     fn remove_span_clamps_huge_count() {

@@ -3,7 +3,7 @@
 # Why reusable: GHA caps a single workflow run's matrix at 256 cells, and
 # silently drops whatever is over budget rather than failing. The file list
 # times the flavours times the architectures goes past that. By calling this
-# workflow once per flavour from rust-pr.yml, each call gets its own 256-cell
+# workflow once per flavour and architecture, each call gets its own 256-cell
 # budget — so adding a new flavour (tsan/ubsan/msan) is one more `uses:`
 # block in the caller, no matrix-budget juggling needed.
 #
@@ -69,7 +69,11 @@ jobs:
   # test_file × arch; the flavour is fixed by the caller. The image at
   # `inputs.image` must already exist — the caller is responsible for
   # building it via _build-flavour.yml in rust-pr.yml.
+  #
+  # A pull request may select no file of a bucket (rust-pr.yml, select-tests):
+  # an empty matrix is an error, so the bucket's job skips instead.
   services:
+    if: ${{ inputs.services_files != '[]' }}
     name: ${{ inputs.flavour }}-flow-svc ${{ matrix.test_file }} (${{ inputs.server }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
@@ -187,7 +191,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-svc-logs-${{ strategy.job-index }}
+          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-svc-logs-${{ matrix.arch }}-${{ strategy.job-index }}
           path: tests/flow/logs/
           if-no-files-found: ignore
 
@@ -195,7 +199,7 @@ jobs:
   # Disabled when the caller passes include_spawn=false (coverage, until
   # spawn-mode profraw bind-mount lands in tests/flow/common.py).
   spawn:
-    if: ${{ inputs.include_spawn }}
+    if: ${{ inputs.include_spawn && inputs.spawn_files != '[]' }}
     name: ${{ inputs.flavour }}-flow ${{ matrix.test_file }} (${{ inputs.server }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
@@ -283,6 +287,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-spawn-logs-${{ strategy.job-index }}
+          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-spawn-logs-${{ matrix.arch }}-${{ strategy.job-index }}
           path: tests/flow/logs/
           if-no-files-found: ignore

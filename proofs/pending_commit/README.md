@@ -31,7 +31,7 @@ No. A `Block` tracks `dead` and `slack` entries in `u32` counters updated with p
 
 **4. Do properties survive an RDB save and load?**
 
-Yes, under the model's preconditions. `encode_decode_roundtrip` assumes a well-formed store (`SInv`) whose spans are sorted and null-free (`SOK`), attribute ids below both the decode limit and 65,536, and at most 65,535 entries per entity; it proves decoding what was encoded into an empty store restores exactly the encoded entities' spans. `pack_unpack` assumes a well-formed block heap (`HInv`) of fewer than 2^32 cells and proves the 12-byte packed value round-trips, with floats as IEEE bits so NaN payloads and `-0.0` survive. A malformed RDB or an oversized store is outside what these theorems cover.
+Yes, under the model's preconditions. `encode_decode_roundtrip` assumes a well-formed store (`SInv`) whose spans are sorted and null-free (`SOK`), attribute ids below both the decode limit and 65,536, and at most 65,535 entries per entity; it proves decoding what was encoded into an empty store restores exactly the encoded entities' spans. Since #3643 the decoder refuses an entity id past the store's id bound, more than 65,535 attributes on one entity, and a span repeating an attribute id (`decodeChecked_spec`, `decodeChecked_refuses_repeat`); every encoded store passes all three (`encode_decode_roundtrip_checked`), and the `set_span` wrap (`setSpan_u16_wrap`) is no longer reachable from a load (`decodeChecked_refuses_u16_wrap`). `pack_unpack` assumes a well-formed block heap (`HInv`) of fewer than 2^32 cells and proves the 12-byte packed value round-trips, with floats as IEEE bits so NaN payloads and `-0.0` survive. A malformed RDB or an oversized store is outside what these theorems cover.
 
 **5. Are UNIQUE constraints enforced correctly?**
 
@@ -76,12 +76,11 @@ The Rust repros are in `graph/tests/lean_pending_commit.rs` (run locally, not co
 |---|---|---|---|
 | W2-pending-2 | `cancel_example`, `c_eq_rust_plus_cancelled` | Entities created and deleted in the same segment vanish from the statistics: `CREATE (a:L {v:1, w:2}) DELETE a` reports only `Labels added`; C reports `Nodes created: 1, Properties set: 2, Nodes deleted: 1` | **Open** |
 | W2-pending-3 | (no Lean theorem; found while modelling) | Writes to a deleted relationship are applied and counted: `REMOVE r.v` after `DELETE r`, and `SET r.v` after a `DETACH DELETE` cascade | **Open** |
-| setSpan u16 | `setSpan_u16_wrap` | `set_span` stores `n as u16`, so 65,536+ attributes on one entity wrap and the span reads empty. Only a malformed RDB can reach it; `setSpan_cast_exact` shows sorted unique ids always fit | **Open**, not reproduced |
 | #3447 | `bug3447_cascade_drops_type_key` (property `CancelledTypeRegistered`) | A pending edge of a new type cascaded by `DETACH DELETE` empties its `created_rels_by_type` group, which is dropped, so commit never registers the type; the replica then sees an id gap (effects_emit_apply) | **Open** (#3447) |
 
 Also confirmed live: property counters are net at commit in Rust and per clause in C (`CREATE (n {v:1}) SET n.v = 2`: Rust set 1, C set 2 / removed 1). That is a policy question, not a bug, and is recorded in `FINDINGS.md`. W4-fn-1 (labels staged before a `DELETE` are missing from the deleted snapshot) is also in that area; it was confirmed by another project and its repro tests are in the same test file.
 
-**CONDITIONAL rows.** `check_node_constraint` and `check_edge_constraint` rest on the index contract the Rust documents (hypotheses `hIdx`/`hScan` in `UniqueIndex.lean`): the supporting index returns every live label member not written by this commit whose key values can be matched exactly, and the label matrix (or tensor) lists every live member. The RediSearch side is FFI, so this is not proven here.
+**The UNIQUE check over the native index.** `check_node_constraint` and `check_edge_constraint` are proven in [`native_index`](../native_index) (`UniqueCheck.lean`), which sees both this project's `UQ.checkNode2`/`checkEdge2` and the real model of the native `(query_for, lookup)` pair (`native_unique_query`, the stateful `ReadOnce::candidates`). Unconditionally, a rejection is a real violation and the verdict is exactly "two members share a key or a row read collides"; that it equals the specification here (`hIdx`/`hScan` in `UniqueIndex.lean`) needs the stores' coverage invariants, which that file states and the iff theorems take as hypotheses.
 
 ## Files
 
@@ -99,33 +98,28 @@ Also confirmed live: property counters are net at commit in Rust and per clause 
 | `Props.lean` | Staged properties: `stage_sorted_lastWrite`, `read_your_writes_*`, `replace_reads_src` |
 | `Snapshot.lean` | Deleted-entity snapshots and id reuse: `sound_under_Good`, `createRust_preserves_Good` |
 | `Stats.lean` | Write statistics: `c_eq_rust_plus_cancelled`, `cancel_example` |
-| `PendingAttrs.lean`, `PendingState.lean`, `PendingRels.lean`, `PendingDeg.lean`, `PendingDocs.lean` | All of `pending.rs`: validation, staging, reads, created relationships, degrees (`fixed2769_created_deleted`, `deletedDeg_skips_created`, `pendingDeg_skips_deleted`), `IndexDocs`, `clear`, `effects_count` |
+| `PendingAttrs.lean`, `PendingState.lean`, `PendingRels.lean`, `PendingDeg.lean`, `PendingDocs.lean` | All of `pending.rs`: validation, staging, reads, created relationships, degrees (`fixed2769_created_deleted`, `deletedDeg_skips_created`, `pendingDeg_skips_deleted`), the `existing_nodes_by_attr` index and the pending-node scan (`setNodeAttrs_inv`, `pendingWithLabelsA_staged`), `IndexDocs`, `clear`, `effects_count` |
 | `PendingCommitOp.lean` | `Pending::commit` and constraint enforcement: `commit_spec`, `check_spec`, `enforce_spec` |
 | `UniqueIndex.lean` | The index-lookup UNIQUE check: `uniqueViolated_spec`, `uniqueViolated_agrees`, `checkUnique_spec` |
 | `PendingCancel.lean`, `CancelRust.lean` | Unwinding a pending node and handing ids back to the graph: `deletePendingNode_spec_rust`, `cancelN_spec` |
 | `CommitOpNext.lean` | `CommitOp::next` with `end_segment`: `commitNext_ok` |
 | `StagedBugs.lean` | Staged label/type state that outlives its entity: the #3447 counterexample, `fixed3453_*`, `deletePendingNode_clears_remL` |
 | `Hold.lean` | Borrows around `Pending::commit`: a write query owns its fork cell, so a held `graph_mut()` panics exactly when `Runtime::graph_mut` does (`holdMut_panics_iff_graphMut`); a published read takes no borrow (`published_read_no_borrow`); after `publish` a held `graph_mut()` panics (`hold_after_publish_panics`), on `runtime_core`'s `RuntimeCore.Cell` borrow-word model |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Path dependencies (`lakefile.toml`): [`../runtime_core`](../runtime_core), for the atomic_refcell borrow-word model `RuntimeCore.Cell` that `Hold.lean` runs on; and [`../graph_queries`](../graph_queries), for its model of the graph's id spaces (`GQ.IdS`, `GQ.rCancel`), which `CancelRust.lean` uses to prove the cancel contract instead of assuming it.
 
 ## Coverage
 
-`COVERAGE.tsv` has 188 rows: all of `attribute_store.rs` (66) and `pending.rs` (72), plus 21 `graph.rs` functions and 29 operator functions (`ops/{commit,create,set,delete,remove}.rs`).
+The project has 152 coverage rows: `attribute_store.rs` (61), `pending.rs` (66), `schema.rs` (18), 4 `graph.rs` functions and 3 more (`ops/commit.rs`, `ops/delete.rs`, `serialization.rs`).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 144 |
-| MODELLED | 12 |
-| NOT COVERED | 27 |
-| AXIOMATISED | 3 |
-| CONDITIONAL | 2 |
+| PROVEN | 152 |
 
-- **All of `attribute_store.rs` is PROVEN**, and 70 of 72 `pending.rs` functions; the other two are the CONDITIONAL constraint checks.
-- **AXIOMATISED:** `set_node_labels_product`, `set_nodes_labels_bulk`, `remove_nodes_labels`. They call GraphBLAS on the label matrices, which is assumed to behave as set insert and delete, so commit is `(C ∪ set) \ remove`.
-- **MODELLED:** operator and graph functions whose effect is modelled here but proven elsewhere or only as part of a larger step: `create_batch`, `set_batch`, `set_inner`, the delete paths, `remove`, `create_nodes` and the id bounds (proven in `graph_queries`), `delete_nodes`, `import_node_attrs_resolved`.
-- **NOT COVERED:** operator plumbing (`new`, `next`, pattern and attribute resolution), the relationship tensor (`create_relationships_bulk`, `delete_relationships`, `delete_implicit_edges`, proven in `versioned_matrix`), name interning, and the RediSearch commit boundary.
+- **All of `attribute_store.rs` and `schema.rs` is PROVEN**, and 66 of 66 `pending.rs` functions here (`check_node_constraint` and `check_edge_constraint` are proven in `native_index`).
+- **#3751 changes, modelled:** `set_node_attribute(s)` also record which existing nodes each attribute was set on (`existing_nodes_by_attr`: `setNodeAttrs`, `setNodeAttr`, with the superset invariant `ByAttrInv` they keep); `get_pending_nodes_with_labels` also yields committed nodes whose attributes that matter to the scan were set (`pendingWithLabelsA_spec`, `pendingWithLabelsA_staged`); `new`/`end_segment` start and empty the index; the RediSearch unique-constraint path (`redisearch_unique_query`, `get_indexed_nodes`) is gone from the Rust, so its model (`UniqueQuery.lean`) is deleted.
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across projects.
 
@@ -137,7 +131,7 @@ Path dependencies (`lakefile.toml`): [`../runtime_core`](../runtime_core), for t
 - **The graph and RediSearch.** Operations `Pending::commit` calls on the graph and RediSearch are uninterpreted. `get_relationship_endpoints` is a partial function, where `none` is the panic.
 - **Collections.** `FxHashMap` and `RoaringTreemap` are duplicate-free association lists and lists.
 - **Other projects.** Relationship tensors, id spaces and effects emission are proven in `versioned_matrix`, `id_space` and the effects projects.
-- **Constraint index.** The UNIQUE check's index completeness is a hypothesis (CONDITIONAL above). Composite keys are the `Debug` renderings of the values, taken as injective except that every floating-point NaN renders alike (so NaN-valued members share a key; see `UniqueIndex.lean`).
+- **Constraint index.** The UNIQUE check's store-coverage invariants are hypotheses of the iff theorems (proven in `native_index`, see above). Composite keys are the `Debug` renderings of the values, taken as injective except that every floating-point NaN renders alike (so NaN-valued members share a key; see `UniqueIndex.lean`).
 
 ## Build and check
 
@@ -149,7 +143,7 @@ bash proofs/coverage.sh                  # repo-wide coverage report
 
 **When you change `runtime/pending.rs`, `graph/attribute_store.rs`, the write operators (`ops/create.rs`, `set.rs`, `delete.rs`, `remove.rs`, `commit.rs`) or the deleted-entity accessors in `runtime.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

@@ -58,8 +58,8 @@ RELEASE=1 pytest tests/test_e2e.py tests/test_functions.py -vv
 
 **TCK (Technology Compatibility Kit) tests:**
 ```bash
-# Run all passing TCK tests
-RELEASE=1 TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+# Run all TCK tests
+RELEASE=1 pytest tests/tck/test_tck.py -s
 
 # Run specific TCK test subset
 TCK_INCLUDE=tests/tck/features/expressions/list pytest tests/tck/test_tck.py -s
@@ -208,7 +208,7 @@ Cypher Query String
 ## Lean proofs
 
 Do not update or generate Lean proofs (`proofs/`) as part of a code change, even
-when the change touches a function listed in `proofs/*/COVERAGE.tsv`. CI handles
+when the change touches a function a `-- RUST` comment in `proofs/` names. CI handles
 it: `proof-impact.yml` lists the verified functions a PR changes, re-proves them,
 and posts the resulting patch on the PR, which a maintainer applies with
 `/proofs apply` (`proof-apply.yml`), including a patch the gate *holds* for
@@ -217,6 +217,14 @@ proofs fail is never committed, and the bot replies with why. Work on the proofs
 That covers same-repo PRs only: for a PR from a fork the bot reports which
 verified functions changed but neither re-proves them nor applies a patch, so a
 maintainer updates those proofs by hand (or from a same-repo branch).
+
+## Reviewing
+
+A review of a diff (`/code-review`, or a review subagent before a push) also
+applies `REVIEW.md`. A PR description includes a short "Local review" note:
+what the review found, what was fixed, what was declined and why. A correction
+to a review goes in that note (or in the reply that declines a bot finding),
+not into `REVIEW.md`.
 
 ## Code Style
 
@@ -229,10 +237,9 @@ maintainer updates those proofs by hand (or from a same-repo branch).
 - GraphBLAS FFI bindings are in `graph/src/graph/GraphBLAS.rs` (auto-generated, do not edit)
 - Keep clippy clean under the strict set: pedantic, nursery and cargo, from
   `[workspace.lints]` in `Cargo.toml`, which CI enforces with `-D warnings`.
-  Check it before every commit, in both feature sets:
+  Check it before every commit:
   ```bash
   CXX=${CXX:-clang++} cargo clippy --workspace --all-targets -- -D warnings
-  CXX=${CXX:-clang++} cargo clippy -p falkordb-rs -p graph --all-targets --features index-falkordb -- -D warnings
   cargo clippy --all-targets --manifest-path native-deps/Cargo.toml -- -D warnings
   ```
   Fix every warning. Where a lint is wrong or the shape is deliberate, put a

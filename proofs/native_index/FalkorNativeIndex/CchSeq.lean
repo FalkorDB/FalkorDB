@@ -260,15 +260,22 @@ structure CchM where
   um : List (Option Nat)
   dm : List (Option Nat)
 
+-- RUST graph/src/index/falkordb/cch/customize.rs `Cch::node_count` [PROVEN] CchSeq.lean CchM.nodeCount (= topology node count; fromOrder_rows = skeleton node count)
 /-- `Cch::node_count`, `topology`, and the four accessors (`customize.rs`; an out-of-range slot is a panic,
     modelled by the default). -/
 def CchM.nodeCount (c : CchM) : Nat := c.topo.nodeCount
+-- RUST graph/src/index/falkordb/cch/customize.rs `Cch::topology` [PROVEN] CchSeq.lean CchM.topology (the shared Topology)
 def CchM.topology (c : CchM) : Topo := c.topo
+-- RUST graph/src/index/falkordb/cch/customize.rs `Cch::upward_weight` [PROVEN] CchSeq.lean CchM.upwardWeight (array read; an out-of-range slot panics, modelled by the default), accessor_in_range, arc_via_slots/buildCch_correct (the slot arc_slot finds holds exactly the pair-indexed customize_correct value)
 def CchM.upwardWeight (c : CchM) (k : Nat) : Wt := c.uw.getD k none
+-- RUST graph/src/index/falkordb/cch/customize.rs `Cch::downward_weight` [PROVEN] CchSeq.lean CchM.downwardWeight (array read; an out-of-range slot panics, modelled by the default), accessor_in_range, arc_via_slots/buildCch_correct (the slot arc_slot finds holds exactly the pair-indexed customize_correct value)
 def CchM.downwardWeight (c : CchM) (k : Nat) : Wt := c.dw.getD k none
+-- RUST graph/src/index/falkordb/cch/customize.rs `Cch::upward_middle` [PROVEN] CchSeq.lean CchM.upwardMiddle (array read; an out-of-range slot panics, modelled by the default), accessor_in_range, arc_via_slots/buildCch_correct (the slot arc_slot finds holds exactly the pair-indexed customize_correct value)
 def CchM.upwardMiddle (c : CchM) (k : Nat) : Option Nat := c.um.getD k none
+-- RUST graph/src/index/falkordb/cch/customize.rs `Cch::downward_middle` [PROVEN] CchSeq.lean CchM.downwardMiddle (array read; an out-of-range slot panics, modelled by the default), accessor_in_range, arc_via_slots/buildCch_correct (the slot arc_slot finds holds exactly the pair-indexed customize_correct value)
 def CchM.downwardMiddle (c : CchM) (k : Nat) : Option Nat := c.dm.getD k none
 
+-- RUST graph/src/index/falkordb/cch/customize.rs `Cch::customized` [PROVEN] CchSeq.lean CchM.customized, customized_shares (the topology is shared, node count kept); the new metric is customize_correct's
 /-- `Cch::customized`: the same topology (shared), a new metric. -/
 def CchM.customized (c : CchM) (arrs : List Wt × List Wt × List (Option Nat) × List (Option Nat)) : CchM :=
   ⟨c.topo, arrs.1, arrs.2.1, arrs.2.2.1, arrs.2.2.2⟩
@@ -279,6 +286,7 @@ theorem customized_shares (c : CchM) (arrs) :
 theorem accessor_in_range (c : CchM) (k : Nat) (e : Wt) (h : c.uw[k]? = some e) : c.upwardWeight k = e := by
   unfold CchM.upwardWeight; rw [List.getD_eq_getElem?_getD, h]; rfl
 
+-- RUST graph/src/index/falkordb/cch/customize.rs `Cch::build` [PROVEN] CchSeq.lean buildCch, buildCch_correct: Ok only with a permutation order (topoBuild_correct); for every arc a<b of the chordal rows the slot arc_slot finds holds the customized A/M in all four arrays; the CchInput node-count Internal checks are not modelled
 /-- `Cch::build`: the topology, then customization of the weights read in rank space
     (`w r r' = weight (node_of r) (node_of r')`), stored in the slot arrays. -/
 def buildCch (backend : Nat → List Nat → List Nat → Option (List Nat)) (bs : List Nat → Nat → Bool)

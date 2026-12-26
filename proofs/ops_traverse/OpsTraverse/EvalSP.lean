@@ -54,6 +54,7 @@ def evalSPTail (rt : Except String Unit) (s d minHops : Nat) (maxHops : Option N
   if minHops == 0 && s == d then pure (.path [s])
   else pure (bfs s d (maxLevel maxHops) minHops directed)
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_shortest_path` [PROVEN] EvalSP.evalSP_spec, evalSP_zero_hop, evalSP_search (glue only: bfs is a parameter, nothing assumed about it)
 /-- **PROVEN** (`eval_shortest_path`, everything but the search): both children are evaluated first
 (an error in either propagates, the source's first); then the source is matched: `Null` gives `Null` at
 once (the destination's value is not looked at, though its evaluation already ran), a non-node source is the

@@ -26,6 +26,7 @@ def intsOf : List (JV W) → List Int
   | .int i :: vs => i :: intsOf vs
   | _ :: vs => 0 :: intsOf vs        -- `Null` → placeholder 0
 
+-- RUST graph/src/runtime/eval.rs `classify_join_keys` [PROVEN] EvalMore.classifyJoinKeys (classify_numeric FloatLane::None): classifyJoinKeys_lossless
 /-- `classify_join_keys`: `(column, NullBitmap::from_values)`. -/
 def classifyJoinKeys (vs : List (JV W)) : Column W × List Bool :=
   (if allIntOrNull vs then .ints (intsOf vs) else .values vs,
@@ -77,12 +78,14 @@ structure BatchLaws (b : BatchM V) (O : Ops V) (toJV : V → JV W) where
 
 variable (toJV : V → JV W)
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_batch_per_row` [PROVEN] EvalMore.evalBatchPerRow: evalBatch_eq_perRow, classifyJoinKeys_lossless
 /-- `eval_batch_per_row`: `?` stops at the first error. -/
 def evalBatchPerRow (ev : Ev V) (c : Compound V) (b : BatchM V) (root : E V) :
     Except String (Column W × List Bool) := do
   let vs ← b.rows.mapM fun env => evalNode O ev c (some env) root
   .ok (classifyJoinKeys (vs.map toJV))
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::try_eval_batch_property` [PROVEN] EvalMore.tryEvalBatchProperty: evalBatch_eq_perRow; BatchLaws discharged by proofs/columnar EvalBatch.laws / evalBatch_sound
 /-- `try_eval_batch_property`: only `var.attr` over a node column. -/
 def tryEvalBatchProperty (ev : Ev V) (L : BatchLaws b O toJV) (root : E V) :
     Except String (Option (Column W × List Bool)) :=
@@ -94,6 +97,7 @@ def tryEvalBatchProperty (ev : Ev V) (L : BatchLaws b O toJV) (root : E V) :
     | none => .ok none
   | _ => .ok none
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_batch` [PROVEN] EvalMore.evalBatch: evalBatch_eq_perRow; BatchLaws discharged for the real batch and runtime by proofs/columnar EvalBatch.laws / evalBatch_sound (RuntimeReads.matNode_eq: bulk fetch = per-row get_node_attribute; node column = rows' nodes)
 def evalBatch (ev : Ev V) (c : Compound V) (L : BatchLaws b O toJV) (root : E V) :
     Except String (Column W × List Bool) := do
   match ← tryEvalBatchProperty O toJV ev L root with
@@ -153,6 +157,7 @@ inductive IterSrc (V : Type) where
   | listLit (vs : List V)
   | value (v : V)
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_iter_expr` [PROVEN] EvalMore.evalIterExpr: evalIter_cases, evalIter_list; range arm wired to RangeIter: evalIter_range_is_iter (rangeIter_correct)
 def evalIterExpr (isList : V → Option (List V)) (isNull : V → Bool)
     (rangeVals : Int → Int → Int → List V) : IterSrc V → Except String (Option (List V))
   | .range a e s =>
@@ -202,6 +207,7 @@ structure Regex where
   captures : String → RV             -- `regex_captures_list` (PROVEN in functions_str_list)
   replaceAll : String → String → String
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compiled_regex` [PROVEN] EvalMore.evalCompiledRegex (Regex structure): compiledRegex_spec
 /-- `eval_compiled_regex` (eval.rs) after the children are evaluated. -/
 def evalCompiledRegex (re : Regex) (k : RxKind) (text : RV) (repl : Option RV) : Except String RV := do
   checkStringOrNull text
@@ -269,23 +275,49 @@ def projItems (na ra : Nat → List (String × V)) (null : V) (b : Base V) :
   | acc, .lit k v :: is => projItems na ra null b (omInsert acc k v) is
   | _, .bad :: _ => .error "Encountered unhandled type evaluating map projection"
 
-def evalMapProjection (na ra : Nat → List (String × V)) (null : V) (b : Base V) (items : List (Item V)) :
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_map_projection` [PROVEN] EvalMore.evalMapProjection/projItems (#4471: chk = check_nesting(result.values())): mapProjection_null_other, mapProjection_prop, mapProjection_prop_ok, omInsert_lookup; Eval.evalNode mapProj arm / projLoop (items evaluated in order, runtime check first, then Ops.checkChildren)
+/-- `chk` is `check_nesting` over the result's `values()` (#4471). -/
+def evalMapProjection (chk : List V → Except String Unit) (na ra : Nat → List (String × V))
+    (null : V) (b : Base V) (items : List (Item V)) :
     Except String (Option (List (String × V))) :=
   match b with
   | .null => .ok none
   | .other => .error "Encountered unhandled type evaluating map projection"
-  | _ => (projItems na ra null b [] items).map some
+  | _ => do
+    let m ← projItems na ra null b [] items
+    let _ ← chk (m.map Prod.snd)
+    .ok (some m)
 
-theorem mapProjection_null_other (na ra : Nat → List (String × V)) (n : V) (items : List (Item V)) :
-    evalMapProjection na ra n .null items = .ok none ∧
-    evalMapProjection na ra n .other items = .error "Encountered unhandled type evaluating map projection" :=
+theorem mapProjection_null_other (chk : List V → Except String Unit)
+    (na ra : Nat → List (String × V)) (n : V) (items : List (Item V)) :
+    evalMapProjection chk na ra n .null items = .ok none ∧
+    evalMapProjection chk na ra n .other items =
+      .error "Encountered unhandled type evaluating map projection" :=
   ⟨rfl, rfl⟩
 
-/-- `n {.k}` is `{k: n.k}` (null when absent), for nodes, relationships and maps alike. -/
-theorem mapProjection_prop (na ra : Nat → List (String × V)) (n : V) (b : Base V) (k : String)
-    (hb : b ≠ .null ∧ b ≠ .other) :
-    evalMapProjection na ra n b [.prop k] = .ok (some [(k, baseGet na ra n b k)]) := by
-  cases b <;> simp_all [evalMapProjection, projItems, omInsert, Except.map]
+/-- `n {.k}` is `{k: n.k}` (null when absent), for nodes, relationships and maps alike,
+unless `n.k` nests too deep (#4471: then `check_nesting`'s error). -/
+theorem mapProjection_prop (chk : List V → Except String Unit) (na ra : Nat → List (String × V))
+    (n : V) (b : Base V) (k : String) (hb : b ≠ .null ∧ b ≠ .other) :
+    evalMapProjection chk na ra n b [.prop k] =
+      (chk [baseGet na ra n b k]).map (fun _ => some [(k, baseGet na ra n b k)]) := by
+  have hp : projItems na ra n b [] [.prop k] = .ok [(k, baseGet na ra n b k)] := by
+    simp [projItems, omInsert]
+  have he : evalMapProjection chk na ra n b [.prop k] = (do
+      let m ← projItems na ra n b [] [.prop k]
+      let _ ← chk (m.map Prod.snd)
+      .ok (some m)) := by
+    cases b <;> simp_all [evalMapProjection]
+  rw [he, hp]
+  show (do let _ ← chk [baseGet na ra n b k]; .ok (some [(k, baseGet na ra n b k)])) = _
+  cases chk [baseGet na ra n b k] <;> rfl
+
+/-- With the nesting check passing, `n {.k}` is exactly `{k: n.k}`. -/
+theorem mapProjection_prop_ok (chk : List V → Except String Unit)
+    (na ra : Nat → List (String × V)) (n : V) (b : Base V) (k : String)
+    (hb : b ≠ .null ∧ b ≠ .other) (hc : chk [baseGet na ra n b k] = .ok ()) :
+    evalMapProjection chk na ra n b [.prop k] = .ok (some [(k, baseGet na ra n b k)]) := by
+  rw [mapProjection_prop chk na ra n b k hb, hc]; rfl
 
 theorem lookup_map_set (m : List (String × V)) (k : String) (v : V)
     (h : m.any (fun p => decide (p.1 = k)) = true) :

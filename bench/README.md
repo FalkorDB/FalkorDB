@@ -111,8 +111,8 @@ uv run --project bench bench flow --module /tmp/falkordb-c.so --out bench/result
 uv run --project bench bench flow --compare bench/results/flow_c.csv --current bench/results/flow_rust.csv
 ```
 
-Runs each file in `flow_tests_done.txt` through `./flow.sh` (RLTest, parallelism
-1). RLTest spawns transient redis-servers and macOS `wait4` rusage does not fold
+Runs each flow test file (`tests/flow/test_*.py`) through `./flow.sh` (pytest, parallelism
+1). The suite spawns transient redis-servers and macOS `wait4` rusage does not fold
 grandchildren, so a poller samples every redis-server pid that appears; each row
 is the **sum** over the servers that file spawned. Tests may legitimately fail on
 C (Rust-specific behaviours), so the compare table shows both failure counts.
@@ -381,7 +381,10 @@ green.
   of each regressed check (the first five, in the check's order), and on a red
   night the commits since `previous_green_commit` with their PR numbers (from
   `git log` in this checkout; each PR number is the last `(#N)` of the commit
-  title) and the same pre-filled issue link.
+  title) and the same pre-filled issue link. A check whose regression findings are all
+  pass/fail checks the baseline breaks too, and that left nothing `incomplete`, reads
+  "broken (baseline too)" instead of "regression" here, on the dashboard and in the `/perf`
+  answer; it still makes the night red.
 * **Exit code:** 0 whenever it reported the night, whatever its status: the merge
   step owns the status and alone decides the run's colour. 1 only when it could not
   report: a file it cannot read, an unknown status, or its own crash (whose ERROR
@@ -495,9 +498,14 @@ X >= 5 (`falkordb/falkordb-server:X.Y.Z`), or a C engine release `4.Y.Z`
 `bench nightly pr-comment resolve` decides whether it runs, and replies when it does
 not: only people with write, maintain or admin access (bots are ignored), only a
 pull request from this repository that is open, one `/perf` run per pull request at
-a time, and the candidate only when `rust-pr.yml`'s Valkey `build-rc-image` succeeded
-for the head commit, pinned by digest, with the head re-read after pinning (a head
-that moved is refused). A request that runs gets a 🚀 reaction. When it ends,
+a time (a request that is waiting for its image counts as running), and the candidate
+only when `rust-pr.yml`'s Valkey `build-rc-image` succeeded for the head commit, pinned
+by digest, with the head re-read after pinning (a head that moved is refused). An image
+that is not built yet (no `rust-pr.yml` run, or its build still going) is waited for,
+polled every minute for up to 30 minutes (the builds took 7 to 14 minutes): the
+request gets a 👀 reaction while it waits, a push meanwhile moves the wait to the new
+head, a build that failed or a wait past the limit is a reply. A request that runs gets
+a 🚀 reaction. When it ends,
 `bench nightly pr-comment answer` posts one comment: each check's verdict, both
 images and commits, the run, and the run's own dashboard (`bench nightly store` +
 `bench nightly dashboard`, uploaded as the run's `perf-dashboard` artifact: open its
@@ -521,13 +529,15 @@ that start after its CI suites pass:
 | job | runs | judges |
 | --- | --- | --- |
 | `perf` -> `perf-nightly.yml`, `nightly` mode, `gate: true` | the nightly flow: every registered check, gated, with the re-runs a night has | the image against the newest stable release below X.Y+1.0 |
-| `perf-cov` -> `benchmark-cov.yml` | callgrind instructions and allocated bytes (`bench cov-gate`) | the same two images |
+| `perf-cov` -> `benchmark-cov.yml` | callgrind instructions and allocated bytes (`bench cov-gate`) | the image against the base branch tip's queue image (`rc-mg-<merge group base sha>-valkey`), or the same release as `perf` when that image is gone |
 
 `gate: true` is what makes a call the release gate: another caller of
 `perf-nightly.yml` (`/perf`) passes a `mode` too, but no `gate`, and is judged as a
-night is. `ci-gate` requires both in the queue of a version branch and accepts `skipped`
-everywhere else. The queue's required-check timeout must cover the CI and the
-nightly together: about 60 minutes with the VM legs capped at 8
+night is. `ci-gate` requires both in the queue of a version branch when every pull request in
+the merge group comes from this repository (the gate's VM gets compute write access, so a
+fork's code never runs there), and accepts `skipped` everywhere else; a fork in the group
+makes both skip, with a warning that names it. The queue's required-check timeout must cover
+the CI and the nightly together: about 60 minutes with the VM legs capped at 8
 (`tests/perf/vm/README.md`). CI took 20 minutes (run 45357512317) and `perf-cov`
 15 beside the nightly. The 12 soak legs took 32 (run 45873165600), and pokec, ldbc
 and fuzz fit the same two waves (about 35, estimated from their legs' times). A
@@ -540,8 +550,9 @@ cross at > 1.10x with no floor: callgrind repeats to about 0.2%, so this is the
 instrument for #3996's class (1.30x on a query of about 240k instructions, under
 micro-hw's 250k hardware floor). Allocated bytes use micro-hw's Rust rule (> 1.10x
 and > 64 KiB per query, or > 8x and > 4 KiB). Both counters are deterministic for
-an image, so there is no re-run. A side with no rows, or a row measured on the
-base but not on the PR, is an error. On a run of an unchanged engine (benchmark-cov
+an image, so there is no re-run. A side with no rows, or a row measured on one side
+and not the other (unless that side's failed query explains it), is an error; a row
+whose prerequisite (`needs`) failed on a side is not compared. On a run of an unchanged engine (benchmark-cov
 run 45338149817, 111 callgrind rows, 373 allocation rows), instructions moved
 0.995x–1.008x and allocations at most 3.08x at +9 KB: nothing crossed. A call
 measures no C side and runs no coverage; the label's run on main is unchanged.
@@ -570,9 +581,11 @@ record is unmeasured, an error. `bench cov-gate` also writes `unfinished.json`
 when its reading is partial (a row the PR did not measure, or more regressions
 than result.json lists), so a waiver never passes it.
 
-A waiver never turns a night green when the result it would waive has a
-non-null `incomplete` (a regression that also left parts unmeasured, or whose
-findings the cap cut): that night fails, naming the check and the reason. A
+A waiver never turns a night green when the result it would waive has an
+`incomplete` that names a part it left unmeasured, or says the cap cut findings
+while every finding it kept is a regression (the cap lists regressions first, so
+only then can it have cut one): that night fails, naming the check and the reason.
+A cut that kept an improvement or info row left out only those. A
 result without the field (an older one) is judged as before.
 
 ## Nightly micro check (`micro-hw`)

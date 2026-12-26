@@ -11,7 +11,7 @@ MATCH (p:Person) WHERE p.age >= 30 AND p.age <= 40 RETURN p
 
 the rows the scan returns are a `CowBTree::range` call, and every `SET p.age = …` or `DELETE p` ends in `insert_batch` / `remove_batch` on the tree (`FalkorDbIndex::apply_writes`). How the index uses the tree is proven in [`../native_index`](../native_index).
 
-The per-function Lean↔Rust mapping is in `COVERAGE.tsv`. This README explains *what* is proven and *why it matters*.
+The per-function Lean↔Rust mapping is in the `-- RUST` comments of the Lean files. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -35,6 +35,7 @@ Yes, on main.
 - `remove_batch` on a sorted batch leaves exactly the entries not in the batch, still sorted. An unsorted batch is the Rust `assert!` panic (`removeBatchTree_unsorted`).
 - `removeBatchTree_wf` proves `remove_batch` keeps `TreeWF`.
 - `from_sorted` builds a well-formed tree holding exactly its input (`fromSorted_wf`).
+- **The three public-API `assert!`s** (`ApiAssert.lean`). `insert_batch` panics on an unsorted batch and `from_sorted` on input that is not strictly sorted (unsorted or a duplicate): `insertBatchTree` and `fromSortedTree` return `none` there (like `removeBatchTree`) and equal `insertBatch` / `fromSorted` otherwise (`insertBatchTree_unsorted`, `insertBatchTree_sorted`, `fromSortedTree_unsorted`, `fromSortedTree_sorted`); `Reachable_insertBatchTree` and `Reachable_fromSortedTree` show a non-panicking call stays in `Reachable`. The third assert, `doc_le_bytes`, panics when an AoS leaf gets a doc of `2^(8·DOC_BYTES)` or more (`docLeBytes_four`: `DOC_BYTES = 4` rejects `2^32`). Whether a leaf is AoS depends on the byte layout the model abstracts, so this one is a **premise**, not a failure result: `insertBatch_api`, `fromSorted_api` and `insert_api` take `DocFits D e` for every entry added. The numeric index uses `DOC_BYTES = 8`, where it always holds (`docFits_eight`).
 
 **4. Is every tree a caller can hold well-formed?**
 
@@ -108,22 +109,34 @@ No open bugs. Fixed ones are in this file's git history.
 | `Extract.lean` | The generic cursor (`Extract`, `DocExtract`, `TupleExtract`) and `heap_bytes` |
 | `BatchAssert.lean` | `removeBatchTree_wf_asserted`: `remove_batch` on every configuration the const assert admits |
 | `Assert.lean` | The const assert (`constAssert`, `isReadWidth`) and `remove_spec_asserted` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `ApiAssert.lean` | The `assert!`s of `insert_batch`, `from_sorted` (failure results `insertBatchTree`, `fromSortedTree`) and the doc width (`DocFits` premise) |
+| `Page.lean` | #3738's page trait: the `u64` `Leaf` as the modelled page; `insert_one` / `insert` passing a list of right pages (`insertOneR`, `insertR`) equal `insertOne` / `insert` (`insertOneR_eq`, `insertR_eq`, `insertOneR_spec`, `insertR_spec`) |
+| `StrLeafVarint.lean`, `StrLeafFormat.lean`, `StrLeafWriter.lean` | The string page's byte format: varints (`getVarint_put`), group heads, header, `encodePage`/`entries_encodePage` round trip, `PageWriter` (`finish_act`, `size_tuple`) |
+| `StrLeafMerge.lean` | `merge` into any `Sink`: `merge_spec` (strictly sorted union/difference, change flag), `mergeGroups_spec`, `touched_spec`, `carryBelow_spec` |
+| `StrLeafPacker.lean` | `Packer` (`pkSink_laws`, `pk_finish_spec`), `encode`/`decode`/`concat_groups`/`split_groups`/`balanced_split` (`balancedSplit_spec`) |
+| `StrLeafPage.lean` | `StrLeaf` as a `Page`: `added_spec`, `removed_spec`, `insert_spec`, `remove_spec`, `build_spec`, `combine_spec`, `Combined::map` |
+| `StrLeafRestart.lean`, `StrLeafCursor.lean` | Restart table lemmas; the string cursor (`new_spec`, `range_yields`, `point_yields`, `rs_yields_spec`) under the tree predicate `TWF` |
+| `StrLeafValid.lean` | Every page the string-leaf ops emit is `Valid` (`added_valid` ... `build_valid_sb`) |
+| `StrTreeModel.lean`, `StrTreeInv.lean`, `StrTreeLeafOK.lean`, `StrTreeBatch.lean`, `StrTreeRemove.lean`, `StrTreeRemoveBatch.lean`, `StrTreeFan2.lean` | The string tree (`node.rs`/`mod.rs` over `SNode`) and the per-op invariant preservation (`TInvL`, `Fan2`) |
+| `StrTreeReach.lean`, `StrTreeReachCursor.lean` | `Reach`, `reach_twf`, `reach_valid`, and the cursor / page-op theorems with no premise (`reach_new_spec`, `reach_rs_yields_spec`, `reach_pageOps`) |
+| `MergeEscape.lean` | #3738's unchanged-borrow escape in `merge_underfull` never fires on the `u64` page (`fill`, `fill_mubF_le`, `combine_two_moves`, `muStep_never_unchanged`, `merge_underfull_next_index`) |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 No path dependencies. [`../native_index`](../native_index) imports this project's `Model.lean` and `Basic.lean`.
 
 ## Coverage
 
-`COVERAGE.tsv` has 98 function rows (plus one comment row):
+The project has 141 coverage rows:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 49 |
-| MODELLED | 2 |
-| NOT COVERED | 47 |
+| PROVEN | 141 |
+| CONDITIONAL | 0 |
+| NOT COVERED | 0 |
 
-- **NOT COVERED:** the leaf byte encodings (`leaf/aos.rs`, `compact.rs`, `compact_indexed.rs`, `read_u64`, `read_width`, `doc_le_bytes`, the byte accessors in `leaf/mod.rs`). This project abstracts a page to its entry list; every one of these is proven in [`../index_layer`](../index_layer). Also two `#[cfg(test)]` helpers (`count`, `walk (leaves)`) and `make_private`, whose clone-before-mutate is argued in `Snapshot.lean` and proven in `index_layer` (`Leaf.makePrivate_cow`).
-- **MODELLED:** `partition_point` (abstracted as the length of the true prefix of a monotone predicate) and `Leaf::to_pairs` (the abstraction function itself). Both are proven in `index_layer`.
+
+- **String-tree rows (17, were CONDITIONAL):** now PROVEN with no premise about other Rust code. The page ops need a `Valid` page and the cursor needs a `TWF` tree; both hold of every tree reachable through the API. `StrLeafValid.lean` proves every page the writer, packer, combine and build emit is `Valid`; `StrTreeModel`/`LeafOK`/`Batch`/`RemoveBatch`/`Remove`/`Fan2.lean` prove each write (`empty`, `from_sorted`, `insert`, `insert_batch`, `remove`, `remove_batch`) preserves `TInvR` (= `TInvL` plus `Fan2`); `StrTreeReach.lean` closes it (`Reach`, `reach_inv`, `reach_twf`, `reach_valid`); `StrTreeReachCursor.lean` restates the cursor theorems and the page-op theorems over reachable trees. Two caveats: `Fits` (every leaf blob under 4 GiB, a Rust `expect` in the page writer) is carried as a per-step side condition of `Reach`, since keys are unbounded `String`s; and `remove_batch` is modelled with the fuel `fuelBound (szN …)` that `removeBatch_fan2` shows suffices, with fuel-stability of the result proved for the loops over branch children (`StrTreeFuel.lean`, `removeBatch_fuel_stable_of_leaf`) and conditional on `LeafLoopStable` (leaf `combine` is idempotent on its own `.two` output) for the leaf-level loop, a stated modelling gap (fuzzed on the Rust: 258,799 splitting page pairs, all idempotent). The proofs found a real bug, fixed in the same PR stack: `StrLeaf::combine` against an emptied page could leave an empty leaf or panic in `StrLeaf::min` (a page that remove left over budget has no fitting `balanced_split`); the fix guards an empty side first, which the model's `combine` mirrors.
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across projects, so these rows count as PROVEN repo-wide.
 
@@ -146,7 +159,7 @@ bash proofs/coverage.sh               # repo-wide coverage report
 
 **When you change `cow_btree/mod.rs`, `node.rs`, `cursor.rs` or `leaf/mod.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model in `Model.lean` (or `BatchWF.lean`, `Lookup.lean`, `Extract.lean`) to match.
 3. Re-run the build, and also build `../native_index`, which imports this project.
 

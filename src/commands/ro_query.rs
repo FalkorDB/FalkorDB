@@ -21,6 +21,7 @@ use crate::{
         query_args::{QueryFlags, parse_query_flags},
     },
     graph_core::{ThreadedGraph, query_mut, up_to_nul},
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
 };
 use parking_lot::RwLock;
@@ -44,7 +45,7 @@ pub fn graph_ro_query(
 
     // The key the graph lives at, not C's name for it — see `graph_query`. A read-only
     // query never creates one, so it is always the key the command named.
-    let key_name: Arc<str> = Arc::from(key.to_string());
+    let key_name = KeyName::new(key.as_slice());
     let key = ctx.open_key(&key);
 
     (key.get_value::<Arc<RwLock<ThreadedGraph>>>(&GRAPH_TYPE)

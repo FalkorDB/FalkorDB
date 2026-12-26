@@ -227,6 +227,115 @@ def test_the_index_shows_every_soak_check_in_one_column(tmp_path):
     assert all(f"<h2>{name} " in run for name in ("soak-s01", "soak-s02", "soak-s12"))
 
 
+def shared_break(check: str) -> dict:
+    """A regression whose only regression finding is a pass/fail check the baseline breaks too."""
+    result = examples.example("result-soak-both-broken.json")
+    result["check"] = check
+    return result
+
+
+def test_a_check_broken_only_where_the_baseline_breaks_too_reads_so_in_its_own_colour(tmp_path):
+    """#4364: a check whose regression findings are all pass/fail checks the baseline breaks too
+    reads "broken (baseline too)", violet, in the runs list (the soak column too) and in its
+    card's heading; the card still tables the break and its row. The night stays red, and a check
+    with anything worse than the baseline still reads "regression"."""
+    candidate_only = shared_break("pokec")
+    candidate_only["findings"].insert(
+        1,
+        {
+            "name": "s9 counts add up",
+            "metric": "invariant",
+            "candidate": 0,
+            "baseline": 1,
+            "ratio": None,
+            "threshold": None,
+            "direction": "lower_is_worse",
+            "status": "regression",
+        },
+    )
+    candidate_only["broken"].append(
+        {"name": "s9 counts add up", "baseline_too": False, "issue": None, "introduced": True}
+    )
+    latency = shared_break("micro-hw")
+    latency["findings"].insert(
+        1, examples.example("result-micro-hw-regression.json")["findings"][0]
+    )
+    passed = micro_hw(True)
+    passed["check"] = "soak-s05"
+    checks = [shared_break("ldbc"), candidate_only, latency, shared_break("soak-s03"), passed]
+    night = examples.nightly("red", checks)
+    assert contract.validate_nightly(night) == []
+    older = shared_break("fuzz")  # before v1.14: no `broken` (the contract wants that break info)
+    del older["broken"]
+    data = tmp_path / "site" / "data"
+    store(data, "2026-12-20-301", night, {"trigger": "nightly", "scope": "main"})
+    store(data, "2026-12-21-302", examples.nightly("red", [older]), None)
+    out = tmp_path / "site"
+    built = CliRunner().invoke(
+        cli, ["nightly", "dashboard", "--data", str(data), "--out", str(out)]
+    )
+    assert built.exit_code == 0, built.output
+    index = pages(out)["index.html"]
+    head = re.search(r"<tr>(<th>.*?)</tr>", index).group(1)
+    assert re.findall(r"<th>(.*?)</th>", head)[-5:] == ["fuzz", "ldbc", "micro-hw", "pokec", "soak"]
+    newest, oldest = re.findall(r"<tr data-scope=s\d>.*?</tr>", index)
+    assert "<td class=red>red</td>" in oldest  # the night stays red
+    assert re.findall(r"<td[^>]*>[^<]*</td>", oldest)[-5:] == [
+        "<td></td>",
+        "<td class=broken>broken (baseline too)</td>",
+        "<td class=regression>regression</td>",
+        "<td class=regression>regression</td>",
+        "<td class=broken title='soak-s03 broken (baseline too), soak-s05 pass'>"
+        + "broken (baseline too)</td>",
+    ]
+    assert "<td class=regression>regression</td>" in newest
+    assert ".broken{color:var(--violet)}" in index
+    assert "--violet:#7b3fbf" in index and "--violet:#b794f6" in index  # light, dark
+    run = pages(out)["run/2026-12-20-301.html"]
+    cards = {re.search(r"<h2>(\S+) ", c).group(1): c for c in run.split("<section class=card>")[1:]}
+    for name in ("ldbc", "soak-s03"):
+        assert f"<h2>{name} <span class=broken>broken (baseline too)</span> · confirmed</h2>" in run
+        assert "<th>pass/fail check broken on the candidate</th>" in cards[name]
+        assert (
+            "<tr><td>s7 MERGE re-run creates no duplicate :Device</td><td>yes</td>" in cards[name]
+        )
+        assert (
+            "<tr><td>s7 MERGE re-run creates no duplicate :Device</td><td>invariant</td>"
+            in cards[name]
+        )
+    for name in ("pokec", "micro-hw"):
+        assert f"<h2>{name} <span class=regression>regression</span> · confirmed</h2>" in run
+    assert "<h1><span class=red>RED</span>" in run
+
+
+@pytest.mark.parametrize(
+    ("shown", "cell"),
+    [
+        (
+            ["pass", "broken (baseline too)"],
+            "<td class=broken title='{each}'>broken (baseline too)</td>",
+        ),
+        (["broken (baseline too)", "error"], "<td class=error title='{each}'>error</td>"),
+        (
+            ["regression", "broken (baseline too)"],
+            "<td class=regression title='{each}'>regression</td>",
+        ),
+        (
+            ["broken (baseline too)", "not a verdict"],
+            "<td class=error title='{each}'>not a verdict</td>",
+        ),
+    ],
+)
+def test_a_column_of_several_checks_ranks_a_shared_break_above_a_pass_and_below_an_error(
+    shown, cell
+):
+    """A break the baseline shares ranks below an error, which left something unmeasured that
+    may hide a regression, and below a regression; above a pass. An unknown word reads as an error."""
+    verdicts = [(f"soak-s{n:02d}", v) for n, v in enumerate(shown, 1)]
+    each = ", ".join(f"{name} {verdict}" for name, verdict in verdicts)
+    assert dashboard.index_cell("soak", verdicts) == cell.format(each=each)
+
+
 def test_scopes_filter_the_same_pages_without_javascript(site):
     for name in ("index.html", "trends.html"):
         page = pages(site)[name]
@@ -2352,3 +2461,31 @@ def test_a_run_page_names_each_pass_fail_check_broken_on_the_candidate(tmp_path)
     ]
     assert "https://github.com/FalkorDB/FalkorDB/issues/3512" in page
     assert "<b>x</b>" not in page  # escaped
+
+
+def test_a_run_page_says_what_a_red_check_left_unmeasured(tmp_path):
+    """A regression outranks an error, so `incomplete` is where a red check says what it
+    did not measure (or that the cap cut its findings); the run page shows it."""
+    doc = examples.example("result-soak-both-broken.json")
+    doc["incomplete"] = "s09 <i>did not complete</i>; findings truncated: 50 of 61 kept"
+    night = examples.nightly("red", [doc])
+    assert contract.validate_nightly(night) == []
+    data = tmp_path / "data"
+    store(data, "2026-11-26-300", night, {"trigger": "nightly", "scope": "main"})
+    page = dashboard.run_page(dashboard.load(data)[0], "data", data)
+    assert (
+        "<p class=error>incomplete: s09 &lt;i&gt;did not complete&lt;/i&gt;; findings truncated: "
+        "50 of 61 kept</p>"
+    ) in page
+    # a pass whose cap cut only improvements is not shown as an error on a green night
+    green = micro_hw(passed=True, summary="0 regressions")
+    green["incomplete"] = "findings truncated: 50 of 60 kept"
+    store(
+        data,
+        "2026-11-26-301",
+        examples.nightly("green", [green]),
+        {"trigger": "nightly", "scope": "main"},
+    )
+    run = next(r for r in dashboard.load(data) if r.folder == "2026-11-26-301")
+    page = dashboard.run_page(run, "data", data)
+    assert "<p class=rules>incomplete: findings truncated: 50 of 60 kept</p>" in page

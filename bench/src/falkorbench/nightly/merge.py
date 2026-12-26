@@ -43,6 +43,11 @@ RUNNERS = ("vm", "hosted")
 # tests/perf/vm/plan.sh refuses more than 300; the hosted job's limit is 360,
 # and 330 keeps run-check.sh's own `timeout` (and so the exit record) first.
 MAX_TIMEOUT = {"vm": 300, "hosted": 330}
+# tests/perf/vm/plan.sh's machine-type rules: a GCE machine type name, and not an Arm
+# family (create-vm.sh boots x86 Debian and an x64 runner). A type plan.sh would refuse
+# is refused here too, so the night reports it instead of moving the candidate commit.
+MACHINE_TYPE = re.compile(r"[a-z][a-z0-9-]*")
+ARM_FAMILIES = ("c4a-", "n4a-", "t2a-", "a4x-")
 
 
 NO_RESULT = "no result.json"
@@ -92,6 +97,12 @@ def registry_entry(name, entry):
         return invalid(f"machine_type {machine_type!r} is not a string")
     if machine_type and runner != "vm":
         return invalid("machine_type is only for runner: vm")
+    if machine_type and not MACHINE_TYPE.fullmatch(machine_type):
+        return invalid(f"machine_type {machine_type!r} is not a GCE machine type name")
+    if machine_type.startswith(ARM_FAMILIES):
+        return invalid(
+            f"machine_type {machine_type!r} is Arm; the VM image and runner are x86 only"
+        )
     return {
         "check": name,
         "runner": runner,
@@ -250,13 +261,44 @@ def usable(nightly):
     return nightly
 
 
+#: kit.incomplete's note on findings the 50-finding cap left out. A check that only cut
+#: its findings measured everything, so that note alone does not make a night unmeasured.
+TRUNCATED = re.compile(r"(?:^|; )findings truncated: \d+ of \d+ kept$")
+
+
+def unmeasured_part(check):
+    """What a check's `incomplete` says it left unmeasured ("" when nothing): a regression
+    outranks an error, so a red check's unmeasured parts are said there, not in `error`."""
+    note = check.get("incomplete")
+    return TRUNCATED.sub("", note).strip() if isinstance(note, str) else ""
+
+
+def untrusted(check):
+    """What in a check's `incomplete` makes its regressions unwaivable ("" when nothing):
+    a part it did not measure, or a cut by the cap that may have left out a regression.
+    kit.select lists every regression before any other finding, so a cut that kept a
+    non-regression finding left out no regression, only improvements or info."""
+    note = check.get("incomplete")
+    if not isinstance(note, str) or not note.strip():
+        return ""
+    if unmeasured_part(check):
+        return note
+    findings = check.get("findings") or []
+    kept_other = any(isinstance(f, dict) and f.get("status") != "regression" for f in findings)
+    return "" if kept_other else note
+
+
 def left_unmeasured(nightly):
-    """Whether any check of that night could not measure. A red night can hold
-    one too (a regression outranks an error in the status), and skipping after
-    it would leave that check unmeasured until main moves."""
+    """Whether any check of that night could not measure: an error, or a check whose
+    `incomplete` names parts it did not measure. A red night can hold either (a
+    regression outranks an error in the status), and skipping after it would leave
+    that check unmeasured until main moves."""
     if nightly["status"] == "error":
         return True
-    return any(not isinstance(c, dict) or c.get("verdict") == "error" for c in nightly["checks"])
+    return any(
+        not isinstance(c, dict) or c.get("verdict") == "error" or unmeasured_part(c)
+        for c in nightly["checks"]
+    )
 
 
 def _commit(value):
@@ -425,9 +467,17 @@ def collect(check, artifact, pinned):
     # Every runner records the exit in perf-vm.json, and a `pass` needs that
     # record to say 0: a job cancelled mid-command uploads result.json with no
     # exit status at all.
-    # A regression or error the check wrote still stands.
+    # A regression or error the check wrote still stands, but a regression from a run
+    # that did not end cleanly may not have measured everything: its `incomplete` says
+    # so, so the night is not taken as measured and its waiver is refused.
     if result.get("verdict") == "pass" and clean is not True:
         return stub(check, f"result.json says pass, but {why}")
+    if result.get("verdict") == "regression" and clean is not True:
+        unclean = f"the run did not end cleanly: {why}"
+        result = {
+            **result,
+            "incomplete": "; ".join(filter(None, [result.get("incomplete"), unclean])),
+        }
     note = fallback_note(artifact)
     if note:
         result["summary"] = f"{note}; {result['summary']}"
@@ -582,9 +632,10 @@ def conclude(nightly, waivers, gate=False, unfinished=None):
     metric and max_ratio (when given) hold; it is still reported. An error is
     never waived, nor a regression verdict with no regression finding to name,
     nor one from a run that did not finish (`unfinished`: {check: why}), nor one
-    from a result whose `incomplete` is not null (it left parts unmeasured or
-    cut its findings). The release gate (`gate`) does not block on a finding its
-    result's `broken` marks introduced: false; it says why instead."""
+    from a result whose `incomplete` says it left parts unmeasured, or that the cap
+    may have cut a regression (see untrusted()). The release gate (`gate`) does not
+    block on a finding its result's `broken` marks introduced: false; it says why
+    instead."""
     unfinished = unfinished or {}
     status = nightly.get("status") if isinstance(nightly, dict) else None
     if status == "green" or (status == "skipped" and not gate):
@@ -608,10 +659,11 @@ def conclude(nightly, waivers, gate=False, unfinished=None):
                 f"{check}: regression from a run that did not finish ({unfinished[check]})"
             )
             continue
-        if entry.get("incomplete") is not None:
+        why = untrusted(entry)
+        if why:
             blocking.append(
                 f"{check}: regression from a result that did not measure everything"
-                f" ({one_line(str(entry['incomplete']))})"
+                f" ({one_line(why)})"
             )
             continue
         found = [

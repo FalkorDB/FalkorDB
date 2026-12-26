@@ -22,11 +22,12 @@ use crate::index::{IndexQuery, IndexType};
 use crate::runtime::value::Value;
 
 use super::cch::{CchError, CchIndex, CchIndexDef};
-use super::encode::KeyKind;
+use super::docs::{DistinctIter, DocIter};
+use super::encode::{ColumnKey, KeyKind};
 use super::graph_writes;
-use super::numeric::{DistinctIter, DocIter, EncodedTuples};
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
+use super::tuples::EncodedTuples;
 use super::versioned::{BuildState, IndexEntry, VersionedIndex};
 
 /// Identifies one index column: `(label, attribute)`.
@@ -41,8 +42,7 @@ pub type IndexKey = (ArcStr, ArcStr);
 /// `Box<dyn>`, no boxed iterators, and exhaustive matching forces every kind to
 /// be handled (an unimplemented kind fails loudly, never silently). A Range column
 /// ([`RangeIndex`]) holds the kinds of one attribute together, as a RediSearch Range field
-/// does; the numeric kind is the only one so far. More variants (Text, Vector) land with their
-/// kinds.
+/// does: numeric and tag so far. More variants (Text, Vector) land with their kinds.
 #[derive(Clone)]
 pub enum IndexColumn {
     Range(RangeIndex),
@@ -100,7 +100,7 @@ impl IndexColumn {
     pub fn encode_value(
         &self,
         value: &Value,
-    ) -> Option<(KeyKind, u64)> {
+    ) -> Option<(KeyKind, ColumnKey)> {
         match self {
             Self::Range(idx) => idx.encode_value(value),
         }
@@ -111,7 +111,7 @@ impl IndexColumn {
     pub fn for_each_stored_key(
         &self,
         value: &Value,
-        emit: impl FnMut(KeyKind, u64),
+        emit: impl FnMut(KeyKind, ColumnKey),
     ) {
         match self {
             Self::Range(idx) => idx.for_each_stored_key(value, emit),
@@ -166,7 +166,7 @@ impl IndexColumn {
     pub fn rows_at(
         &self,
         kind: KeyKind,
-        key: u64,
+        key: &ColumnKey,
     ) -> DocIter {
         match self {
             Self::Range(idx) => idx.rows_at(kind, key),
@@ -288,7 +288,7 @@ fn placed_in(
 pub struct EqualCandidates<'a> {
     column: &'a IndexColumn,
     kind: KeyKind,
-    key: u64,
+    key: ColumnKey,
 }
 
 impl EqualCandidates<'_> {
@@ -297,14 +297,18 @@ impl EqualCandidates<'_> {
     /// `edge_id`s for an edge column.
     #[must_use]
     pub fn rows(&self) -> DocIter {
-        self.column.rows_at(self.kind, self.key)
+        self.column.rows_at(self.kind, &self.key)
     }
 
     /// Which lookup this is: its column and the key it reads. Two lookups with the same id answer
     /// with the same rows.
     #[must_use]
-    pub fn id(&self) -> (usize, KeyKind, u64) {
-        (std::ptr::from_ref(self.column).addr(), self.kind, self.key)
+    pub fn id(&self) -> (usize, KeyKind, ColumnKey) {
+        (
+            std::ptr::from_ref(self.column).addr(),
+            self.kind,
+            self.key.clone(),
+        )
     }
 }
 
@@ -390,10 +394,8 @@ impl VersionedIndex for IndexColumn {
         next: Option<BuildCursor>,
         published: &Graph,
     ) {
-        let mut adds = EncodedTuples::default();
-        for kind in KeyKind::ALL {
-            adds[kind].extend(batch[kind].iter().filter(|&&(_, id)| !written.contains(id)));
-        }
+        let mut adds = batch.clone();
+        adds.retain_docs(|id| !written.contains(id));
         // Add the written entities in the batch's range, with their values in `published`. Those
         // below `from` are already right in this copy. Their places are found before any value is
         // read, so a written entity outside the range costs no attribute read under the host's
@@ -598,6 +600,10 @@ impl BuildCursor {
 pub struct FalkorDbIndex {
     node_columns: HashMap<IndexKey, IndexEntry<IndexColumn>>,
     edge_columns: HashMap<IndexKey, IndexEntry<IndexColumn>>,
+    /// How many columns each label (node) or type (edge) has, kept beside the column maps so a
+    /// write asks about the labels it touches rather than walking every column.
+    node_labels: HashMap<ArcStr, usize>,
+    edge_labels: HashMap<ArcStr, usize>,
     /// Indexes created in this version and those before it: the next one's generation.
     indexes_created: u64,
     /// Indexer batches published in this graph before this version, and this one if it is a
@@ -646,6 +652,17 @@ impl FalkorDbIndex {
         !self.columns(entity).is_empty()
     }
 
+    /// Whether some column indexes an attribute of label (node) or type (edge) `label`. Lets a
+    /// write skip an entity none of whose labels is indexed without reading its attributes.
+    #[must_use]
+    pub fn label_indexed(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+    ) -> bool {
+        self.labels(entity).contains_key(label)
+    }
+
     /// Number of index columns (node + edge).
     #[must_use]
     pub fn len(&self) -> usize {
@@ -653,7 +670,7 @@ impl FalkorDbIndex {
     }
 
     /// Heap bytes every column holds in this version, node and edge
-    /// ([`VersionedIndex::memory_usage`]): what a build with `index-falkordb` adds to
+    /// ([`VersionedIndex::memory_usage`]): what the native index adds to
     /// `indices_sz_mb` in `GRAPH.MEMORY USAGE`. Walks every page of every column. The CCH
     /// indexes are not counted: their hierarchy holds no arrays until #3208 and #3209.
     #[must_use]
@@ -674,6 +691,26 @@ impl FalkorDbIndex {
         match entity {
             EntityType::Node => &self.node_columns,
             EntityType::Relationship => &self.edge_columns,
+        }
+    }
+
+    const fn labels(
+        &self,
+        entity: EntityType,
+    ) -> &HashMap<ArcStr, usize> {
+        match entity {
+            EntityType::Node => &self.node_labels,
+            EntityType::Relationship => &self.edge_labels,
+        }
+    }
+
+    const fn labels_mut(
+        &mut self,
+        entity: EntityType,
+    ) -> &mut HashMap<ArcStr, usize> {
+        match entity {
+            EntityType::Node => &mut self.node_labels,
+            EntityType::Relationship => &mut self.edge_labels,
         }
     }
 
@@ -746,10 +783,13 @@ impl FalkorDbIndex {
     ) {
         self.indexes_created += 1;
         let generation = self.indexes_created;
-        self.columns_mut(entity).insert(
+        let replaced = self.columns_mut(entity).insert(
             (label.clone(), attr.clone()),
             IndexEntry::new(column, state, generation),
         );
+        if replaced.is_none() {
+            *self.labels_mut(entity).entry(label.clone()).or_default() += 1;
+        }
     }
 
     /// Drop the column for `(entity, label, attr)` in `O(1)` — releases the tree `Arc`. DROP INDEX.
@@ -759,8 +799,19 @@ impl FalkorDbIndex {
         label: &ArcStr,
         attr: &ArcStr,
     ) {
-        self.columns_mut(entity)
-            .remove(&(label.clone(), attr.clone()));
+        if self
+            .columns_mut(entity)
+            .remove(&(label.clone(), attr.clone()))
+            .is_some()
+        {
+            let labels = self.labels_mut(entity);
+            if let Some(count) = labels.get_mut(label) {
+                *count -= 1;
+                if *count == 0 {
+                    labels.remove(label);
+                }
+            }
+        }
     }
 
     /// CREATE INDEX on the RDB-load path: create each attribute's column empty, if the index
@@ -922,7 +973,7 @@ impl FalkorDbIndex {
         label: &ArcStr,
         attr: &ArcStr,
         value: &Value,
-        emit: impl FnMut(KeyKind, u64),
+        emit: impl FnMut(KeyKind, ColumnKey),
     ) {
         if let Some(entry) = self.entry(entity, label, attr) {
             entry.index.for_each_stored_key(value, emit);
@@ -983,17 +1034,17 @@ impl FalkorDbIndex {
     /// yet; what the predicate selects in a column is [`Selection::of`]'s business, since that
     /// depends on the operand's type and therefore on the kinds inside the column.
     ///
-    /// Three outcomes, and the caller must keep them apart, because the no-fallback build treats
-    /// each differently:
+    /// Three outcomes, and the caller must keep them apart, because it treats each differently:
     ///
     /// * `Some(Ok(rows))` — served here, from `Ready` columns. Possibly zero rows: a predicate
-    ///   Cypher says cannot match (`n.v = null`, a `NULL` bound) is *answered*, not declined.
+    ///   Cypher says cannot match (`n.v = null`, a comparison across types) is *answered*, not
+    ///   declined.
     /// * `Some(Err(scan_filter))` — a shape the columns serve, on a column that is still
     ///   `Building`. The caller scans and keeps what the [`ScanFilter`] matches. This is a timing
     ///   state, not a capability gap, so it must never surface as an error.
     /// * `None` — no such column, or no kind in it serves this predicate (a value of a type no
-    ///   kind holds, a union mixing ranges in). Under `index-falkordb` there is no other index,
-    ///   and the caller turns this into an error.
+    ///   kind holds, a conjunction holding a union that spans attributes). There is no other
+    ///   index, so the caller scans and checks the predicate itself ([`IndexQuery::holds`]).
     #[must_use]
     pub fn query_column(
         &self,
@@ -1264,6 +1315,7 @@ mod tests {
     use super::super::versioned::IndexerBatch;
     use super::*;
     use crate::entity_type::EntityType::{Node, Relationship};
+    use std::iter::once;
     use std::sync::Arc;
 
     fn arc(s: &str) -> ArcStr {
@@ -1322,8 +1374,8 @@ mod tests {
             rows(idx.query_column(Node, &label, &eq(v)))
         };
         // A `ScanFilter`, specifically — not `None`. A `Building` column is a timing state and
-        // the caller scans; `None` means unservable, which the no-fallback build turns into a
-        // query error. Collapsing the two errored every read against a still-building index.
+        // the caller scans what the column will answer; `None` means unservable, which the caller
+        // answers by checking the whole predicate. Collapsing the two lost the distinction.
         let building = |idx: &FalkorDbIndex, v: i64| {
             matches!(idx.query_column(Node, &label, &eq(v)), Some(Err(_)))
         };
@@ -1374,17 +1426,20 @@ mod tests {
         );
         // A shape the column declines stays `None` mid-build: that is a gap, not a timing state,
         // and answering with a `ScanFilter` would let it scan quietly until the build finished.
-        let in_mixed = IndexQuery::InList {
+        let in_unindexable = IndexQuery::InList {
             key: attr.clone(),
             list: Value::List(Arc::new(
-                [Value::Int(10), Value::String(arc("x"))]
-                    .into_iter()
-                    .collect(),
+                [
+                    Value::Int(10),
+                    Value::List(Arc::new(once(Value::Int(1)).collect())),
+                ]
+                .into_iter()
+                .collect(),
             )),
         };
         assert!(
-            idx.query_column(Node, &label, &in_mixed).is_none(),
-            "a mixed IN list is unservable whatever the column's state"
+            idx.query_column(Node, &label, &in_unindexable).is_none(),
+            "an IN list holding a value no kind indexes is unservable whatever the column's state"
         );
 
         // A batch indexes nodes 0..=2 at their current values, and stops before node 3.
@@ -1603,6 +1658,31 @@ mod tests {
         assert_eq!(idx.memory_usage(), own(3_000));
     }
 
+    #[test]
+    fn a_label_is_indexed_while_it_has_a_column() {
+        let (label, other) = (arc("L"), arc("M"));
+        let (a, b) = (arc("a"), arc("b"));
+        let mut idx = FalkorDbIndex::new();
+        assert!(!idx.label_indexed(Node, &label));
+
+        idx.create_column(Node, &label, &a);
+        idx.create_column(Node, &label, &b);
+        // Re-creating a column replaces it, and must not count it twice.
+        idx.create_column(Node, &label, &a);
+        assert!(idx.label_indexed(Node, &label));
+        assert!(!idx.label_indexed(Node, &other));
+        // Node labels and relationship types are separate namespaces.
+        assert!(!idx.label_indexed(Relationship, &label));
+
+        idx.drop_column(Node, &label, &a);
+        assert!(idx.label_indexed(Node, &label));
+        // Dropping a column that is not there changes nothing.
+        idx.drop_column(Node, &label, &a);
+        assert!(idx.label_indexed(Node, &label));
+        idx.drop_column(Node, &label, &b);
+        assert!(!idx.label_indexed(Node, &label));
+    }
+
     /// A `Building` index also holds the entities writers changed since its last batch, until a
     /// batch catches up on them. A `Ready` one holds none, and reports its pages alone.
     #[test]
@@ -1746,12 +1826,21 @@ mod tests {
             Vec::<u64>::new()
         );
 
-        // A string on the same Range index has no kind to serve it yet.
+        // A string on the same Range index is the tag kind's, which holds none here.
         let str_eq = IndexQuery::Equal {
             key: key.clone(),
             value: Value::String(ArcStr::from("x")),
         };
-        assert!(idx.query_column(Node, &label, &str_eq).is_none());
+        assert_eq!(
+            rows(idx.query_column(Node, &label, &str_eq)),
+            Vec::<u64>::new()
+        );
+        // A value no kind holds is declined.
+        let list_eq = IndexQuery::Equal {
+            key: key.clone(),
+            value: Value::List(Arc::new(once(Value::Int(1)).collect())),
+        };
+        assert!(idx.query_column(Node, &label, &list_eq).is_none());
         // A conjunction on ONE attribute is served — it folds to a single window.
         let eq2 = IndexQuery::Equal {
             key: key.clone(),
@@ -1859,8 +1948,22 @@ mod tests {
                     vec![Value::Int(30), Value::String(ArcStr::from("x"))]
                 )
             ),
+            Some(vec![1]),
+            "a mixed list reads every kind it names"
+        );
+        assert_eq!(
+            served(
+                Node,
+                &in_list(
+                    &attr,
+                    vec![
+                        Value::Int(30),
+                        Value::List(Arc::new(once(Value::Int(1)).collect()))
+                    ]
+                )
+            ),
             None,
-            "a non-numeric value declines the whole list"
+            "a value no kind holds declines the whole list"
         );
         assert_eq!(
             served(Node, &in_list(&attr, Vec::new())),
@@ -1929,9 +2032,14 @@ mod tests {
             Some(vec![]),
             "an empty answer from a Ready column means no entity holds the value"
         );
+        assert_eq!(
+            candidates(&idx, &Value::String(arc("1"))),
+            Some(vec![]),
+            "the tag kind holds every string, so it can say none holds this one"
+        );
         assert!(
-            candidates(&idx, &Value::String(arc("1"))).is_none(),
-            "a numeric column does not index strings, so it cannot say none holds one"
+            candidates(&idx, &Value::List(Arc::new(once(Value::Int(1)).collect()))).is_none(),
+            "no kind indexes a list as a scalar, so it cannot say none holds one"
         );
         assert!(
             candidates(&idx, &Value::Float(f64::NAN)).is_none(),
@@ -1965,6 +2073,57 @@ mod tests {
         assert!(
             candidates(&idx, &Value::Int(1)).is_none(),
             "a Building column cannot rule an entity out"
+        );
+    }
+
+    /// A building column answers a string predicate with a scan that selects by value: the scan
+    /// must keep a string no indexer batch has added yet.
+    #[test]
+    fn a_building_column_scans_for_strings_by_value() {
+        let (label, attr) = (arc("P"), arc("name"));
+        let mut idx = FalkorDbIndex::new();
+        idx.create_building(Node, &label, &attr);
+        let s = |x: &str| Value::String(arc(x));
+        let filter = |q: &IndexQuery<Value>| match idx.query_column(Node, &label, q) {
+            Some(Err(filter)) => filter,
+            Some(Ok(_)) => panic!("a building column answered from its trees"),
+            None => panic!("a string predicate was declined"),
+        };
+
+        let eq = filter(&IndexQuery::Equal {
+            key: attr.clone(),
+            value: s("bob"),
+        });
+        assert!(
+            eq.matches(|_| Some(s("bob"))),
+            "never indexed, still matched"
+        );
+        assert!(!eq.matches(|_| Some(s("Bob"))));
+        assert!(!eq.matches(|_| None), "an entity without the attribute");
+
+        let range = filter(&IndexQuery::Range {
+            key: attr.clone(),
+            min: Some(s("a")),
+            max: Some(s("c")),
+            include_min: true,
+            include_max: false,
+        });
+        assert!(range.matches(|_| Some(s("bob"))));
+        assert!(!range.matches(|_| Some(s("carol"))));
+        assert!(
+            !range.matches(|_| Some(Value::Int(1))),
+            "a number is not in a string range"
+        );
+
+        let contains = filter(&IndexQuery::ArrayContains {
+            key: attr.clone(),
+            value: s("x"),
+        });
+        let list = |xs: &[&str]| Value::List(Arc::new(xs.iter().map(|x| s(x)).collect()));
+        assert!(contains.matches(|_| Some(list(&["y", "x"]))));
+        assert!(
+            !contains.matches(|_| Some(s("x"))),
+            "a scalar is not a list holding it"
         );
     }
 

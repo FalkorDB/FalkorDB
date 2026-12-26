@@ -68,7 +68,8 @@ A header that names a property twice (`p,q,p`) still gives each record one entry
 Yes:
 
 - `writeAll_flatten`: buffered writes equal the concatenation of the logical writes for every buffer size, so the flush points are invisible;
-- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. `i64` and the f64/f32 bit patterns are exact;
+- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. `i64` and the f64 bit patterns are exact;
+- `stream_roundtrip`, `isTagged_vecWrite`, `stream_cut_vecWrite_err` (`StreamReader.lean`, #4120): `GRAPH.RESTORE` also reads C's untagged stream payload, every payload a Rust master writes still goes to the tagged reader, and a cut Rust payload is an error on either reader;
 - `decH_encH`, `decSchema_encSchema`: the graph header and schema blocks round-trip, the schema up to an explicit normal form (`normSchema`). An index field named `range:x` keeps its name (`field_name_kept`).
 
 `graph_persist` uses the header and schema results as hypotheses.
@@ -92,6 +93,7 @@ Yes:
 | `decH_encH`, `decSchema_encSchema` | Graph header and schema blocks round-trip | `Serial.lean`, `SerialProof.lean` |
 | `hashInput_total`, `truncate_total`, `prefix_longest` | The slow log never panics, and keeps the longest prefix of at most 2048 bytes that ends on a character boundary | `SlowLog.lean` |
 | `checkFork_spec`, `current_kept`, `executeWrite_first`, `admit_bounded` | Write sessions: a check succeeds only on a fork of the current version, a `Current` one is never refused as stale; a stale attempt is invisible; the queue never exceeds `MAX_QUEUED_QUERIES` | `QuerySession.lean`, `GraphCore.lean` |
+| `upgradeC_shared`, `becomeConcurrent_spec`, `publishConcurrent_order`, `conc_reply_only_after_commit`, `conc_stale_silent`, `publishConcurrent_rs`, `conc_rs_reruns` | Concurrent writers (#4133): with `shared` the escalation is the old one; a write on a graph with no Fulltext/Vector index may stay on its read lock, taking no lock, and publishes by dropping it before the GIL; it replies only after committing, and a stale publish is invisible and re-run, as is one that finds a Fulltext/Vector index at its publish (`NeedsWriteLock`) | `QuerySession.lean`, `GraphCore.lean` |
 | `sync_unserved_silent`, `freed_stream_stripped`, `stripAll_covers`, `iterSteps_delete_before_write` | Telemetry is node-local (#3844): replicated or AOF-replayed queries are not logged, no stream reaches a snapshot, freed streams are deleted before any write | `GraphCore.lean`, `TelemetryFreed.lean`, `TelemetryLoop.lean` |
 | `query_accounting`, `other_thread_invisible` | Per-query memory accounting counts exactly the query's own allocations, on its own thread | `Allocator.lean` |
 
@@ -105,16 +107,12 @@ Yes:
 
 ## Bugs found
 
-All confirmed live against C (`repro_live.py` in this folder, and the scripts named in [`../FINDINGS.md`](../FINDINGS.md)), except row 5, which is a model result only (Lean-only, not confirmed live: `repro_live.py` has no 65,536-entry RDB case).
+All confirmed live against C (`repro_live.py` in this folder, and the scripts named in [`../FINDINGS.md`](../FINDINGS.md)).
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
-| 5 | `slot_len_truncates` | `Slot.len = n as u16`: 65,536 properties on one entity vanish | **Open**, model-only. Reachable from a malformed RDB: `AttributeStore::decode_with_count` (`attribute_store.rs`) reads the per-entity attribute count from the stream with no bound below 65,536, does not deduplicate ids, and passes the whole vector to `set_span`, whose `n as u16` wraps the stored length. Not reachable from `GRAPH.BULK` (deduplicated, `Bulk.lean`) |
 | 10 | `leading_space_divergence` | `CACHE_SIZE " 10"` and `GRAPH.CONFIG SET RESULTSET_SIZE " 5"` succeed on C and are refused by Rust | **Open** (confirmed live, not filed) |
-| 11 | `from_slice_past_end` | Any truncated `GRAPH.RESTORE` payload calls `RedisModule_LoadStringBuffer(NULL)`; a cut at a record boundary SIGSEGVs. C crashes too | **Open** (#2537; external PR #3167) |
 | 13 | none | `CREATE (a:A) DELETE a` reports no node stats in the verbose format (minor) | **Open**, not filed |
-| 14 | `bug2782_same_name_other_db_aborts`, `bug2782_invariant_broken` (`MultiDb.lean`) | `GRAPH_REGISTRY` is keyed by name only, so creating `shared` in db1 displaces db0's `shared`; the next write to db0's graph aborts ("graph was deleted or replaced…"; debug build: assert). Property `KeyspaceRegistered` / `WritesSucceed` | **Open** (#2782) |
-| 15 | `bug2653_nonutf8_key_mangled` (`KeyName.lean`) | A non-UTF-8 graph key is replicated and signalled under its `from_utf8_lossy` form: `\xc3(bin` → `\xef\xbf\xbd(bin`, so the replica writes a different key. Property `ReplicatedKeyIsStored` (C: `c_ok`) | **Open** (#2653) |
 | 16 | `rewrite_reload_counterexamples` (`ConfigRewrite.lean`) | `CONFIG REWRITE` saves `graph.<NAME> <value>` for what `GRAPH.CONFIG SET` or a load argument stored; a value outside the native config's range aborts the next start | **Open**, not filed. Confirmed live (FINDINGS): `CACHE_SIZE 2000` as a load argument and `GRAPH.CONFIG SET JS_HEAP_SIZE 5000000000`. Model only, not live-checked: `THREAD_COUNT` > 1024, `INDEX_WORKER_THREADS` > 1024, `NODE_CREATION_BUFFER` > 2^30 as load arguments, `JS_HEAP_SIZE` > 2^32 as a load argument, `JS_STACK_SIZE` > 2^32 by either path |
 | 19 | `bug3447_compact_cancelled_new_type_panics` (`RelLookup.lean`) | **Crash.** `CREATE (a)-[r:NEW_TYPE]->(b) DETACH DELETE a RETURN r --compact`: the cascaded edge is snapshotted, but its type is never registered (`Pending::commit` registers only surviving groups, `pending.rs:872-873`, `:1242-1251`), so `get_type_id(..).unwrap()` (`reply.rs:260`) panics; verbose works. Property `RegisteredTypes` ⇒ `ReplyTotal` once nothing is pending (`replyTotal_of_registered` also needs `s.pending = []`: a pending relationship can satisfy `RegisteredTypes` while the modelled lookups still fail) | **Open** (#3447, compact-reply part) |
 
@@ -139,9 +137,9 @@ C-side bugs seen along the way: C crashes on some malformed bulk tokens, and cou
 | `BufferedIO.lean`, `BufferedReader.lean`, `RoundTrip.lean` | `buffered_io.rs`: the type-tagged byte layer, its readers, the write→read round trip |
 | `Serial.lean`, `SerialSchema.lean`, `SerialEntry.lean`, `SerialProof.lean` | `serializers/mod.rs`: graph header, schema blocks, index fields, constraints, and their round trip |
 | `QuerySession.lean` | The per-query lock and GIL protocol in `query_session.rs` |
-| `GraphCore.lean` | `graph_core.rs`: names, registry, write commit, dispatch, queue admission |
-| `MultiDb.lean` | #2782: several Redis databases over the name-keyed registry; `graph_query`'s create/open path |
-| `KeyName.lean` | #2653: key names as bytes, a concrete `from_utf8_lossy`, the replicated key |
+| `GraphCore.lean` | `graph_core.rs`: names, the registry keyed by graph identity (`register_keeps_others`, `relocate_moves`, `swapDbs_get`), write commit, dispatch, queue admission |
+| `MultiDb.lean` | #2782 (fixed): several Redis databases over the registry keyed by graph identity, each entry with its `(db, name)`; `graph_query`'s create/open path (`writes_succeed`, `repro_ok`) |
+| `KeyName.lean` | `KeyName`: a graph key as its exact bytes; the replicated key is the stored key (`replicated_key_is_stored`, C: `c_ok`; #2653 fixed by #3424) |
 | `ErrorText.lean` | `str_as_legal_resp_string` (error and simple-string reply text) on bytes |
 | `Commands.lean`, `Commands2.lean` | The smaller command handlers: constraint, record, copy, bulk, memory, config get, and others |
 | `Telemetry.lean`, `TelemetryReg.lean`, `TelemetryLoop.lean`, `TelemetryFreed.lean` | `telemetry.rs`: stream names, the query registry, batching, the flusher, the persistence strip and freed-graph stream queue |
@@ -149,31 +147,34 @@ C-side bugs seen along the way: C crashes on some malformed bulk tokens, and cou
 | `RelLookup.lean` | #3447 (open): the relationship lookups behind the reply encoders (endpoints, type id/name over graph, snapshots and pending), the cascade commit and `GRAPH.RECORD` |
 | `Allocator.lean` | `allocator.rs`: per-thread allocation counters |
 | `Banner.lean` | `banner/mod.rs`: the startup banner's style choice from the environment, its rendering, and the bounded line-at-a-time write |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `repro_live.py` | Live Rust-vs-C repros for the divergences above |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 All `.lean` files except the root are under `RedisLayer/`. The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 297 rows across `src/`. The biggest files are `buffered_io.rs` (55), `graph_core.rs` (46), `telemetry.rs` (36), `query_session.rs` (24) and `bulk_insert.rs` (22).
+The project has 353 coverage rows across `src/`. The biggest files are `buffered_io.rs` (63), `graph_core.rs` (48), `telemetry.rs` (46), `query_session.rs` (35) and `bulk_insert.rs` (23).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 253 |
-| CONDITIONAL | 1 |
-| AXIOMATISED | 34 |
-| NOT COVERED | 9 |
+| PROVEN | 310 |
+| CONDITIONAL | 0 |
+| AXIOMATISED | 38 |
+| NOT COVERED | 5 |
 
-- **AXIOMATISED:** wrappers around the Redis module API (`RedisModule_*`), libc (`pipe`, `fork`, `_exit`, `waitpid`, `pthread_atfork`), the OS clock and file-descriptor I/O (including the banner's terminal I/O in `banner/mod.rs`). Most are in `graph_core.rs` (15).
-- **CONDITIONAL:** `QuerySession::check_fork`; its reason column names the hypothesis.
-- **NOT COVERED:** `sync_deepbind_environ` (`src/module_init.rs`, Linux-only, bound to ld.so and libc); `RedisBuildHost::publish` and `RedisBuildHost::warn` (`src/graph_core.rs`, the online index build, not modelled yet); and the six functions of `src/divergence_guard.rs`. Those six rows' reason column says "covered by proofs/replication narrative", but `replication` now models them line by line in `Guard.lean` and lists them as PROVEN; `bash proofs/coverage.sh` counts each function once, in its best bucket.
+- **AXIOMATISED:** wrappers around the Redis module API (`RedisModule_*`), libc (`pipe`, `fork`, `_exit`, `waitpid`, `pthread_atfork`), the OS clock and file-descriptor I/O (including the banner's terminal I/O in `banner/mod.rs`). Most are in `graph_core.rs` (18).
+- **Banner (#3973, #4074):** `graph_init` prints the logo before anything can fail (`ModuleInit.graphInit_banner_first`); `write_bounded` waits for the output queue before each line, so the terminal is not touched after the last line (`Banner.wb_last_is_write`, `wb_failed_wait_no_write`).
+- **`on_shutdown`:** the index builder is stopped unconditionally since the `index-falkordb` feature gate was removed (`ModuleInit.onShutdown`, one parameter: whether every builder worker exited).
 
 ## What the model does not cover
 
 - **The Redis module API, libc, the clock and file I/O** are hypotheses (`Compact.Env`, `Bulk.Codec`) or AXIOMATISED, never Lean axioms.
 - **Concurrency** is modelled per operation, or as a single-thread log of events: the telemetry flusher, the write-queue election and GIL nesting are proven as protocols, not under an interleaving semantics.
 - **Number formatting** is abstract. Compact vector elements use `RedisModule_ReplyWithDouble` (`Env.vfmt`). Glibc prints a NaN with the sign bit set as `-nan`, which `write_f` does not reproduce (`CPf.nan_text` is stated for `nan`).
+- **The 512-byte name limit** of `GRAPH.CONSTRAINT`: `consArgs` accepts a longer label or property name, which the server refuses.
+- **The replicated flag** of a running query: `runningReply` always reports `false`, the server reports `q.is_replicated`.
 - **A refused `open_key_writable(..)?`**: the server's own error text is not modelled.
 - **Compact floats**: floats in the compact reply are compared after formatting, which matches C, not as exact values.
 - **`serializers/encoder` and `decoder`** are proven in `graph_persist`, **`divergence_guard.rs`** in `replication`, and **`redis_type.rs`** in `graph_persist`.
@@ -189,7 +190,7 @@ venv/bin/python proofs/redis_layer/repro_live.py   # live Rust-vs-C repros (Rust
 
 **When you change anything under `src/` (other than `redis_type.rs` and `divergence_guard.rs`):**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

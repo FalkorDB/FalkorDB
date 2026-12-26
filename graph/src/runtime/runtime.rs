@@ -33,19 +33,18 @@
 //! Write operations (CREATE, DELETE, SET) are batched in [`Pending`] and
 //! applied atomically by [`CommitOp`] at the end of the query.
 
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::cast_possible_truncation)]
-#![allow(clippy::cast_precision_loss)]
 use crate::effects::EffectsBuffer;
 use crate::{
     graph::graph::{Graph, LabelId, NodeId, RelationshipId},
     identifier_limits::validate_identifier_len,
-    index::indexer::{IndexOptions, IndexType, TextIndexOptions, VectorIndexOptions},
+    index::indexer::{IndexOptions, IndexQuery, IndexType, TextIndexOptions, VectorIndexOptions},
     parser::ast::{ExprIR, QueryExpr, Variable},
-    planner::IR,
+    planner::{IR, with_plan_stack},
     runtime::{
-        batch::{Batch, BatchBuilder, BatchOp, BatchRow, Column, NullBitmap, classify_column},
+        batch::{
+            Batch, BatchBuilder, BatchOp, BatchRow, Column, NullBitmap, classify_column,
+            classify_exact_column,
+        },
         ops::{
             AggregateOp, AllShortestPathsOp, ApplyOp, CartesianProductOp, CommitOp, CondTraverseOp,
             CondVarLenTraverseOp, CreateOp, DeleteOp, DistinctOp, EdgeByFulltextScanOp,
@@ -64,16 +63,16 @@ use crate::{
 };
 use arcstr::ArcStr;
 use chrono::{DateTime, Utc};
-use once_cell::unsync::Lazy;
 use orx_tree::{Dyn, DynNode, DynTree, MemoryPolicy, NodeIdx, NodeRef};
 use roaring::RoaringTreemap;
 use std::{
-    cell::{Cell, OnceCell, Ref, RefCell, RefMut},
+    cell::{Cell, LazyCell, OnceCell, Ref, RefCell, RefMut},
     collections::{HashMap, VecDeque},
     marker::PhantomData,
     sync::Arc,
     time::{Duration, Instant},
 };
+use thin_vec::ThinVec;
 
 /// Query result containing statistics and returned tuples.
 pub struct ResultSummary<'a> {
@@ -173,7 +172,7 @@ pub struct Runtime<'a> {
     /// Whether this is a write query
     pub write: bool,
     /// Batched mutations (lazy-initialized)
-    pub pending: Lazy<RefCell<Pending>>,
+    pub pending: LazyCell<RefCell<Pending>>,
     /// Execution statistics
     pub stats: RefCell<QueryStatistics>,
     /// Query execution plan tree
@@ -192,6 +191,10 @@ pub struct Runtime<'a> {
     /// expression trees it points into are immutable for the query lifetime.
     pub value_dedupers:
         RefCell<rustc_hash::FxHashMap<(NodeIdx<Dyn<ExprIR<Variable>>>, u64), ValuesDeduper>>,
+    /// Hashed views of long row-invariant `IN` lists, keyed by the list's
+    /// address (see `Eval::in_list`); `None` records a list that cannot be hashed.
+    pub in_sets:
+        RefCell<rustc_hash::FxHashMap<usize, Option<std::rc::Rc<crate::runtime::eval::InSet>>>>,
     /// Variables to return in query results
     pub return_names: Vec<Variable>,
     /// Debug mode: record operator execution
@@ -523,7 +526,7 @@ impl<'a> Runtime<'a> {
         } else {
             vec![]
         };
-        let pending = Lazy::new((|| RefCell::new(Pending::new())) as fn() -> RefCell<Pending>);
+        let pending = LazyCell::new((|| RefCell::new(Pending::new())) as fn() -> RefCell<Pending>);
         // A write query runs on its own fork, a read query on a published version.
         let (published, fork) = match g.into() {
             QueryGraph::Published(g) => (OnceCell::from(g), None),
@@ -545,6 +548,7 @@ impl<'a> Runtime<'a> {
             write_escalation,
             return_names,
             value_dedupers: RefCell::new(rustc_hash::FxHashMap::default()),
+            in_sets: RefCell::new(rustc_hash::FxHashMap::default()),
             inspect,
             record: RefCell::new(vec![]),
             import_folder,
@@ -661,7 +665,21 @@ impl<'a> Runtime<'a> {
     /// [`WriteEscalation`]: crate::locks::WriteEscalation
     pub fn upgrade_to_write(&self) -> Result<(), String> {
         self.write_escalation
-            .upgrade_to_write(&mut self.graph_mut())
+            .upgrade_to_write(&mut self.graph_mut(), true)
+    }
+
+    /// Become a writer to publish this `Commit`'s index documents: as
+    /// [`Self::upgrade_to_write`], telling the host whether there are any RediSearch
+    /// documents to publish. Without them the commit changes nothing outside this
+    /// query's version, so the host may keep the query beside the readers.
+    ///
+    /// # Errors
+    ///
+    /// If the host refuses the escalation.
+    pub fn upgrade_to_commit(&self) -> Result<(), String> {
+        let shared = !self.pending.borrow().deferred_docs.is_empty();
+        self.write_escalation
+            .upgrade_to_write(&mut self.graph_mut(), shared)
     }
 
     /// Undo the index documents earlier `Commit`s published, after this query
@@ -683,6 +701,12 @@ impl<'a> Runtime<'a> {
     }
 
     pub fn query(&'a self) -> Result<ResultSummary<'a>, String> {
+        // Building, pulling and dropping the operator tree all recurse once
+        // per plan level.
+        with_plan_stack(&self.plan, || self.query_inner())
+    }
+
+    fn query_inner(&'a self) -> Result<ResultSummary<'a>, String> {
         let start = Instant::now();
         let idx = self.plan.root().idx();
         let labels_count = self.graph().labels_count();
@@ -1632,6 +1656,141 @@ impl<'a> Runtime<'a> {
         Some(id)
     }
 
+    /// The attribute ids `query` reads, each resolved once: a scan evaluating the query on every
+    /// node would otherwise look the names up per row. `None` for a name no node has.
+    #[must_use]
+    pub fn resolve_node_query_attrs(
+        &self,
+        query: &IndexQuery<Value>,
+    ) -> Vec<(ArcStr, Option<u16>)> {
+        let g = self.graph();
+        let mut keys = Vec::new();
+        query.keys(&mut keys);
+        keys.into_iter()
+            .map(|key| {
+                let id = self.node_attr_id(&g, &key);
+                (key, id)
+            })
+            .collect()
+    }
+
+    /// [`Self::resolve_node_query_attrs`] for relationship attributes.
+    #[must_use]
+    pub fn resolve_relationship_query_attrs(
+        &self,
+        query: &IndexQuery<Value>,
+    ) -> Vec<(ArcStr, Option<u16>)> {
+        let g = self.graph();
+        let mut keys = Vec::new();
+        query.keys(&mut keys);
+        keys.into_iter()
+            .map(|key| {
+                let id = self.rel_attr_id(&g, &key);
+                (key, id)
+            })
+            .collect()
+    }
+
+    /// Whether node `id` satisfies `query`, reading its attributes as this query sees them: the
+    /// staged writes first, then the graph. `attrs` is [`Self::resolve_node_query_attrs`].
+    #[must_use]
+    pub fn node_holds(
+        &self,
+        id: NodeId,
+        query: &IndexQuery<Value>,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        query.holds(&mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            self.pending
+                .borrow()
+                .get_node_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_node_attribute_by_idx(id, attr))
+        })
+    }
+
+    /// Whether this query has staged an attribute write on a node: until it has, the index and
+    /// the graph agree. Does not start the staging area.
+    #[must_use]
+    pub fn has_staged_node_attrs(&self) -> bool {
+        LazyCell::get(&self.pending).is_some_and(|p| p.borrow().has_node_attrs())
+    }
+
+    /// [`Self::has_staged_node_attrs`] for relationships.
+    #[must_use]
+    pub fn has_staged_relationship_attrs(&self) -> bool {
+        LazyCell::get(&self.pending).is_some_and(|p| p.borrow().has_relationship_attrs())
+    }
+
+    /// [`IndexQuery::confirms_hit`] for node `id`, a hit of the index.
+    #[must_use]
+    pub fn node_hit_confirmed(
+        &self,
+        id: NodeId,
+        query: &IndexQuery<Value>,
+        may_return_false_hits: bool,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        let pending = self.pending.borrow();
+        let staged = pending.has_node_attrs()
+            && attrs
+                .iter()
+                .any(|(_, a)| a.is_some_and(|a| pending.get_node_attribute(id, a).is_some()));
+        query.confirms_hit(staged, may_return_false_hits, &mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            pending
+                .get_node_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_node_attribute_by_idx(id, attr))
+        })
+    }
+
+    /// [`Self::node_hit_confirmed`] for relationship `id`.
+    #[must_use]
+    pub fn relationship_hit_confirmed(
+        &self,
+        id: RelationshipId,
+        query: &IndexQuery<Value>,
+        may_return_false_hits: bool,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        let pending = self.pending.borrow();
+        let staged = pending.has_relationship_attrs()
+            && attrs.iter().any(|(_, a)| {
+                a.is_some_and(|a| pending.get_relationship_attribute(id, a).is_some())
+            });
+        query.confirms_hit(staged, may_return_false_hits, &mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            pending
+                .get_relationship_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_relationship_attribute_by_idx(id, attr))
+        })
+    }
+
+    /// [`Self::node_holds`] for relationship `id`.
+    #[must_use]
+    pub fn relationship_holds(
+        &self,
+        id: RelationshipId,
+        query: &IndexQuery<Value>,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        query.holds(&mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            self.pending
+                .borrow()
+                .get_relationship_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_relationship_attribute_by_idx(id, attr))
+        })
+    }
+
     pub fn get_node_attribute(
         &self,
         id: NodeId,
@@ -1721,6 +1880,36 @@ impl<'a> Runtime<'a> {
         attr: &ArcStr,
     ) -> (Column, NullBitmap) {
         classify_column(self.materialize_node_property_values(node_ids, attr))
+    }
+
+    /// `node_ids`' values of `attr`, classified losslessly: what
+    /// `classify_exact_column(self.materialize_node_property_values(..))`
+    /// returns, without the intermediate `Vec<Value>` when the stored values
+    /// are all integers or null — the common shape of a property a predicate
+    /// compares. On the read-only path the integers are read straight out of
+    /// the attribute store into the typed lane; any other shape (or pending
+    /// writes / deletions) takes the `Value` path.
+    pub fn materialize_node_property_exact(
+        &self,
+        node_ids: &[NodeId],
+        attr: &ArcStr,
+    ) -> (Column, NullBitmap) {
+        {
+            let g = self.graph();
+            if let Some(attr_idx) = self.node_attr_id(&g, attr)
+                && self.deleted_nodes.borrow().is_empty()
+                && !self.pending.borrow().has_node_attrs()
+            {
+                let mut ints = Vec::new();
+                let mut nulls = NullBitmap::none(node_ids.len());
+                if g.get_node_int_attributes_by_idx(node_ids, attr_idx, &mut ints, |i| {
+                    nulls.set(i);
+                }) {
+                    return (Column::Ints(ints), nulls);
+                }
+            }
+        }
+        classify_exact_column(self.materialize_node_property_values(node_ids, attr))
     }
 
     /// Like [`materialize_node_property`](Self::materialize_node_property) but
@@ -1846,6 +2035,20 @@ impl<'a> Runtime<'a> {
         let deleted = self.deleted_nodes.borrow();
         (!deleted.is_empty() && deleted.contains_key(&id))
             || self.pending.borrow().node_has_changes(id)
+    }
+
+    /// The labels of a node [`Self::node_differs_from_committed`] says reads
+    /// as committed, as list elements, straight from the label matrix. The
+    /// committed row has each label once and in id order, so no set is needed
+    /// to dedupe or overlay anything.
+    pub fn committed_node_labels(
+        &self,
+        id: NodeId,
+    ) -> ThinVec<Value> {
+        let g = self.graph();
+        g.get_node_label_ids(id)
+            .map(|l| Value::String(g.get_label_by_id(l)))
+            .collect()
     }
 
     pub fn get_node_labels(

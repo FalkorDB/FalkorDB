@@ -21,8 +21,6 @@
 //! full-text index creation procedure uses the `write procedure:`
 //! macro arm so it can be used inside write queries.
 
-#![allow(clippy::unnecessary_wraps)]
-
 use super::{
     FnArguments, FnType, Functions, Type, empty_procedure_batch, get_functions, get_udf_functions,
 };
@@ -181,15 +179,15 @@ pub fn register(funcs: &mut Functions) {
                                     );
                                     attr_opts.insert(
                                         ArcStr::from("M"),
-                                        Value::Int(vopts.m.unwrap_or(16) as i64),
+                                        Value::Int(i64::try_from(vopts.m.unwrap_or(16)).unwrap_or(i64::MAX)),
                                     );
                                     attr_opts.insert(
                                         ArcStr::from("efConstruction"),
-                                        Value::Int(vopts.ef_construction.unwrap_or(200) as i64),
+                                        Value::Int(i64::try_from(vopts.ef_construction.unwrap_or(200)).unwrap_or(i64::MAX)),
                                     );
                                     attr_opts.insert(
                                         ArcStr::from("efRuntime"),
-                                        Value::Int(vopts.ef_runtime.unwrap_or(10) as i64),
+                                        Value::Int(i64::try_from(vopts.ef_runtime.unwrap_or(10)).unwrap_or(i64::MAX)),
                                     );
                                 }
                                 options_map.insert(attr.clone(), Value::Map(Arc::new(attr_opts)));
@@ -215,9 +213,9 @@ pub fn register(funcs: &mut Functions) {
                             });
 
                             // Build the `info.fields` list: one entry per
-                            // underlying RediSearch field name, not per
+                            // field name C's RediSearch schema has, not per
                             // user-facing attribute. A single range attr
-                            // expands into up to three RediSearch fields —
+                            // expands into three fields —
                             // the scalar (e.g. `range:a`) plus the numeric-
                             // and string-array companions used by list
                             // lookups (`a:numeric:arr`, `a:string:arr`) —
@@ -233,18 +231,16 @@ pub fn register(funcs: &mut Functions) {
                                     continue;
                                 };
                                 for field in field_list {
-                                    let name = field.name.to_str().unwrap_or("").to_string();
+                                    let name = field.name.to_str().unwrap_or("");
                                     if !name.is_empty() {
-                                        rs_field_names.push(name);
+                                        rs_field_names.push(name.to_string());
                                     }
-                                    if let Some(arr_name) = field.numeric_arr_name()
-                                        && let Ok(s) = arr_name.to_str() {
-                                            rs_field_names.push(s.to_string());
-                                        }
-                                    if let Some(arr_name) = field.string_arr_name()
-                                        && let Ok(s) = arr_name.to_str() {
-                                            rs_field_names.push(s.to_string());
-                                        }
+                                    // A range attribute reports C's two array companions
+                                    // too: the names C's RediSearch schema gives them.
+                                    if field.ty == IndexType::Range && !name.is_empty() {
+                                        rs_field_names.push(format!("{name}:numeric:arr"));
+                                        rs_field_names.push(format!("{name}:string:arr"));
+                                    }
                                 }
                             }
                             rs_field_names.push(String::from("NONE_INDEXABLE_FIELDS"));

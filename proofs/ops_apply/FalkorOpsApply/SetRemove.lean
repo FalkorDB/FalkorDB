@@ -66,6 +66,8 @@ theorem setAll_get (s : Store E K V) (e : E) (kvs : List (K × Option V)) (e' : 
       · simp [hk, Ne.symm hk]
     · simp [he, setProp_get]
 
+-- RUST graph/src/runtime/ops/set.rs `Runtime::clear_node_attrs_for_replace` [PROVEN] SetRemove.clearForReplace: setFrom_replace (staged and committed keys gone before the source is written), fixed3524_clears_pending
+-- RUST graph/src/runtime/ops/set.rs `Runtime::clear_relationship_attrs_for_replace` [PROVEN] SetRemove.clearForReplace: setFrom_replace, setAttrItem_replace_shapes (relationship targets), fixed3524_clears_pending
 /-- `clear_node_attrs_for_replace` / `clear_relationship_attrs_for_replace` (set.rs):
 drop the entity's pending attributes (`clearP`), then stage a null for every committed key. -/
 def clearForReplace (ckeys : E → List K) (s : Store E K V) (e : E) : Store E K V :=
@@ -163,6 +165,7 @@ inductive Src (E K V : Type) where
   | rel (e : E)
   | other
 
+-- RUST graph/src/runtime/ops/set.rs `Runtime::set_inner` [PROVEN] SetRemove.setAttrItem/setProp/setFrom/clearForReplace/setLabelItem: setProp_spec, setAll_get, setFrom_replace, setFrom_merge_keeps, setAttrItem_replace_shapes (#3524: every branch clears; all six shapes), setAttrItem_spec, setLabelItem_live; fixed by #3524 af45ca776: fixed3524_clears_pending
 /-- `SET target(.prop)? = value` for one row. `gone` = the deleted-entity check
 (set.rs, node and relationship arms), only consulted when `skip_delete_checks` is false. `attrsN`/`attrsR` =
 `get_node_attrs` / `get_relationship_attrs` of a source entity. -/
@@ -241,6 +244,8 @@ theorem setLabelItem_live {L : Type} (gone : E → Bool) (labels : E → List L)
     (setLabelItem gone true labels (some (.node e)) false ls).map (· e) = .ok (labels e ++ ls) := by
   simp [setLabelItem, Except.map]
 
+-- RUST graph/src/runtime/ops/set.rs `Runtime::set_batch` [PROVEN] SetRemove.perRow: perRow_spec
+-- RUST graph/src/runtime/ops/remove.rs `Runtime::remove_batch` [PROVEN] SetRemove.perRow: perRow_spec
 /-- set.rs / remove.rs: every active row in order, the first error aborts. -/
 def perRow {S R : Type} (f : S → R → Except String S) (s : S) (rows : List R) : Except String S :=
   rows.foldlM f s
@@ -249,6 +254,7 @@ theorem perRow_spec {S R : Type} (f : S → R → Except String S) (s : S) (r : 
     perRow f s [] = .ok s ∧ perRow f s (r :: rs) = (f s r).bind fun s' => perRow f s' rs := by
   exact ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/set.rs `Runtime::resolve_set_items` [PROVEN] SetRemove.resolveItems: resolveItems_length, resolveItems_attr
 /-- `resolve_set_items` (set.rs): label names → ids (same contract as `resolve_pattern`),
 attribute items copied unchanged, order kept. -/
 def resolveItems {A Tb : Type} (goc : Tb → String → Nat × Tb) : Tb →
@@ -272,6 +278,7 @@ theorem resolveItems_attr {A Tb : Type} (goc : Tb → String → Nat × Tb) (t :
 
 /-! ## REMOVE (remove.rs) -/
 
+-- RUST graph/src/runtime/ops/remove.rs `Runtime::remove` [PROVEN] SetRemove.removeItem: removeItem_spec
 /-- One REMOVE item: `e.k` → set null; `e:L…` on a node → remove only labels it has. -/
 def removeItem {L : Type} [DecidableEq L] (gone : E → Bool) (s : Store E K V) (labels : E → List L)
     (target : Ent E) (isNull : Bool) (prop : Option K) (rmLabels : Option (List L)) :
@@ -314,13 +321,17 @@ structure OpSt (C T I : Type) where
   items : T
   resolved : Option I
 
+-- RUST graph/src/runtime/ops/set.rs `SetOp::new` [PROVEN] SetRemove.SetSt.new: setNew_spec
 def SetSt.new {C T I : Type} (child : C) (items : T) : OpSt C T I := { child, items, resolved := none }
+-- RUST graph/src/runtime/ops/remove.rs `RemoveOp::new` [PROVEN] SetRemove.RemoveSt.new: removeNew_spec
 def RemoveSt.new {C T : Type} (child : C) (items : T) : OpSt C T Unit := { child, items, resolved := none }
 
 theorem setNew_spec {C T I : Type} (c : C) (t : T) :
     (SetSt.new c t : OpSt C T I) = ⟨c, t, none⟩ := rfl
 theorem removeNew_spec {C T : Type} (c : C) (t : T) : RemoveSt.new c t = ⟨c, t, none⟩ := rfl
 
+-- RUST graph/src/runtime/ops/set.rs `<SetOp as Iterator>::next` [PROVEN] SetRemove.opNext: opNext_spec
+-- RUST graph/src/runtime/ops/remove.rs `<RemoveOp as Iterator>::next` [PROVEN] SetRemove.opNext: opNext_spec
 /-- set.rs / remove.rs: one child batch, the per-batch effect, the batch (or the
 first error) passed on. -/
 def opNext {B : Type} (eff : B → Except String Unit) : Option (Except String B) → Option (Except String B)

@@ -42,14 +42,15 @@
 //! the safe integer range are converted back to `Value::Int`, not `Value::Float`.
 
 use arcstr::ArcStr;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use rquickjs::function::This;
 use rquickjs::{Array, Ctx, IntoJs, Object, Value as JsValue};
 
+use super::js_context::JS_HEAP_SIZE;
 use crate::graph::graph::Graph;
 use crate::runtime::runtime::Runtime;
-use crate::runtime::value::{Point, Value};
+use crate::runtime::value::{Point, SharedVector, Value};
 
 /// The deepest a value may nest when it crosses into or out of a UDF: `[]` and
 /// `{}` are depth 1, `[[]]` is depth 2.
@@ -81,6 +82,29 @@ const STACK_SEGMENT: usize = 1024 * 1024;
 /// stack-pointer comparison; a segment is only allocated by a deep value.
 fn with_stack<R>(f: impl FnOnce() -> R) -> R {
     stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, f)
+}
+
+/// The longest array a UDF result may hold: as many elements as the JS heap
+/// could store, at one `JSValue` each.
+///
+/// An array's `length` costs the heap nothing until its elements are written,
+/// so `a.length = 2 ** 32 - 1` is a few bytes of heap and four billion values
+/// once converted. An array longer than the heap could hold is mostly holes,
+/// and is refused before anything is allocated for it. `JS_HEAP_SIZE` 0 leaves
+/// the heap unlimited, so it counts as the largest size the module accepts.
+fn max_array_len() -> usize {
+    let heap = usize::try_from(JS_HEAP_SIZE.load(Ordering::Relaxed))
+        .ok()
+        .filter(|&heap| heap > 0)
+        .unwrap_or(1 << 32);
+    heap / size_of::<rquickjs::qjs::JSValue>()
+}
+
+/// The error a conversion returns for an array longer than
+/// [`max_array_len`].
+#[must_use]
+pub fn udf_array_length_error() -> String {
+    "UDF result holds an array longer than the JS heap could, see JS_HEAP_SIZE".into()
 }
 
 /// The error a conversion returns for a value nested past
@@ -323,21 +347,27 @@ fn js_to_value_level(
             return Err(udf_nesting_error());
         }
         let arr: Array = val.into_array().ok_or("Expected array")?;
-        // Check for VecF32 marker
-        if let Ok(ftype) = arr.as_object().get::<_, String>("__falkor_type")
+        // The VecF32 marker is read first: a getter on it runs JS, which can
+        // change the length. So the length is read once, after it, and the
+        // value checked is the one every allocation and loop below uses.
+        let marker = arr.as_object().get::<_, String>("__falkor_type");
+        let len = arr.len();
+        if len > max_array_len() {
+            return Err(udf_array_length_error());
+        }
+        if let Ok(ftype) = marker
             && ftype == "vecf32"
         {
-            let mut vec = Vec::with_capacity(arr.len());
-            for i in 0..arr.len() {
-                // Any f32 round-trips, including inf / NaN, which `vecf32()`
-                // accepts too (as in C).
+            // Any f32 round-trips, including inf / NaN, which `vecf32()`
+            // accepts too (as in C).
+            let vector = SharedVector::try_from_fn(len, |i| {
                 let item: f64 = arr.get(i).map_err(|e| format!("VecF32 item error: {e}"))?;
-                vec.push(item as f32);
-            }
-            return Ok(Value::VecF32(Arc::new(vec.into())));
+                Ok::<_, String>(item as f32)
+            })?;
+            return Ok(Value::VecF32(vector));
         }
-        let mut items = Vec::with_capacity(arr.len());
-        for i in 0..arr.len() {
+        let mut items = Vec::with_capacity(len);
+        for i in 0..len {
             let item: JsValue = arr.get(i).map_err(|e| format!("Array item error: {e}"))?;
             items.push(js_to_value_at(item, depth + 1)?);
         }
@@ -354,7 +384,12 @@ fn js_to_value_level(
             return Ok(entity);
         }
 
-        if let Ok(ftype) = obj.get::<_, String>("__falkor_type")
+        let keys: Vec<String> = obj
+            .keys::<String>()
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("Object keys error: {e}"))?;
+        if keys.iter().any(|key| key == "__falkor_type")
+            && let Ok(ftype) = obj.get::<_, String>("__falkor_type")
             && ftype == "point"
         {
             let lat: f64 = obj.get("latitude").map_err(|e| format!("{e}"))?;
@@ -401,9 +436,8 @@ fn js_to_value_level(
             return Err(udf_nesting_error());
         }
         // Filter out internal __falkor_* metadata, but keep escaped user keys (__falkor_esc_*)
-        let keys: Vec<String> = obj
-            .keys::<String>()
-            .filter_map(Result::ok)
+        let keys: Vec<String> = keys
+            .into_iter()
             .filter(|k| !k.starts_with("__falkor_") || k.starts_with("__falkor_esc_"))
             .collect();
         let mut map = Vec::with_capacity(keys.len());
@@ -427,7 +461,9 @@ fn js_to_value_level(
 
 #[cfg(test)]
 mod nesting_tests {
-    use super::{MAX_UDF_VALUE_NESTING, js_to_value, udf_nesting_error, value_to_js};
+    use super::{
+        MAX_UDF_VALUE_NESTING, js_to_value, udf_array_length_error, udf_nesting_error, value_to_js,
+    };
     use crate::graph::{graph::Graph, graphblas::test_init::ensure_init};
     use crate::runtime::value::Value;
     use arcstr::ArcStr;
@@ -566,6 +602,84 @@ mod nesting_tests {
             ]));
             let js = value_to_js(ctx, &v, &g, None).unwrap();
             assert_eq!(js_to_value(js).unwrap(), v);
+        });
+    }
+
+    #[test]
+    fn object_key_enumeration_failure_is_an_error() {
+        in_js_on_worker_stack(|ctx| {
+            let object: JsValue = ctx
+                .eval("new Proxy({a: 1}, { ownKeys() { throw new Error('cannot enumerate'); } })")
+                .unwrap();
+            let err = js_to_value(object).unwrap_err();
+            assert!(err.starts_with("Object keys error:"), "{err}");
+        });
+    }
+
+    #[test]
+    fn proto_point_key_does_not_change_map_type() {
+        ensure_init();
+        in_js_on_worker_stack(|ctx| {
+            let g = Graph::new(16, 16, 1, 0, "udf_proto_key");
+            let v = Value::Map(Arc::new(
+                [
+                    (ArcStr::from("a"), Value::Int(1)),
+                    (
+                        ArcStr::from("__proto__"),
+                        Value::Point(crate::runtime::value::Point::new(1.0, 2.0)),
+                    ),
+                    (ArcStr::from("b"), Value::Int(2)),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+
+            let js = value_to_js(ctx, &v, &g, None).unwrap();
+            let round_tripped = js_to_value(js).unwrap();
+            let expected = Value::Map(Arc::new(
+                [
+                    (ArcStr::from("a"), Value::Int(1)),
+                    (ArcStr::from("b"), Value::Int(2)),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            assert_eq!(round_tripped, expected);
+        });
+    }
+
+    #[test]
+    fn an_array_longer_than_the_heap_could_hold_is_refused_before_allocating() {
+        // A length costs the JS heap nothing until the elements are written:
+        // four billion of them would be 64 GiB of values here, or 16 GiB of
+        // floats as a vecf32, allocated before the first element was read.
+        in_js_on_worker_stack(|ctx| {
+            for script in [
+                "(() => { const a = []; a.length = 2 ** 32 - 1; return a; })()",
+                "(() => { const a = []; a.length = 2 ** 32 - 1; \
+                 a.__falkor_type = 'vecf32'; return a; })()",
+                // Grown by the marker's getter, after the array was first seen.
+                "(() => { const a = []; Object.defineProperty(a, '__falkor_type', \
+                 { get() { this.length = 2 ** 32 - 1; return ''; } }); return a; })()",
+                "(() => { const a = []; Object.defineProperty(a, '__falkor_type', \
+                 { get() { this.length = 2 ** 32 - 1; return 'vecf32'; } }); \
+                 return a; })()",
+            ] {
+                let r = js_to_value(ctx.eval(script).unwrap());
+                assert_eq!(r, Err(udf_array_length_error()), "{script}");
+            }
+        });
+    }
+
+    #[test]
+    fn an_array_the_heap_holds_converts() {
+        in_js_on_worker_stack(|ctx| {
+            let script = "(() => { const a = []; for (let i = 0; i < 100000; i++) \
+                          a.push({k: [i, 'v']}); return a; })()";
+            let Value::List(items) = js_to_value(ctx.eval(script).unwrap()).unwrap() else {
+                panic!("an array converts to a list");
+            };
+            assert_eq!(items.len(), 100_000);
         });
     }
 }

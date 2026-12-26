@@ -11,7 +11,7 @@ Replication, AOF, and client `GRAPH.EFFECT` all go through this codec. A codec b
 
 What happens *before* encoding (which records a query emits) and *after* decoding (how the replica applies them to the graph) is proven in [`../effects_emit_apply`](../effects_emit_apply). This project is only about bytes.
 
-The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv) and the header table of each file under `FalkorEffectsCodec/`. This README explains *what* is proven and *why it matters*.
+The Lean↔Rust map is the `-- RUST` comments in the Lean files and the header table of each file under `FalkorEffectsCodec/`. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -19,7 +19,7 @@ The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv) and the header table of ea
 
 The payload is a list of records. There are fourteen opcodes (`Opcode` in `v3/mod.rs`): `UPDATE_NODE`, `UPDATE_EDGE`, `CREATE_NODE`, `CREATE_EDGE`, `DELETE_NODE`, `DELETE_EDGE`, `SET_LABELS`, `REMOVE_LABELS`, `ADD_SCHEMA` (a new label or relationship type), `ADD_ATTRIBUTE`, `CREATE_INDEX`, `DROP_INDEX`, `CREATE_CONSTRAINT` and `DROP_CONSTRAINT`.
 
-- `readRecord_encRecord_wf`: for every one of the fifteen `Record` constructors (fourteen opcodes), if the encoder returns bytes, the reader returns exactly that record and leaves whatever follows untouched. The conditions left are the model's explicit well-formedness predicate `RecWF` (`RecShape.lean`): integers fit their width (label and attribute ids, relation ids), strings are valid UTF-8 (including the values in the row block), and, for the index and constraint records, the schema list is sorted by id and the similarity name is canonical. The id lists are an abstract `IdCodec` parameter whose round trip (`IdCodec.roundtrip`) is a field of the structure; `IdLink.idListCodec` instantiates it with the real `IdList` model of `id_list` (assuming only `RoaringOK`, the roaring crate's contract), so the theorems hold for the real codec. The encoder already enforces the batch shape (at least one id, rows = count × attrs). Anything the engine stores satisfies the per-value conditions.
+- `readRecord_encRecord_wf`: for every one of the fifteen `Record` constructors (fourteen opcodes), if the encoder returns bytes, the reader returns exactly that record and leaves whatever follows untouched. The conditions left are the model's explicit well-formedness predicate `RecWF` (`RecShape.lean`): integers fit their width (label and attribute ids, relation ids), strings are valid UTF-8 and lists at most `MAX_VALUE_NESTING` deep (the values in the row block; `check_nesting` keeps every built value within it), and, for the index and constraint records, the schema list is sorted by id and the similarity name is canonical. The id lists are an abstract `IdCodec` parameter whose round trip (`IdCodec.roundtrip`) is a field of the structure; `IdLink.idListCodec` instantiates it with the real `IdList` model of `id_list` (assuming only `RoaringOK`, the roaring crate's contract), so the theorems hold for the real codec. The encoder already enforces the batch shape (at least one id, rows = count × attrs). Anything the engine stores satisfies the per-value conditions.
 
 **2. Can a hostile or corrupt payload crash the replica?**
 
@@ -60,7 +60,7 @@ All but one. `bSim_lossy`: the similarity function of a vector index is normalis
 | `readRecord_encRecord` | The per-variant round trip it is built on, under the explicit well-formedness condition `RecOk` | `RecRT.lean` |
 | `encRecord_ok_shape` | A record the encoder accepts has at least one id, `count × attrs` row values, and endpoint columns as long as the id column | `RecShape.lean` |
 | `encRecord_empty_refused`, `encRecord_rowShape_refused` | …and a record without that shape is refused, with the error that names why | `RecShape.lean` |
-| `decodeV_encV` | `decode(encode(v)) = v` for every value, bit for bit, and the decoder consumes exactly the encoding | `Value.lean` |
+| `decodeV_encV` | `decode(encode(v)) = v` for every value at most 4096 lists deep, bit for bit, and the decoder consumes exactly the encoding | `Value.lean` |
 | `decodeV_safe` | On any bytes at all, the value decoder never panics, never over-reads, and always terminates | `Value.lean` |
 | `capTrace_linear`, `decode_reserves_linear` | The capacities the decoder reserves sum to at most a quarter of the input | `Value.lean` |
 | `encV_total` | Every value the engine accepts as a property encodes; the encoder's `panic!` arm (maps, nodes, edges, paths) is unreachable because those are refused where the value is stored | `Value.lean` |
@@ -83,10 +83,9 @@ All but one. `bSim_lossy`: the similarity function of a vector index is normalis
 
 No open bugs. Fixed ones are in this file's git history.
 
-Two findings are modelled but not bugs on main:
+One finding is modelled but not a bug on main:
 
 - **Vector similarity normalisation** (`bSim_lossy`): an unknown name becomes `euclidean` on the replica. Harmless, because the index layer refuses unknown names.
-- **Deep nesting** (`nest_decodes`): a value `d` levels deep costs only `8d + 4` bytes and decodes. The Rust decoder itself is iterative and does not overflow the stack; dropping the value is recursive (see below).
 
 ## Files
 
@@ -95,7 +94,7 @@ Two findings are modelled but not bugs on main:
 | `FalkorEffectsCodec.lean` | Root: a short header, imports, `#print axioms` for the headline theorems |
 | `Prim.lean` | `Bytes`, decode errors `DErr`, little-endian integers, `take`, `guardCount`, strings; "never panics" and "only consumes" combinators |
 | `Cursor.lean` | The real `Reader { buf, pos }` (`Rd`) and `EffectWrite`; every method refines the suffix model |
-| `Value.lean` | `Val`, the type tags, `encV`, the iterative `decodeV` with its `owed` count; `decodeV_encV`, `decodeV_safe`, `encV_total`, `capTrace_linear` |
+| `Value.lean` | `Val`, the type tags, `encV`, the iterative `decodeV` with its `owed` count; `decodeV_encV`, `decodeV_safe`, `nest_decodes_iff`, `encV_total`, `capTrace_linear` |
 | `Records.lean` | The original model of a subset of records (`Rec`, `encRec`, `readRec`, `readAll`), the abstract `IdCodec`, `readAll_concat`, the refused-shape `#guard`s |
 | `RecBlocks.lean` | `Blk` and `Blk.seq`: blocks for integers, strings, label sets, attribute ids, ids, rows, optional fields, counted lists |
 | `RecArms.lean` | Entity, constraint and status tags; `indexTypeOf`; attribute and schema references; index schemas (the encoder sorts them by id) |
@@ -107,13 +106,14 @@ Two findings are modelled but not bugs on main:
 | `Format.lean` | `format.rs`: `fmtReplicate_transparent`, `describe_spec`, `build_ok`, `payload.rs`/`announce.rs` glue, `LocalName` |
 | `IdLink.lean` | `idListCodec`: the `IdCodec` built from `id_list`'s `encodeIds`/`readIds`; `records_concat_idList` |
 | `ModRs.lean` | `effects/mod.rs`: version dispatch (`describeTop_spec`, `applyTop_spec`), `EffectsBuffer`; `v3/mod.rs` tags and `seal` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project depends on `../id_list` (Lake path dependency) for `IdLink`.
 
 ## Coverage
 
-`COVERAGE.tsv` has 119 rows, covering `graph/src/effects/**`:
+The project has 119 coverage rows, covering `graph/src/effects/**`:
 
 | Bucket | Rows |
 |---|---|
@@ -129,7 +129,7 @@ The project depends on `../id_list` (Lake path dependency) for `IdLink`.
 - **zstd and crc32** are the hypothesis `CodecOK`, not proven.
 - **`IdList`**: the record theorems use the abstract `IdCodec`; `IdLink` instantiates it with `id_list`'s model (assuming `RoaringOK`).
 - **Applying the records to the graph**, and which records a query emits, are parameters here (`fmtApply`, `fmtBuildIndex`, `fmtBuildConstraint`). They are proven in `effects_emit_apply`.
-- **Stack depth on drop.** The decoder is iterative, but `Value` is recursive and its `Drop` is not. The model proves arbitrarily deep values decode (`nest_decodes`); it says nothing about the stack used to drop them.
+- **Stack depth on drop.** The decoder is iterative, but `Value` is recursive and its `Drop` is not. Since #4471 an array inside `MAX_VALUE_NESTING` (4096) open frames is refused with `TooDeep` (`readOne_tooDeep`, exactly: `nest_decodes_iff`), so a decoded value is at most 4096 lists deep; the model says nothing about the stack that depth needs.
 - **Allocation.** Memory is not modelled byte for byte; `capTrace_linear` covers the list-frame capacities (the `ThinVec::with_capacity(n)` of each `Frame::List`), not every `with_capacity` request (the `T_VECTOR_F32` read allocates its own, `value.rs:269`), and not the allocator's behaviour.
 
 ## Build and check
@@ -142,7 +142,7 @@ bash proofs/coverage.sh                  # repo-wide coverage report
 
 **When you change `graph/src/effects/reader.rs`, `writer.rs`, `v3/records.rs`, `v3/value.rs`, `v3/blocks.rs`, `v3/format.rs` or `effects/mod.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

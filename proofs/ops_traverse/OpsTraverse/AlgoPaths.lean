@@ -111,6 +111,7 @@ def parseCommon (ofInt : Int → F) (get : String → Option (CV F)) (source : N
   let pathCount ← pPathCount (get "pathCount")
   pure { source, target, relTypes, dir, maxLen, weightProp, costProp, maxCost, pathCount }
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `parse_common_path_config` [PROVEN] AlgoPaths.parseCommon_ok_iff (success iff the seven fields parse in order; result holds each), parseCommon_first_error, pRelTypes_*/pDir_spec/pMaxLen_spec/pPathCount_spec/pMaxCost_spec; maxLen wraps modulo 2^32 (pMaxLen_wraps; same in C except at i64::MAX)
 /-- **PROVEN** (`parse_common_path_config`): success exactly when each of the seven fields parses,
 and then the config holds the source/target it was given and each parsed field. -/
 theorem parseCommon_ok_iff (ofInt : Int → F) (get : String → Option (CV F)) (s : Nat) (t : Option Nat)
@@ -236,6 +237,7 @@ def parseSs (ofInt : Int → F) (pc : Except String (String → Option (CV F))) 
     | _ => throw "sourceNode must be of type Node"
   parseCommon ofInt get source none
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `parse_sp_config` [PROVEN] AlgoPaths.parseSp_ok_iff, parseSp_missing (parse_config result taken as input)
 /-- **PROVEN** (`parse_sp_config`): it succeeds exactly when the config argument parses, both
 endpoints are `Node`s, and the common fields parse; the config carries those two nodes. -/
 theorem parseSp_ok_iff (ofInt : Int → F) (pc : Except String (String → Option (CV F))) (c : Cfg F) :
@@ -268,6 +270,7 @@ theorem parseSs_missing (ofInt : Int → F) (get : String → Option (CV F))
     parseSs ofInt (.ok get) = .error "sourceNode is required" := by
   simp [parseSs, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, h]
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `parse_ss_config` [PROVEN] AlgoPaths.parseSs_ok_iff, parseSs_missing
 /-- **PROVEN** (`parse_ss_config`): success exactly when the config parses, the source is a `Node`,
 and the common fields parse; there is no target. -/
 theorem parseSs_ok_iff (ofInt : Int → F) (pc : Except String (String → Option (CV F))) (c : Cfg F) :
@@ -306,6 +309,7 @@ inductive Num (F : Type) where
 def toNumeric (o : FloatOps F) (v : F) : Num F :=
   if o.isFinite v && o.fractZero v && o.absLtMax v then .int (o.toI64 v) else .float v
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `to_numeric_value` [PROVEN] AlgoPaths.toNumeric_spec, toNumeric_nonfinite (f64 operations abstract in FloatOps)
 /-- **PROVEN** (`to_numeric_value`): `Int (v as i64)` exactly when `v` is finite, integral and below
 `i64::MAX as f64` in magnitude; every other float, `NaN` and `inf` included, stays a `Float`. -/
 theorem toNumeric_spec (o : FloatOps F) (v : F) :
@@ -341,6 +345,7 @@ def cmpFound {E : Type} (pcmp : F → F → Option Ordering) (a b : Found E F) :
 theorem ord_then_swap (x y : Ordering) : (x.then y).swap = x.swap.then y.swap := by
   cases x <;> cases y <;> rfl
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `cmp_found_path` [PROVEN] AlgoPaths.cmpFound_lex (weight, then cost, then hops; unordered counts as equal), cmpFound_swap (antisymmetric when partial_cmp is)
 /-- **PROVEN** (`cmp_found_path`): lexicographic on (weight, cost, hops). -/
 theorem cmpFound_lex {E : Type} (pcmp : F → F → Option Ordering) (a b : Found E F) :
     (pcmp a.weight b.weight = some .lt → cmpFound pcmp a b = .lt) ∧
@@ -392,6 +397,7 @@ def edgeAttr (ofInt : Int → F) (prop : Option String) (lookup : String → Opt
     | some (.int i) => ofInt i
     | _ => default
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `edge_numeric_attr` [PROVEN] AlgoPaths.edgeAttr_spec (default / Float / Int as f64 / absent / other); since #3121 every call site passes the cost default explicitly (1.0, or 0.0 only in dijkstra_single_path with no costProp): bug 6 FIXED for the default case, see OpsTraverse.lean
 /-- **PROVEN** (`edge_numeric_attr`): no property -> the default; a `Float` -> itself; an `Int` ->
 `as f64`; absent or any other type -> the default. (Since #3121 every call site passes the cost
 default explicitly: `1.0`, or `0.0` only in `dijkstra_single_path` when no `costProp` is set.) -/
@@ -409,6 +415,7 @@ def farEndpoint (from_ src dst : Nat) : Dir → Option Nat
   | .incoming => if dst = from_ then some src else none
   | .both => if src = from_ then some dst else if dst = from_ then some src else none
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `far_endpoint` [PROVEN] AlgoPaths.farEndpoint_spec, farEndpoint_incident
 /-- **PROVEN** (`far_endpoint`): the node an edge leads to when leaving `from_` in the requested
 direction; `None` when the edge does not leave `from_` that way. `Both` prefers the source side, so a
 self-loop yields its own endpoint. -/
@@ -432,6 +439,7 @@ def successors {E : Type} (dir : Dir) (node : Nat) (rels : List (Nat × Nat × E
     List (E × Nat × Nat × Nat) :=
   rels.filterMap (fun r => (farEndpoint node r.1 r.2.1 dir).map (fun far => (r.2.2, r.1, r.2.1, far)))
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `node_successors` [PROVEN] AlgoPaths.mem_successors, successors_length_le (neighbour iterator = list parameter)
 /-- **PROVEN** (`node_successors`): `(id, src, dst, far)` is returned exactly when the edge is among
 the node's relationships and `far_endpoint` accepts it; order is the iterator's. -/
 theorem mem_successors {E : Type} (dir : Dir) (node : Nat) (rels : List (Nat × Nat × E))
@@ -464,6 +472,8 @@ def itemCmp (pcmp : F → F → Option Ordering) (a b : Item F) : Ordering :=
 /-- `DijkstraItem::partial_cmp` (:2304) is `Some(cmp)`. -/
 def itemPartialCmp (pcmp : F → F → Option Ordering) (a b : Item F) : Option Ordering := some (itemCmp pcmp a b)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `<DijkstraItem as Ord>::cmp` [PROVEN] AlgoPaths.itemCmp_spec (lighter = greater so it pops first; ties: smaller node id), itemCmp_swap
+-- RUST graph/src/runtime/functions/algo_procedures.rs `<DijkstraItem as PartialOrd>::partial_cmp` [PROVEN] AlgoPaths.itemCmp_spec (partial_cmp = Some(cmp)), itemPartialCmp
 /-- **PROVEN** (`DijkstraItem::cmp`/`partial_cmp`): a strictly lighter item is the *greater* one (so it
 pops first), equal weights fall back to the smaller node id being greater, and `partial_cmp` is
 `cmp` wrapped, as `PartialOrd` requires. -/
@@ -517,6 +527,7 @@ def buildBatch {E : Type} (o : FloatOps F) (source : Nat) (results : List (Found
   (results.map (fun r => pathElems source r.edges), results.map (fun r => toNumeric o r.weight),
    results.map (fun r => toNumeric o r.cost))
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `build_path_batch` [PROVEN] AlgoPaths.buildBatch_spec (one row per result, 2*hops+1 path elements from the source, weight/cost columns = to_numeric_value)
 /-- **PROVEN** (`build_path_batch`): one row per result, in order; each path has `2·hops + 1`
 elements, starts at the source, and weight/cost columns are `to_numeric_value` of the result's. -/
 theorem buildBatch_spec {E : Type} (o : FloatOps F) (source : Nat) (results : List (Found E F)) :
@@ -558,6 +569,7 @@ def ssReg {R : Type} (ofInt : Int → F) (parseConfig : List (CV F) → Except S
   ⟨"algo.SSpaths", 1, ["path", "pathWeight", "pathCost"],
    fun args => (parseSs ofInt (parseConfig args)).bind run⟩
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_sp_paths` [PROVEN] AlgoPaths.reg_spec (name, one Any argument, columns path/pathWeight/pathCost, body = parse_sp_config then run_path_algo)
 /-- **PROVEN** (`register_sp_paths`, `register_ss_paths`): the two registrations differ only in
 name and config parser; both take one argument and yield the same three columns. -/
 theorem reg_spec {R : Type} (ofInt : Int → F)

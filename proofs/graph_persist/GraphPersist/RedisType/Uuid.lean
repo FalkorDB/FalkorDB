@@ -1,4 +1,4 @@
-/-! # `uuid_v4` / `uuid_fields` (redis_type.rs) and virtual-key names (:463-468)
+/-! # `uuid_v4` / `uuid_fields` (redis_type.rs) and virtual-key names
 
 `uuid_v4` keeps the clock and the counter in separate
 fields: `uuid_fields(t, seq)` prints `t` in the first three fields and
@@ -76,6 +76,7 @@ theorem xor_lt (x y : Nat) (hx : x < 2 ^ 64) (hy : y < 2 ^ 64) : x ^^^ y < 2 ^ 6
 
 /-! ## On main: `uuid_fields` -/
 
+-- RUST src/redis_type.rs `uuid_fields` [PROVEN] RedisType.uuidFields: counter_field_bijective (last field = bijection of seq mod 2^48, for every seq; the const _ block checks sample points), uuidFields_fit, mixB_mod48, uuid_last_field
 /-- `uuid_fields(t, seq)` (redis_type.rs): `[a >> 32, (a >> 16) & 0xFFFF,
 a & 0xFFF, 0x8000 | (b & 0x3FFF), b & 0xFFFF_FFFF_FFFF]` with `a = t`,
 `b = seq.wrapping_mul(MUL).wrapping_add(INC)`. `0x8000 | x` is `0x8000 + x` for
@@ -90,6 +91,7 @@ field fits its width, so no field prints wider. -/
 def uuidStrOf (f : Nat × Nat × Nat × Nat × Nat) : List Nat :=
   hex 8 f.1 ++ [16] ++ hex 4 f.2.1 ++ [16, 4] ++ hex 3 f.2.2.1 ++ [16] ++ hex 4 f.2.2.2.1 ++ [16] ++ hex 12 f.2.2.2.2
 
+-- RUST src/redis_type.rs `uuid_v4` [PROVEN] RedisType.uuid (#3286: uuid_fields, clock and counter in separate fields): uuid_counter_distinct (names differ whenever counters differ mod 2^48, any clocks), uuid_same_clock_distinct, uuid_regression_pair_distinct, uuid_length; vkeyName_uuid_counter, names_vname_inj (discharges VKeys.Names.vname_inj)
 /-- One `uuid_v4` call on main: clock `t` (nanoseconds, `as u64`) and counter `s`. -/
 def uuid (t s : Nat) : List Nat := uuidStrOf (uuidFields t s)
 
@@ -161,7 +163,8 @@ theorem uuid_same_clock_distinct (t s s' : Nat) (hs : s < 2 ^ 48) (hs' : s' < 2 
     uuid t s ≠ uuid t s' :=
   uuid_counter_distinct t t s s' (by rwa [Nat.mod_eq_of_lt hs, Nat.mod_eq_of_lt hs'])
 
-/-- `same_fields` (:839-850, inside the compile-time `const _` check): `same &= a[i] == b[i]`
+-- RUST src/redis_type.rs `same_fields` [PROVEN] RedisType.sameFields (helper of the compile-time const _ check): sameFields_iff (= equality of the five fields), const_check_holds (the const block's assertions hold for every clock, not only its samples)
+/-- `same_fields` (inside the compile-time `const _` check): `same &= a[i] == b[i]`
 for `i` in `0..5`, as a fold over the arrays. -/
 def sameFields (a b : List Nat) : Bool :=
   (List.range 5).foldl (fun same i => same && (a.getD i 0 == b.getD i 0)) true

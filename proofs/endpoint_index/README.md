@@ -13,7 +13,7 @@ Every time the engine materialises a relationship, it reads this index. That hap
 
 To save memory the index keeps four tiers of slots, 16-, 24-, 32- and 64-bit. An edge whose endpoints fit a narrow tier is stored narrow. When a reused id gets endpoints too large for its tier, the tier is *promoted*: re-encoded into a wider one. A deleted edge is a tombstone, both fields set to the tier's all-ones value. Nothing ever shrinks.
 
-The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv); [`EndpointPaged.lean`](EndpointPaged.lean) models pages and `Arc`s. This README explains *what* is proven and *why it matters*.
+The Lean↔Rust map is the `-- RUST` comments in the Lean files; [`EndpointPaged.lean`](EndpointPaged.lean) models pages and `Arc`s. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -97,22 +97,23 @@ There are no CONDITIONAL rows.
 | `EndpointPaged/Writes.lean` | Page-level `put`/`vacate`, `grow_to`, `reserve_exact` |
 | `EndpointPaged/Arc.lean` | `Arc` pages as a heap with strong counts: copy-on-write isolation |
 | `EndpointGraph.lean` | `Graph::restore` and `Graph::delete_implicit_edges`, whole: the first-pass starts, the restored index, the capacity fields, the returned edges, the staged documents, the index clear and the adjacency rule |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile builds three libraries, `FalkorEndpointIndex`, `EndpointPaged` and `EndpointGraph`; all are default targets. There are no path dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 69 rows: 66 in `endpoint_index.rs` and 3 in `graph.rs` (`restore`, `delete_implicit_edges`, `clear_edge_endpoint`).
+The project has 74 coverage rows: 71 in `endpoint_index.rs` and 3 in `graph.rs` (`restore`, `delete_implicit_edges`, `clear_edge_endpoint`).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 54 |
+| PROVEN | 56 |
 | MODELLED | 0 |
-| NOT COVERED | 15 |
+| NOT COVERED | 18 |
 
 - **Formerly MODELLED, now PROVEN:** `Graph::restore` and `Graph::delete_implicit_edges` (`EndpointGraph.lean`). What they hand to other stores (`IdSpace::restored`/`release`, `AttributeStore::remove_all`, the GraphBLAS masks and `Tensor::remove_all` itself) is those functions' own rows in other projects.
-- **NOT COVERED:** all 15 are `#[cfg(test)]` unit tests and test helpers in `endpoint_index.rs`, not engine code.
+- **NOT COVERED:** all 18 are `#[cfg(test)]` unit tests and test helpers in `endpoint_index.rs`, not engine code.
 - The two `Endpoint` trait declarations have no body. They are PROVEN through `get_put_contract` and `u24_get_put`, which hold for all four impls.
 
 ## What the model does not cover
@@ -133,7 +134,7 @@ bash proofs/coverage.sh                   # repo-wide coverage report
 
 **When you change `endpoint_index.rs`, or the calls into it in `graph.rs` (`create_relationships_bulk`, the delete paths, `restore`):**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match. A change to tiers or promotion touches `FalkorEndpointIndex.lean`; a change to pages or `Arc` handling touches `EndpointPaged/`.
 3. Re-run the build.
 

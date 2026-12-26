@@ -22,10 +22,9 @@
 //! - Different types have a defined ordering for sorting
 //! - Nodes/Relationships compare by their IDs
 
-#![allow(clippy::cast_precision_loss)]
-
 use arcstr::ArcStr;
 use json_escape::escape_str;
+use rustc_hash::FxHashMap;
 use std::{
     cell::RefCell,
     cmp::Ordering,
@@ -38,10 +37,15 @@ use std::{
 
 use thin_vec::{ThinVec, thin_vec};
 
+pub use crate::graph::shared_vector::SharedVector;
+
 use crate::{
     graph::{
         graph::{LabelId, NodeId, RelationshipId},
-        graphblas::serialization::{Decode, Encode, Reader, Writer, si_type},
+        graphblas::serialization::{
+            Decode, Encode, Reader, Writer, check_count_fits, decode_capacity, read_cstring,
+            si_type,
+        },
     },
     runtime::{
         functions::{
@@ -62,7 +66,8 @@ use crate::{
 /// frame (or a few) per level. A value deep enough exhausts the stack of the
 /// thread that touches it, which is an abort rather than an error. So every
 /// place a nested value can *enter* the engine refuses one deeper than this,
-/// and every recursive walk can then rely on the bound.
+/// every place a query *builds* one checks it with [`check_nesting`], and every
+/// recursive walk can then rely on the bound.
 ///
 /// On a release build a 2 MiB thread (Rust's default, and what the query pool
 /// runs on) frees a nested list of about 25,900 levels before its stack runs
@@ -76,6 +81,111 @@ pub const MAX_VALUE_NESTING: usize = 4096;
 #[must_use]
 pub fn value_nesting_error() -> String {
     format!("Value nesting exceeds the maximum depth of {MAX_VALUE_NESTING}")
+}
+
+/// Refuses a list or map about to be built from `children` when it would nest
+/// past [`MAX_VALUE_NESTING`].
+///
+/// Parsing, storage and the decoders bound the values a query starts from, but
+/// a query also builds values, and some of that building repeats: `reduce`
+/// wraps its accumulator once per element, and each `WITH [a] AS a` clause
+/// wraps `a` once more. Neither is bounded by how deeply the query text nests.
+/// So every place that builds a list or map around values the query already
+/// holds passes them here, and the bound holds for every value that exists.
+///
+/// A child that is not a list or map costs one comparison, so a container of
+/// scalars, nearly every one a query builds, pays nothing more. A list or map
+/// child is measured with [`height_within`].
+///
+/// # Errors
+/// [`value_nesting_error`] when the container would nest more than
+/// [`MAX_VALUE_NESTING`] deep.
+#[inline]
+pub fn check_nesting<'a>(children: impl IntoIterator<Item = &'a Value>) -> Result<(), String> {
+    // A path holds nodes and relationships only, so it is one level and always
+    // fits: only a list or map child can nest too deep.
+    let mut children = children.into_iter();
+    children
+        .find(|child| matches!(child, Value::List(_) | Value::Map(_)))
+        .map_or(Ok(()), |first| check_nested_children(first, &mut children))
+}
+
+/// [`check_nesting`] once a list or map child is found: `first`, then the
+/// children after it.
+fn check_nested_children<'a>(
+    first: &'a Value,
+    rest: &mut dyn Iterator<Item = &'a Value>,
+) -> Result<(), String> {
+    let mut measured = FxHashMap::default();
+    for child in std::iter::once(first).chain(rest) {
+        // The container being built is one level, so a child may be one level
+        // shorter than the bound.
+        if matches!(child, Value::List(_) | Value::Map(_)) {
+            height_within(child, MAX_VALUE_NESTING - 1, &mut measured)?;
+        }
+    }
+    Ok(())
+}
+
+/// How many levels the list, map or path `container` nests, `[]` and `{}`
+/// being one; an error once that is known to exceed `limit`. A path is one
+/// level and is not walked: it holds nodes and relationships only.
+///
+/// One call per level, each on a stack with room for it (see
+/// [`stacker::maybe_grow`]), so at most `limit` calls deep. A list or map held
+/// in more than one place is measured once: `measured` keeps its height by
+/// address. `[acc, acc]` shares `acc` rather than copying it, and walking every
+/// path through such a value would double per level; `[i IN r | big]` holds
+/// `big` once per element. The values measured are borrowed for the whole
+/// check, so no address is freed and reused meanwhile.
+fn height_within(
+    container: &Value,
+    limit: usize,
+    measured: &mut FxHashMap<usize, usize>,
+) -> Result<usize, String> {
+    if limit == 0 {
+        return Err(value_nesting_error());
+    }
+    let address = match container {
+        Value::List(items) if Arc::strong_count(items) > 1 => Some(Arc::as_ptr(items).addr()),
+        Value::Map(map) if Arc::strong_count(map) > 1 => Some(Arc::as_ptr(map).addr()),
+        _ => None,
+    };
+    if let Some(&height) = address.and_then(|address| measured.get(&address)) {
+        return if height <= limit {
+            Ok(height)
+        } else {
+            Err(value_nesting_error())
+        };
+    }
+    let tallest_child = match container {
+        Value::List(items) => tallest(items.iter(), limit - 1, measured)?,
+        Value::Map(map) => tallest(map.values(), limit - 1, measured)?,
+        _ => 0,
+    };
+    if let Some(address) = address {
+        measured.insert(address, tallest_child + 1);
+    }
+    Ok(tallest_child + 1)
+}
+
+/// The height of the tallest list, map or path among `children`, 0 if there is
+/// none; an error once that is known to exceed `limit`.
+fn tallest<'a>(
+    children: impl Iterator<Item = &'a Value>,
+    limit: usize,
+    measured: &mut FxHashMap<usize, usize>,
+) -> Result<usize, String> {
+    let mut tallest = 0;
+    for child in children {
+        if matches!(child, Value::List(_) | Value::Map(_) | Value::Path(_)) {
+            let height = stacker::maybe_grow(64 * 1024, 1024 * 1024, || {
+                height_within(child, limit, measured)
+            })?;
+            tallest = tallest.max(height);
+        }
+    }
+    Ok(tallest)
 }
 
 /// A trait for formatting values as JSON, similar to Display but for JSON output
@@ -139,6 +249,9 @@ pub struct Point {
 }
 
 impl Point {
+    /// The earth radius `distance()` measures on, in metres.
+    pub const EARTH_RADIUS: f64 = 6_378_140.0;
+
     #[must_use]
     pub const fn new(
         latitude: f32,
@@ -155,8 +268,6 @@ impl Point {
         &self,
         other: &Self,
     ) -> f64 {
-        const EARTH_RADIUS: f64 = 6_378_140.0;
-
         let lat1 = f64::from(self.latitude.to_radians());
         let lon1 = f64::from(self.longitude.to_radians());
         let lat2 = f64::from(other.latitude.to_radians());
@@ -172,15 +283,14 @@ impl Point {
             .clamp(0.0, 1.0);
         let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
 
-        // Earth's radius in meters
-        EARTH_RADIUS * c
+        Self::EARTH_RADIUS * c
     }
 }
 
 /// Runtime value type representing all possible Cypher values.
 ///
-/// Values are cloneable and use Arc for large data (strings, shared values)
-/// to minimize copying during query execution.
+/// Values are cloneable and share large data by count (an `Arc`, or a
+/// vector's [`SharedVector`]) to minimize copying during query execution.
 #[derive(Debug, Default)]
 pub enum Value {
     /// Cypher NULL value - represents missing or unknown data
@@ -205,8 +315,9 @@ pub enum Value {
     Relationship(RelationshipId),
     /// A path through the graph (alternating nodes and relationships)
     Path(Arc<ThinVec<Self>>),
-    /// Float32 vector (for vector similarity operations)
-    VecF32(Arc<ThinVec<f32>>),
+    /// Float32 vector (for vector similarity operations): a clone shares the
+    /// floats' allocation, so a read never copies them.
+    VecF32(SharedVector),
     /// Geographic point (latitude, longitude)
     Point(Point),
     /// DateTime as Unix timestamp in seconds
@@ -218,6 +329,10 @@ pub enum Value {
     /// Duration as seconds from epoch (offset encoding)
     Duration(i64),
 }
+
+// Two words: a tag and one pointer-sized payload. A vector is one pointer, the
+// store's handle, so sharing it costs no space either.
+const _: () = assert!(size_of::<Value>() == 16);
 
 /// Heap bytes of an [`ArcStr`]'s single allocation: a 16-byte header of
 /// length and refcount, then the bytes. A static string owns no heap.
@@ -277,7 +392,7 @@ impl Clone for Value {
             Self::Node(n) => Self::Node(*n),
             Self::Relationship(r) => Self::Relationship(*r),
             Self::Path(p) => Self::Path(Arc::clone(p)),
-            Self::VecF32(v) => Self::VecF32(Arc::clone(v)),
+            Self::VecF32(v) => Self::VecF32(v.clone()),
             Self::Point(p) => Self::Point(p.clone()),
             Self::Datetime(t) => Self::Datetime(*t),
             Self::Date(t) => Self::Date(*t),
@@ -424,10 +539,14 @@ impl Value {
     /// [`Self::heap_size`] charges every holder for the whole allocation, which
     /// badly over-reports shared storage: 250k nodes created with the same
     /// string literal hold 250k `Arc` clones of *one* buffer, and charging each
-    /// of them the full buffer reported 17 MB for 12 MB of real memory. Every
-    /// out-of-line `Value` payload is behind an `Arc`, so dividing by
-    /// `strong_count` gives each holder its share - which is what the
-    /// `amortized_*` fields of `GRAPH.MEMORY USAGE` are meant to report.
+    /// of them the full buffer reported 17 MB for 12 MB of real memory. So an
+    /// `Arc`'s allocation is divided by its count, giving each holder its
+    /// share - which is what the `amortized_*` fields of `GRAPH.MEMORY USAGE`
+    /// are meant to report.
+    ///
+    /// A vector is not divided: it counts its whole allocation, header
+    /// included, whoever else holds it. A query reading a stored vector holds
+    /// a count while it runs, which must not shrink the report.
     ///
     /// Counts the `Arc` control block and the *capacity* of the owned buffers,
     /// both of which `heap_size` ignores.
@@ -469,9 +588,7 @@ impl Value {
                         .sum::<usize>();
                 owned / Arc::strong_count(m)
             }
-            Self::VecF32(v) => {
-                (ARC_HDR + v.capacity() * std::mem::size_of::<f32>()) / Arc::strong_count(v)
-            }
+            Self::VecF32(v) => v.allocation_bytes(),
         }
     }
 
@@ -1021,10 +1138,12 @@ impl Value {
                 Ok(Self::List(Arc::new(list)))
             }
             (Self::List(mut l), rhs) => {
+                check_nesting([&rhs])?;
                 Arc::make_mut(&mut l).push(rhs);
                 Ok(Self::List(l))
             }
             (lhs, Self::List(l)) => {
+                check_nesting([&lhs])?;
                 let mut new_list = thin_vec![lhs];
                 match Arc::try_unwrap(l) {
                     Ok(l_owned) => new_list.extend(l_owned),
@@ -1516,11 +1635,11 @@ impl Value {
         }
 
         // a member compared inconclusively and no other member decided the
-        // order, so the list comparison is inconclusive too. Reachable only
-        // when a member pair shares a variant that `compare_value` has no arm
-        // for — none today, but a guard for any future variant — since every
-        // other inconclusive comparison reports an ordering. Lists of unequal
-        // length keep their old answer: length alone still decides them.
+        // order, so the list comparison is inconclusive too. Two maps reach
+        // this: `compare_map` answers `(Equal, Disjoint)` when their values
+        // have incomparable types, so `[{a: 1}] = [{a: 'x'}]` is false here
+        // and would be true without this check. Lists of unequal length keep
+        // their old answer: length alone still decides them.
         if inconclusive_counter > 0 && first_not_equal == Ordering::Equal && len_a == len_b {
             return (Ordering::Equal, DisjointOrNull::Disjoint);
         }
@@ -1602,6 +1721,14 @@ impl Value {
             (Self::Int(i), Self::Float(f)) => sort_cmp_int_float(*i, *f),
             (Self::Float(f), Self::Int(i)) => sort_cmp_int_float(*i, *f).reverse(),
             (Self::String(a), Self::String(b)) => a.cmp(b),
+            // The same allocation equals itself. Walking it could take for ever:
+            // a list can hold one list twice, at every level.
+            (Self::List(a), Self::List(b)) | (Self::Path(a), Self::Path(b))
+                if Arc::ptr_eq(a, b) =>
+            {
+                Ordering::Equal
+            }
+            (Self::Map(a), Self::Map(b)) if Arc::ptr_eq(a, b) => Ordering::Equal,
             (Self::List(a), Self::List(b)) | (Self::Path(a), Self::Path(b)) => a
                 .iter()
                 .zip(b.iter())
@@ -1713,7 +1840,6 @@ impl Value {
 }
 
 impl DisplayJson for Value {
-    #[allow(clippy::too_many_lines)]
     fn fmt_json(
         &self,
         f: &mut fmt::Formatter<'_>,
@@ -2196,18 +2322,17 @@ impl Decode<19> for Value {
 
 /// [`Value::decode`] for a value inside `depth` enclosing arrays.
 ///
-/// Recursive, so the depth is counted and a value inside more than
-/// [`MAX_VALUE_NESTING`] arrays is a decode error: `GRAPH.RESTORE` hands this
-/// a client's bytes, and a few hundred KB of nested `T_ARRAY` headers would
-/// otherwise be tens of thousands of frames. Every value the engine accepts is
+/// Recursive, so the depth is counted and an array inside
+/// [`MAX_VALUE_NESTING`] others, one past the cap, is a decode error, empty or
+/// not: `GRAPH.RESTORE` hands this a client's bytes, and a few hundred KB of
+/// nested `T_ARRAY` headers would otherwise be tens of thousands of frames.
+/// The effects decoder and `GRAPH.BULK` count the same way, so a value loaded
+/// here can be written and replicated. Every value the engine accepts is
 /// within the same bound, so nothing it saved is refused here.
 fn decode_value(
     r: &mut dyn Reader,
     depth: usize,
 ) -> Result<Value, String> {
-    if depth > MAX_VALUE_NESTING {
-        return Err(value_nesting_error());
-    }
     let tag = r.read_unsigned()?;
     match tag {
         si_type::T_NULL => Ok(Value::Null),
@@ -2216,12 +2341,7 @@ fn decode_value(
         si_type::T_DOUBLE => Ok(Value::Float(r.read_double()?)),
         // T_STRING or T_INTERN_STRING (T_INTERN | T_STRING = (1<<19) | (1<<11) = 526336)
         t if t == si_type::T_STRING || t == (si_type::T_INTERN | si_type::T_STRING) => {
-            let buf = r.read_buffer()?;
-            let s = if buf.last() == Some(&0) {
-                String::from_utf8_lossy(&buf[..buf.len() - 1]).to_string()
-            } else {
-                String::from_utf8_lossy(&buf).to_string()
-            };
+            let s = read_cstring(r)?;
             if t == (si_type::T_INTERN | si_type::T_STRING) {
                 Ok(Value::String(
                     crate::runtime::string_pool::global().intern(ArcStr::from(s)),
@@ -2231,8 +2351,16 @@ fn decode_value(
             }
         }
         si_type::T_ARRAY => {
+            if depth >= MAX_VALUE_NESTING {
+                return Err(value_nesting_error());
+            }
             let len = r.read_unsigned()?;
-            let mut items = ThinVec::with_capacity(len as usize);
+            // Every element is at least its 8-byte type id: a count the payload cannot hold is
+            // refused before it reserves anything. The reservation is capped all the same, on
+            // every reader: a list's first element can be another list, and each level would
+            // otherwise reserve against the same bytes left, up to MAX_VALUE_NESTING times.
+            check_count_fits(r, "array", len, 8)?;
+            let mut items = ThinVec::with_capacity(decode_capacity(len));
             for _ in 0..len {
                 items.push(decode_value(r, depth + 1)?);
             }
@@ -2252,15 +2380,27 @@ fn decode_value(
                 return Err("vector buffer too short".into());
             }
             let dim = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
-            let mut v = ThinVec::with_capacity(dim);
-            for i in 0..dim {
+            // dim comes from the buffer itself, so check it against the
+            // bytes that are actually there before reserving for it
+            if dim > (bytes.len() - 4) / 4 {
+                return Err(format!("vector dim {dim} exceeds its buffer"));
+            }
+            let vector = SharedVector::try_from_fn(dim, |i| {
                 let off = 4 + i * 4;
                 if off + 4 > bytes.len() {
-                    return Err("vector data truncated".into());
+                    return Err(String::from("vector data truncated"));
                 }
-                v.push(f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()));
+                Ok(f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()))
+            })?;
+            // Both writers emit exactly `4 + 4 * dim` bytes, so a longer buffer
+            // is corrupt: `dim` floats would silently restore a truncated vector.
+            if bytes.len() != 4 + 4 * dim {
+                return Err(format!(
+                    "vector dim {dim} does not match its {}-byte buffer",
+                    bytes.len()
+                ));
             }
-            Ok(Value::VecF32(Arc::new(v)))
+            Ok(Value::VecF32(vector))
         }
         si_type::T_DATETIME => Ok(Value::Datetime(r.read_signed()?)),
         si_type::T_DATE => Ok(Value::Date(r.read_signed()?)),
@@ -2272,11 +2412,10 @@ fn decode_value(
 
 #[cfg(test)]
 mod vecf32_compare_tests {
-    use super::{CompareValue, DisjointOrNull, Ordering, Value};
-    use std::sync::Arc;
+    use super::{CompareValue, DisjointOrNull, Ordering, SharedVector, Value};
 
     fn vecf32(values: &[f32]) -> Value {
-        Value::VecF32(Arc::new(values.iter().copied().collect()))
+        Value::VecF32(SharedVector::new(values))
     }
 
     fn eq(
@@ -2388,7 +2527,7 @@ mod vecf32_compare_tests {
 
 #[cfg(test)]
 mod is_never_equal_tests {
-    use super::{CompareValue, DisjointOrNull, OrderMap, Ordering, Value};
+    use super::{CompareValue, DisjointOrNull, OrderMap, Ordering, SharedVector, Value};
     use arcstr::ArcStr;
     use std::sync::Arc;
 
@@ -2405,8 +2544,8 @@ mod is_never_equal_tests {
         )))
     }
 
-    fn vector(items: Vec<f32>) -> Value {
-        Value::VecF32(Arc::new(items.into_iter().collect()))
+    fn vector(items: &[f32]) -> Value {
+        Value::VecF32(SharedVector::new(items))
     }
 
     /// Every value whose `=` can never be TRUE, at any nesting depth.
@@ -2421,11 +2560,11 @@ mod is_never_equal_tests {
         assert!(map(vec![("a", Value::Float(f64::NAN))]).is_never_equal());
 
         // A NaN vector element never compares equal either, at any depth.
-        assert!(vector(vec![1.0, f32::NAN]).is_never_equal());
-        assert!(list(vec![vector(vec![f32::NAN])]).is_never_equal());
-        assert!(list(vec![vector(vec![1.0]), Value::Null]).is_never_equal());
-        assert!(list(vec![list(vec![vector(vec![f32::NAN])])]).is_never_equal());
-        assert!(map(vec![("a", vector(vec![f32::NAN]))]).is_never_equal());
+        assert!(vector(&[1.0, f32::NAN]).is_never_equal());
+        assert!(list(vec![vector(&[f32::NAN])]).is_never_equal());
+        assert!(list(vec![vector(&[1.0]), Value::Null]).is_never_equal());
+        assert!(list(vec![list(vec![vector(&[f32::NAN])])]).is_never_equal());
+        assert!(map(vec![("a", vector(&[f32::NAN]))]).is_never_equal());
     }
 
     /// `compare_list` must not report a conclusive verdict when no member
@@ -2435,17 +2574,17 @@ mod is_never_equal_tests {
     /// compare element-wise, so lists of them get a conclusive verdict.
     #[test]
     fn compare_list_keeps_an_inconclusive_verdict() {
-        let vec_list = list(vec![vector(vec![1.0, 2.0])]);
+        let vec_list = list(vec![vector(&[1.0, 2.0])]);
         assert_eq!(
             vec_list.compare_value(&vec_list),
             (Ordering::Equal, DisjointOrNull::None)
         );
         assert_eq!(
-            vec_list.compare_value(&list(vec![vector(vec![9.0, 9.0])])),
+            vec_list.compare_value(&list(vec![vector(&[9.0, 9.0])])),
             (Ordering::Less, DisjointOrNull::None)
         );
         // Mixed: one member equal, one member NULL.
-        let mixed = list(vec![vector(vec![1.0]), Value::Null]);
+        let mixed = list(vec![vector(&[1.0]), Value::Null]);
         assert_eq!(
             mixed.compare_value(&mixed),
             (Ordering::Equal, DisjointOrNull::ComparedNull)
@@ -2464,11 +2603,28 @@ mod is_never_equal_tests {
             (Ordering::Less, DisjointOrNull::None)
         );
         assert_eq!(
-            vec_list.compare_value(&list(vec![vector(vec![1.0, 2.0]), Value::Int(1)])),
+            vec_list.compare_value(&list(vec![vector(&[1.0, 2.0]), Value::Int(1)])),
             (Ordering::Less, DisjointOrNull::None)
         );
         assert_eq!(
             list(vec![Value::Int(1)]).compare_value(&list(vec![Value::Int(1)])),
+            (Ordering::Equal, DisjointOrNull::None)
+        );
+    }
+
+    /// Two maps whose values have incomparable types are neither ordered nor
+    /// equal. A list holding them must say so too, or `[{a: 1}] = [{a: 'x'}]`
+    /// would be true.
+    #[test]
+    fn compare_list_of_maps_with_incomparable_values_is_disjoint() {
+        let int_map = map(vec![("a", Value::Int(1))]);
+        let str_map = map(vec![("a", Value::String(ArcStr::from("x")))]);
+        assert_eq!(
+            list(vec![int_map.clone()]).compare_value(&list(vec![str_map])),
+            (Ordering::Equal, DisjointOrNull::Disjoint)
+        );
+        assert_eq!(
+            list(vec![int_map.clone()]).compare_value(&list(vec![int_map])),
             (Ordering::Equal, DisjointOrNull::None)
         );
     }
@@ -2486,9 +2642,9 @@ mod is_never_equal_tests {
         assert!(!list(vec![Value::Int(1), Value::Int(2)]).is_never_equal());
         assert!(!map(vec![]).is_never_equal());
         assert!(!map(vec![("a", Value::Int(1))]).is_never_equal());
-        assert!(!vector(vec![]).is_never_equal());
-        assert!(!vector(vec![1.0, 2.0]).is_never_equal());
-        assert!(!list(vec![vector(vec![1.0, 2.0])]).is_never_equal());
+        assert!(!vector(&[]).is_never_equal());
+        assert!(!vector(&[1.0, 2.0]).is_never_equal());
+        assert!(!list(vec![vector(&[1.0, 2.0])]).is_never_equal());
     }
 
     /// `is_never_equal` must agree with the self-comparison it stands for, and
@@ -2518,15 +2674,15 @@ mod is_never_equal_tests {
             map(vec![("a", Value::Int(1))]),
             map(vec![("a", Value::Null)]),
             map(vec![("a", Value::Float(f64::NAN))]),
-            vector(vec![1.0, 2.0]),
-            list(vec![vector(vec![1.0, 2.0])]),
-            list(vec![vector(vec![1.0]), Value::Null]),
-            list(vec![list(vec![vector(vec![1.0])])]),
-            map(vec![("a", vector(vec![1.0]))]),
-            vector(vec![]),
-            vector(vec![1.0, f32::NAN]),
-            list(vec![vector(vec![f32::NAN])]),
-            map(vec![("a", vector(vec![f32::NAN]))]),
+            vector(&[1.0, 2.0]),
+            list(vec![vector(&[1.0, 2.0])]),
+            list(vec![vector(&[1.0]), Value::Null]),
+            list(vec![list(vec![vector(&[1.0])])]),
+            map(vec![("a", vector(&[1.0]))]),
+            vector(&[]),
+            vector(&[1.0, f32::NAN]),
+            list(vec![vector(&[f32::NAN])]),
+            map(vec![("a", vector(&[f32::NAN]))]),
         ];
         for v in corpus {
             let self_matches =
@@ -2548,7 +2704,7 @@ mod is_never_equal_tests {
 
 #[cfg(test)]
 mod sort_cmp_tests {
-    use super::{OrderMap, Ordering, Point, Value, sort_cmp_f64};
+    use super::{OrderMap, Ordering, Point, SharedVector, Value, sort_cmp_f64};
     use arcstr::ArcStr;
     use std::hash::{Hash, Hasher};
     use std::sync::Arc;
@@ -2612,17 +2768,13 @@ mod sort_cmp_tests {
             map(vec![("a", Value::Int(1)), ("b", Value::Int(2))]),
             map(vec![("a", Value::Null)]),
             map(vec![("a", Value::Float(f64::NAN))]),
-            Value::VecF32(Arc::new([1.0, f32::NAN].into_iter().collect())),
-            Value::VecF32(Arc::new([1.0, -f32::NAN].into_iter().collect())),
-            Value::VecF32(Arc::new([1.0, 2.0].into_iter().collect())),
-            Value::VecF32(Arc::new(std::iter::once(-0.0).collect())),
-            Value::VecF32(Arc::new(std::iter::once(0.0).collect())),
-            list(vec![Value::VecF32(Arc::new(
-                std::iter::once(-0.0).collect(),
-            ))]),
-            list(vec![Value::VecF32(Arc::new(
-                std::iter::once(0.0).collect(),
-            ))]),
+            Value::VecF32(SharedVector::new(&[1.0, f32::NAN])),
+            Value::VecF32(SharedVector::new(&[1.0, -f32::NAN])),
+            Value::VecF32(SharedVector::new(&[1.0, 2.0])),
+            Value::VecF32(SharedVector::new(&[-0.0])),
+            Value::VecF32(SharedVector::new(&[0.0])),
+            list(vec![Value::VecF32(SharedVector::new(&[-0.0]))]),
+            list(vec![Value::VecF32(SharedVector::new(&[0.0]))]),
             point(-0.0, 0.0),
             point(0.0, 0.0),
             point(f32::NAN, 1.0),
@@ -2660,7 +2812,7 @@ mod sort_cmp_tests {
                 }
             }
         }
-        let vec = |f: f32| Value::VecF32(Arc::new(std::iter::once(f).collect()));
+        let vec = |f: f32| Value::VecF32(SharedVector::new(&[f]));
         assert_eq!(vec(f32::NAN).sort_cmp(&vec(-f32::NAN)), Ordering::Equal);
         assert_ne!(vec(-0.0).sort_cmp(&vec(0.0)), Ordering::Equal);
         assert_ne!(point(-0.0, 0.0).sort_cmp(&point(0.0, 0.0)), Ordering::Equal);
@@ -2776,7 +2928,7 @@ mod sort_cmp_tests {
 
 #[cfg(test)]
 mod nesting_tests {
-    use super::{MAX_VALUE_NESTING, Value, value_nesting_error};
+    use super::{MAX_VALUE_NESTING, OrderMap, Value, check_nesting, value_nesting_error};
     use crate::graph::graphblas::serialization::{Decode, Encode, Reader, Writer, si_type};
     use std::{collections::VecDeque, sync::Arc};
     use thin_vec::thin_vec;
@@ -2849,6 +3001,73 @@ mod nesting_tests {
         }
     }
 
+    /// A [`Tape`] read as a `GRAPH.RESTORE` payload that says `.1` bytes are left.
+    struct Claims(Tape, usize);
+
+    impl Reader for Claims {
+        fn read_unsigned(&mut self) -> Result<u64, String> {
+            self.0.read_unsigned()
+        }
+        fn read_signed(&mut self) -> Result<i64, String> {
+            self.0.read_signed()
+        }
+        fn read_double(&mut self) -> Result<f64, String> {
+            self.0.read_double()
+        }
+        fn read_buffer(&mut self) -> Result<Vec<u8>, String> {
+            self.0.read_buffer()
+        }
+        fn remaining(&self) -> Option<usize> {
+            Some(self.1)
+        }
+    }
+
+    /// A list's count is held to the bytes left, and its reservation is capped all the same: in a
+    /// nested payload every level sees almost the same bytes left, so a count each level passes
+    /// on its own would add up to many times the payload. Reserved as it stands, the count here
+    /// would panic in `ThinVec::with_capacity`.
+    #[test]
+    fn a_list_reserves_no_more_than_the_cap_whatever_the_bytes_left() {
+        let mut t = Tape::default();
+        t.write_unsigned(si_type::T_ARRAY);
+        t.write_unsigned(1 << 60); // elements, and none follow
+        let err = Value::decode(&mut Claims(t, usize::MAX)).unwrap_err();
+        assert!(err.starts_with("tape: expected unsigned"), "{err}");
+
+        let mut t = Tape::default();
+        t.write_unsigned(si_type::T_ARRAY);
+        t.write_unsigned(3);
+        let err = Value::decode(&mut Claims(t, 16)).unwrap_err();
+        assert_eq!(
+            err,
+            "array count 3 exceeds the 16 bytes left in the payload"
+        );
+    }
+
+    /// Both engines write a string as its bytes and a NUL, as C's `strlen + 1`.
+    /// One without the NUL was written by neither, so it is refused rather than
+    /// loaded as the bytes that are there; an empty string still has its NUL.
+    #[test]
+    fn a_string_without_its_nul_is_refused() {
+        for (bytes, decoded) in [
+            (&b"one\0"[..], Ok(Value::String("one".into()))),
+            (&b"\0"[..], Ok(Value::String("".into()))),
+            (
+                &b"onX"[..],
+                Err("string of 3 bytes is not NUL-terminated".to_string()),
+            ),
+            (
+                &b""[..],
+                Err("string of 0 bytes is not NUL-terminated".to_string()),
+            ),
+        ] {
+            let mut t = Tape::default();
+            t.write_unsigned(si_type::T_STRING);
+            t.write_buffer(bytes);
+            assert_eq!(Value::decode(&mut t), decoded, "{bytes:?}");
+        }
+    }
+
     /// `[[...[1]...]]` with `depth` lists, built without recursion.
     fn nested(depth: usize) -> Value {
         let mut v = Value::Int(1);
@@ -2867,6 +3086,15 @@ mod nesting_tests {
             t.write_unsigned(1);
         }
         t.write_unsigned(si_type::T_NULL);
+        t
+    }
+
+    /// The RDB encoding of `depth` nested lists whose innermost is empty.
+    fn nested_tape_around_empty(depth: usize) -> Tape {
+        let mut t = nested_tape(depth - 1);
+        t.0.pop_back();
+        t.write_unsigned(si_type::T_ARRAY);
+        t.write_unsigned(0);
         t
     }
 
@@ -2897,6 +3125,10 @@ mod nesting_tests {
             assert!(t.0.is_empty());
             assert_eq!(list_depth(&v), MAX_VALUE_NESTING);
             drop(v);
+            // An empty list is a level too.
+            let mut t = nested_tape_around_empty(MAX_VALUE_NESTING);
+            Value::decode(&mut t).expect("a value at the cap decodes");
+            assert!(t.0.is_empty());
         });
     }
 
@@ -2904,6 +3136,11 @@ mod nesting_tests {
     fn rdb_decode_refuses_one_past_the_cap() {
         on_worker_stack(|| {
             let mut t = nested_tape(MAX_VALUE_NESTING + 1);
+            assert_eq!(Value::decode(&mut t), Err(value_nesting_error()));
+            // An empty list one past the cap is refused too, as the effects
+            // decoder and GRAPH.BULK refuse it: loaded, it could be written
+            // but not replicated.
+            let mut t = nested_tape_around_empty(MAX_VALUE_NESTING + 1);
             assert_eq!(Value::decode(&mut t), Err(value_nesting_error()));
         });
     }
@@ -2933,6 +3170,127 @@ mod nesting_tests {
             drop(back);
             drop(v);
         });
+    }
+
+    /// `{k: v}`.
+    fn map_of(v: Value) -> Value {
+        let mut map = OrderMap::default();
+        map.insert("k".into(), v);
+        Value::Map(Arc::new(map))
+    }
+
+    #[test]
+    fn a_container_built_at_the_cap_is_accepted() {
+        // A list holding a value one level short of the cap is exactly at it.
+        let child = nested(MAX_VALUE_NESTING - 1);
+        assert_eq!(check_nesting([&child]), Ok(()));
+        // Scalars, wherever they sit among the children, add nothing.
+        let others = [Value::Int(1), Value::String("s".into()), Value::Null];
+        assert_eq!(check_nesting(others.iter().chain([&child])), Ok(()));
+        assert_eq!(check_nesting(&others), Ok(()));
+    }
+
+    #[test]
+    fn a_container_built_past_the_cap_is_refused() {
+        let child = nested(MAX_VALUE_NESTING);
+        assert_eq!(check_nesting([&child]), Err(value_nesting_error()));
+        // The deep child is found behind shallow ones.
+        let shallow = nested(3);
+        assert_eq!(
+            check_nesting([&Value::Int(1), &shallow, &child]),
+            Err(value_nesting_error())
+        );
+        // And deep inside a wide one: the walk does not follow the first
+        // element only.
+        let wide = Value::List(Arc::new(thin_vec![
+            Value::Int(1),
+            shallow,
+            nested(MAX_VALUE_NESTING - 1)
+        ]));
+        assert_eq!(check_nesting([&wide]), Err(value_nesting_error()));
+    }
+
+    #[test]
+    fn maps_and_paths_are_levels() {
+        // `{k: [[...]]}` around a list at the cap minus two is at the cap once
+        // wrapped; one more level, in a map or a list, is past it.
+        let at = map_of(nested(MAX_VALUE_NESTING - 2));
+        assert_eq!(check_nesting([&at]), Ok(()));
+        let past = map_of(map_of(nested(MAX_VALUE_NESTING - 2)));
+        assert_eq!(check_nesting([&past]), Err(value_nesting_error()));
+
+        // A path is one level: at the cap's last level it fits, below it not.
+        let mut v = Value::Path(Arc::new(thin_vec![Value::Node(0_u64.into())]));
+        for _ in 0..MAX_VALUE_NESTING - 2 {
+            v = Value::List(Arc::new(thin_vec![v]));
+        }
+        assert_eq!(check_nesting([&v]), Ok(()));
+        let v = Value::List(Arc::new(thin_vec![v]));
+        assert_eq!(check_nesting([&v]), Err(value_nesting_error()));
+    }
+
+    #[test]
+    fn a_wide_shared_list_is_scanned_once() {
+        // `[i IN range(1, 1000000) | big]`: a million references to one list of
+        // a million values. Scanned at each reference this would not finish.
+        let big = Value::List(Arc::new((0..1_000_000).map(Value::Int).collect()));
+        let refs = vec![big; 1_000_000];
+        assert_eq!(check_nesting(&refs), Ok(()));
+    }
+
+    #[test]
+    fn a_path_is_not_walked() {
+        // `[[i IN range(1, 1000000) | p]]` for a path of a million entries.
+        // Walked at each reference this would not finish.
+        let path = Value::Path(Arc::new(
+            (0..1_000_000_u64)
+                .map(|id| Value::Node(id.into()))
+                .collect(),
+        ));
+        let refs = Value::List(Arc::new(thin_vec![path; 1_000_000]));
+        assert_eq!(check_nesting([&refs]), Ok(()));
+    }
+
+    #[test]
+    fn a_shared_list_is_walked_once() {
+        // Every level holds the one below it twice, as `[acc, acc]` builds it:
+        // 2^(levels) paths through a value of `levels` allocations. Walked
+        // path by path this would not finish.
+        let mut v = Value::Int(1);
+        for _ in 0..MAX_VALUE_NESTING - 1 {
+            v = Value::List(Arc::new(thin_vec![v.clone(), v]));
+        }
+        assert_eq!(check_nesting([&v, &v]), Ok(()));
+        let v = Value::List(Arc::new(thin_vec![v.clone(), v]));
+        assert_eq!(check_nesting([&v]), Err(value_nesting_error()));
+    }
+
+    #[test]
+    fn the_check_and_a_value_at_the_cap_fit_a_worker_stack() {
+        // The value the check accepts is dropped recursively, on the stack the
+        // query ran on.
+        on_worker_stack(|| {
+            let child = nested(MAX_VALUE_NESTING - 1);
+            check_nesting([&child]).unwrap();
+            let v = Value::List(Arc::new(thin_vec![child]));
+            drop(v);
+        });
+    }
+
+    #[test]
+    fn the_check_grows_its_stack_rather_than_overflow_it() {
+        // One call per level: on a stack far smaller than that many calls
+        // take, the check moves to a new stack segment as it runs low.
+        let child = nested(MAX_VALUE_NESTING - 1);
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(64 << 10)
+                .spawn_scoped(scope, || check_nesting([&child]))
+                .unwrap()
+                .join()
+                .unwrap()
+        })
+        .unwrap();
     }
 }
 
@@ -3078,5 +3436,244 @@ mod arcstr_tests {
     fn value_stays_two_words() {
         assert_eq!(std::mem::size_of::<ArcStr>(), 8);
         assert_eq!(std::mem::size_of::<Value>(), 16);
+    }
+}
+
+#[cfg(test)]
+mod shared_vector_tests {
+    //! A vecf32 value holds a [`SharedVector`] (#4350): reading one shares
+    //! the floats, and nothing on disk or on the wire changes.
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::hint::black_box;
+    use std::ptr;
+
+    use rustc_hash::FxHashMap;
+
+    use super::{SharedVector, Value};
+    use crate::graph::attribute_store::AttributeStore;
+    use crate::graph::graphblas::serialization::{Decode, Encode, Reader, Writer, si_type};
+    use crate::graph::shared_vector::counting_allocator;
+
+    /// The floats of a vector at `dimension`, one of them NaN with a payload.
+    fn floats(dimension: usize) -> Vec<f32> {
+        let mut floats: Vec<f32> = (0..dimension)
+            .map(|i| (i as f32).mul_add(0.25, -7.0))
+            .collect();
+        floats[dimension / 2] = f32::from_bits(0x7fc0_0001);
+        floats
+    }
+
+    /// The address of a vecf32 value's first float.
+    fn first_float(value: &Value) -> Result<*const f32, String> {
+        match value {
+            Value::VecF32(vector) => Ok(<[f32]>::as_ptr(vector)),
+            other => Err(format!("the read returned {other:?}")),
+        }
+    }
+
+    /// Whether reading a vector shares it: two reads, counted, allocate nothing
+    /// and return the same floats, not a copy.
+    fn reads_share(read: impl Fn() -> Option<Value>) -> Result<(), String> {
+        let count = counting_allocator::start();
+        let first = read().ok_or("the first read found nothing")?;
+        let second = read().ok_or("the second read found nothing")?;
+        let (allocations, live_bytes) = (count.allocations(), count.live_bytes());
+        drop(count);
+        if allocations != 0 || live_bytes != 0 {
+            return Err(format!(
+                "two reads made {allocations} allocations, {live_bytes} bytes still live"
+            ));
+        }
+        if !ptr::eq(first_float(&first)?, first_float(&second)?) {
+            return Err("the reads returned copies of the vector".into());
+        }
+        Ok(())
+    }
+
+    /// An attribute store holding `vector` as attribute 0 of entity 7.
+    fn store_holding(vector: &[f32]) -> AttributeStore {
+        let mut store = AttributeStore::new();
+        let mut attrs = FxHashMap::default();
+        attrs.insert(7, vec![(0, Value::VecF32(SharedVector::new(vector)))]);
+        store.insert_attrs(&attrs).unwrap();
+        store
+    }
+
+    #[test]
+    fn a_read_shares_the_vector_it_reads() {
+        let vector = floats(768);
+        let value = Value::VecF32(SharedVector::new(&vector));
+        reads_share(|| Some(value.clone())).unwrap();
+
+        let attributes = store_holding(&vector);
+        reads_share(|| attributes.get_attr_by_idx(7, 0)).unwrap();
+        // The batched read, with `out` reserved beforehand: the reservation
+        // is the caller's, not the read's.
+        let out = RefCell::new(Vec::with_capacity(1));
+        reads_share(|| {
+            let mut out = out.borrow_mut();
+            attributes.get_attrs_by_idx_batch_into(&[7], 0, &Value::Null, &mut out);
+            out.pop()
+        })
+        .unwrap();
+    }
+
+    /// The check above fails on a read that copies the vector, and on one that
+    /// allocates even if it frees before the check.
+    #[test]
+    fn the_sharing_check_fails_on_a_read_that_copies() {
+        let attributes = store_holding(&floats(768));
+        let copying = || match attributes.get_attr_by_idx(7, 0)? {
+            Value::VecF32(vector) => Some(Value::VecF32(SharedVector::new(&vector))),
+            other => Some(other),
+        };
+        assert!(reads_share(copying).is_err());
+        let allocating = || {
+            drop(black_box(Vec::<f32>::with_capacity(768)));
+            attributes.get_attr_by_idx(7, 0)
+        };
+        assert!(reads_share(allocating).is_err());
+    }
+
+    /// `heap_size` counts the floats, as before; `amortized_heap_size` counts
+    /// the whole allocation, header included, however many hold it.
+    #[test]
+    fn a_vector_counts_its_whole_allocation_whoever_else_holds_it() {
+        let count = counting_allocator::start();
+        let value = Value::VecF32(SharedVector::new(&floats(768)));
+        let allocated = usize::try_from(count.live_bytes()).unwrap();
+        drop(count);
+        assert_eq!(value.heap_size(), 768 * size_of::<f32>());
+        assert_eq!(value.amortized_heap_size(), allocated);
+        let reader = value.clone();
+        assert_eq!(
+            value.amortized_heap_size(),
+            allocated,
+            "a reader moves nothing"
+        );
+        assert_eq!(reader.amortized_heap_size(), allocated);
+    }
+
+    /// A vector prints as its floats, as main's `Arc<ThinVec<f32>>` did.
+    #[test]
+    fn a_vector_prints_as_its_floats() {
+        let value = Value::VecF32(SharedVector::new(&[1.5, -2.5]));
+        assert_eq!(format!("{value:?}"), "VecF32([1.5, -2.5])");
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Op {
+        Unsigned(u64),
+        Buffer(Vec<u8>),
+    }
+
+    /// The calls an encoder makes on the RDB writer, in order.
+    #[derive(Default)]
+    struct Tape(VecDeque<Op>);
+
+    impl Writer for Tape {
+        fn write_unsigned(
+            &mut self,
+            val: u64,
+        ) {
+            self.0.push_back(Op::Unsigned(val));
+        }
+        fn write_signed(
+            &mut self,
+            _: i64,
+        ) {
+            unreachable!("a vector writes no signed value");
+        }
+        fn write_double(
+            &mut self,
+            _: f64,
+        ) {
+            unreachable!("a vector writes no double");
+        }
+        fn write_buffer(
+            &mut self,
+            data: &[u8],
+        ) {
+            self.0.push_back(Op::Buffer(data.to_vec()));
+        }
+    }
+
+    impl Reader for Tape {
+        fn read_unsigned(&mut self) -> Result<u64, String> {
+            match self.0.pop_front() {
+                Some(Op::Unsigned(v)) => Ok(v),
+                other => Err(format!("expected unsigned, got {other:?}")),
+            }
+        }
+        fn read_signed(&mut self) -> Result<i64, String> {
+            Err("a vector reads no signed value".into())
+        }
+        fn read_double(&mut self) -> Result<f64, String> {
+            Err("a vector reads no double".into())
+        }
+        fn read_buffer(&mut self) -> Result<Vec<u8>, String> {
+            match self.0.pop_front() {
+                Some(Op::Buffer(v)) => Ok(v),
+                other => Err(format!("expected buffer, got {other:?}")),
+            }
+        }
+    }
+
+    /// A vector of edge floats, and the payload main's encoder writes for it:
+    /// the dimension, then each float's bits, little-endian.
+    fn edge_vector() -> (Value, [u8; 28]) {
+        let value = Value::VecF32(SharedVector::new(&[
+            1.5,
+            -2.5,
+            -0.0,
+            f32::INFINITY,
+            f32::from_bits(0x7fc0_0001),
+            f32::from_bits(1),
+        ]));
+        #[rustfmt::skip]
+        let payload = [
+            6, 0, 0, 0,
+            0x00, 0x00, 0xc0, 0x3f, // 1.5
+            0x00, 0x00, 0x20, 0xc0, // -2.5
+            0x00, 0x00, 0x00, 0x80, // -0.0
+            0x00, 0x00, 0x80, 0x7f, // inf
+            0x01, 0x00, 0xc0, 0x7f, // NaN, payload 1
+            0x01, 0x00, 0x00, 0x00, // the smallest subnormal
+        ];
+        (value, payload)
+    }
+
+    /// The bits of a vecf32 value's floats.
+    fn bits(value: &Value) -> Vec<u32> {
+        match value {
+            Value::VecF32(vector) => vector.iter().map(|f| f.to_bits()).collect(),
+            other => panic!("not a vector: {other:?}"),
+        }
+    }
+
+    /// Constraint 21: the RDB bytes of a vector are main's, and decode back
+    /// bit for bit.
+    #[test]
+    fn a_vector_encodes_to_mains_rdb_bytes_and_back() {
+        let (value, payload) = edge_vector();
+        let mut tape = Tape::default();
+        value.encode(&mut tape);
+        assert_eq!(
+            tape.0,
+            [
+                Op::Unsigned(si_type::T_VECTOR_F32),
+                Op::Buffer(payload.to_vec())
+            ]
+        );
+        let count = counting_allocator::start();
+        let decoded = Value::decode(&mut tape).unwrap();
+        assert_eq!(
+            count.allocations(),
+            1,
+            "the floats go straight into the vector"
+        );
+        assert!(tape.0.is_empty());
+        assert_eq!(bits(&decoded), bits(&value));
     }
 }

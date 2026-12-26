@@ -13,7 +13,7 @@ This project is the top of a stack:
 - [`../effects_codec`](../effects_codec) proves the records survive the trip through bytes;
 - [`../id_space`](../id_space) and [`../pending_commit`](../pending_commit) prove the id allocator and the master's commit.
 
-The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv). This README explains *what* is proven and *why it matters*.
+The Lean↔Rust map is the `-- RUST` comments in the Lean files. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -68,7 +68,7 @@ No: `no_spurious_resync`. If the replica is in sync and the write is well formed
 - no id is both created and deleted in the same write (`disjoint`);
 - every id is below `ID_LIMIT` (`inLimit`, from #2911).
 
-`disjoint` is an assumption, not a derived fact. In the engine, a node created and deleted in one query is unwound out of `Pending`, and `digest_cancelled` is the emitter path that can ship it as a separate create/delete pair. The model does not include `digest_cancelled`. See [What the model does not cover](#what-the-model-does-not-cover) for the open schema-only gap (W2-effects-1).
+`disjoint` is an assumption, not a derived fact. In the engine, a node created and deleted in one query is unwound out of `Pending`, and `digest_cancelled` is the emitter path that can ship it as a separate create/delete pair. The model does not include `digest_cancelled`.
 
 ## The headline theorems
 
@@ -99,7 +99,7 @@ No: `no_spurious_resync`. If the replica is in sync and the write is well formed
 
 This project found no bugs in the Rust. It did find a bug in its own first draft (the boundary, step 6 above).
 
-One open bug sits exactly in its assumptions: **W2-effects-1**, a write that only registers a name ships no payload (see [`../effects_emit_apply`](../effects_emit_apply)). The model here assumes every modifying write produces a payload, so `emit_apply` neither proves nor refutes it.
+The model here assumes every modifying write produces a payload; since #4403 the commit runs the emitter on every commit, so a write that only registers a name ships it (`commitShips_eq`, `gate_ships_schema_only` in [`../effects_emit_apply`](../effects_emit_apply)).
 
 ## Files
 
@@ -108,35 +108,33 @@ One open bug sits exactly in its assumptions: **W2-effects-1**, a write that onl
 | `FalkorReplication.lean` | A short header, the whole model (`GState`, `Pending`, `commit`, `emit`, `Record`, `applyRec`, `Batch.verify`), `emit_apply`, the stream and state-machine theorems, the `#guard` sanity checks, and the refinement theorems to `Faithful.lean` and `effects_emit_apply` |
 | `Faithful.lean` | Faithful copies of the engine steps the model abstracts: `intern`, `verify_id`, `apply_add_schema`, `IdSpace::reserve` on a fresh batch, and the `live`/`recycled` half of `IdSpace` |
 | `Guard.lean` | `src/divergence_guard.rs`: `is_replayed`, `on_failure`, `force_full_resync`, `master_address`, `log_payload`, `clip` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile requires [`../effects_emit_apply`](../effects_emit_apply) as a path dependency, so the grouping loop `FalkorEA.memoGroup` is imported rather than copied.
 
 ## Coverage
 
-`COVERAGE.tsv` has 60 rows: `emit.rs` (16), `apply.rs` (17), `format.rs` (8), `id_space.rs` (6), `divergence_guard.rs` (6), `graph.rs` (4), `commit.rs` (2), `pending.rs` (1).
+The project has 42 coverage rows: `emit.rs` (9), `apply.rs` (14), `format.rs` (5), `id_space.rs` (4), `divergence_guard.rs` (6), `graph.rs` (4).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 57 |
-| MODELLED | 2 |
-| NOT COVERED | 1 |
+| PROVEN | 42 |
 
-- **MODELLED:** `Pending::commit` and `CommitOp::next` are the abstract `commit` here. Their faithful models are PROVEN in `pending_commit`; the emit gate in `CommitOp::next` is covered by `effects_emit_apply` (`commitShips_eq_iff`).
-- **NOT COVERED:** `CommitOp::new`, an operator constructor, is outside this abstract model (PROVEN in `pending_commit`).
+`Pending::commit` and `CommitOp::next` are the abstract `commit` here; their faithful models are in `pending_commit` and the emit gate in `CommitOp::next` is covered by `effects_emit_apply` (`commitShips_eq`). `Graph::delete_nodes` (#3751 moved its native-index staging, which touches no id-space state) keeps its id-space model `deleteOne` / `deleteOne_refines`.
 
-`bash proofs/coverage.sh` counts each function once, in its best bucket across projects, so these three are PROVEN repo-wide.
+`bash proofs/coverage.sh` counts each function once, in its best bucket across projects.
 
 ## What the model does not cover
 
 - **Only nodes and schema.** `Record` here has schema registration, node create and node delete. Edges, `UPDATE_NODE`/`UPDATE_EDGE`, `SET_LABELS`/`REMOVE_LABELS`, index and constraint DDL, and `digest_cancelled`'s create/delete pairs are not modelled. The liveness checks #3022 added to those arms are proven separately in `effects_emit_apply` (`apply_wf`); on the arms modelled here they change nothing.
-- **Cancelled entities and schema-only writes are two separate boundaries.** (1) Cancelled entities: `PendingWF.disjoint` only says no id is in both the create and delete lists; it cannot see entities already unwound out of `Pending`, and the model omits `digest_cancelled`'s records. (2) Schema-only writes: `disjoint` does not exclude them (it holds trivially when both id lists are empty); the payload assumption does, since the model assumes every modifying write produces a payload (`commit_and_replicate` logs a warning and returns when `wq.modified` is set but `effects_buffer` is `None`; the `build_effects` gate is `REPLICATION_CONSUMERS || AOF`, evaluated when the query starts). W2-effects-1 shows that assumption is false today for writes whose only effect is a new name.
+- **Cancelled entities and schema-only writes are two separate boundaries.** (1) Cancelled entities: `PendingWF.disjoint` only says no id is in both the create and delete lists; it cannot see entities already unwound out of `Pending`, and the model omits `digest_cancelled`'s records. (2) Schema-only writes: `disjoint` does not exclude them (it holds trivially when both id lists are empty); the payload assumption does, since the model assumes every modifying write produces a payload (`commit_and_replicate` logs a warning and returns when `wq.modified` is set but `effects_buffer` is `None`; the `build_effects` gate is `REPLICATION_CONSUMERS || AOF`, evaluated when the query starts). Since #4403 the emitter runs on every commit with `build_effects` set (`commitShips_eq` in `effects_emit_apply`), so a write whose only effect is a new name ships a payload.
 - **Bytes.** This model works on `Record`, not bytes. The byte codec is proven in `effects_codec` (`readRecord_encRecord_wf`); the two are not linked by a theorem.
 - **Transport.** Redis replication delivers payloads in order; `GRAPH.EFFECT` is atomic because the graph is rolled back on any error. Both are taken as given.
 - **The master's own id check.** Since #2846 the master also verifies its id space at commit. That it never refuses a well-formed write is not proven here (the id-space half is in `id_space`).
 - **The id-space model.** `idsOf` models `IdSpace::reserve` on the first batch of a version, where `quarantined` is empty; `Faithful.reserveQ` is the full `reserve` (`reserveQ_nil`, `reserveQ_mem`: a later batch still issues only free or fresh ids). The replica never reserves. `deleteOne_refines_live` discharges `deleteOne_refines`' `1 ≤ live` premise for ids below the entry boundary, and `IdLink.deleteOne_refines_idspace` (Lake dependency on `proofs/id_space`) for every live id.
 - **A replica that attaches mid-query.** Whether to build effects is decided when the query starts; such a replica is covered by its full sync, not by this model.
-- **Faithfulness of `emit` and `applyRec` to the Rust.** The refinement theorems cover the steps listed above; the rest is a correspondence to review against the Rust, clause by clause, using `COVERAGE.tsv`.
+- **Faithfulness of `emit` and `applyRec` to the Rust.** The refinement theorems cover the steps listed above; the rest is a correspondence to review against the Rust, clause by clause, using the coverage rows.
 
 ## Build and check
 
@@ -148,7 +146,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `effects/v3/emit.rs`, `effects/v3/apply.rs`, `effects/v3/format.rs`, `id_space.rs`'s reserve/create/release/verify, or `src/divergence_guard.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

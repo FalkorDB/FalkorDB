@@ -96,6 +96,10 @@ def bVecPart (ft : Nat) : Blk (Option VecT) where
 
 abbrev OptsT := TextT × Option VecT
 
+-- RUST graph/src/effects/v3/records.rs `IndexFieldOptions::none_given` [PROVEN] RecOpts.bOpts with text = all-none (default TextT); bOpts.rt via readRecord_encRecord
+-- RUST graph/src/effects/v3/records.rs `<IndexFieldOptions as EffectEncodeSized<3>>::encode_sized` [PROVEN] RecOpts.bOpts/bText/bVecPart/bSim: bOpts.rt; bSim_lossy (similarity normalised: also seen in wave 1)
+-- RUST graph/src/effects/v3/records.rs `<IndexFieldOptions as EffectDecodeSized<3>>::decode_sized` [PROVEN] RecOpts.bOpts dec: bOpts.rt, bVecPart.rt
+-- RUST graph/src/effects/mod.rs `EffectEncodeSized::encode_sized` [PROVEN] trait decl; impls: bOpts (IndexFieldOptions), AttrValues (bRows)
 /-- `IndexFieldOptions::encode_sized(buf, field_type)` / `decode_sized(r, field_type)`. -/
 def bOpts (utf8 : Bytes → Bool) (ft : Nat) : Blk OptsT := (bText utf8).seq fun _ => bVecPart ft
 

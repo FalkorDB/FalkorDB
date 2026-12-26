@@ -40,6 +40,7 @@ structure JsonEnv (F F32 : Type) where
 
 variable {F F32 : Type} (E : JsonEnv F F32)
 
+-- RUST graph/src/runtime/value.rs `write_json_string` [PROVEN] Json.writeJsonString: writeJsonString_plain
 /-- `write_json_string` (value.rs): `"` ++ escaped chunks ++ `"`. -/
 def writeJsonString (s : String) : String := "\"" ++ E.escape s ++ "\""
 
@@ -65,6 +66,7 @@ structure EntityR where
   rel : Nat → String            -- the `Relationship` arm
 
 mutual
+-- RUST graph/src/runtime/value.rs `<Value as DisplayJson>::fmt_json` [PROVEN] Json.fmtS/fmtJson (all arms; f64/f32 Display, escape, runtime accessors in JsonEnv structure): fmt_float_nonfinite, fmt_float_finite, fmt_list, fmt_node, fmt_rel, fmtS_entityFree
 /-- `impl DisplayJson for Value::fmt_json` (value.rs), arm by arm; the entity arms
 call `R` (instantiated below with the real `write_node_json` / relationship arm). -/
 def fmtS (R : EntityR) : W F F32 → String
@@ -95,6 +97,7 @@ def fmtM (R : EntityR) : List (String × W F F32) → List String
   | (k, v) :: kvs => (writeJsonString E k ++ ":" ++ fmtS R v) :: fmtM R kvs
 end
 
+-- RUST graph/src/runtime/value.rs `write_node_json` [PROVEN] Json.writeNodeJson: writeNodeJson_includeType, writeNodeJson_depth
 /-- `write_node_json` (value.rs) given the renderer for attribute values. -/
 def writeNodeJson (R : EntityR) (id : Nat) (includeType : Bool) : String :=
   "{" ++ (if includeType then "\"type\":\"node\"," else "") ++
@@ -120,14 +123,17 @@ def renderers : Nat → EntityR
 /-- `fmt_json` itself (value.rs) at depth 2 (value → entity → attribute values). -/
 def fmtJson (v : W F F32) : String := fmtS E (renderers E 2) v
 
+-- RUST graph/src/runtime/value.rs `DisplayJson::fmt_json` [PROVEN] Json.DisplayJson class (single impl fmtJson): displayJson_eq
 /-- `DisplayJson` (trait value.rs): the single impl is `fmtJson`. -/
 class DisplayJson (α : Type) where
   fmtJson : α → String
 
 
+-- RUST graph/src/runtime/value.rs `Value::to_json_string::<JsonWrapper as fmt::Display>::fmt` [PROVEN] Json.jsonWrapperFmt: jsonWrapperFmt_eq
 /-- `Value::to_json_string` (value.rs) wraps the value in `JsonWrapper` whose
 `Display::fmt` (:1431) calls `fmt_json`; `to_string()` collects that output. -/
 def jsonWrapperFmt (v : W F F32) : String := DisplayJson.fmtJson (self := ⟨fmtJson E⟩) v
+-- RUST graph/src/runtime/value.rs `Value::to_json_string` [PROVEN] Json.toJsonString: toJsonString_eq
 def toJsonString (v : W F F32) : String := jsonWrapperFmt E v
 
 /-! ## Theorems -/

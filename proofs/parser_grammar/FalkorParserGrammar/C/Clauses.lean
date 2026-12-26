@@ -184,6 +184,7 @@ def dotChain : Nat → ET → P ET
 that opened a nested expression must have opened it with `(` — the tree is a `Paren`. -/
 def rejectUnparenP (t : ET) : P Unit := if t.root = .paren then pure () else fail
 
+-- RUST graph/src/parser/cypher.rs `Parser::expect_property_after_paren` [PROVEN] C.Clauses expectDotP (inside targetP): C.ClausesG2 targetP_sound (GTarget.paren needs `.` after the `)`), Clauses.set_paren_needs_dot, ClauseBugs set_paren_target_refused (#3300)
 /-- `expect_property_after_paren` (cypher.rs, #3300): a parenthesised target is only
 the subject of a property lookup, `(n).x`, so the `)` must be followed by `.`. -/
 def expectDotP : P Unit := do
@@ -201,6 +202,7 @@ def targetP (o : Oracle) : P ET := do
     pure e
   else pure r.1
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_update_target` [PROVEN] C.Clauses updateTargetP (target + `.prop` chain, `(expr, has_properties)`), C.ClausesG2 updateTargetP_sound (GUpdate), C.ClausesNP np_updateTargetP; the depth charges only add failures: proofs/lexer updateTarget_bounded (new in #2900)
 /-- `parse_update_target` (cypher.rs, new in #2900): what a `SET` / `REMOVE` item
 updates, an expression with an optional `.prop.prop...` chain, and whether a chain was present.
 The depth charges (`check_depth` on the target and after each lookup) only add failures, so

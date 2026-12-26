@@ -31,6 +31,8 @@ inductive DErr where
   | implausible (count remaining : Nat)
   | badString
   | badValueType (t : Nat)
+  /-- `DecodeError::TooDeep` (#4471): an array inside `MAX_VALUE_NESTING` open frames. -/
+  | tooDeep
   | badOpcode (t : Nat)
   | emptyRecord (op : Nat)
   | badBool (v : Nat)
@@ -121,6 +123,9 @@ theorem unle_lt (bs : Bytes) : unle bs < 2 ^ (8 * bs.length) := by
 def take (n : Nat) : R Bytes := fun r =>
   if r.length < n then .error (.eof n r.length) else .ok (r.take n, r.drop n)
 
+-- RUST graph/src/effects/reader.rs `Reader::u16` [PROVEN] rdU 2: u16_w16, rdU_noPanic
+-- RUST graph/src/effects/reader.rs `Reader::u32` [PROVEN] rdU 4: u32_w32, rdU_noPanic
+-- RUST graph/src/effects/reader.rs `Reader::u64` [PROVEN] rdU 8: u64_w64, rdU_noPanic
 /-- `take_array::<k>` + `from_le_bytes`. -/
 def rdU (k : Nat) : R Nat := do
   let bs ← take k
@@ -149,10 +154,16 @@ theorem rdU_le {k n : Nat} (h : n < 2 ^ (8 * k)) (rest : Bytes) :
     rdU k (le k n ++ rest) = .ok (n, rest) := by
   simp [rdU, take_append' (le k n) rest (le_length k n), unle_le_of_lt h]
 
+-- RUST graph/src/effects/writer.rs `EffectWrite::u8` [PROVEN] w8 = le 1: u8_w8, unle_le_of_lt
 /-- `writer.rs` widths: `buf.u8`, `u16`, `u32`/`schema_id`, `u64`/`i64`/`f64`. -/
 def w8 (n : Nat) : Bytes := le 1 n
+-- RUST graph/src/effects/writer.rs `EffectWrite::u16` [PROVEN] w16 = le 2: u16_w16
 def w16 (n : Nat) : Bytes := le 2 n
+-- RUST graph/src/effects/writer.rs `EffectWrite::u32` [PROVEN] w32 = le 4: u32_w32
 def w32 (n : Nat) : Bytes := le 4 n
+-- RUST graph/src/effects/writer.rs `EffectWrite::i64` [PROVEN] w64 of two's-complement bits: i64_w64
+-- RUST graph/src/effects/writer.rs `EffectWrite::f64` [PROVEN] w64 of the bit pattern: i64_w64, decodeV_encV (float arm)
+-- RUST graph/src/effects/writer.rs `EffectWrite::u64` [PROVEN] w64 = le 8: u64_w64
 def w64 (n : Nat) : Bytes := le 8 n
 
 theorem u8_w8 {n : Nat} (h : n < 2 ^ 8) (rest : Bytes) : u8 (w8 n ++ rest) = .ok (n, rest) :=
@@ -174,8 +185,10 @@ UTF-8 validity is a parameter: Rust `String`s are valid by construction, so the
 encoder only ever feeds `from_utf8` a valid body; which validator is used does
 not matter to any theorem here. -/
 
+-- RUST graph/src/effects/writer.rs `EffectWrite::string` [PROVEN] wString: rString_wString
 def wString (s : Bytes) : Bytes := w64 (s.length + 1) ++ s ++ [0]
 
+-- RUST graph/src/effects/reader.rs `Reader::string` [PROVEN] rString: rString_wString, rString_noPanic, rString_consumes
 def rString (utf8 : Bytes → Bool) : R Bytes := do
   let len ← u64
   if len = 0 then fail .badString else

@@ -102,9 +102,10 @@ RULES = {
 
 STYLE = """
 :root{--bg:#fff;--fg:#1b1d22;--muted:#5d6470;--line:#d9dce1;--card:#f6f7f9;--accent:#3a5bd9;
---base:#8a919c;--red:#c62828;--green:#2e7d32;--amber:#a15c00}
+--base:#8a919c;--red:#c62828;--green:#2e7d32;--amber:#a15c00;--violet:#7b3fbf}
 @media (prefers-color-scheme:dark){:root{--bg:#121417;--fg:#e6e8eb;--muted:#9aa1ab;--line:#2c3036;
---card:#1a1d21;--accent:#8ea6ff;--base:#7d848e;--red:#ef7070;--green:#6fcf75;--amber:#e0a84a}}
+--card:#1a1d21;--accent:#8ea6ff;--base:#7d848e;--red:#ef7070;--green:#6fcf75;--amber:#e0a84a;
+--violet:#b794f6}}
 body{margin:0 auto;max-width:1200px;padding:0 16px 48px;background:var(--bg);color:var(--fg);
 font:14px/1.45 system-ui,sans-serif}
 header{display:flex;gap:16px;padding:12px 0;border-bottom:1px solid var(--line);margin-bottom:12px}
@@ -115,7 +116,7 @@ td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 12px 10px;
 margin:12px 0}.muted,.rules{color:var(--muted)}code{font-size:12px;word-break:break-all}
 .green,.pass,.improvement{color:var(--green)}.red,.regression{color:var(--red)}
-.error,.skipped,.info{color:var(--amber)}label{margin-right:12px}input[type=radio]{margin:0 4px 0 0}
+.error,.skipped,.info{color:var(--amber)}.broken{color:var(--violet)}label{margin-right:12px}input[type=radio]{margin:0 4px 0 0}
 svg .c{fill:none;stroke:var(--accent);stroke-width:1.5}svg .b{fill:none;stroke:var(--base);
 stroke-width:1.5;stroke-dasharray:3 2}svg circle.c,svg circle.b{stroke:none}svg circle.c{fill:var(--accent)}
 svg circle.b{fill:var(--base)}svg .m{stroke:var(--line)}svg circle.regression{fill:var(--red)}svg circle.improvement{fill:var(--green)}
@@ -146,7 +147,10 @@ def esc(value: object) -> str:
 
 
 def state(value: object) -> str:
-    """A status or verdict as a CSS class: only the ones the stylesheet knows."""
+    """A status or verdict as a CSS class: only the ones the stylesheet knows. A check shown as
+    "broken (baseline too)" (report.shown_verdict) is `broken`."""
+    if value == report.BROKEN_BASELINE_TOO:
+        return "broken"
     return value if isinstance(value, str) and value in KNOWN_STATES else "error"
 
 
@@ -288,9 +292,11 @@ def side(night: dict, which: str) -> str:
     )
 
 
-# How bad a verdict is, as the night's status ranks them: a regression (red) outranks an error.
+# How bad a shown verdict is, as the night's status ranks them: a regression (red) outranks an
+# error. A break the baseline shares too ranks below an error: it was measured and is no worse
+# than the baseline, while an error left something unmeasured that may hide a regression.
 # Anything else is not a verdict the contract knows, and reads as an error.
-VERDICT_RANK = {"pass": 0, "error": 1, "regression": 2}
+VERDICT_RANK = {"pass": 0, report.BROKEN_BASELINE_TOO: 1, "error": 2, "regression": 3}
 
 
 def index_column(check: str) -> str:
@@ -300,11 +306,13 @@ def index_column(check: str) -> str:
 
 
 def index_cell(column: str, verdicts: list[tuple[str, object]]) -> str:
-    """One run's cell in one column: its check's verdict, or for a column that holds several
-    checks the worst of them, each check's verdict in the title."""
+    """One run's cell in one column: its check's shown verdict (report.shown_verdict), or for a
+    column that holds several checks the worst of them, each check's in the title."""
     if not verdicts:
         return "<td></td>"
-    worst = max((v for _, v in verdicts), key=lambda v: VERDICT_RANK.get(str(v), 1))
+    worst = max(
+        (v for _, v in verdicts), key=lambda v: VERDICT_RANK.get(str(v), VERDICT_RANK["error"])
+    )
     if [name for name, _ in verdicts] == [column]:
         return f"<td class={state(worst)}>{esc(worst)}</td>"
     each = ", ".join(f"{name} {verdict}" for name, verdict in sorted(verdicts, key=lambda e: e[0]))
@@ -320,7 +328,9 @@ def runs_page(runs: list[Run], scopes: list[str]) -> str:
     for run, each in reversed(list(zip(runs, named, strict=True))):
         verdicts: dict[str, list[tuple[str, object]]] = {}
         for c in each:
-            verdicts.setdefault(index_column(c["check"]), []).append((c["check"], c.get("verdict")))
+            verdicts.setdefault(index_column(c["check"]), []).append(
+                (c["check"], report.shown_verdict(c))
+            )
         cells = "".join(index_cell(c, verdicts.get(c, [])) for c in checks)
         lines.append(
             f"<tr data-scope=s{scopes.index(run.scope)}><td><a href='run/{run.folder}.html'>"
@@ -453,9 +463,10 @@ def run_page(run: Run, data_href: str, data: Path, unlisted_root: str = "") -> s
     cards = []
     for check in checks:
         name, verdict = str(check.get("check")), check.get("verdict")
+        shown = report.shown_verdict(check)  # the card below still follows the stored verdict
         rules = RULES.get(name)
         body = [
-            f"<h2>{esc(name)} <span class={state(verdict)}>{esc(verdict)}</span>"
+            f"<h2>{esc(name)} <span class={state(shown)}>{esc(shown)}</span>"
             + (" · confirmed" if check.get("confirmed") else "")
             + "</h2>"
         ]
@@ -463,6 +474,10 @@ def run_page(run: Run, data_href: str, data: Path, unlisted_root: str = "") -> s
             body.append(f"<p>{esc(report.one_line(check.get('summary'), ''))}</p>")
         if check.get("error"):
             body.append(f"<p class=error>error: {esc(report.one_line(check.get('error'), ''))}</p>")
+        if check.get("incomplete"):  # a regression outranks an error: its unmeasured parts are here
+            text = report.one_line(check.get("incomplete"), "")
+            style = "rules" if verdict == "pass" else "error"  # a pass only cut improvements
+            body.append(f"<p class={style}>incomplete: {esc(text)}</p>")
         if verdict in FAILING:
             body.append(broken_html(check))
             body.append(regressions(run, check))

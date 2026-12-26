@@ -52,6 +52,8 @@ Grouping (`GroupKey`) puts rows in a `HashMap`. The `HashMap` contract is that e
 | `main_hash_consistent` | `sort_cmp`-equal ⇒ equal hash words (the `GroupKey` `HashMap` contract) | `Main.lean` |
 | `main_nans_one_key` | All NaNs (any sign, any payload) are one key and one hash, for floats and vector components | `Main.lean` |
 | `signed_zeros_apart` | Float `-0.0` and `0.0` are one key; inside vectors and points they stay apart, as in C | `Main.lean` |
+| `keyWords_consistent`, `distinctFrom_eq_scan`, `distinctFrom_spec` | `list.dedup` and `list.insertListElements` without duplicates (#4236): `sort_cmp`-equal elements write equal hash words, also when one is too large to hash, so the hashed path returns exactly what a scan returns, for every hasher; nothing distinct is dropped and no duplicate is kept | `Dedup.lean` |
+| `scMain_ptr_eq_arm` | The `Arc::ptr_eq` arms of `sort_cmp` (#4236) answer what the walk would: `Equal` for a value against itself | `Main.lean` |
 | `scMain_fixes_2891` | The exact inputs from issue #2891 are now ordered correctly | `Main.lean` |
 | `list_fst_eq_lex` | The ordering half of `compare_list` is plain lexicographic order, whatever its four counters do: lists were never the problem, maps were | `Model.lean` |
 | `roundF_exact` | Every integer with \|i\| < 2⁵³ is exactly representable as `f64` | `Model.lean` |
@@ -85,7 +87,7 @@ Since then:
 
 - the float model has NaN sign and payload and `-0.0`;
 - the assumption is the proven theorem `main_hash_consistent`;
-- results that still rest on an unproven assumption are tagged **CONDITIONAL** in `COVERAGE.tsv` across the repo.
+- results that still rest on an unproven assumption are tagged **CONDITIONAL** in the coverage rows across the repo.
 
 ## Files
 
@@ -94,26 +96,17 @@ Since then:
 | `Model.lean` | `V`, the type order (`Tag`, `orderTag`), the `compare_value` model, `compare_list`/`compare_map`, `PartialEq`, `Hash`, FxHasher; counterexamples |
 | `SortCmp.lean` | `sort_cmp` (`SC.sc`), well-formedness `wf`, and the induction `sc_laws` |
 | `Main.lean` | `sort_cmp` as on main (`scMain`), its total order, the sort call sites, hash consistency, NaN and signed-zero theorems |
+| `Dedup.lean` | `distinct_from` in `functions/list.rs` (scanned and hashed paths), its `DedupKey` and `within_budget` |
 | `Glue.lean` | Small `value.rs` glue: `clone`, `get_type`, `name`, `DeletedNode::new`, the deduper |
+| `Pinned.lean` | Facts one-token edits of the model used to slip past: null/disjoint answers of list and map `=`, the type-order table, `wf`/`sane` hold for ordinary values, relationship endpoints in JSON |
 | `Json.lean` | JSON output of values (`toJsonString`, node/relationship JSON) |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Shared foundations (the float model `F`, `fpcmp`, i64 helpers, comparator laws `Lw`/`thn`/`lexA`) come from [`../core`](../core).
 
 ## Coverage
 
-Line numbers (`COVERAGE.tsv` and the mapping tables in the Lean headers) are re-pinned to main 5c7af54f2 by function name.
-
-`COVERAGE.tsv` has 83 rows, mostly `value.rs`:
-
-| Bucket | Rows |
-|---|---|
-| PROVEN | 37 |
-| MODELLED | 2 |
-| NOT COVERED | 44 |
-
-- **MODELLED:** `compare_vecf32` and `first_difference` are modelled here and proven in `value_math` (`chunked_eq_firstDiff`).
-- **NOT COVERED:** mostly geometry and accessors (`Point::distance`, `get_numeric`, …), which are outside this project's question. Some are proven in other projects; `bash proofs/coverage.sh` counts each function once, in its best bucket.
+The project has 43 coverage rows, mostly `value.rs` (plus `batch.rs`'s row compare and `list.rs`'s `distinct_from`, `DedupKey` and `within_budget`), all PROVEN. `compare_vecf32` and `first_difference` are modelled here and their chunked scan is proven in `value_math` (`chunked_eq_firstDiff`); geometry and accessors (`Point::distance`, `get_numeric`, …) are proven in other projects.
 
 ## What the model does not cover
 
@@ -132,7 +125,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `value.rs`, `ops/sort.rs`, `batch.rs` or `vectorized.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

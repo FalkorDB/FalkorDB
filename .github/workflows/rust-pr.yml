@@ -42,6 +42,9 @@ jobs:
       pull-requests: read
     outputs:
       file_changed: ${{ steps.check.outputs.changed }}
+      # 'true' when the pull request changes the Jepsen test or its workflow: the
+      # `jepsen` job then runs it on the pull request's image.
+      jepsen_changed: ${{ steps.check.outputs.jepsen }}
       # One key for every per-run tag: `pr-<N>` on a pull request (byte-identical
       # to what this workflow produced before) and `mg-<sha>` in the queue. The
       # runtime images are `rc-<ci_key>-<server>`, the toolchain is `<ci_key>`.
@@ -64,6 +67,10 @@ jobs:
       # from this repository: the release gate runs only for those, since its
       # VM gets compute write access.
       same_repo: ${{ steps.fork.outputs.same_repo }}
+      # 'true' when every changed file is an agent instruction file (the
+      # pattern in the `check` step): nothing the engine builds or runs changed,
+      # so the code jobs skip and ci-gate accepts their skips.
+      agent_only: ${{ steps.check.outputs.agent_only }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -143,13 +150,36 @@ jobs:
           # takes SIGPIPE, and the pipeline reports 141 — so a real toolchain
           # change reads as changed=false, non-deterministically, depending on
           # whether the diff filled the pipe buffer first.
+          # --no-renames: a file renamed into an agent path (src/a.rs -> CLAUDE.md)
+          # must list its old path too, or the move would read as agent-only.
           # shellcheck disable=SC2086
-          git diff --name-only $RANGE > /tmp/changed-files.txt
+          git diff --name-only --no-renames $RANGE > /tmp/changed-files.txt
           echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
           if grep -qE "$PATTERN" /tmp/changed-files.txt; then
             echo "changed=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "changed=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(tests/jepsen/|\.github/workflows/jepsen\.yml$)' /tmp/changed-files.txt; then
+            echo "jepsen=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "jepsen=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+          # Agent instruction files: the files that tell a coding agent or a
+          # reviewer what to do, and that no build, test or image reads. True
+          # only for a non-empty list in which every file matches; an empty
+          # list (nothing resolved) must not read as "only agent files".
+          # `grep -q -v` succeeds when some file does NOT match. .claude/ is
+          # included: proof-impact's re-prove reads .claude/skills/proofs, but
+          # it runs only when a verified function changed, and an agent-only
+          # pull request changes none.
+          # Keep in step with paths-ignore in codeql.yml and the pattern in
+          # rust-push.yml's promote-edge.
+          AGENT_PATTERN='^((.*/)?CLAUDE\.md|REVIEW\.md|(.*/)?AGENTS\.md|\.claude/.*|\.github/copilot-instructions\.md|\.github/instructions/.*)$'
+          if [ -s /tmp/changed-files.txt ] && ! grep -qvE "$AGENT_PATTERN" /tmp/changed-files.txt; then
+            echo "agent_only=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "agent_only=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # Infrastructure changes from a fork are refused rather than handled.
@@ -292,42 +322,26 @@ jobs:
     # build-toolchain.yml only uses the auto-injected GITHUB_TOKEN; no
     # custom secrets to forward, so we don't need `secrets: inherit`.
 
-  # Flow-test file split, shared by the image-free tier below and by the
-  # RC pipeline. One definition; both callers read the same buckets.
-  flow-test-matrix:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      services_files: ${{ steps.set-matrix.outputs.services_files }}
-      spawn_files: ${{ steps.set-matrix.outputs.spawn_files }}
-      test_files: ${{ steps.set-matrix.outputs.test_files }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Generate test matrix
-        id: set-matrix
-        run: |
-          python3 tests/flow/test_matrix_split.py >> $GITHUB_OUTPUT
-
   # The CI suites. One definition; the vehicle is what changes between events.
   ci-pipeline:
-    needs: [check-files, docker, flow-test-matrix]
+    needs: [check-files, docker]
     if: >-
       ${{ !cancelled()
-          && (needs.docker.result == 'success' || needs.docker.result == 'skipped')
-          && needs.flow-test-matrix.result == 'success' }}
+          && needs.check-files.outputs.agent_only != 'true'
+          && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     uses: ./.github/workflows/_ci-pipeline.yml
     permissions:
       contents: read
       packages: write
+      # select-tests (FalkorDB/auryn-test-impact) deletes the graph's older cache entries
+      actions: write
     with:
       ci_key: ${{ needs.check-files.outputs.ci_key }}
       commit_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       build_image: ${{ needs.check-files.outputs.toolchain_tag }}
-      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
-      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
-      test_files: ${{ needs.flow-test-matrix.outputs.test_files }}
+      # Only a pull request runs a selection of the flow files; the merge
+      # queue runs them all (ci-gate checks it).
+      select_tests: ${{ github.event_name == 'pull_request' }}
       # The image vehicle only in the queue, and only from a branch that can
       # push. A fork pull request runs the artifact vehicle and nothing else.
       use_image: ${{ github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -343,7 +357,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -373,38 +387,6 @@ jobs:
           cargo run --locked --manifest-path native-deps/Cargo.toml -- lock --check
       - name: Server pins agree across Dockerfiles
         run: build/check-server-pins.sh
-  native-index:
-    # The native index (`index-falkordb`) is off by default, so `lint` and
-    # `coverage` never compile it: its unit tests and its lints run only here.
-    # The flow suites under the flag run in ci-pipeline's `nextgen-index-ledger`.
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    container: ${{ needs.check-files.outputs.toolchain_tag }}
-    needs:
-      - check-files
-      - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "native-index"
-      - name: Lint
-        # Both packages by name: with none selected, clippy lints only the root
-        # package's targets, and graph's tests are where most of the index's
-        # code under the flag lives.
-        run: |
-          CXX=clang++-23 cargo clippy -p falkordb-rs -p graph --all-targets --features index-falkordb -- -D warnings
-      - name: Unit tests
-        # The doctests link GraphBLAS's bundled zstd and the zstd-sys crate together, and
-        # both define the zstd error helpers: the same link flag `coverage` and `fuzz` pass.
-        env:
-          RUSTFLAGS: "-C link-arg=-Wl,--allow-multiple-definition"
-          RUSTDOCFLAGS: "-C link-arg=-Wl,--allow-multiple-definition"
-        run: cargo test -p graph --features index-falkordb
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -412,7 +394,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     permissions:
       contents: read
     steps:
@@ -453,7 +435,7 @@ jobs:
           lcov --ignore-errors unused -r codecov-unit.txt.all -o codecov-unit.txt
           . /data/venv/bin/activate
           pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
-          TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          pytest tests/tck/test_tck.py -s
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov.txt.all
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
@@ -472,11 +454,13 @@ jobs:
 
   # The macOS module, falkordb-macos-arm64v8.so: built natively, checked to
   # stand alone, tested, and uploaded. In the merge queue, so every commit that
-  # lands on a trunk has one, and a release publishes that file instead of
-  # rebuilding it (#3893). A pull request runs it only when
+  # lands on a trunk has one (except one that changes only agent files, which
+  # release-tag.yml's rebuild covers), and a release publishes that file instead
+  # of rebuilding it (#3893). A pull request runs it only when
   # labelled `ci-macos` (read from the event, so push after adding the label).
   macos:
-    if: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-macos') }}
+    needs: check-files
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-macos')) }}
     uses: ./.github/workflows/_build-macos.yml
     permissions:
       contents: read
@@ -488,7 +472,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -511,7 +495,7 @@ jobs:
           cargo build --features fuzz
           . /data/venv/bin/activate
           mkdir -p fuzz/corpus/fuzz_target_runtime/
-          TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          pytest tests/tck/test_tck.py -s
           # cargo-fuzz sets its own RUSTFLAGS (sanitizer), which replaces the
           # .cargo/config.toml flags; repeat the duplicate-symbol allowance so
           # the embedded libredisearch_rs.a (its own std) links. cargo-fuzz
@@ -564,7 +548,8 @@ jobs:
   # registered check, gated, with the re-runs a night has) on the queue's image
   # rc-mg-<sha>-valkey, against the newest release on that line. `perf-cov`
   # (benchmark-cov.yml): callgrind instructions and allocated bytes of the same
-  # image against the same line. ci-gate requires both there and accepts
+  # image against the same line. ci-gate requires both there (unless the run
+  # is agent-only) and accepts
   # `skipped` everywhere else: nothing runs on a pull request or on main's
   # queue, and nothing at tagging.
   #
@@ -617,13 +602,29 @@ jobs:
       gate: true
     secrets: inherit
 
+  # The Jepsen test (jepsen.yml) runs nightly on main's image. A pull request
+  # that changes it runs it here too, shorter, on the pull request's own rc
+  # image, so a harness change is seen to work before its first night. Only for
+  # a pull request from this repository, which is the one that publishes an rc
+  # image. Not one of ci-gate's needs: its failure shows as a red check on the
+  # pull request, and the code it tests is the night's to judge.
+  jepsen:
+    needs: [check-files, ci-pipeline]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.check-files.outputs.jepsen_changed == 'true' && needs.check-files.outputs.same_repo == 'true' && needs.ci-pipeline.result == 'success' }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/jepsen.yml
+    with:
+      image: ghcr.io/falkordb/falkordb-server:rc-${{ needs.check-files.outputs.ci_key }}-valkey
+
   # One Chat line per merge-queue run in which the bundled browser failed: the
   # image legs' browser-check cells (_image-leg.yml) each record a result.
   # Deliberately not one of ci-gate's needs, so reporting can never block a
   # merge; a version branch's failure blocks through its image leg instead.
   browser-report:
     needs: [check-files, ci-pipeline]
-    if: ${{ !cancelled() && needs.check-files.outputs.browser_check != 'off' }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && needs.check-files.outputs.browser_check != 'off' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -692,7 +693,7 @@ jobs:
   # arrives. Hence `if: !cancelled()`.
   #
   # Both servers are covered through ci-pipeline: its image-valkey and
-  # image-redis legs fail it.
+  # image-redis legs fail it. (Not for an agent-only run: ci-pipeline is skipped.)
   ci-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -700,10 +701,8 @@ jobs:
     needs:
       - check-files
       - docker
-      - flow-test-matrix
       - ci-pipeline
       - lint
-      - native-index
       - coverage
       - fuzz
       - macos
@@ -715,6 +714,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           PERF_REQUIRED: ${{ needs.check-files.outputs.perf_below != '' && needs.check-files.outputs.same_repo == 'true' }}
+          AGENT_ONLY: ${{ needs.check-files.outputs.agent_only }}
         run: |
           set -euo pipefail
           echo "$RESULTS" | jq .
@@ -724,15 +724,36 @@ jobs:
           # skip: `docker` runs only when the toolchain changed, and `macos`
           # runs on a pull request only when labelled. In the merge queue
           # `macos` must succeed: the release publishes the file it uploads.
+          # (An agent-only run is the exception, below.)
           # `perf` and `perf-cov` (the release gate) must succeed in the merge
           # queue of a version branch for a pull request from this repository,
           # and are skipped everywhere else (a fork's queued pull request too).
-          echo "$RESULTS" | jq -e --arg event "$EVENT" --arg perf "$PERF_REQUIRED" '
-            (.docker.result | . == "success" or . == "skipped")
-            and (.macos.result | . == "success" or (. == "skipped" and $event != "merge_group"))
-            and ([.perf.result, .["perf-cov"].result]
-                 | all(. == "success" or (. == "skipped" and $perf != "true")))
-            and (to_entries
-                 | map(select(.key | IN("docker", "macos", "perf", "perf-cov") | not))
-                 | all(.value.result == "success"))
+          #
+          # One more legitimate skip: a pull request that changes only agent
+          # instruction files (check-files' `agent_only`) skips every code job
+          # by design. That is accepted only when check-files itself succeeded
+          # and said so; there, every other prerequisite must be success or
+          # skipped, so a failure or a cancellation still fails the gate. A
+          # failed check-files is not trusted whatever agent_only says (the
+          # fork refusal can fail it after agent_only was set), and any skip
+          # then falls under the rule above.
+          #
+          # The flow matrix may be a selection only on a pull request
+          # (ci-pipeline's select-tests); in the merge queue it must hold every
+          # file, so a selection that leaked past the pull request fails here.
+          echo "$RESULTS" | jq -e --arg event "$EVENT" --arg perf "$PERF_REQUIRED" --arg agent "$AGENT_ONLY" '
+            if $agent == "true" and .["check-files"].result == "success" then
+              to_entries
+              | map(select(.key != "check-files"))
+              | all(.value.result == "success" or .value.result == "skipped")
+            else
+              (.["ci-pipeline"].outputs.flow_scope == "all" or $event == "pull_request")
+              and (.docker.result | . == "success" or . == "skipped")
+              and (.macos.result | . == "success" or (. == "skipped" and $event != "merge_group"))
+              and ([.perf.result, .["perf-cov"].result]
+                   | all(. == "success" or (. == "skipped" and $perf != "true")))
+              and (to_entries
+                   | map(select(.key | IN("docker", "macos", "perf", "perf-cov") | not))
+                   | all(.value.result == "success"))
+            end
           ' > /dev/null
