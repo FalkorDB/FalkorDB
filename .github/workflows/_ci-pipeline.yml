@@ -147,7 +147,7 @@ jobs:
         id: auryn
         if: ${{ steps.paths.outputs.all != 'true' }}
         continue-on-error: true
-        uses: FalkorDB/auryn-test-impact@633e0ab147922af0d9d6790ba70dddad46fb0271 # v1.10.0
+        uses: FalkorDB/auryn-test-impact@70f9d35e79406b8f3190094458ca7eca88e91c2b # v1.13.1
         with:
           auryn-version: "1.9.6"
           runners: flow
