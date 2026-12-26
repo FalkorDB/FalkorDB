@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "jq -r '.tool_input.file_path // .tool_response.filePath // empty' | { read -r f; [ -n \"$f\" ] || exit 0; case \"$f\" in *.rs) rustfmt --edition 2024 --check \"$f\" >/dev/null 2>&1 || echo \"rustfmt: $f needs formatting — run: cargo fmt\";; esac; }"
+            "command": "jq -r '.tool_input.file_path // .tool_response.filePath // empty' | { read -r f; [ -n \"$f\" ] || exit 0; case \"$f\" in *.rs) out=$(rustfmt --edition 2024 --check \"$f\" 2>&1) || { printf '%s\\n' \"$out\" | head -20 >&2; echo \"rustfmt --check failed on $f (output above). If it is formatting, run: cargo fmt --all\" >&2; exit 2; };; esac; }"
           }
         ]
       }
