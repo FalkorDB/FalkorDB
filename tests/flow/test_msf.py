@@ -597,3 +597,65 @@ class testMSF(FlowTestsBase):
         ids, weights = result.result_set[0]
         assert sorted(ids) == [1, 2, 3]
         assert sorted(weights) == [1, 2]
+
+    def test_msf_parallel_integer_weights_above_2_pow_53(self):
+        """Parallel integer weights above 2^53 compare exactly (#4334).
+
+        2^53 and 2^53 + 1 convert to the same float, so resolving parallel
+        edges through a float score keeps the lower edge id instead of the
+        lighter (minimize) or heavier (maximize) edge. Both objectives are
+        checked in the edge order that used to pick wrong.
+        """
+        # Minimize: the heavier edge is created first.
+        self.graph.query("""
+            CREATE (a:N), (b:N),
+                   (a)-[:R {w: 9007199254740993}]->(b),
+                   (a)-[:R {w: 9007199254740992}]->(b)
+        """)
+        result = self.graph.query("""
+            CALL algo.MSF({weightAttribute: 'w', objective: 'minimize'})
+            YIELD edges UNWIND edges AS e RETURN e.w
+        """)
+        assert result.result_set == [[9007199254740992]]
+
+        self.graph.delete()
+
+        # Maximize: the lighter edge is created first.
+        self.graph.query("""
+            CREATE (a:N), (b:N),
+                   (a)-[:R {w: 9007199254740992}]->(b),
+                   (a)-[:R {w: 9007199254740993}]->(b)
+        """)
+        result = self.graph.query("""
+            CALL algo.MSF({weightAttribute: 'w', objective: 'maximize'})
+            YIELD edges UNWIND edges AS e RETURN e.w
+        """)
+        assert result.result_set == [[9007199254740993]]
+
+        self.graph.delete()
+
+        # Opposite directions: resolved when the adjacency is symmetrized.
+        self.graph.query("""
+            CREATE (a:N), (b:N),
+                   (b)-[:R {w: 9007199254740993}]->(a),
+                   (a)-[:R {w: 9007199254740992}]->(b)
+        """)
+        result = self.graph.query("""
+            CALL algo.MSF({weightAttribute: 'w', objective: 'minimize'})
+            YIELD edges UNWIND edges AS e RETURN e.w
+        """)
+        assert result.result_set == [[9007199254740992]]
+
+        self.graph.delete()
+
+        # Different relationship types: resolved across per-type matrices.
+        self.graph.query("""
+            CREATE (a:N), (b:N),
+                   (a)-[:R {w: 9007199254740993}]->(b),
+                   (a)-[:S {w: 9007199254740992}]->(b)
+        """)
+        result = self.graph.query("""
+            CALL algo.MSF({weightAttribute: 'w', objective: 'minimize'})
+            YIELD edges UNWIND edges AS e RETURN e.w
+        """)
+        assert result.result_set == [[9007199254740992]]
