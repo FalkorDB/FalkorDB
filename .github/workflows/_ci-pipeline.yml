@@ -183,15 +183,19 @@ jobs:
   # the files select-tests picked; either bucket may be `[]`, and its matrix
   # jobs then skip. Otherwise, and whenever select-tests did not finish with a
   # selection, every file.
+  #
+  # The files run in shards, one job each: `shards` holds, per flavour, the
+  # services and spawn buckets' shards and a shard list of all the files (for
+  # the artifact vehicle). test_matrix_split.py packs them by each file's
+  # recorded seconds (tests/flow/durations.json) and checks that every file is
+  # in exactly one shard.
   flow-test-matrix:
     needs: [select-tests]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      services_files: ${{ steps.set-matrix.outputs.services_files }}
-      spawn_files: ${{ steps.set-matrix.outputs.spawn_files }}
-      test_files: ${{ steps.set-matrix.outputs.test_files }}
+      shards: ${{ steps.set-matrix.outputs.shards }}
       # `all` or `selected`; rust-pr.yml's ci-gate requires `all` outside a pull request
       scope: ${{ steps.set-matrix.outputs.scope }}
     steps:
@@ -204,14 +208,17 @@ jobs:
           SELECT: ${{ inputs.select_tests }}
           SCOPE: ${{ needs.select-tests.result == 'success' && needs.select-tests.outputs.scope || 'all' }}
           SELECTED: ${{ needs.select-tests.outputs.tests }}
+          # Seconds of tests a shard aims at: fewer, longer shards cost fewer
+          # runner minutes and take longer to finish.
+          SHARD_SECONDS: "300"
         run: |
           set -euo pipefail
           if [ "$SELECT" = true ] && [ "$SCOPE" = selected ]; then
             jq -r '.[]' <<< "$SELECTED" > "$RUNNER_TEMP/selected.txt"
-            python3 tests/flow/test_matrix_split.py --only "$RUNNER_TEMP/selected.txt" >> "$GITHUB_OUTPUT"
+            python3 tests/flow/test_matrix_split.py --only "$RUNNER_TEMP/selected.txt" --shard-seconds "$SHARD_SECONDS" >> "$GITHUB_OUTPUT"
             echo "scope=selected" >> "$GITHUB_OUTPUT"
           else
-            python3 tests/flow/test_matrix_split.py >> "$GITHUB_OUTPUT"
+            python3 tests/flow/test_matrix_split.py --shard-seconds "$SHARD_SECONDS" >> "$GITHUB_OUTPUT"
             echo "scope=all" >> "$GITHUB_OUTPUT"
           fi
 
@@ -279,7 +286,7 @@ jobs:
       flavour: release
       server: valkey
       archs: '["amd64"]'
-      test_files: ${{ needs.flow-test-matrix.outputs.test_files }}
+      shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.all) }}
       build_image: ${{ inputs.build_image }}
     secrets: inherit
 
@@ -299,7 +306,7 @@ jobs:
       flavour: coverage
       server: valkey
       archs: '["amd64"]'
-      test_files: ${{ needs.flow-test-matrix.outputs.test_files }}
+      shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).coverage.all) }}
       build_image: ${{ inputs.build_image }}
       artifact_name: coverage-binary
       artifact_path: target/debug
@@ -327,8 +334,8 @@ jobs:
       ci_key: ${{ inputs.ci_key }}
       commit_sha: ${{ inputs.commit_sha }}
       build_image: ${{ inputs.build_image }}
-      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
-      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
+      services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.services) }}
+      spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.spawn) }}
       flow_archs: '["amd64", "arm64"]'
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
@@ -346,8 +353,8 @@ jobs:
       ci_key: ${{ inputs.ci_key }}
       commit_sha: ${{ inputs.commit_sha }}
       build_image: ${{ inputs.build_image }}
-      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
-      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
+      services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.services) }}
+      spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.spawn) }}
       flow_archs: '["amd64"]'
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
@@ -374,12 +381,17 @@ jobs:
       create_manifest: false
 
   # Per-flavour flow-test cells. Each `flow-<flavour>` block calls
-  # _flow-flavour.yml, which runs the services + spawn matrices for that
-  # one flavour. Calling the reusable workflow once per flavour gives each
-  # call its own 256-cell GHA matrix budget — splitting the otherwise
-  # over-the-limit (97 × multi-flavour × multi-arch) matrix into chunks.
+  # _flow-flavour.yml, which runs the services + spawn shards for that
+  # one flavour, packed for it (flow-test-matrix's `shards`, by flavour).
   # Adding a new flavour later = one more block here + one Dockerfile.<f> +
-  # one build-rc-<f>-image job.
+  # one build-rc-<f>-image job + its name in FLAVOURS in
+  # tests/flow/test_matrix_split.py, and its seconds in
+  # tests/flow/durations.json (without them its shards are packed by the
+  # median).
+  #
+  # The sanitizer restarts the services before every file
+  # (restart_each_file), so whatever a crash reports is about the file that
+  # ran.
   flow-asan:
     needs: [build-rc-asan-image, flow-test-matrix]
     if: ${{ inputs.use_image && (!cancelled() && needs.build-rc-asan-image.result == 'success' && needs.flow-test-matrix.result == 'success') }}
@@ -394,7 +406,8 @@ jobs:
       # — historical from when the asan image bundled the browser stage.
       image: ghcr.io/falkordb/falkordb:rc-${{ inputs.ci_key }}-asan-valkey
       archs: '["amd64"]'
-      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
-      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
+      services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards)['a-sanitizer'].services) }}
+      spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards)['a-sanitizer'].spawn) }}
       build_image: ${{ inputs.build_image }}
       sanitizer_env: address
+      restart_each_file: true
