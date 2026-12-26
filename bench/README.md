@@ -490,7 +490,8 @@ A comment whose first line is
 
 runs the nightly flow (`perf-nightly.yml`, called by `perf-comment.yml`) with the pull
 request's `rc-pr-<N>-valkey` image as the candidate. `<checks>` is `all` or a comma list
-of `micro-hw` and the names in `checks.yaml`. The baseline is `main` (main's newest
+of `micro-hw` and the names in `checks.yaml`; `all` leaves out the `on_demand` checks (the
+vector scenario), which run only when named. The baseline is `main` (main's newest
 `rc-mg` image, found by the nightly's own walk; the default), a release `X.Y.Z` with
 X >= 5 (`falkordb/falkordb-server:X.Y.Z`), or a C engine release `4.Y.Z`
 (`falkordb/falkordb-server:v4.Y.Z`).
@@ -528,7 +529,7 @@ that start after its CI suites pass:
 
 | job | runs | judges |
 | --- | --- | --- |
-| `perf` -> `perf-nightly.yml`, `nightly` mode, `gate: true` | the nightly flow: every registered check, gated, with the re-runs a night has | the image against the newest stable release below X.Y+1.0 |
+| `perf` -> `perf-nightly.yml`, `nightly` mode, `gate: true` | the nightly flow: every registered check but the `on_demand` ones, gated, with the re-runs a night has | the image against the newest stable release below X.Y+1.0 |
 | `perf-cov` -> `benchmark-cov.yml` | callgrind instructions and allocated bytes (`bench cov-gate`) | the image against the base branch tip's queue image (`rc-mg-<merge group base sha>-valkey`), or the same release as `perf` when that image is gone |
 
 `gate: true` is what makes a call the release gate: another caller of
@@ -714,6 +715,144 @@ about 2.
   regression; telling a candidate crash from an infrastructure failure needs
   crash reporting inside `bench measure`, which it does not have yet.
 
+## Vector scenario (#4311)
+
+`bench vector --check <name>` measures #4030's targets for the vector index: the candidate
+against the baseline on one VM. `vector-sift-l2`, the check with timed windows, alternates the
+two images (see "Method"); the recall-only checks run one image after the other. Every server
+is the image's server binary and the module, `THREAD_COUNT` = the server's CPUs,
+`INDEX_WORKER_THREADS 0`, no persistence. The checks are `on_demand` in `checks.yaml`, so
+the night, the release gate and `/perf all` never run them. Run one with
+`/perf vector-sift-l2 baseline 6.4.0`.
+
+| check | dataset | metric | measures |
+| --- | --- | --- | --- |
+| `vector-sift-l2` | SIFT1M (128 d, texmex) | euclidean | every target and Constraint 17 |
+| `vector-sift-cos` | SIFT1M | cosine | recall |
+| `vector-cohere-l2` | Cohere 1M (768 d, VectorDBBench's `cohere_medium_1m`) | euclidean | recall |
+| `vector-cohere-cos` | Cohere 1M | cosine | recall |
+
+Against v6.4.0, known by its digest, the rows are #4030's targets. Against another baseline,
+such as `main` built with the feature, the same rows are a regression check, as #4030 asks of
+a build pull request. The one change is that memory per vector must be no more than 2% above the
+baseline's, rather than 2% below it. Today's engine and v6.4.0 both run RediSearch, so a run of
+today's main against v6.4.0 shows two targets that only the native index can meet as
+regressions: memory per vector lower than v6.4.0's, and Constraint 17.
+
+**Phases** (`check.py`: `Side` the steps, `alternated` the order). The recall-only checks run
+phases 1 and 3 on each side in turn: the load, recall, one round of deletes.
+
+1. **built**, each side in turn:
+   - load N vectors (1,000,000) in UNWINDs of 1,000 with no index;
+   - the load invariant: every row once with `id(n) = n.i`, and 64 rows read back with `--compact`, bit for bit;
+   - settled RSS;
+   - `CREATE VECTOR INDEX` (M 16, efConstruction 200, efRuntime 10), then wait until `db.indexes()` says OPERATIONAL and a KNN is not refused;
+   - settled RSS;
+   - recall.
+2. **loads**, A B B A: four whole loads of N through writes at full speed, each on a fresh server with the index first, beside a reader process running KNN back to back: Target 5, and Target 3's UNWIND p99. Never cut: a pause would let the merge catch up. Each load's peak RSS is sampled and reported, then it settles (merged) and the load invariant runs again. Each side loads once alone and once beside a resident 1M graph: the baseline's first load stays up through the baseline's second and the candidate's second, and with the candidate's second serves the phases below. At most two 1M servers are up at once.
+3. **on the loaded graphs**:
+   - recall at k 40 (one pass; its time sizes the read-only blocks), then at the other ks: the same answer at any speed, so not alternated;
+   - read-only blocks, A B B A A B B A, each whole passes over the queries at k 40 for about 45 s: Target 2's p50 and p99, over each side's four blocks;
+   - Target 3's own cost: each side gets a 200k graph (the index first, a fifth of the load through writes, settled) beside its 1M graph. The paced writes come in blocks, 200k, 1M, 1M, 200k: each half of 2,000 single-vector CREATEs at 50 a second, then half of 20 UNWINDs of 1,000, one every 2 s;
+   - each side in turn: 5% of the rows deleted by id (seeded) in UNWINDs of 1,000, with RSS sampled 10 times a second from the first delete until the server settles (the peak; the same end on both sides), the `deleted` recall, then (`vector-sift-l2`) the same rows written again and deleted again: a peak per round;
+   - one-writer windows, A B B A, each 500 single-vector writes a second for 180 s beside a reader: Target 2's p99.9, under a load the merge keeps up with (3 merges or more published, no write waited, in each window). A window ends at 180 s, so a writer that falls behind sends fewer writes, and the lower of a side's two rates is reported;
+   - single-write windows, A B B A, each 60,000 CREATEs back to back, then 60,000 SETs on loaded nodes: Target 3's single-vector p99;
+   - big writes, A B B A, each one write of 100,000 vectors beside a reader: Constraint 17.
+
+   The windows' writes are the same on both sides, round by round: both sides write round 1's rows, then round 2's, so their graphs stay matched. They take vectors no recall state holds: SIFT's 100,000 learn vectors, the deleted rows, then loaded rows plus noise (1% of the data's spread).
+4. **sparse** (`vector-sift-l2`), each side in turn: N/100 vectors on N entities, one entity in 100 with a vector, with and without the index. This reports memory per vector at sparse ids.
+
+Settled: the index is one graph again, then five 1 s samples in a row of `INFO`'s CPU under
+0.02 cores and `used_memory_rss` within 1%. Both engines report these on any host. One graph
+again is read from `GRAPH.DEBUG MVCC_STATS`: `vector_seal` equal to `vector_merge_publish`, neither
+changed for 2 s (a P seals after 1 s with no input). The same counters, reset at the start of
+each window, check that the paced writes never waited (`vector_write_wait`) and that the
+one-writer window held 3 merges or more. The names are #4030's. RediSearch counts none of
+them, so on v6.4.0 and today's main these rows read "not reported" and settling is the
+CPU and RSS rule alone. KNN, writes and SETs are timed at the client, so a write's wait is
+included. Latencies at k 10 and 100, from the recall passes, are kept in `raw/measures.json`.
+
+**Method** (`vector-sift-l2`). A machine can run slower for part of a run: in run 50304386937
+one image's half of a one-after-the-other run built and loaded 11% slower than the other's, with
+the same two images that had matched within 2% the run before. So every timed window
+alternates the images on one VM, A B B A with the candidate first, with both servers up and
+one active at a time on the same CPUs. A steady drift cancels in A B B A; a change of pace that
+is not steady does not, so a fixed control measures it:
+
+- **The control**: about 20 s of the same work, single-thread, pinned to one of the server's
+  CPUs with every server settled. Half is a streaming scan over a fixed 1 GB array, half random
+  gathers of one dataset vector each (512 B for SIFT) in a fixed order: memory bandwidth and
+  memory latency. Its work is calibrated once at the start, then fixed; its time is the
+  measure. It runs before each group's first block and after every block, and each block keeps
+  the mean of the two runs beside it.
+- **Drift**: per window, the mean control beside the baseline's blocks over the mean beside the
+  candidate's, less 1 ((cB1 + cB2) / (cA1 + cA2) - 1 for A B B A). Past half the bar's margin
+  (5% for the 1.1x bars, 10% for the 1.2x ones, 2.5% for Target 5) the window's rows are info,
+  "not judged: drift the interleaving did not cancel". Constraint 17 compares the candidate's
+  big writes with the baseline's one-writer windows, so its drift does too; Target 3's own cost
+  compares the candidate's 1M blocks with its 200k blocks.
+- **Its own spread**: 5 runs back to back at the start. Their spread (longest less shortest,
+  over the median) must be at most 1.25% for Target 5's 2.5% flag to mean anything; the
+  summary says when it is not.
+- **Steal**: the server CPUs' steal share from `/proc/stat` through each block, reported.
+
+Every block's control and steal are in `raw/measures.json`, with the control's runs in order.
+
+**Recall** at ef 10, 40 and 100 is read from the first 10 rows of k = 10, 40 and 100: both
+engines search with max(efRuntime, k), so one index serves every ef. The ground truth is
+exact search (`truth.py`), in float64 over the float32 vectors the state holds, with ties
+broken by row. A returned row is a hit when it is one of the first 10, distinct, held by the
+state (a deleted row never is), and its exact distance is within the 10th's (1e-9 relative). So rows at the same distance count either
+way: SIFT has duplicates. `tests/test_vector.py` checks it against a plain-Python brute
+force over duplicates, a zero vector (cosine 1.0) and deleted rows.
+
+**The rules.** Every number is a field of `Params`, and the dashboard's text is tested
+against them.
+
+| row | regresses when |
+| --- | --- |
+| load invariant (`invariant`) | either of the candidate's loads (built, loaded) misses or doubles a row, or reads back different bits |
+| Target 1 recall@10, per state and ef (`recall`) | the mean of the paired per-query gap is below the baseline's by more than 2 standard errors and 0.001 |
+| Target 2 KNN p50, p99, one graph, k 40 | past 1.1x and 0.05 ms; every KNN row at k 40 (Targets 2 and 5, Constraint 17) is info where the candidate's loaded recall at ef 40 is lower |
+| Target 2 KNN p99.9 under one writer (`p999_ms`) | past 1.2x and 0.2 ms; info, "not the target's load", where either side's writer fell more than 5% short of 500 a second or its counters failed the row below. Constraint 17 is then info too where it was the baseline's |
+| Target 3 write p99: UNWIND of 1,000 / one CREATE / one SET | past 1.1x and 5 ms / 0.2 ms / 0.2 ms |
+| Target 3 own cost, one vector / UNWIND of 1,000, full load over a fifth (`growth_ratio`) | the candidate's own p50 grows past 1.1x and 0.05 ms / 5 ms |
+| any timed row above | info, "not judged: drift the interleaving did not cancel", where its window's drift passes half the bar's margin (Method) |
+| control beside the blocks (`control_ms`), CPU steal (`steal_share`), per window | never: info |
+| Target 3 own cost: no paced write waited; Target 2 load: 3 merges or more, no write waited (`invariant`) | the candidate's counters say otherwise (read at the window's end); "not reported" (info) where there are none |
+| KNN reads in each window (`invariant`) | a reader window held no read, or a read failed |
+| KNN in each window: p99 and p99.9 of the reads alone, the longest read (`max_ms`), reads completed (`count`) | never: info, beside the judged percentiles, which count held reads (method, below) |
+| Target 4 memory per vector, dense ids (`bytes_per_vector`) | against v6.4.0: it is not lower than the baseline's by 2% (holding is `improvement`); against another baseline: it is more than 2% above |
+| Target 4 memory per vector, sparse ids; peak RSS during the load | never: info |
+| Target 4 RSS peak from the first delete until settled, 2 rounds (`rss_bytes`) | in any round, the peak is past the baseline's peak of the same round by more than 14 MB. The tolerance is fixed from an equal-engine run, today's main against v6.4.0, both RediSearch: twice the spread of their paired round differences. The row shows the round furthest above |
+| Target 5 KNN p99 / p99.9 during the load | worse than the baseline's by more than 0.2 / 0.5 ms or 5% of the baseline's value, whichever is larger; p50 is info |
+| Constraint 17 KNN p99.9 during the 100,000-vector write | past 1.2x the baseline's p99.9 under one writer (Target 2's bar) and 0.2 ms |
+
+The floors are noise allowances: #4030 leaves the judgment of what is real to CI's statistics.
+The eight metrics `recall`, `p999_ms`, `bytes_per_vector`, `rss_bytes`, `max_ms`, `count`,
+`control_ms` and `steal_share` came into the contract with this scenario.
+
+**Method and limits.** The summary line gives the scale, the machine, the method, the
+control's length and spread, how many rows drift set aside, the widest recall bar, the spread of idle p99 over each side's
+blocks and the reader windows' interval.
+
+- One run, no re-run: a check takes 1.5 to 4.5 VM hours, `vector-sift-l2` about 2 h 10 min with its alternation and controls. The baseline's 1M runs at 0 workers took 1,014 to 1,079 s per SIFT build or load, and 2,103 to 2,578 s for Cohere's, as #4030 measured. Hence the timeouts: 150 minutes for `vector-sift-cos`, 210 for `vector-sift-l2` with its load phases, 270 for Cohere's.
+- A reader waits for each answer before it asks again, so a read the server holds for 60 s is one sample where a client asking at a steady rate would have waited 60,000 times. Each reader window adds the reads that client would have made while a read was held, at T minus one interval, minus two, and so on (HdrHistogram's `recordValueWithExpectedInterval`). The interval is the larger of the two sides' idle KNN p99 in the run, rounded up to 0.5 ms, the same for both sides; the summary line names it. The window's reads, as measured, are in `raw/reads.npz`.
+- Latency is compared at the same parameters (k 40), which #4030 counts as equal recall where the candidate's recall at that ef is not lower. Where it is lower, the rows say so instead of judging.
+- The client is pinned to `PERF_CLIENT_CPUS` and the servers to `PERF_SERVER_CPUS`, which every server shares, one active at a time (`THREAD_COUNT` unchanged), so the settle between blocks keeps the idle one quiet. The control runs on the first server CPU. The exact search, the reader process and the writer share the client's CPUs.
+- Not split across VMs. A `vector-sift-l2` run alone takes about 2 h 10 min; should that matter, its windows can be split by window, each VM alternating both images under its own control (one the four loads and the read-only blocks, one the writes and the deletes: about 80 min). Splitting by side cannot: a constant difference between two machines would go unseen.
+- The 100,000-vector write is one query of 60 MB of text for SIFT, so its parsing is part of it on both sides.
+- The VM legs are x86. ARM is judged by one 1M run by hand before #4030 closes: the four checks on a `t2a-standard-16`, about 10 VM hours.
+- The datasets are pinned by size and sha256 in `data.py` and downloaded to `--cache` on first use: 168 MB for SIFT, 3.1 GB for Cohere.
+
+Locally, at a reduced scale (`--vectors`, `--queries`) and with a memory cap per server:
+
+```sh
+uv run --project bench --group vector bench vector --check vector-sift-l2 \
+  --vectors 20000 --queries 200 --memory 4g \
+  --candidate <image@sha256> --baseline <image@sha256> --out out --mode nightly
+```
+
 ## Layout
 
 | file | purpose |
@@ -735,6 +874,7 @@ about 2.
 | `src/falkorbench/contract.py` | the nightly perf checks' `result.json` / `nightly.json` format and its checker (`bench validate`) |
 | `src/falkorbench/kit.py` | what the nightly perf checks share: flags, `result.json`, the threshold test, docker |
 | `src/falkorbench/pokec/` | `bench pokec`, the nightly Pokec check (FalkorDB/benchmark under concurrent writes); its README is there |
+| `src/falkorbench/vector/` | `bench vector`, the 1M vector scenario (on demand): its datasets and the exact search behind every recall |
 | `src/falkorbench/nightly/` | `bench nightly`: the night's bookkeeping, report (Chat line and run page), missed-run alarm, dashboard (`store`, `dashboard`) and the `/perf` comment (`pr-comment`) |
 | `src/falkorbench/coverage.py` | instrumented build, run the set once, report graph-crate line coverage |
 | `src/falkorbench/ldbc/` | LDBC SNB Interactive v1 — dataset fetch/prepare, loader, parameters, the nightly check, and the vendored query texts |

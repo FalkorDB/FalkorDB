@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from falkorbench.nightly import merge
 from falkorbench.nightly import pr_comment as pc
 from fixtures import examples
 
@@ -27,8 +28,10 @@ TAG_SHA = "a" * 40
 PR_DIGEST = "sha256:" + "f" * 64
 C_DIGEST = "sha256:" + "c" * 64
 RUST_DIGEST = "sha256:" + "6" * 64
-# bench/checks.yaml's checks after #4078 (one soak check per scenario), micro-hw first
-VALID = ["micro-hw", "pokec", "ldbc", *(f"soak-s{n:02d}" for n in range(1, 13)), "fuzz"]
+# bench/checks.yaml's checks after #4078 (one soak check per scenario), micro-hw first, then
+# the on-demand vector checks (#4311), which `all` leaves out
+VECTOR = ["vector-sift-l2", "vector-sift-cos", "vector-cohere-l2", "vector-cohere-cos"]
+VALID = ["micro-hw", "pokec", "ldbc", *(f"soak-s{n:02d}" for n in range(1, 13)), "fuzz", *VECTOR]
 TITLE = f"/perf on #{PR}"
 BUILD_JOBS = [
     f"ci-pipeline / image-valkey / build-rc-image / build ({arch})" for arch in ("x64", "arm64v8")
@@ -265,6 +268,13 @@ def test_the_valid_checks_are_micro_hw_and_the_registry():
     broken = json.dumps([{"name": "x", "runner": "moon", "command": "c", "timeout_minutes": 1}])
     assert pc.valid_checks(broken) == ["micro-hw"]
     assert pc.valid_checks("") == ["micro-hw"]
+
+
+def test_an_on_demand_check_may_be_named_and_all_leaves_it_out():
+    assert pc.parse("vector-sift-l2 baseline 6.4.0", VALID).checks == ("vector-sift-l2",)
+    assert pc.parse("all", VALID).checks == ()  # the nightly's own all: build_plan(…, "")
+    plan = merge.build_plan(json.loads(registry_json()), "")
+    assert not {row["check"] for row in plan} & set(VECTOR)
 
 
 # --- resolve --------------------------------------------------------------------------
