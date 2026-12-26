@@ -106,6 +106,15 @@ mod tests {
         assert!(emit_paths(&plan).into_iter().all(|kept| kept));
     }
 
+    /// #4506, third caller of the shared helper: a path read only inside
+    /// the `CALL {}` body must stay materialized.
+    #[test]
+    fn path_read_only_inside_call_body_is_kept() {
+        let plan =
+            optimized_varlen_plan("MATCH ()-[p:R*1..2]->() CALL { WITH p RETURN p AS q } RETURN q");
+        assert_eq!(emit_paths(&plan), vec![true]);
+    }
+
     #[test]
     fn path_consumed_through_value_hash_join_is_kept() {
         // `e1` flows only into a ValueHashJoin key (`e1 = e2`, which the

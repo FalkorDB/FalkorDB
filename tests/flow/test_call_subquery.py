@@ -3376,3 +3376,23 @@ updating clause.")
                MATCH p = ()-->()
                RETURN CASE WHEN false THEN p.name END AS x""",
             "Type mismatch: expected Map, Node, Edge, Datetime, Date, Time, Duration, Null, or Point but was Path")
+
+    def test_65_identity_call_preserves_parallel_relationships(self):
+        """#4506: passing each matched relationship through an identity
+        CALL subquery must preserve every row, parallel relationships
+        included. The edge is read only inside the body, so collapsing
+        the traverse to one row per endpoint pair drops a row."""
+
+        g = self.graph
+        g.query("MATCH (n) DETACH DELETE n")
+        g.query("CREATE (a:A {i:1})-[:R {i:1}]->(b:B {i:2}), (a)-[:R {i:2}]->(b)")
+
+        res = g.query("MATCH ()-[n]->() RETURN n.i ORDER BY n.i")
+        assert res.result_set == [[1], [2]]
+
+        res = g.query(
+            """MATCH ()-[n]->()
+               CALL { WITH n RETURN n AS n1 }
+               WITH n1 AS n
+               RETURN n.i ORDER BY n.i""")
+        assert res.result_set == [[1], [2]]

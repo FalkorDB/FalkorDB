@@ -51,3 +51,69 @@ impl Optimizer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use orx_tree::{Bfs, DynTree, NodeRef};
+
+    use super::super::Optimizer;
+    use crate::parser::cypher::Parser;
+    use crate::planner::{IR, Planner, binder::Binder};
+    use crate::runtime::functions::init_functions;
+
+    /// Compiles `query` through parse → bind → plan, then runs only this
+    /// pass. The skipped passes need a live GraphBLAS context and do not
+    /// change which operators consume an edge alias.
+    fn optimized_plan(query: &str) -> DynTree<IR> {
+        let _ = init_functions();
+        let mut parser = Parser::new(query);
+        parser.parse_parameters().expect("parse parameters");
+        let raw = parser.parse().expect("parse");
+        let (ir, scope_vars) = Binder::default().bind(raw).expect("bind");
+        let mut optimizer = Optimizer::new(Planner::new(scope_vars).plan(ir));
+        optimizer.reduce_expand_into();
+        optimizer.plan
+    }
+
+    fn emit_flags(plan: &DynTree<IR>) -> Vec<bool> {
+        plan.root()
+            .indices::<Bfs>()
+            .filter_map(|idx| match plan.node(idx).data() {
+                IR::CondTraverse {
+                    emit_relationship, ..
+                }
+                | IR::ExpandInto {
+                    emit_relationship, ..
+                } => Some(*emit_relationship),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #4506: the edge is read only inside the `CALL {}` body, which sits in
+    /// the `Apply` node's other subtree — not on the traverse's ancestor
+    /// chain. Collapsing to one row per (src, dst) pair drops a parallel
+    /// relationship the identity subquery should preserve.
+    #[test]
+    fn edge_read_only_inside_call_body_still_emits_per_edge() {
+        let plan = optimized_plan(
+            "MATCH ()-[n]->() CALL { WITH n RETURN n AS n1 } WITH n1 AS n RETURN n.i",
+        );
+        assert_eq!(emit_flags(&plan), vec![true]);
+    }
+
+    /// A `CALL {}` body that does not import the edge is not a reader:
+    /// the edge still collapses. Guards against keeping every edge that
+    /// merely has an `Apply` ancestor.
+    #[test]
+    fn edge_unread_inside_non_importing_call_collapses() {
+        let plan = optimized_plan("MATCH ()-[n]->() CALL { RETURN 1 AS x } RETURN x");
+        assert_eq!(emit_flags(&plan), vec![false]);
+    }
+
+    #[test]
+    fn named_but_unread_edge_collapses() {
+        let plan = optimized_plan("MATCH (a:N)-[r:R]->(b:N) RETURN a.v, b.v");
+        assert_eq!(emit_flags(&plan), vec![false]);
+    }
+}

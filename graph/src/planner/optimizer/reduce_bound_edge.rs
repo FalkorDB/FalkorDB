@@ -147,6 +147,17 @@ mod tests {
         assert_eq!(bound_edges(&plan), vec![true]);
     }
 
+    /// #4506: the edge is read only inside the `CALL {}` body, in the
+    /// `Apply` node's other subtree. It must stay bound, or the body reads
+    /// an unbound column.
+    #[test]
+    fn edge_read_only_inside_call_body_is_bound() {
+        let plan = optimized_plan(
+            "MATCH ()-[n]->() CALL { WITH n RETURN n AS n1 } WITH n1 AS n RETURN n.i",
+        );
+        assert_eq!(bound_edges(&plan), vec![true]);
+    }
+
     #[test]
     fn optional_traverse_keeps_the_distinction() {
         // `fuse_optional_traverse` rebuilds the CondTraverse; this pass runs
