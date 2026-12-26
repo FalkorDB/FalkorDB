@@ -2066,7 +2066,9 @@ fn parse_common_path_config(
             if *n < 0 {
                 return Err(String::from("maxLen must be non-negative integer"));
             }
-            *n as u32
+            // A path can't have more than u32::MAX relationships, so a larger
+            // maxLen means no limit; a plain cast would wrap 2^32 to 0.
+            u32::try_from(*n).unwrap_or(u32::MAX)
         }
         _ => return Err(String::from("maxLen must be integer")),
     };
