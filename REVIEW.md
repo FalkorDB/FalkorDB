@@ -64,8 +64,9 @@ Report these if you see them, but rate them not blocking:
 
 ## Context
 
-- CI re-proves the Lean proofs and posts the patch (for a PR from a fork, a
-  maintainer updates them by hand), so do not ask the author to edit them.
+- CI re-proves the Lean proofs and posts a patch. For a PR from a fork, or if
+  the re-prove fails without a patch, a maintainer updates the proofs by hand.
+  Do not ask the author to edit them.
 - rustfmt and clippy run in CI.
 - Do not ask for edits to generated files: the GraphBLAS FFI bindings,
   `Cargo.lock`, `deps/native-deps.lock`, `build/graphblas/PreJIT/`. A hand edit
@@ -113,9 +114,9 @@ instruction files count whenever they change:
 - Dependencies, CI and build files (`Cargo.toml`, `deps/`, `build/`,
   `.github/`), except a Dependabot version-bump PR (see below).
 - Agent instruction files: `REVIEW.md`, `CLAUDE.md`, `AGENTS.md`, `.claude/`,
-  `.github/copilot-instructions.md`. A review reads the PR's own copy of them,
-  and `.claude/` can hold hooks and permissions that run on developers'
-  machines.
+  `.github/copilot-instructions.md`, `.github/instructions/`. A review reads
+  the PR's own copy of them, and `.claude/` can hold hooks and permissions
+  that run on developers' machines.
 - Any open Important finding.
 
 **Lowers it** to "No human review needed":
