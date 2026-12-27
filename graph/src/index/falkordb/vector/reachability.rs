@@ -7,8 +7,8 @@
 //! **The entry point comes first,** and the walk starts from it. It is main's: inserts link to it
 //! more than to others, so a search gets far from it. If the merge deleted it, it is the live record
 //! closest to the mean of the live vectors, whatever the links are, and not the link a writer moved
-//! it to. An insert that takes main' to a doubling of its size chooses again, as in any graph, and
-//! that choice stays.
+//! it to. If the merge kept it, an insert that takes main' to a doubling of its size still chooses
+//! again, as in any graph, and that choice stays.
 //!
 //! **The walk** marks what a search with no bound on its list would meet: the live links of a live
 //! record, and those of a dead one, one hop. Then each live record left unmarked gets a link from
