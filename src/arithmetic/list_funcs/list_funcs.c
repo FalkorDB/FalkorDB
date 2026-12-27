@@ -328,19 +328,19 @@ SIValue AR_SLICE(SIValue *argv, int argc, void *private_data) {
 
 	// get start and end index
 	SIValue start = argv[1];
-	int32_t startIndex = (int32_t)start.longval;
+	int64_t startIndex = start.longval;
 	SIValue end = argv[2];
-	int32_t endIndex = (int32_t)end.longval;
+	int64_t endIndex = end.longval;
 
 	// if negative index, calculate offset from end
-	if(startIndex < 0) startIndex = arrayLen - abs(startIndex);
+	if(startIndex < 0) startIndex += arrayLen;
 	// if offset from the end is out of bound, start at 0
 	if(startIndex < 0) startIndex = 0;
 
 	// if negative index, calculate offset from end
-	if(endIndex < 0) endIndex = arrayLen - abs(endIndex);
+	if(endIndex < 0) endIndex += arrayLen;
 	// if index out of bound, end at arrayLen
-	if(((int32_t)arrayLen) < endIndex) endIndex = arrayLen;
+	if(((int64_t)arrayLen) < endIndex) endIndex = arrayLen;
 	// cant go in reverse
 	if(endIndex <= startIndex) {
 		return SI_EmptyArray();
