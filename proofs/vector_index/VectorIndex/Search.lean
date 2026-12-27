@@ -646,7 +646,7 @@ theorem search_complete (ef : Nat) (score rescore : Array Float → EntityId →
 /-! ## Rows with no model of their own -/
 
 -- RUST graph/src/index/falkordb/vector/search.rs `Searcher::new` [NOT COVERED] the query, its norm and empty buffers; tested by any_ef_runtime_and_k_are_searched
--- RUST graph/src/index/falkordb/vector/search.rs `expanded` [NOT COVERED] the ids one graph's search expands, for an insert to pick links from; #4315's claim holds whatever it picks; tested by the_expanded_ids_hold_the_closest_found
+-- RUST graph/src/index/falkordb/vector/search.rs `expanded` [NOT COVERED] the ids one graph's search expands, its newer graphs' entries hiding its own as in `met`, for an insert to pick links from; #4315's claim holds whatever it picks; tested by the_expanded_ids_hold_the_closest_found
 -- RUST graph/src/index/falkordb/vector/search.rs `metric_name` [NOT COVERED] the kernel's metric to `vec_distance`'s name; every test checks each row's score against `vec_distance::distance` bit for bit
 
 end VectorIndex.Search

@@ -20,6 +20,8 @@ use std::array::from_fn;
 use std::mem::size_of;
 use std::sync::Arc;
 
+use roaring::{RoaringBitmap, RoaringTreemap};
+
 /// Consecutive ids in a block.
 const BLOCK_IDS: u64 = 32;
 /// Blocks in a page.
@@ -238,6 +240,22 @@ impl<L: LinkWidth> Block<L> {
 /// 64 consecutive blocks; `None` for a block with no record.
 type Page<L> = [Option<Arc<Block<L>>>; PAGE_BLOCKS as usize];
 
+/// Adds to `bitmaps`, a set's bitmaps of 2³² ids each so far, ascending, the ids from `start` on
+/// that `bits` holds, one bit each, least significant first, all in one 65,536-id container.
+fn push_stretch(
+    bitmaps: &mut Vec<(u32, RoaringBitmap)>,
+    start: u64,
+    bits: &[u8],
+) {
+    let high = u32::try_from(start >> 32).unwrap_or_default();
+    let low = u32::try_from(start & u64::from(u32::MAX)).unwrap_or_default();
+    let stretch = RoaringBitmap::from_lsb0_bytes(low, bits);
+    match bitmaps.last_mut() {
+        Some((last, bitmap)) if *last == high => *bitmap |= stretch,
+        _ => bitmaps.push((high, stretch)),
+    }
+}
+
 /// Every record's links, by id.
 #[derive(Clone)]
 pub struct LinkBlocks<L> {
@@ -378,6 +396,34 @@ impl<L: LinkWidth> LinkBlocks<L> {
                 .filter(|&slot| block.contains(slot))
                 .map(move |slot| first_id + u64::from(slot))
         })
+    }
+
+    /// Every id with a record, as a set. A block's `present` is its ids' bits already: they go into
+    /// the set 4 bytes a block, one stretch of a 65,536-id container at a time, with no step an id.
+    pub fn id_set(&self) -> RoaringTreemap {
+        let mut bitmaps = Vec::new();
+        // The bits of the ids from `start` on, all in one container.
+        let mut bits: Vec<u8> = Vec::new();
+        let mut start = 0;
+        for (first_id, block) in self.blocks() {
+            if !bits.is_empty() && first_id >> 16 != start >> 16 {
+                push_stretch(&mut bitmaps, start, &bits);
+                bits.clear();
+            }
+            if bits.is_empty() {
+                start = first_id;
+            }
+            // A block with no record between is zeros.
+            bits.resize(
+                usize::try_from((first_id - start) / 8).unwrap_or_default(),
+                0,
+            );
+            bits.extend_from_slice(&block.present.to_le_bytes());
+        }
+        if !bits.is_empty() {
+            push_stretch(&mut bitmaps, start, &bits);
+        }
+        RoaringTreemap::from_bitmaps(bitmaps)
     }
 
     /// The same records with 8-byte links. Shares nothing with `self`. A graph does this at most

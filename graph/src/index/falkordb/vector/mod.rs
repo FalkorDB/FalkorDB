@@ -4,7 +4,10 @@
 //! in [`link_blocks`]. [`search`] is the KNN search over a version's graphs. This is pure code:
 //! nothing here calls the engine.
 //! [`linker`] holds the rules that choose links, and [`insert`] writes into one graph: inserts,
-//! rewrites and tombstones.
+//! rewrites and tombstones. [`fold`] folds the oldest frozen graphs into the open P, and holds
+//! the seal rule.
+
+pub mod fold;
 
 pub mod insert;
 

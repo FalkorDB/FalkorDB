@@ -61,6 +61,13 @@ def Stored.removeRecord (g : Stored) (id : EntityId) : Stored :=
 def Stored.insertTombstone (g : Stored) (id : EntityId) : Stored :=
   { g with tombstones := set g.tombstones id true }
 
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::insert_tombstones` [CONDITIONAL] insertTombstones_entry, insertTombstones_links; RoaringTreemap is a set, and the record count beside it is not modelled (its row); tested against plain sets by a_graph_reads_back_what_its_edits_wrote
+def Stored.insertTombstones (g : Stored) (ids : EntityId → Bool) : Stored :=
+  { g with tombstones := fun x => g.tombstones x || ids x }
+
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `for_each_id` [NOT COVERED] a walk over the roaring crate's bitmaps, the set `insertTombstones` reads; tested by a_graph_reads_back_what_its_edits_wrote, with ids past u32
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstones` [NOT COVERED] a field read; the fold reads it, tested by a_fold_keeps_every_ids_newest_entry
+
 /-- Called on an id that has a record; the Rust panics on any other. -/
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::set_entry_point` [CONDITIONAL] setEntryPoint_holds; LinkBlocks is a map
 def Stored.setEntryPoint (g : Stored) (id : EntityId) : Stored := { g with entryPoint := some id }
@@ -110,6 +117,15 @@ theorem insertTombstone_entry (g : Stored) (id x : EntityId) :
 theorem insertTombstone_links (g : Stored) (id x : EntityId) :
     (g.insertTombstone id).toGraph.links x = g.toGraph.links x := rfl
 
+/-- Tombstones at once hide each of the ids, whatever it was, and no other. -/
+theorem insertTombstones_entry (g : Stored) (ids : EntityId → Bool) (x : EntityId) :
+    (g.insertTombstones ids).toGraph.entry x
+      = if ids x then some .tombstone else g.toGraph.entry x := by
+  by_cases h : ids x <;> simp [Stored.toGraph, Stored.entry, Stored.insertTombstones, h]
+
+theorem insertTombstones_links (g : Stored) (ids : EntityId → Bool) (x : EntityId) :
+    (g.insertTombstones ids).toGraph.links x = g.toGraph.links x := rfl
+
 /-- The entry point, if there is one, has a record. -/
 def EntryPointHolds (g : Stored) : Prop :=
   ∀ e, g.entryPoint = some e → (g.records e).isSome
@@ -145,6 +161,7 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `Links::iter` [NOT COVERED] an iterator over the stored list; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `treemap_bytes` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_equals_the_allocators_live_bytes
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_ids` [NOT COVERED] an iterator over the blocks; tested by a_graph_reads_back_what_its_edits_wrote
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_set` [NOT COVERED] the blocks' bits as a roaring set, `LinkBlocks::id_set`; tested against the records read back by a_graph_reads_back_what_its_edits_wrote, and by a_record_set_holds_each_record_across_every_boundary
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstone_ids` [NOT COVERED] an iterator over the bitmaps; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_count` [NOT COVERED] a counter of the records no tombstone hides, kept beside the map and not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstone_count` [NOT COVERED] the roaring crate's count; tested by a_graph_reads_back_what_its_edits_wrote
