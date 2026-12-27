@@ -711,13 +711,18 @@ impl GraphWriter {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::mpsc::channel;
 
     use rand::rngs::StdRng;
     use rand::{RngExt, SeedableRng};
 
+    use super::super::delete_step::DeleteStep;
+    use super::super::reachability::connect;
+    use super::super::rounds::{build, insert_pending};
     use super::super::search::search;
     use super::*;
     use crate::graph::shared_vector::{SharedVector, counting_allocator};
+    use crate::index::falkordb::online_build::test_spawn;
     use crate::runtime::value::Value;
     use crate::vector_kernels::Kernel;
     use crate::vector_kernels::Metric::{self, Cosine, Euclidean, Ip};
@@ -926,6 +931,122 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every id's list, in order, and the entry point, as one number.
+    fn fingerprint(graph: &VectorSearchGraph) -> u64 {
+        let lists = graph.record_ids().flat_map(|id| {
+            let links = graph.links(id).into_iter().flat_map(Links::iter);
+            [u64::MAX, id].into_iter().chain(links)
+        });
+        lists
+            .chain([u64::MAX, graph.entry_point().unwrap()])
+            .fold(0, |hash: u64, x| {
+                (hash.rotate_left(5) ^ x).wrapping_mul(0x517C_C1B7_2722_0A95)
+            })
+    }
+
+    /// Constraint 18 across versions of this code: the same writes give these lists, in this order,
+    /// and this entry point. A faster writer keeps the numbers. Only a change of the rules that
+    /// choose links moves them, and then says so.
+    ///
+    /// The coordinates are small whole numbers, so distances between vectors are exact, the same on
+    /// every CPU, and often tie. 300 ids take 1,200 writes, 1 in 5 a delete. Then a writer opens over
+    /// the graph with tombstones and a newer graph, and rewrites 60 ids. Last, that graph merges into
+    /// a main built from ids 200 to 1,200: the delete step, the rounds and the walk, on 1, 2 and 4
+    /// threads.
+    #[test]
+    fn the_lists_are_the_same_in_every_version() {
+        let fingerprints =
+            [(1, Euclidean), (2, Cosine), (8, Ip), (16, Euclidean)].map(|(m, metric)| {
+                let mut state = m as u64;
+                // splitmix64, as `rand`'s generators may change with its version.
+                let mut random = |below: u64| {
+                    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    let x = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    (x ^ (x >> 31)) % below
+                };
+                let vector = |random: &mut dyn FnMut(u64) -> u64| -> Vec<f32> {
+                    (0..8).map(|_| random(9) as f32 - 4.0).collect()
+                };
+                let options = options(metric, 8, m);
+                let mut written = Written::new(options);
+                for _ in 0..1_200 {
+                    let id = random(300);
+                    if random(5) == 0 {
+                        written.delete(id);
+                    } else {
+                        written.insert(id, vector(&mut random));
+                    }
+                }
+                let first = fingerprint(written.writer.graph());
+
+                let decided: RoaringTreemap = (0..300).step_by(10).collect();
+                let mut newer = VectorSearchGraph::new(m as u64);
+                newer.insert_tombstones(&decided);
+                let newer = [Arc::new(newer)];
+                let tombstones = (5..300).step_by(10).collect();
+                let rewritten: RoaringTreemap = (1..300).step_by(5).collect();
+                written.writer = GraphWriter::rewriting(
+                    written.writer.into_graph(),
+                    options,
+                    &newer,
+                    &tombstones,
+                    &rewritten,
+                );
+                for id in &rewritten {
+                    written.insert(id, vector(&mut random));
+                }
+
+                (300..1_200).for_each(|id| written.set_vector(id, vector(&mut random)));
+                let (pending, attributes) = (written.writer.into_graph(), &written.attributes);
+                let deleted = pending.record_set() | pending.tombstones();
+                let merged = [1, 2, 4].map(|threads| {
+                    let (spawn, (sender, receiver)) = (test_spawn(threads), channel());
+                    let send = move |main: GraphWriter| sender.send(main).unwrap();
+                    let (ids, done) = ((200..1_200).collect(), Box::new(send.clone()));
+                    build(options, &ids, attributes.clone(), Arc::clone(&spawn), done);
+                    let main = Arc::new(receiver.recv().unwrap().into_graph());
+                    let (step, linkers) =
+                        DeleteStep::new(&main, options, deleted.clone(), decided.clone());
+                    let (newer, pending) = (newer.clone(), pending.clone());
+                    let (vectors, pool) = (attributes.clone(), Arc::clone(&spawn));
+                    let insert = move |next| {
+                        let main = GraphWriter::over_main(next, options, &newer);
+                        insert_pending(main, pending, vectors, pool, Box::new(send));
+                    };
+                    step.run(linkers, &spawn, main, attributes.clone(), 100, insert);
+                    let mut main = receiver.recv().unwrap();
+                    connect(&mut main, attributes, true);
+                    fingerprint(main.graph())
+                });
+                assert_eq!(merged, [merged[0]; 3], "1, 2 and 4 threads");
+                [first, fingerprint(&pending), merged[0]]
+            });
+        let expected = [
+            [
+                0xBFA3_D3A0_7104_1880,
+                0xAF5A_37A3_73E5_EFB6,
+                0xF923_5467_E4C5_CBA6,
+            ],
+            [
+                0x09DB_EF98_9887_5A4A,
+                0xEB68_8418_5245_8142,
+                0xCD62_A731_F78E_D259,
+            ],
+            [
+                0x8379_A515_38FF_81CA,
+                0x7ED4_DBFF_DBE2_3973,
+                0x5C57_B1F7_867A_B6C0,
+            ],
+            [
+                0x4DEF_4C4A_8ECB_CA6D,
+                0x9DEF_9DA3_DD48_EA65,
+                0xDD8F_A694_64CF_AF44,
+            ],
+        ];
+        assert_eq!(fingerprints, expected, "{fingerprints:#018X?}");
     }
 
     /// Constraint 15, copies: 500 vectors, two more copies of each, then 300 copies of one. With a
