@@ -265,13 +265,20 @@ pub mod counting_allocator {
     thread_local! {
         /// This thread's live bytes while counting, `None` while not.
         static LIVE_BYTES: Cell<Option<isize>> = const { Cell::new(None) };
+        /// The most this thread's live bytes reached while counting.
+        static PEAK_BYTES: Cell<isize> = const { Cell::new(0) };
         /// This thread's allocations while counting, freed or not.
         static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     }
 
     fn note(delta: isize) {
         // `try_with`: an allocation during the thread's teardown is not counted.
-        let _ = LIVE_BYTES.try_with(|live| live.set(live.get().map(|bytes| bytes + delta)));
+        let _ = LIVE_BYTES.try_with(|live| {
+            if let Some(bytes) = live.get() {
+                live.set(Some(bytes + delta));
+                let _ = PEAK_BYTES.try_with(|peak| peak.set(peak.get().max(bytes + delta)));
+            }
+        });
     }
 
     // SAFETY: every call goes to `System`, unchanged; the count is bookkeeping.
@@ -314,6 +321,7 @@ pub mod counting_allocator {
     #[must_use]
     pub fn start() -> Count {
         LIVE_BYTES.with(|live| live.set(Some(0)));
+        PEAK_BYTES.with(|peak| peak.set(0));
         ALLOCATIONS.with(|count| count.set(0));
         Count(PhantomData)
     }
@@ -323,6 +331,12 @@ pub mod counting_allocator {
         #[must_use]
         pub fn live_bytes(&self) -> isize {
             LIVE_BYTES.with(Cell::get).unwrap_or_default()
+        }
+
+        /// The most [`Count::live_bytes`] reached since [`start`], at any allocation.
+        #[must_use]
+        pub fn peak_bytes(&self) -> isize {
+            PEAK_BYTES.with(Cell::get)
         }
 
         /// Allocations this thread made since [`start`], freed or not: an

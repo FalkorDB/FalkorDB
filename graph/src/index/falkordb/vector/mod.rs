@@ -5,7 +5,9 @@
 //! nothing here calls the engine.
 //! [`linker`] holds the rules that choose links, and [`insert`] writes into one graph: inserts,
 //! rewrites and tombstones. [`fold`] folds the oldest frozen graphs into the open P, and holds
-//! the seal rule.
+//! the seal rule. [`delete_step`] is the merge's first step.
+
+pub mod delete_step;
 
 pub mod fold;
 

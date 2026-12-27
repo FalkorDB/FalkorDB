@@ -208,24 +208,31 @@ impl<'version> Linker<'version> {
         linkers: &[u64],
         links: &[u64],
     ) -> Vec<(u64, u64)> {
-        let closest = |to: u64, among: &[u64]| -> Vec<u64> {
-            let Some(vector) = self.vector(to) else {
-                return Vec::new();
-            };
-            let mut near = self.candidates(vector, among);
-            near.retain(|candidate| candidate.id != to);
-            near.sort_unstable_by(|a, b| a.order_with(b, |id| tie_break(to, id)));
-            near.iter().take(REPAIR_LINKS).map(|c| c.id).collect()
-        };
         let into_linkers = linkers.iter().flat_map(|&linker| {
-            let near = closest(linker, links);
+            let near = self.closest(linker, links);
             near.into_iter().map(move |link| (linker, link))
         });
         let from_links = links.iter().flat_map(|&link| {
-            let near = closest(link, linkers);
+            let near = self.closest(link, linkers);
             near.into_iter().map(move |linker| (linker, link))
         });
         into_linkers.chain(from_links).collect()
+    }
+
+    /// One side of [`Self::repair_links`] for one id: the [`REPAIR_LINKS`] of `among` closest to
+    /// `to`, closest first, `to` left out. None if `to` has no vector; one with none is left out.
+    pub(super) fn closest(
+        &self,
+        to: u64,
+        among: &[u64],
+    ) -> Vec<u64> {
+        let Some(vector) = self.vector(to) else {
+            return Vec::new();
+        };
+        let mut near = self.candidates(vector, among);
+        near.retain(|candidate| candidate.id != to);
+        near.sort_unstable_by(|a, b| a.order_with(b, |id| tie_break(to, id)));
+        near.iter().take(REPAIR_LINKS).map(|c| c.id).collect()
     }
 }
 
