@@ -762,9 +762,9 @@ mod tests {
         }
     }
 
-    /// Target 4: the step's peak live bytes over its start, at 1M records with 5% deleted, in
-    /// chunks and all at once, on this thread. Main is random lists of 32 links over 128-float
-    /// vectors, M 16. Run with `--ignored --nocapture`, in release.
+    /// Target 4: the step's peak live bytes over its start (the allocator's high-water mark), at 1M
+    /// records with 5% deleted, in chunks and all at once, on this thread. Main is random lists of
+    /// 32 links over 128-float vectors, M 16. Run with `--ignored --nocapture`, in release.
     #[test]
     #[ignore = "a measurement: about 2 GB and a minute"]
     fn peak_bytes_at_1m_with_5_percent_deleted() {
@@ -801,10 +801,9 @@ mod tests {
             let count = counting_allocator::start();
             let (step, linkers) =
                 DeleteStep::new(&main, options, deleted.clone(), RoaringTreemap::new());
-            let after_scan = count.live_bytes();
+            let (after_scan, scan_peak) = (count.live_bytes(), count.peak_bytes());
             let joins = step.joins(&linkers, &main, &attributes, 0..step.dead.len());
             let table = count.live_bytes() - after_scan;
-            let mut peak = count.live_bytes();
             drop(linkers);
             let mut next = step.start(&main);
             let (mut chunk_peak, affected) = (0, step.affected.len());
@@ -813,22 +812,21 @@ mod tests {
                 let owners: Vec<u64> = owners.collect();
                 let lists = step.lists(&joins, &main, &attributes, &owners);
                 chunk_peak = chunk_peak.max(count.live_bytes() - before);
-                peak = peak.max(count.live_bytes());
                 DeleteStep::set_lists(&mut next, &owners, lists);
-                peak = peak.max(count.live_bytes());
             }
-            let end = count.live_bytes();
+            let (end, peak) = (count.live_bytes(), count.peak_bytes());
             drop((joins, step));
             let main_prime = count.live_bytes();
             let mib = |bytes: isize| bytes as f64 / f64::from(1 << 20);
             println!(
                 "chunk {chunk}: {} dead, {affected} affected, {:.1} s; peak {:.1} MiB over the start; \
-                 scan (dead, affected, linkers) {:.1}, joins table {:.1}, largest chunk's lists {:.1}, \
-                 main' at the end {:.1} (step data then {:.1})",
+                 scan (dead, affected, linkers) {:.1}, its peak {:.1}, joins table {:.1}, largest \
+                 chunk's lists {:.1}, main' at the end {:.1} (step data then {:.1})",
                 deleted.len(),
                 started.elapsed().as_secs_f64(),
                 mib(peak),
                 mib(after_scan),
+                mib(scan_peak),
                 mib(table),
                 mib(chunk_peak),
                 mib(main_prime),
