@@ -111,6 +111,25 @@ mod tests {
         assert_eq!(emit_flags(&plan), vec![false]);
     }
 
+    /// Same shape as the `CALL {}` case: the edge is read only inside the
+    /// `FOREACH` body, the `ForEach` node's other subtree. Collapsing to
+    /// one row per (src, dst) pair would run the body once for parallel
+    /// relationships instead of once per relationship.
+    #[test]
+    fn edge_read_only_inside_foreach_body_still_emits_per_edge() {
+        let plan = optimized_plan("MATCH ()-[n]->() FOREACH (x IN [1] | SET n.v = 1)");
+        assert_eq!(emit_flags(&plan), vec![true]);
+    }
+
+    /// A `FOREACH` body that does not read the edge is not a reader: the
+    /// edge still collapses. Guards against keeping every edge that merely
+    /// has a `ForEach` ancestor.
+    #[test]
+    fn edge_unread_inside_foreach_body_collapses() {
+        let plan = optimized_plan("MATCH ()-[n]->() FOREACH (x IN [1] | CREATE (:X))");
+        assert_eq!(emit_flags(&plan), vec![false]);
+    }
+
     #[test]
     fn named_but_unread_edge_collapses() {
         let plan = optimized_plan("MATCH (a:N)-[r:R]->(b:N) RETURN a.v, b.v");

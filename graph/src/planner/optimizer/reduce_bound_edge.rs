@@ -158,6 +158,16 @@ mod tests {
         assert_eq!(bound_edges(&plan), vec![true]);
     }
 
+    /// The `FOREACH` body is the `ForEach` node's other subtree, like a
+    /// `CALL {}` body: an edge read only there (`SET n.v = 1`) must stay
+    /// bound, or the body writes through an unbound column and the `SET`
+    /// silently does nothing.
+    #[test]
+    fn edge_read_only_inside_foreach_body_is_bound() {
+        let plan = optimized_plan("MATCH ()-[n]->() FOREACH (x IN [1] | SET n.v = 1)");
+        assert_eq!(bound_edges(&plan), vec![true]);
+    }
+
     #[test]
     fn optional_traverse_keeps_the_distinction() {
         // `fuse_optional_traverse` rebuilds the CondTraverse; this pass runs
