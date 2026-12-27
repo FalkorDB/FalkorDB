@@ -84,8 +84,11 @@ impl Optimizer {
                         if child == path_child {
                             continue;
                         }
-                        let subtree: Vec<NodeIdx<Dyn<IR>>> =
-                            self.plan.node(child).indices::<Bfs>().collect();
+                        let subtree: Vec<NodeIdx<Dyn<IR>>> = self
+                            .plan
+                            .node(child)
+                            .indices_with(&mut self.traverser)
+                            .collect();
                         if subtree.into_iter().any(|n| {
                             ir_references_variable(
                                 self.plan.node(n).data(),
