@@ -30,6 +30,7 @@
 //! [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
 //! [`MvccGraph::commit_indexer_batch`]: crate::graph::mvcc_graph::MvccGraph::commit_indexer_batch
 
+use std::iter;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -333,9 +334,8 @@ pub type Spawn = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 /// How many items one [`fan_out`] task takes.
 pub const TASK_ITEMS: usize = 16;
 
-/// What one fan-out's tasks share.
-struct FanOut<W, R> {
-    work: W,
+/// What one fan-out's tasks share besides the work.
+struct FanOut<R> {
     /// Each task's result, by task, until the last task takes them all.
     results: Box<[Mutex<Option<R>>]>,
     /// Tasks not finished.
@@ -350,7 +350,8 @@ struct FanOut<W, R> {
 /// another, so a pool of one thread finishes. With no items, `then` runs at once, with none.
 ///
 /// `then` gets the results in task order (the task over the first items first), whatever order
-/// the tasks finish in. A task that panics stops the fan-out, and `then` is dropped, never run.
+/// the tasks finish in. The work, and what it captured, is freed before `then` runs. A task that
+/// panics stops the fan-out, and `then` is dropped, never run.
 pub fn fan_out<R: Send + 'static>(
     spawn: &Spawn,
     items: usize,
@@ -363,16 +364,18 @@ pub fn fan_out<R: Send + 'static>(
         return;
     }
     let fan_out = Arc::new(FanOut {
-        work,
         results: (0..tasks).map(|_| Mutex::new(None)).collect(),
         left: AtomicUsize::new(tasks),
         then: Mutex::new(Some(Box::new(then))),
     });
-    for task in 0..tasks {
+    for (task, work) in iter::repeat_n(Arc::new(work), tasks).enumerate() {
         let fan_out = Arc::clone(&fan_out);
         let range = task * TASK_ITEMS..items.min((task + 1) * TASK_ITEMS);
         spawn(Box::new(move || {
-            *fan_out.results[task].lock() = Some((fan_out.work)(range));
+            let result = work(range);
+            // Dropped before the count, so by the last count every task has let go of the work.
+            drop(work);
+            *fan_out.results[task].lock() = Some(result);
             // AcqRel: the last task sees every other task's result.
             if fan_out.left.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let take = |result: &Mutex<Option<R>>| result.lock().take().expect("a result");
@@ -664,10 +667,10 @@ mod tests {
 
     use super::*;
 
-    /// Each item once, and `then` after all of them, with the tasks' results in task order. It
-    /// starts the next fan-out, which a pool of one thread runs once the last task returns. The
-    /// first starts from a task on the pool, as a build job's does: a fan-out that waited for its
-    /// tasks would hold the only thread.
+    /// Each item once, and `then` after all of them, with the tasks' results in task order and the
+    /// work freed (its `counted` handle dropped). It starts the next fan-out, which a pool of one
+    /// thread runs once the last task returns. The first starts from a task on the pool, as a build
+    /// job's does: a fan-out that waited for its tasks would hold the only thread.
     #[test]
     fn the_last_task_runs_what_comes_next() {
         for threads in [1, 2, 4] {
@@ -686,12 +689,12 @@ mod tests {
                 fan_out(&first, 33, work, move |starts| {
                     let seen: Vec<usize> =
                         runs.iter().map(|run| run.load(Ordering::Relaxed)).collect();
-                    let seen = (seen, starts);
+                    let seen = (seen, starts, Arc::strong_count(&runs));
                     fan_out(&next, 16, |_| {}, move |_| sender.send(seen).unwrap());
                 });
             }));
             let seen = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
-            assert_eq!(seen, (vec![1; 33], vec![0, 16, 32]), "{threads} threads");
+            assert_eq!(seen, (vec![1; 33], vec![0, 16, 32], 1), "{threads} threads");
         }
     }
 
