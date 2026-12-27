@@ -92,15 +92,15 @@ impl DeleteStep {
         newer: RoaringTreemap,
     ) -> (Self, Linkers) {
         assert_eq!(main.tombstone_count(), 0, "main carries no tombstone");
-        let dead: Vec<u64> = deleted
-            .iter()
-            .filter(|&id| main.links(id).is_some())
-            .collect();
+        let records = main.record_set();
+        // A list: `list` finds a dead record's position by binary search, once per dead link.
+        let dead: Vec<u64> = (&records & &deleted).iter().collect();
+        let kept = records - &deleted;
         // (dead record, a scored record that links to it). A newer record is affected, but it is
         // no candidate for side 2, so its pairs are taken back.
         let mut pairs = Vec::new();
         let mut affected = RoaringTreemap::new();
-        for id in main.record_ids().filter(|&id| !deleted.contains(id)) {
+        for id in &kept {
             let before = pairs.len();
             let dead_links = links(main, id).filter(|&link| deleted.contains(link));
             pairs.extend(dead_links.map(|link| (link, id)));
