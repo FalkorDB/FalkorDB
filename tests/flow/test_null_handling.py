@@ -233,3 +233,6 @@ class testNullHandlingFlow(FlowTestsBase):
             "UNWIND [1, null, 2] AS x "
             "RETURN CASE x WHEN null THEN 'isnull' WHEN 1 THEN 'one' ELSE 'other' END AS v")
         assert res.result_set == [['one'], ['other'], ['other']]
+
+    def test_zz_planted_unledgered_failure(self):
+        assert False, "planted: an unledgered failure"
