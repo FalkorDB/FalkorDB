@@ -82,12 +82,14 @@ def redis_pids() -> set[int]:
 
 
 def flow_files(root: Path) -> list[str]:
-    listing = root / "flow_tests_done.txt"
-    return [
-        line.strip().removesuffix(".py")
-        for line in listing.read_text().splitlines()
-        if line.strip()
-    ]
+    """The flow test files, as the suite's own listing prints them."""
+    listing = subprocess.run(
+        [sys.executable, str(root / "tests/flow/test_matrix_split.py"), "--list"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return [line.removesuffix(".py") for line in listing.splitlines() if line]
 
 
 def run_one(root: Path, test: str, env: dict[str, str]) -> FlowRow:

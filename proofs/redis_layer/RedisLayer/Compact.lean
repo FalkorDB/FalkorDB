@@ -14,7 +14,7 @@ RESP arrays whose length is sent postponed (`REDISMODULE_POSTPONED_LEN` then
 Redis module API guarantees the length set later is the one the client sees
 (AXIOMATISED in the coverage table — it is a Redis guarantee, not code here).
 
-Floats are abstract: `fmt` is `format_g(x, 15)` (`reply.rs`, libc `%.15g`) and
+Floats are abstract: `fmt` is `format_g_into(x, 15, ..)` (`double_format.rs`, C's `%.15g`) and
 `parseF` is Python's `float()`. Vector elements are sent with `RedisModule_ReplyWithDouble`
 (`reply.rs`, same as C), i.e. Redis's own double formatting `vfmt`, not `%.15g`. The round trip is exact *modulo* `parseF ∘ fmt`, which
 is not the identity on `f64` (`0.1 + 0.2` → `"0.3"`); C emits the same `%.15g`
@@ -66,7 +66,7 @@ inductive Py (F : Type) where
   | point (lat lon : F)
 
 structure Env (F : Type) where
-  fmt : F → String                -- `format_g(x, 15)`
+  fmt : F → String                -- `format_g_into(x, 15, ..)` (`%.15g`)
   vfmt : F → String               -- `RedisModule_ReplyWithDouble` (RESP2 bulk), vector elements
   parseF : String → F             -- Python `float(s)`
   label : Nat → String            -- `graph.schema.get_label`

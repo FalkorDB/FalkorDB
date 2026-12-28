@@ -4,11 +4,28 @@ from index_utils import *
 
 GRAPH_ID = "merge_1"
 
+# The queries of test01, test03, test05, test07 and test11. Later tests run them to
+# build their starting graph, which also checks what these queries store.
+MERGE_CRITIC = """MERGE (robert:Critic)"""
+MERGE_CHARLIE = """MERGE (charlie { name: 'Charlie Sheen', age: 10 })"""
+MERGE_MICHAEL = """MERGE (michael:Person { name: 'Michael Douglas' })"""
+MERGE_ACTED_IN = """MERGE (charlie:ACTOR)-[r:ACTED_IN]->(wallStreet:MOVIE)"""
+MERGE_FRANKLIN = """MERGE (franklin:ACTOR { name: 'Franklin Cover' })-[r:ACTED_IN {rate:5.7}]->(almostHeroes:MOVIE) SET r.date=1998, r.rate=5.8"""
+
 class testGraphMergeFlow():
     @classmethod
     def setup_class(cls):
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
+        # create the graph: GRAPH.DELETE and GRAPH.EXPLAIN fail on a missing key
+        cls.graph.query("RETURN 1")
+
+    # Replace the graph with what `queries` create, so that a test does not need the
+    # tests before it. Do not create an entity that a later test expects to create.
+    def start_with(self, *queries):
+        self.graph.delete()
+        for query in queries:
+            self.graph.query(query)
 
     # Create a single node without any labels or properties.
     def test01_single_node_with_label(self):
@@ -20,6 +37,8 @@ class testGraphMergeFlow():
 
     # Retry to create an existing entity.
     def test02_existing_single_node_with_label(self):
+        self.start_with(MERGE_CRITIC)
+
         query = """MERGE (robert:Critic)"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -28,6 +47,9 @@ class testGraphMergeFlow():
 
     # Create a single node with two properties and no labels.
     def test03_single_node_with_properties(self):
+        # a node that must not match
+        self.start_with(MERGE_CRITIC)
+
         query = """MERGE (charlie { name: 'Charlie Sheen', age: 10 })"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -36,6 +58,8 @@ class testGraphMergeFlow():
 
     # Retry to create an existing entity.
     def test04_existing_single_node_with_properties(self):
+        self.start_with(MERGE_CRITIC, MERGE_CHARLIE)
+
         query = """MERGE (charlie { name: 'Charlie Sheen', age: 10 })"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -44,6 +68,9 @@ class testGraphMergeFlow():
 
     # Create a single node with both label and property.
     def test05_single_node_both_label_and_property(self):
+        # nodes that must not match
+        self.start_with(MERGE_CRITIC, MERGE_CHARLIE)
+
         query = """MERGE (michael:Person { name: 'Michael Douglas' })"""
         result = self.graph.query(query)
         assert result.labels_added == 1
@@ -52,6 +79,8 @@ class testGraphMergeFlow():
 
     # Retry to create an existing entity.
     def test06_existing_single_node_both_label_and_property(self):
+        self.start_with(MERGE_CRITIC, MERGE_CHARLIE, MERGE_MICHAEL)
+
         query = """MERGE (michael:Person { name: 'Michael Douglas' })"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -69,6 +98,8 @@ class testGraphMergeFlow():
 
     # Retry to create a single edge and additional two nodes.
     def test08_existing_merge_on_relationship(self):
+        self.start_with(MERGE_CRITIC, MERGE_CHARLIE, MERGE_MICHAEL, MERGE_ACTED_IN)
+
         query = """MERGE (charlie:ACTOR)-[r:ACTED_IN]->(wallStreet:MOVIE)"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -78,6 +109,8 @@ class testGraphMergeFlow():
 
     # Update existing entity
     def test09_update_existing_node(self):
+        self.start_with(MERGE_CRITIC, MERGE_CHARLIE, MERGE_MICHAEL, MERGE_ACTED_IN)
+
         query = """MERGE (charlie { name: 'Charlie Sheen' }) SET charlie.age = 11, charlie.lastname='Sheen' """
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -92,6 +125,8 @@ class testGraphMergeFlow():
 
     # Update new entity
     def test10_update_new_node(self):
+        self.start_with(MERGE_CRITIC, MERGE_CHARLIE, MERGE_MICHAEL, MERGE_ACTED_IN)
+
         query = """MERGE (tamara:ACTOR { name: 'tamara tunie' }) SET tamara.age = 59, tamara.name = 'Tamara Tunie' """
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -106,6 +141,8 @@ class testGraphMergeFlow():
 
     # Create a single edge and additional two nodes.
     def test11_update_new_relationship(self):
+        self.start_with(MERGE_CRITIC, MERGE_CHARLIE, MERGE_MICHAEL, MERGE_ACTED_IN)
+
         query = """MERGE (franklin:ACTOR { name: 'Franklin Cover' })-[r:ACTED_IN {rate:5.7}]->(almostHeroes:MOVIE) SET r.date=1998, r.rate=5.8"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -115,6 +152,8 @@ class testGraphMergeFlow():
 
     # Update existing relation
     def test12_update_existing_edge(self):
+        self.start_with(MERGE_CRITIC, MERGE_CHARLIE, MERGE_MICHAEL, MERGE_ACTED_IN, MERGE_FRANKLIN)
+
         query = """MERGE (franklin:ACTOR { name: 'Franklin Cover' })-[r:ACTED_IN {rate:5.8, date:1998}]->(almostHeroes:MOVIE) SET r.date=1998, r.rate=5.9"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -152,6 +191,9 @@ class testGraphMergeFlow():
 
     # Update multiple nodes
     def test14_merge_unbounded_pattern(self):
+        # four persons that already match the pattern's first node
+        self.start_with("UNWIND range(1, 4) AS i CREATE (:person {age: 31})")
+
         query = """MERGE (p:person {age:31})-[:owns]->(d:dog {name:'max'})"""
         result = self.graph.query(query)
         assert result.labels_added == 1
@@ -173,12 +215,16 @@ class testGraphMergeFlow():
 
     # Add node that matches pre-existing index
     def test15_merge_indexed_entity(self):
+        # persons that exist before the index does
+        self.start_with("UNWIND range(1, 6) AS i CREATE (:person {age: 31})")
+
         # Create index
         create_node_range_index(self.graph, 'person', 'age', sync=True)
 
         count_query = """MATCH (p:person) WHERE p.age > 0 RETURN COUNT(p)"""
         result = self.graph.query(count_query)
         original_count = result.result_set[0][0]
+        assert original_count == 6
 
         # Add one new person
         merge_query = """MERGE (p:person {age:40})"""
@@ -201,6 +247,9 @@ class testGraphMergeFlow():
 
     # Update nodes based on non-constant inlined properties
     def test16_merge_dynamic_properties(self):
+        # nodes whose name must not match
+        self.start_with(MERGE_CHARLIE, MERGE_MICHAEL)
+
         # Create and verify a new node
         query = """MERGE (q:dyn {name: toUpper('abcde')}) RETURN q.name"""
         expected = [['ABCDE']]
@@ -502,6 +551,8 @@ class testGraphMergeFlow():
             assert "Path" in str(e)
 
     def test27_merge_create_invalid_entity(self):
+        # Starting with an empty graph.
+        self.graph.delete()
         try:
             # Try to create a node with an invalid NULL property.
             query = """MERGE (n {v: NULL})"""
@@ -666,6 +717,7 @@ class testGraphMergeFlow():
         # MERGE need to match the second record applying the ON MATCH directive
         # on it and include it in its output
 
+        self.graph.delete()
         q = """UNWIND [{a:1, b:1}, {a:1, b:2}, {a:1, b:3}] AS x
                MERGE (n {v:x.a})
                ON CREATE SET n.created = true
@@ -1010,4 +1062,44 @@ class testGraphMergeFlow():
         # a named relationship is part of the output, path or not
         res = g.query("MATCH (a:A), (b:B) MERGE p = (a)-[r:R]->(b) RETURN r.k ORDER BY r.k")
         assert res.result_set == [[1], [2]]
+        g.delete()
+
+    def test44_merge_after_aggregation_creates_every_row(self):
+        # A MERGE after `UNWIND ... MERGE ... WITH count(*)` hashed a slot left
+        # over from before the aggregation as if its node were already bound:
+        # every row got the same hash, so the first row's node was reused for
+        # all of them and `b2` was never created (#4072).
+        graph_name = "merge_after_aggregation"
+        # a run interrupted before its cleanup can leave the graph behind
+        if graph_name in self.db.list_graphs():
+            self.db.select_graph(graph_name).delete()
+        g = self.db.select_graph(graph_name)
+
+        queries = [
+            # map rows
+            """UNWIND [{id: 'a1'}] AS r0 MERGE (a:A {id: r0.id})
+               WITH count(*) AS c0
+               UNWIND [{id: 'b1'}, {id: 'b2'}] AS r1 MERGE (b:B {id: r1.id})
+               RETURN b.id ORDER BY b.id""",
+            # scalar rows
+            """UNWIND ['a1'] AS r0 MERGE (a:A {id: r0})
+               WITH count(*) AS c0
+               UNWIND ['b1', 'b2'] AS r1 MERGE (b:B {id: r1})
+               RETURN b.id ORDER BY b.id""",
+        ]
+        for q in queries:
+            res = g.query(q)
+            assert res.result_set == [['b1'], ['b2']]
+            assert res.nodes_created == 3
+            res = g.query("MATCH (b:B) RETURN b.id ORDER BY b.id")
+            assert res.result_set == [['b1'], ['b2']]
+            g.delete()
+
+        # without RETURN
+        res = g.query("""UNWIND ['a1'] AS r0 MERGE (a:A {id: r0})
+                         WITH count(*) AS c0
+                         UNWIND ['b1', 'b2'] AS r1 MERGE (b:B {id: r1})""")
+        assert res.nodes_created == 3
+        res = g.query("MATCH (b:B) RETURN b.id ORDER BY b.id")
+        assert res.result_set == [['b1'], ['b2']]
         g.delete()

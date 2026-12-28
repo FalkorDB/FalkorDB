@@ -19,6 +19,7 @@ import SearchConcurrency.Knn
 import SearchConcurrency.Glue
 import SearchConcurrency.Exec
 import SearchConcurrency.Session
+import SearchConcurrency.Pinned
 
 #print axioms SC.Mvcc.snapshots_are_committed
 #print axioms SC.Locks.no_cycle

@@ -67,6 +67,10 @@ jobs:
       # from this repository: the release gate runs only for those, since its
       # VM gets compute write access.
       same_repo: ${{ steps.fork.outputs.same_repo }}
+      # 'true' when every changed file is an agent instruction file (the
+      # pattern in the `check` step): nothing the engine builds or runs changed,
+      # so the code jobs skip and ci-gate accepts their skips.
+      agent_only: ${{ steps.check.outputs.agent_only }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,8 +150,10 @@ jobs:
           # takes SIGPIPE, and the pipeline reports 141 — so a real toolchain
           # change reads as changed=false, non-deterministically, depending on
           # whether the diff filled the pipe buffer first.
+          # --no-renames: a file renamed into an agent path (src/a.rs -> CLAUDE.md)
+          # must list its old path too, or the move would read as agent-only.
           # shellcheck disable=SC2086
-          git diff --name-only $RANGE > /tmp/changed-files.txt
+          git diff --name-only --no-renames $RANGE > /tmp/changed-files.txt
           echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
           if grep -qE "$PATTERN" /tmp/changed-files.txt; then
             echo "changed=true" | tee -a "$GITHUB_OUTPUT"
@@ -158,6 +164,22 @@ jobs:
             echo "jepsen=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "jepsen=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+          # Agent instruction files: the files that tell a coding agent or a
+          # reviewer what to do, and that no build, test or image reads. True
+          # only for a non-empty list in which every file matches; an empty
+          # list (nothing resolved) must not read as "only agent files".
+          # `grep -q -v` succeeds when some file does NOT match. .claude/ is
+          # included: proof-impact's re-prove reads .claude/skills/proofs, but
+          # it runs only when a verified function changed, and an agent-only
+          # pull request changes none.
+          # Keep in step with paths-ignore in codeql.yml and the pattern in
+          # rust-push.yml's promote-edge.
+          AGENT_PATTERN='^((.*/)?CLAUDE\.md|REVIEW\.md|(.*/)?AGENTS\.md|\.claude/.*|\.github/copilot-instructions\.md|\.github/instructions/.*)$'
+          if [ -s /tmp/changed-files.txt ] && ! grep -qvE "$AGENT_PATTERN" /tmp/changed-files.txt; then
+            echo "agent_only=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "agent_only=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # Infrastructure changes from a fork are refused rather than handled.
@@ -305,6 +327,7 @@ jobs:
     needs: [check-files, docker]
     if: >-
       ${{ !cancelled()
+          && needs.check-files.outputs.agent_only != 'true'
           && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     uses: ./.github/workflows/_ci-pipeline.yml
     permissions:
@@ -312,6 +335,8 @@ jobs:
       packages: write
       # select-tests (FalkorDB/auryn-test-impact) deletes the graph's older cache entries
       actions: write
+      # select-tests' Auryn telemetry (OIDC); _ci-pipeline grants it to that job alone
+      id-token: write
     with:
       ci_key: ${{ needs.check-files.outputs.ci_key }}
       commit_sha: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -323,6 +348,10 @@ jobs:
       # push. A fork pull request runs the artifact vehicle and nothing else.
       use_image: ${{ github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository }}
       redis_leg: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-both-servers') }}
+      # A pull request builds only the x64 `server` image, the one its suites
+      # run on; the label `ci-all-images` asks for all four (arm64 and `full`
+      # too). The merge queue, whose images ship, always builds all four.
+      all_images: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-all-images') }}
       browser_tag: ${{ needs.check-files.outputs.browser_tag }}
       browser_check: ${{ needs.check-files.outputs.browser_check }}
     secrets: inherit
@@ -334,7 +363,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -371,7 +400,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     permissions:
       contents: read
     steps:
@@ -412,30 +441,32 @@ jobs:
           lcov --ignore-errors unused -r codecov-unit.txt.all -o codecov-unit.txt
           . /data/venv/bin/activate
           pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
-          TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          pytest tests/tck/test_tck.py -s
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov.txt.all
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
       - name: Upload unit test coverage to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./codecov-unit.txt
           flags: unit-tests
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           flags: e2e-tck
 
   # The macOS module, falkordb-macos-arm64v8.so: built natively, checked to
   # stand alone, tested, and uploaded. In the merge queue, so every commit that
-  # lands on a trunk has one, and a release publishes that file instead of
-  # rebuilding it (#3893). A pull request runs it only when
+  # lands on a trunk has one (except one that changes only agent files, which
+  # release-tag.yml's rebuild covers), and a release publishes that file instead
+  # of rebuilding it (#3893). A pull request runs it only when
   # labelled `ci-macos` (read from the event, so push after adding the label).
   macos:
-    if: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-macos') }}
+    needs: check-files
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-macos')) }}
     uses: ./.github/workflows/_build-macos.yml
     permissions:
       contents: read
@@ -447,7 +478,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -466,18 +497,25 @@ jobs:
           path: fuzz/corpus
         continue-on-error: true
       - name: Run fuzz tests
+        env:
+          # A pull request fuzzes for 60 seconds, a smoke test; the merge
+          # queue, which every merge passes through, fuzzes for the full 300.
+          FUZZ_SECONDS: ${{ github.event_name == 'merge_group' && '300' || '60' }}
         run: |
           cargo build --features fuzz
           . /data/venv/bin/activate
           mkdir -p fuzz/corpus/fuzz_target_runtime/
-          TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          # Not a repeat of the TCK run in `coverage`: the `fuzz` feature makes
+          # the server write every query it runs into the corpus, so this seeds
+          # the fuzzer (about 7 seconds).
+          pytest tests/tck/test_tck.py -s
           # cargo-fuzz sets its own RUSTFLAGS (sanitizer), which replaces the
           # .cargo/config.toml flags; repeat the duplicate-symbol allowance so
           # the embedded libredisearch_rs.a (its own std) links. cargo-fuzz
           # appends to an existing RUSTFLAGS env.
           export RUSTFLAGS="-C link-arg=-Wl,--allow-multiple-definition"
           CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz build fuzz_target_runtime
-          CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz run fuzz_target_runtime -- -max_total_time=300
+          CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz run fuzz_target_runtime -- -max_total_time="$FUZZ_SECONDS"
           CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz cmin fuzz_target_runtime
           CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz coverage fuzz_target_runtime
           TOOLCHAIN_LLVM_COV=$(find $(rustc --print sysroot) -name "llvm-cov" -type f | head -1)
@@ -487,7 +525,7 @@ jobs:
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
 
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           flags: fuzz
@@ -523,7 +561,8 @@ jobs:
   # registered check, gated, with the re-runs a night has) on the queue's image
   # rc-mg-<sha>-valkey, against the newest release on that line. `perf-cov`
   # (benchmark-cov.yml): callgrind instructions and allocated bytes of the same
-  # image against the same line. ci-gate requires both there and accepts
+  # image against the same line. ci-gate requires both there (unless the run
+  # is agent-only) and accepts
   # `skipped` everywhere else: nothing runs on a pull request or on main's
   # queue, and nothing at tagging.
   #
@@ -598,7 +637,7 @@ jobs:
   # merge; a version branch's failure blocks through its image leg instead.
   browser-report:
     needs: [check-files, ci-pipeline]
-    if: ${{ !cancelled() && needs.check-files.outputs.browser_check != 'off' }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && needs.check-files.outputs.browser_check != 'off' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -667,7 +706,7 @@ jobs:
   # arrives. Hence `if: !cancelled()`.
   #
   # Both servers are covered through ci-pipeline: its image-valkey and
-  # image-redis legs fail it.
+  # image-redis legs fail it. (Not for an agent-only run: ci-pipeline is skipped.)
   ci-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -688,6 +727,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           PERF_REQUIRED: ${{ needs.check-files.outputs.perf_below != '' && needs.check-files.outputs.same_repo == 'true' }}
+          AGENT_ONLY: ${{ needs.check-files.outputs.agent_only }}
         run: |
           set -euo pipefail
           echo "$RESULTS" | jq .
@@ -697,19 +737,36 @@ jobs:
           # skip: `docker` runs only when the toolchain changed, and `macos`
           # runs on a pull request only when labelled. In the merge queue
           # `macos` must succeed: the release publishes the file it uploads.
+          # (An agent-only run is the exception, below.)
           # `perf` and `perf-cov` (the release gate) must succeed in the merge
           # queue of a version branch for a pull request from this repository,
           # and are skipped everywhere else (a fork's queued pull request too).
+          #
+          # One more legitimate skip: a pull request that changes only agent
+          # instruction files (check-files' `agent_only`) skips every code job
+          # by design. That is accepted only when check-files itself succeeded
+          # and said so; there, every other prerequisite must be success or
+          # skipped, so a failure or a cancellation still fails the gate. A
+          # failed check-files is not trusted whatever agent_only says (the
+          # fork refusal can fail it after agent_only was set), and any skip
+          # then falls under the rule above.
+          #
           # The flow matrix may be a selection only on a pull request
           # (ci-pipeline's select-tests); in the merge queue it must hold every
           # file, so a selection that leaked past the pull request fails here.
-          echo "$RESULTS" | jq -e --arg event "$EVENT" --arg perf "$PERF_REQUIRED" '
-            (.["ci-pipeline"].outputs.flow_scope == "all" or $event == "pull_request")
-            and (.docker.result | . == "success" or . == "skipped")
-            and (.macos.result | . == "success" or (. == "skipped" and $event != "merge_group"))
-            and ([.perf.result, .["perf-cov"].result]
-                 | all(. == "success" or (. == "skipped" and $perf != "true")))
-            and (to_entries
-                 | map(select(.key | IN("docker", "macos", "perf", "perf-cov") | not))
-                 | all(.value.result == "success"))
+          echo "$RESULTS" | jq -e --arg event "$EVENT" --arg perf "$PERF_REQUIRED" --arg agent "$AGENT_ONLY" '
+            if $agent == "true" and .["check-files"].result == "success" then
+              to_entries
+              | map(select(.key != "check-files"))
+              | all(.value.result == "success" or .value.result == "skipped")
+            else
+              (.["ci-pipeline"].outputs.flow_scope == "all" or $event == "pull_request")
+              and (.docker.result | . == "success" or . == "skipped")
+              and (.macos.result | . == "success" or (. == "skipped" and $event != "merge_group"))
+              and ([.perf.result, .["perf-cov"].result]
+                   | all(. == "success" or (. == "skipped" and $perf != "true")))
+              and (to_entries
+                   | map(select(.key | IN("docker", "macos", "perf", "perf-cov") | not))
+                   | all(.value.result == "success"))
+            end
           ' > /dev/null

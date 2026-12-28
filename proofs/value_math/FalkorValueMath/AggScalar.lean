@@ -35,8 +35,9 @@ variable {F : Type} (M : FM F)
 inductive AV (F : Type) where
   | null | bool (b : Bool) | int (i : Int) | float (f : F) | list (vs : List (AV F)) | other
 
+/-- `Ok`, a panic (`unreachable!`), or `Err(value_nesting_error())` (#4471). -/
 inductive Res (α : Type) where
-  | ok (a : α) | unreachable
+  | ok (a : α) | unreachable | nestingError
 
 /-- `get_numeric` -/
 def num : AV F → F
@@ -46,11 +47,12 @@ def num : AV F → F
 
 /-! ## collect (aggregation.rs) -/
 
--- RUST graph/src/runtime/functions/aggregation.rs `register::collect` [PROVEN] AggScalar.collect: collect_fold
-def collect : AV F → AV F → Res (AV F)
-  | a, .null => .ok (.list [a])
+-- RUST graph/src/runtime/functions/aggregation.rs `register::collect` [PROVEN] AggScalar.collect (#4471: check_nesting([&a]) before a push, `chk a` = `FalkorCore.Nest.fits [a] = .ok ()`, FalkorCore.Nest.checkNesting_eq_fits): collect_fold
+/-- `collect` (aggregation.rs); `chk a` is `check_nesting([&a])` succeeding. -/
+def collect (chk : AV F → Bool) : AV F → AV F → Res (AV F)
+  | a, .null => if chk a then .ok (.list [a]) else .nestingError
   | .null, .list l => .ok (.list l)
-  | a, .list l => .ok (.list (l ++ [a]))
+  | a, .list l => if chk a then .ok (.list (l ++ [a])) else .nestingError
   | _, _ => .unreachable
 
 def foldAgg (f : AV F → AV F → Res (AV F)) : AV F → List (AV F) → Res (AV F)
@@ -58,19 +60,33 @@ def foldAgg (f : AV F → AV F → Res (AV F)) : AV F → List (AV F) → Res (A
   | acc, v :: vs => match f v acc with
     | .ok acc' => foldAgg f acc' vs
     | .unreachable => .unreachable
+    | .nestingError => .nestingError
 
 def isNull : AV F → Bool
   | .null => true
   | _ => false
 
-/-- `collect` from its initial `[]` gathers the non-null inputs in order. -/
-theorem collect_fold (vs : List (AV F)) :
-    ∀ l, foldAgg collect (.list l) vs = .ok (.list (l ++ vs.filter (! isNull ·))) := by
+/-- `collect` from its initial `[]` gathers the non-null inputs in order, and is the nesting
+error exactly when one of them fails `check_nesting`. -/
+theorem collect_fold (chk : AV F → Bool) (vs : List (AV F)) :
+    ∀ l, foldAgg (collect chk) (.list l) vs =
+      if (vs.filter (! isNull ·)).all chk then .ok (.list (l ++ vs.filter (! isNull ·)))
+      else .nestingError := by
   induction vs with
   | nil => intro l; simp [foldAgg]
   | cons v vs ih =>
     intro l
-    cases v <;> simp [foldAgg, collect, ih, isNull]
+    by_cases hv : isNull v = true
+    · cases v <;> simp_all [foldAgg, collect, isNull]
+    · have hc' : collect chk v (.list l) = if chk v then .ok (.list (l ++ [v])) else .nestingError := by
+        cases v <;> simp_all [collect, isNull]
+      have hf : (v :: vs).filter (! isNull ·) = v :: vs.filter (! isNull ·) := by
+        simp [List.filter_cons, hv]
+      rw [hf]
+      simp only [foldAgg, hc']
+      by_cases hc : chk v = true
+      · simp [hc, ih]
+      · simp [hc]
 
 /-! ## count (aggregation.rs) -/
 
@@ -234,6 +250,7 @@ def foldPct (step : AV F → AV F → AV F → Res (AV F)) : AV F → List (AV F
   | acc, (v, p) :: rs => match step v p acc with
     | .ok acc' => foldPct step acc' rs
     | .unreachable => .unreachable
+    | .nestingError => .nestingError
 
 /-- The percentile a run of rows ends up with: the first non-null row's, else `q`. -/
 def firstPct (q : F) (rs : List (AV F × AV F)) : F :=

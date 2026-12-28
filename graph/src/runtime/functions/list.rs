@@ -26,7 +26,7 @@
 use super::{FnType, Functions, Type};
 use crate::runtime::{
     runtime::Runtime,
-    value::{CompareValue, DisjointOrNull, Value},
+    value::{CompareValue, DisjointOrNull, Value, check_nesting},
 };
 use ahash::RandomState;
 use arcstr::ArcStr;
@@ -349,6 +349,9 @@ pub fn register(funcs: &mut Functions) {
                     if !allow_dup && vs.iter().any(is_dup) {
                         return Ok(Value::List(Arc::clone(vs)));
                     }
+                    // Checked only where a list is built: an index out of
+                    // range or a duplicate returns the list as it was.
+                    check_nesting([&val])?;
                     let pos = normalized as usize;
                     let mut result = ThinVec::with_capacity(vs.len() + 1);
                     result.extend_from_slice(&vs[..pos]);
@@ -432,7 +435,7 @@ pub fn register(funcs: &mut Functions) {
 #[cfg(test)]
 mod tests {
     use super::{DEDUP_HASH_LIMIT, DEDUP_LINEAR_LIMIT, distinct_from, remove_span};
-    use crate::runtime::value::Value;
+    use crate::runtime::value::{SharedVector, Value};
     use std::sync::Arc;
     use thin_vec::thin_vec;
 
@@ -463,7 +466,7 @@ mod tests {
     fn dedup_agrees_with_grouping_equality() {
         let int = 1_i64 << 53;
         let list = |value| Value::List(Arc::new(thin_vec![value]));
-        let vector = |value| Value::VecF32(Arc::new(thin_vec![value]));
+        let vector = |value| Value::VecF32(SharedVector::new(&[value]));
         let map = |a, b| {
             Value::Map(Arc::new(
                 [("a".into(), a), ("b".into(), b)].into_iter().collect(),

@@ -15,6 +15,7 @@ import FalkorValueMath.FloatToString
 import FalkorValueMath.IndexDdl
 import FalkorValueMath.Nesting
 import FalkorValueMath.NestingGuard
+import FalkorValueMath.Pinned
 /-!
 # Value arithmetic, math/conversion functions and function type checking (FalkorDB-rs)
 

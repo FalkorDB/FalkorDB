@@ -21,6 +21,7 @@ import GraphQueries.IdRust
 import GraphQueries.IdRustUse
 import GraphQueries.SchemaHash
 import GraphQueries.AdjInv
+import GraphQueries.Pinned
 
 /-! ## Rust functions covered without a declaration of their own -/
 

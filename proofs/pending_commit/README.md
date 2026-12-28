@@ -105,6 +105,7 @@ Also confirmed live: property counters are net at commit in Rust and per clause 
 | `CommitOpNext.lean` | `CommitOp::next` with `end_segment`: `commitNext_ok` |
 | `StagedBugs.lean` | Staged label/type state that outlives its entity: the #3447 counterexample, `fixed3453_*`, `deletePendingNode_clears_remL` |
 | `Hold.lean` | Borrows around `Pending::commit`: a write query owns its fork cell, so a held `graph_mut()` panics exactly when `Runtime::graph_mut` does (`holdMut_panics_iff_graphMut`); a published read takes no borrow (`published_read_no_borrow`); after `publish` a held `graph_mut()` panics (`hold_after_publish_panics`), on `runtime_core`'s `RuntimeCore.Cell` borrow-word model |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Path dependencies (`lakefile.toml`): [`../runtime_core`](../runtime_core), for the atomic_refcell borrow-word model `RuntimeCore.Cell` that `Hold.lean` runs on; and [`../graph_queries`](../graph_queries), for its model of the graph's id spaces (`GQ.IdS`, `GQ.rCancel`), which `CancelRust.lean` uses to prove the cancel contract instead of assuming it.

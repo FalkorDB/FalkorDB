@@ -153,6 +153,15 @@ pub enum DecodeError {
     #[error("unknown SIValue type {0:#x}")]
     BadValueType(u32),
 
+    /// A list nested more than
+    /// [`MAX_VALUE_NESTING`](crate::runtime::value::MAX_VALUE_NESTING) deep:
+    /// deeper than any value a primary will store.
+    #[error(
+        "effects value nests deeper than {}",
+        crate::runtime::value::MAX_VALUE_NESTING
+    )]
+    TooDeep,
+
     /// A string field that is not valid UTF-8, or is missing its NUL.
     #[error("malformed string in effects buffer")]
     BadString,

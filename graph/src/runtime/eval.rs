@@ -67,7 +67,7 @@ use crate::{
         ordermap::OrderMap,
         row::{Row, RowView},
         runtime::Runtime,
-        value::{CompareValue, Contains, DisjointOrNull, Value, ValueTypeOf},
+        value::{CompareValue, Contains, DisjointOrNull, Value, ValueTypeOf, check_nesting},
         vector_expr::{ExprColumn, VectorEval},
     },
 };
@@ -515,6 +515,7 @@ impl<'a> ExprEval<'a> {
                     let value = self.eval_node(&child.child(0), env, agg_group_key)?;
                     map.insert(key.clone(), value);
                 }
+                check_nesting(map.values())?;
                 return Ok(Value::Map(Arc::new(map)));
             }
             ExprIR::MapProjection => {
@@ -841,6 +842,7 @@ impl<'a> ExprEval<'a> {
                         for _ in 0..node.num_children() {
                             list.push(res.pop().unwrap());
                         }
+                        check_nesting(&list)?;
                         res.push(Value::List(Arc::new(list)));
                     } else if node.num_children() > 0 {
                         stack.push((node.clone(), true));
@@ -1194,6 +1196,7 @@ impl<'a> ExprEval<'a> {
                         let value = self.eval_node(&child.child(0), env, agg_group_key)?;
                         map.insert(key.clone(), value);
                     }
+                    check_nesting(map.values())?;
                     res.push(Value::Map(Arc::new(map)));
                 }
                 ExprIR::MapProjection => {
@@ -1436,6 +1439,7 @@ impl<'a> ExprEval<'a> {
         Ok(if count {
             Value::Int(passed as i64)
         } else {
+            check_nesting(&acc)?;
             Value::List(Arc::new(acc))
         })
     }
@@ -2163,6 +2167,7 @@ impl<'a> ExprEval<'a> {
             }
         }
 
+        check_nesting(result.values())?;
         Ok(Value::Map(Arc::new(result)))
     }
 }

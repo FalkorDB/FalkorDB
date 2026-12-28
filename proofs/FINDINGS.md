@@ -17,6 +17,8 @@ A bug is **confirmed** only if a repro against the real Rust shows it, and it is
 ## Functions & expressions
 
 - **W2-strlist-3**: `=~` matches substrings: `'abc' =~ 'b'` is true, where openCypher says false (`functions/internal.rs:107-112`, `eval.rs:1367-1368`; live on add693e1a; the local C build rejects `=~` outright, "FalkorDB does not currently support =~").
+- **#4471 nesting cap, `size(<comprehension>)`** (Lean only, not run live): `check_nesting` runs when a comprehension builds its list but not on the counting path `size([...])` takes, so `RETURN size([x IN [1] | reduce(acc = [], i IN range(1, 4095) | [acc])])` gives 1 while the list itself is refused ("Value nesting exceeds the maximum depth of 4096"). Lean `functions_str_list` `comprehensionCount_eq_size_fails`.
+- **#4471 nesting cap, `properties(n)`** (Lean only, not run live): a property 4096 lists deep is still stored (`validate_property` no longer bounds depth) and `keys(n)` lists it, but `properties(n)` now refuses the map around it: `CREATE (n) SET n.v = reduce(acc = [], i IN range(1, 4095) | [acc]) RETURN properties(n)` errors (before #4471 it returned the map). Lean `functions_str_list` `Entity.keys_eq_props_keys_fails`.
 - Conversion divergences (live on add693e1a, no Rust test):
   - `toInteger('1e3')` gives 1000 (C null);
   - `toInteger(' 12')` gives null (C 12);
@@ -90,7 +92,6 @@ A bug is **confirmed** only if a repro against the real Rust shows it, and it is
 
 ## Storage, persistence & replication
 
-- **W2-effects-1**: a write that only registers a name ships no payload (`runtime/ops/commit.rs:107`, `pending.rs:1986` `effects_count`; Lean `gate_drops_schema_only`). Example: `OPTIONAL MATCH (n:Nope) SET n:L6`. The next payload is refused, which forces a full resync, and during AOF load the server exits. Confirmed live on add693e1a with a replica: after `OPTIONAL MATCH (n:Nope) SET n:L7`, `CREATE (:L7)` on the primary made the replica log "Diverged payload" and force a full resync (`sync_full` 1 → 2).
 - **W2-effects-4**: a refused buffer's CREATE_INDEX is not rolled back, because the Indexer is shared by `Arc` across versions (`effects/v3/apply.rs:477`, `index/indexer.rs:149-165`; code-checked on add693e1a, not re-run).
 - #3643 (model only, by design): `check_header` (`decoder/validate.rs:26`) refuses a header with more than 2^34 node ids or edge ids (live + deleted), so a well-formed graph past that saves but no longer loads (`GRAPH.COPY`, `GRAPH.RESTORE`, RDB reload). Lean graph_persist `load_encode_fails_past_id_bound`, `key_rt_ver_fails_past_id_bound`.
 - Unconfirmed (model only): the RDB loader takes the adjacency matrix, label matrices and `node_labels_matrix` from the file (`decoder/mod.rs:284,305,315-318`; `Graph::restore`, `graph.rs:888`; `rebuild_derived_matrices`, `graph.rs:1006`, rebuilds only the tensors' backward matrices) without checking them against the relation tensors, so a corrupt RDB can break the invariants `first_node_with_relationships` (`AdjExact`, proven for every graph the mutators build, graph_queries `Built_inv`) and the constraint checks' completeness (`ScanCovers`) rely on. C also loads them from the file (not re-checked).
