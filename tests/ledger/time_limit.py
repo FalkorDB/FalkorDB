@@ -7,9 +7,11 @@ until its build job exists, say. With the limit, that test fails, the ledger can
 file goes on to the next test. Without it, the file runs into the step's limit for a whole file,
 and none of its results count.
 
-SIGALRM, as pytest-timeout's signal method: the exception is raised in the test's own thread, so
-the test's teardown still runs. Setup, call and teardown each get the limit. pytest-xdist runs
-each worker's tests in that process's main thread, where a signal handler can be set.
+SIGALRM, as pytest-timeout's signal method: `pytest.fail` is raised in the test's own thread, so
+the test's teardown still runs. Its exception is not an `Exception`, so a test that catches
+`Exception` around an expected query error does not swallow it and pass. Setup, call and teardown
+each get the limit. pytest-xdist runs each worker's tests in that process's main thread, where a
+signal handler can be set.
 """
 
 from __future__ import annotations
@@ -24,12 +26,8 @@ import pytest
 LIMIT = float(os.environ.get("TEST_TIME_LIMIT") or 0)
 
 
-class TimeLimit(Exception):
-    """A test, or its setup or teardown, ran past TEST_TIME_LIMIT."""
-
-
 def expire(signum: int, frame: object) -> None:
-    raise TimeLimit(f"ran past the limit of {LIMIT:g} s per test (TEST_TIME_LIMIT)")
+    pytest.fail(f"ran past the limit of {LIMIT:g} s per test (TEST_TIME_LIMIT)")
 
 
 @contextmanager

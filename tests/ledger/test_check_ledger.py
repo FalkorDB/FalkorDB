@@ -154,6 +154,11 @@ class testHang:
     def test_waits_on_a_server(self):
         here, there = socket.socketpair()
         here.recv(1)
+    def test_hangs_where_an_error_is_expected(self):
+        try:
+            time.sleep(60)
+        except Exception:
+            pass
     def test_after(self): pass
 
 class testSetupHangs:
@@ -164,6 +169,7 @@ class testSetupHangs:
 HUNG = [
     "tests/flow/test_s.py::testHang::test_sleeps",
     "tests/flow/test_s.py::testHang::test_waits_on_a_server",
+    "tests/flow/test_s.py::testHang::test_hangs_where_an_error_is_expected",
     "tests/flow/test_s.py::testSetupHangs::test_never_starts",
 ]
 
@@ -180,7 +186,7 @@ def test_time_limit_turns_a_hang_into_a_failure(tmp_path, workers):
         outcomes[case.get("name")] = bad.get("message") if bad is not None else "passed"
     assert outcomes.pop("test_after") == "passed"
     assert all("ran past the limit of 1 s per test" in m for m in outcomes.values()), outcomes
-    assert len(outcomes) == 3
+    assert len(outcomes) == 4
 
 
 def test_no_time_limit_without_the_variable(tmp_path):
