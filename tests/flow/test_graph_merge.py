@@ -4,8 +4,8 @@ from index_utils import *
 
 GRAPH_ID = "merge_1"
 
-# The queries test01, test03, test05, test07 and test11 check. Later tests run them
-# to build their starting graph, which also checks what these queries store.
+# The queries of test01, test03, test05, test07 and test11. Later tests run them to
+# build their starting graph, which also checks what these queries store.
 MERGE_CRITIC = """MERGE (robert:Critic)"""
 MERGE_CHARLIE = """MERGE (charlie { name: 'Charlie Sheen', age: 10 })"""
 MERGE_MICHAEL = """MERGE (michael:Person { name: 'Michael Douglas' })"""
