@@ -160,6 +160,12 @@ jobs:
           SHARD_NAME: ${{ inputs.flavour }}-flow shard ${{ matrix.shard.index }}/${{ matrix.shard.count }} (${{ inputs.server }}, ${{ matrix.arch }})
         run: |
           . /data/venv/bin/activate
+          # TRIAL, removed before merge: file each test's coverage, as main's
+          # coverage job does (tests/infra/per_test_coverage.py).
+          if [ -n "$CODE_COVERAGE" ]; then
+            export FLOW_COVERAGE_PER_TEST="$GITHUB_WORKSPACE/target/per-test"
+            export LLVM_PROFDATA=llvm-profdata-23
+          fi
           python3 tests/flow/run_shard.py --name "$SHARD_NAME" \
             --results tests/flow/shard-results.json --logs tests/flow/shard-logs
       - name: Run the shard's flow tests against the ledger (${{ inputs.flavour }}, ${{ matrix.arch }})
@@ -235,7 +241,8 @@ jobs:
           # merged into the shard's one report. Still fail loudly on an empty
           # set: a silent skip here is how coverage quietly stops being
           # collected (see #2521).
-          PROFRAW=$(find . -type f -name "*.profraw" -size +0c 2>/dev/null || true)
+          # TRIAL, removed before merge: the per-test filing merges them into .profdata
+          PROFRAW=$( { find . -type f -name "*.profraw" -size +0c; find target/per-test -type f -name "*.profdata"; } 2>/dev/null || true)
           if [ -z "$PROFRAW" ]; then
             echo "::error::no profraw files produced"
             exit 1
@@ -244,6 +251,32 @@ jobs:
           llvm-profdata-23 merge --sparse $PROFRAW -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata "$MODULE" > codecov.txt.all
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
+      # TRIAL, removed before merge: main's per-test export
+      # (tests/flow/per_test_lcov.py) on this build, uploaded to check offline.
+      - name: "Trial: export each test's coverage"
+        if: ${{ !cancelled() && inputs.collect_coverage }}
+        env:
+          MODULE: ${{ inputs.artifact_path }}/libfalkordb.so
+        run: |
+          set -euo pipefail
+          echo "class folders: $(find target/per-test -mindepth 1 -maxdepth 1 -type d | wc -l)"
+          echo "test folders: $(find target/per-test -mindepth 2 -maxdepth 2 -type d ! -name _shared | wc -l)"
+          echo "incomplete tests: $(find target/per-test -name incomplete | wc -l)"
+          find target/per-test -name incomplete -exec cat {} + | sort | uniq -c | sort -rn | head -20
+          echo "profiles left unfiled: $(find target/profraw -name '*.profraw' 2>/dev/null | wc -l)"
+          start=$(date +%s)
+          python3 tests/flow/per_test_lcov.py "$GITHUB_WORKSPACE/target/per-test" "$MODULE" test-trial
+          echo "export took $(( $(date +%s) - start )) s"
+          echo "reports: $(find test-trial -name '*.info' | wc -l)"
+          du -sh test-trial
+      - name: "Trial: upload each test's coverage"
+        if: ${{ !cancelled() && inputs.collect_coverage }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-trial-${{ matrix.shard.index }}
+          path: test-trial
+          retention-days: 5
+          if-no-files-found: error
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && inputs.collect_coverage }}
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32

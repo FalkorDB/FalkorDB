@@ -278,6 +278,8 @@ jobs:
       build_image: ${{ inputs.build_image }}
       profile: debug
       rustflags: "-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition"
+      # TRIAL, removed before merge: GRAPH.DEBUG COVERAGE_DUMP, for the per-test filing below
+      features: coverage-dump
       cache_key: coverage
       artifact_name: coverage-binary
 
