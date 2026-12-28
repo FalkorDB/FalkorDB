@@ -117,6 +117,7 @@ This project has no CONDITIONAL rows.
 | `Spatial.lean`, `SpatialFns.lean` | `Point::distance` (haversine, clamped) and `spatial.rs`; the antipodal NaN, by evaluation and by proof over `NanLaws` |
 | `VecDistance.lean` | `vec_distance.rs` over the simsimd kernel as a parameter |
 | `VectorExpr.lean` | Columnar `AND`/`OR` and the int arithmetic lane against per-row evaluation |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project is self-contained: its `lakefile.toml` has no dependencies, and it does not import `../core`.

@@ -82,6 +82,8 @@ inductive Tok (V L T : Type) where
   | label (l : L)
   | attrs (m : List (String × Option V))   -- an evaluated `Value::Map` (`none` = Null)
   | types (ts : T)
+  | pos (i : Nat)                          -- a rel endpoint created by this MERGE: its pattern index
+  | ep (o : Option V)                      -- any other rel endpoint: `vars.get_by_id(..)` as read
 
 structure PNode (L E : Type) where
   alias : Nat
@@ -100,19 +102,26 @@ def firstNull {V : Type} : List (String × Option V) → Option String
   | (k, none) :: _ => some k
   | (_, some _) :: ms => firstNull ms
 
-def nodeToks {V L T E : Type} (get : Nat → Option V) (ev : E → Except String (List (String × Option V)))
-    (n : PNode L E) : Except String (List (Tok V L T)) :=
-  match get n.alias with
-  | some v => .ok [.val v]
-  | none => do
-    let m ← ev n.attrs
-    match firstNull m with
-    | some k => .error s!"Cannot merge node using null property value for key '{k}'"
-    | none => pure (n.labels.map .label ++ [.attrs m])
+/-- A pattern node: its labels and evaluated properties, whatever its row slot holds (#4072:
+the planner's `filter_visited` already dropped every node an earlier clause bound). -/
+def nodeToks {V L T E : Type} (ev : E → Except String (List (String × Option V)))
+    (n : PNode L E) : Except String (List (Tok V L T)) := do
+  let m ← ev n.attrs
+  match firstNull m with
+  | some k => .error s!"Cannot merge node using null property value for key '{k}'"
+  | none => pure (n.labels.map .label ++ [.attrs m])
 
-def relToks {V L T E : Type} (get : Nat → Option V) (ev : E → Except String (List (String × Option V)))
+/-- A rel endpoint: its position among the pattern's nodes (`nodes.iter().position`), else the
+row slot (`vars.get_by_id`, `Option` hashed as is). -/
+def epTok {V L T E : Type} (get : Nat → Option V) (nodes : List (PNode L E)) (a : Nat) : Tok V L T :=
+  match nodes.findIdx? (fun n => n.alias == a) with
+  | some i => .pos i
+  | none => .ep (get a)
+
+def relToks {V L T E : Type} (get : Nat → Option V) (nodes : List (PNode L E))
+    (ev : E → Except String (List (String × Option V)))
     (r : PRel T E) : Except String (List (Tok V L T)) := do
-  let pre : List (Tok V L T) := [.types r.types] ++ ((get r.src).map .val).toList ++ ((get r.dst).map .val).toList
+  let pre : List (Tok V L T) := [.types r.types, epTok get nodes r.src, epTok get nodes r.dst]
   let m ← ev r.attrs
   match firstNull m with
   | some k => .error s!"Cannot merge relationship using null property value for key '{k}'"
@@ -124,36 +133,77 @@ def concatM {α β ε : Type} (f : α → Except ε (List β)) : List α → Exc
 
 def mergeHashInput {V L T E : Type} (get : Nat → Option V) (ev : E → Except String (List (String × Option V)))
     (nodes : List (PNode L E)) (rels : List (PRel T E)) : Except String (List (Tok V L T)) := do
-  let a ← concatM (nodeToks get ev) nodes
-  let b ← concatM (relToks get ev) rels
+  let a ← concatM (nodeToks ev) nodes
+  let b ← concatM (relToks get nodes ev) rels
   pure (a ++ b)
 
--- RUST graph/src/runtime/ops/merge.rs `MergeOp::compute_merge_pattern_hash` [PROVEN] Ctors.mergeHash/mergeHashInput: mergeHash_spec, nodeToks_bound, nodeToks_null, relToks_null, firstNull_none_iff; MergeSlot.rustKey (get_by_id reads a value-only slot): KeyFromBoundNodeOnly refuted; fixKey_from_bound_node
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::compute_merge_pattern_hash` [PROVEN] Ctors.mergeHash/mergeHashInput: mergeHash_spec, nodeToks_ok, nodeToks_null, relToks_null, firstNull_none_iff, epTok_pattern, mergeHashInput_pattern_slots; MergeSlot.rustKey (node slots not read since #4072): rustKey_eq_fixKey, rustKey_from_bound_node, rust_binds_own_node; fixKey_from_bound_node
 def mergeHash {V L T E S : Type} (d : S) (h : S → Tok V L T → S) (fin : S → UInt64)
     (get : Nat → Option V) (ev : E → Except String (List (String × Option V)))
     (nodes : List (PNode L E)) (rels : List (PRel T E)) : Except String UInt64 :=
   (mergeHashInput get ev nodes rels).map fun ts => fin (ts.foldl h d)
 
-/-- A bound pattern node contributes only its value (labels/properties are not evaluated). -/
-theorem nodeToks_bound {V L T E : Type} (get : Nat → Option V) (ev : E → Except String (List (String × Option V)))
-    (n : PNode L E) (v : V) (h : get n.alias = some v) :
-    (nodeToks get ev n : Except String (List (Tok V L T))) = .ok [.val v] := by
-  simp [nodeToks, h]
+/-- A pattern node contributes its labels and property map, never its row slot (#4072). -/
+theorem nodeToks_ok {V L T E : Type} (ev : E → Except String (List (String × Option V)))
+    (n : PNode L E) (m : List (String × Option V)) (hm : ev n.attrs = .ok m) (hk : firstNull m = none) :
+    (nodeToks ev n : Except String (List (Tok V L T))) = .ok (n.labels.map .label ++ [.attrs m]) := by
+  simp [nodeToks, hm, hk, bind, Except.bind, pure, Except.pure]
 
-/-- An unbound node whose property map holds a null is rejected (C: same error). -/
-theorem nodeToks_null {V L T E : Type} (get : Nat → Option V) (ev : E → Except String (List (String × Option V)))
-    (n : PNode L E) (m : List (String × Option V)) (k : String) (h : get n.alias = none)
+/-- A node whose property map holds a null is rejected (C: same error). -/
+theorem nodeToks_null {V L T E : Type} (ev : E → Except String (List (String × Option V)))
+    (n : PNode L E) (m : List (String × Option V)) (k : String)
     (hm : ev n.attrs = .ok m) (hk : firstNull m = some k) :
-    (nodeToks get ev n : Except String (List (Tok V L T))) =
+    (nodeToks ev n : Except String (List (Tok V L T))) =
       .error s!"Cannot merge node using null property value for key '{k}'" := by
-  simp [nodeToks, h, hm, hk, bind, Except.bind]
+  simp [nodeToks, hm, hk, bind, Except.bind]
 
-theorem relToks_null {V L T E : Type} (get : Nat → Option V) (ev : E → Except String (List (String × Option V)))
+theorem relToks_null {V L T E : Type} (get : Nat → Option V) (nodes : List (PNode L E))
+    (ev : E → Except String (List (String × Option V)))
     (r : PRel T E) (m : List (String × Option V)) (k : String)
     (hm : ev r.attrs = .ok m) (hk : firstNull m = some k) :
-    (relToks get ev r : Except String (List (Tok V L T))) =
+    (relToks get nodes ev r : Except String (List (Tok V L T))) =
       .error s!"Cannot merge relationship using null property value for key '{k}'" := by
   simp [relToks, hm, hk, bind, Except.bind]
+
+/-- An endpoint that is one of the pattern's nodes is hashed as its position, not read from
+the row. -/
+theorem epTok_pattern {V L T E : Type} (get : Nat → Option V) (nodes : List (PNode L E)) (a : Nat)
+    (h : ∃ n ∈ nodes, n.alias = a) :
+    ∃ i, (epTok get nodes a : Tok V L T) = .pos i := by
+  unfold epTok
+  cases hf : nodes.findIdx? (fun n => n.alias == a) with
+  | some i => exact ⟨i, rfl⟩
+  | none =>
+    obtain ⟨n, hn, rfl⟩ := h
+    rw [List.findIdx?_eq_none_iff] at hf
+    simp at hf
+    exact absurd rfl (hf n hn)
+
+theorem epTok_congr {V L T E : Type} (get get' : Nat → Option V) (nodes : List (PNode L E)) (a : Nat)
+    (h : (∀ n ∈ nodes, n.alias ≠ a) → get a = get' a) :
+    (epTok get nodes a : Tok V L T) = epTok get' nodes a := by
+  unfold epTok
+  cases hf : nodes.findIdx? (fun n => n.alias == a) with
+  | some i => rfl
+  | none =>
+    have hne : ∀ n ∈ nodes, n.alias ≠ a := by
+      rw [List.findIdx?_eq_none_iff] at hf; simpa using hf
+    simp only [h hne]
+
+/-- **The row is read only at endpoints outside the pattern's nodes**: two rows that agree on
+every slot that is not a pattern node's give the same key (a leftover value at a created node's
+slot cannot change it, #4072). -/
+theorem mergeHashInput_pattern_slots {V L T E : Type} (get get' : Nat → Option V)
+    (ev : E → Except String (List (String × Option V)))
+    (nodes : List (PNode L E)) (rels : List (PRel T E))
+    (h : ∀ a, (∀ n ∈ nodes, n.alias ≠ a) → get a = get' a) :
+    (mergeHashInput get ev nodes rels : Except String (List (Tok V L T))) =
+      mergeHashInput get' ev nodes rels := by
+  have hr : relToks (T := T) get nodes ev = relToks get' nodes ev := by
+    funext r
+    simp only [relToks, epTok_congr get get' nodes r.src (h r.src),
+      epTok_congr get get' nodes r.dst (h r.dst)]
+  simp only [mergeHashInput, hr]
 
 theorem firstNull_none_iff {V : Type} (m : List (String × Option V)) :
     firstNull m = none ↔ ∀ p ∈ m, p.2.isSome := by

@@ -3,4 +3,4 @@ defaultTargets = ["FalkorLexer"]
 
 [[lean_lib]]
 name = "FalkorLexer"
-roots = ["FalkorLexer", "FalkorLexerExtra"]
+roots = ["FalkorLexer", "FalkorLexerExtra", "FalkorLexer.Pinned"]

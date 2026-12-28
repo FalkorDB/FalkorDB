@@ -18,3 +18,4 @@ import FalkorBinder.Types
 import FalkorBinder.Fold
 import FalkorBinder.AggEq
 import FalkorBinder.CallBoundary
+import FalkorBinder.Pinned

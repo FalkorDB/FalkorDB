@@ -1,0 +1,5 @@
+name = "falkor-vector-index"
+defaultTargets = ["VectorIndex"]
+
+[[lean_lib]]
+name = "VectorIndex"

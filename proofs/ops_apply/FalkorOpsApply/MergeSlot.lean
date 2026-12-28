@@ -10,12 +10,17 @@ outcome. Two details of `MergeOp` at fb3d516d0 were outside the model:
   "value-present-but-unbound" (batch.rs `push_row`, :763-778 `finish`) is rebuilt by
   `to_owned_row` (batch.rs) as stored-but-unbound (`insert_by_id` then
   `unbind_by_id`, row.rs);
-* `compute_merge_pattern_hash` asks `vars.get_by_id(node.alias.id)` (merge.rs), which reads
+* `compute_merge_pattern_hash` asked `vars.get_by_id(node.alias.id)` (merge.rs), which reads
   the stored value whatever the bound bit says (row.rs). A present value — any value,
-  not only a node — replaces the label and property tokens (`Ctors.nodeToks_bound`). On a
+  not only a node — replaced the label and property tokens. On a
   no-match row `do_create_fallback` (merge.rs) looks that hash up in the query-wide
   `merge_pattern_cache` and, on a hit, re-inserts the cached `(var id, value)` pairs
   (merge.rs) — the ids of whichever MERGE created the entry.
+
+Since #4072 (PR #4377) the hash never reads a pattern node's slot (`Ctors.nodeToks`: labels and
+properties only; the planner's `filter_visited` drops nodes an earlier clause bound), so
+`rustKey` *is* the fixed key (`rustKey_eq_fixKey`) and both properties below hold for the Rust
+key (`rustKey_from_bound_node`, `rust_binds_own_node`), whatever slot an aggregation leaves.
 
 The match sub-plan itself is not affected: the binder knows the variable is new, so it plans
 a label scan that writes the slot and never reads it (live: `OPTIONAL MATCH (c:C {id: …})`
@@ -192,11 +197,12 @@ def nodeOf (cl : MClause) : PNode Nat Unit := ⟨cl.var, [cl.label], ()⟩
 
 abbrev Key := Except String (List (Tok MV Nat Unit))
 
-/-- `compute_merge_pattern_hash` on main: `get_by_id`, bound or not (merge.rs). -/
+/-- `compute_merge_pattern_hash` (merge.rs, since #4377): `get_by_id` is passed, but a pattern
+node's slot is never read. -/
 def rustKey (cl : MClause) (r : Row) : Key :=
   mergeHashInput (T := Unit) r.get (attrsOf cl r) [nodeOf cl] []
 
-/-- The fixed lookup: a slot counts only when the row binds it to a node. -/
+/-- The fix the model proposed before #4377: a slot counts only when the row binds it to a node. -/
 def boundNodeGet (r : Row) (i : Nat) : Option MV :=
   if r.isBound i then
     match r.get i with
@@ -221,6 +227,8 @@ inductive KTok where
   | label (l : Nat)
   | attrs (vs : List (Option MV))
   | types
+  | pos (i : Nat)
+  | ep (o : Option MV)
   deriving DecidableEq
 
 def KTok.ofTok : Tok MV Nat Unit → KTok
@@ -228,6 +236,8 @@ def KTok.ofTok : Tok MV Nat Unit → KTok
   | .label l => .label l
   | .attrs m => .attrs (m.map Prod.snd)
   | .types _ => .types
+  | .pos i => .pos i
+  | .ep o => .ep o
 
 def norm : Key → Option (List KTok)
   | .ok ts => some (ts.map KTok.ofTok)
@@ -293,34 +303,19 @@ def MergeBindsOwnNode (key : MClause → Row → Key) (cl : MClause) (st : St) (
 
 /-! ## The fix reaches both properties -/
 
-theorem fixKey_unbound (cl : MClause) (r : Row) (h : r.isBound cl.var = false) :
+theorem fixKey_unbound (cl : MClause) (r : Row) (_h : r.isBound cl.var = false) :
     fixKey cl r = mergeHashInput (T := Unit) (fun _ => none) (attrsOf cl r) [nodeOf cl] [] := by
-  simp [fixKey, mergeHashInput, concatM, nodeToks, nodeOf, boundNodeGet, h]
+  simp [fixKey, mergeHashInput, concatM]
+
+/-- The key is never built from the variable's value: it is the label and the property map. -/
+theorem fixKey_no_val (cl : MClause) (r : Row) : keyVal (fixKey cl r) = none := by
+  simp only [fixKey, mergeHashInput, concatM, nodeToks, nodeOf, attrsOf]
+  split <;> simp [bind, Except.bind, pure, Except.pure, firstNull, keyVal]
 
 theorem fixKey_from_bound_node (cl : MClause) (r : Row) : KeyFromBoundNodeOnly fixKey cl r := by
   intro v hv
-  unfold fixKey at hv
-  cases hb : r.isBound cl.var with
-  | false =>
-    simp only [mergeHashInput, concatM, nodeToks, nodeOf, boundNodeGet, hb] at hv
-    simp only [Bool.false_eq_true, ite_false, attrsOf] at hv
-    split at hv <;> simp [bind, Except.bind, pure, Except.pure, firstNull, keyVal] at hv
-  | true =>
-    cases hg : r.get cl.var with
-    | none =>
-      simp only [mergeHashInput, concatM, nodeToks, nodeOf, boundNodeGet, hb, hg] at hv
-      simp only [ite_true, attrsOf] at hv
-      split at hv <;> simp [bind, Except.bind, pure, Except.pure, firstNull, keyVal] at hv
-    | some w =>
-      cases w with
-      | node id =>
-        simp [mergeHashInput, concatM, nodeToks, nodeOf, boundNodeGet, hb, hg, bind, Except.bind,
-          pure, Except.pure, keyVal] at hv
-        exact ⟨rfl, id, hv.symm⟩
-      | _ =>
-        simp only [mergeHashInput, concatM, nodeToks, nodeOf, boundNodeGet, hb, hg] at hv
-        simp only [ite_true, attrsOf] at hv
-        split at hv <;> simp [bind, Except.bind, pure, Except.pure, firstNull, keyVal] at hv
+  rw [fixKey_no_val] at hv
+  cases hv
 
 /-- The cache entries a fixed MERGE can hit for this clause's label point at one of this
 clause's nodes (true of a per-clause cache, C's `unique_entities`). -/
@@ -360,5 +355,21 @@ theorem fixed_binds_own_node (cl : MClause) (st : St) (r : Row) (hu : r.isBound 
         simp only [List.mem_singleton] at ho; subst ho
         exact ⟨Row.isBound_insert_self _ _ _, ⟨st.next, cl.label, cl.attr r⟩, by simp,
           Row.get_insert_self _ _ _, rfl, rfl⟩
+
+/-! ## The Rust key since #4377 -/
+
+/-- The Rust key equals the fixed key: neither reads the pattern node's slot. -/
+theorem rustKey_eq_fixKey (cl : MClause) (r : Row) : rustKey cl r = fixKey cl r := by
+  simp [rustKey, fixKey, mergeHashInput, concatM]
+
+theorem rustKey_from_bound_node (cl : MClause) (r : Row) : KeyFromBoundNodeOnly rustKey cl r := by
+  intro v hv
+  rw [rustKey_eq_fixKey] at hv
+  exact fixKey_from_bound_node cl r v hv
+
+theorem rust_binds_own_node (cl : MClause) (st : St) (r : Row) (hu : r.isBound cl.var = false)
+    (hc : CacheOK cl st) : MergeBindsOwnNode rustKey cl st r := by
+  have : rustKey = fixKey := funext fun cl => funext fun r => rustKey_eq_fixKey cl r
+  rw [this]; exact fixed_binds_own_node cl st r hu hc
 
 end MergeSlot

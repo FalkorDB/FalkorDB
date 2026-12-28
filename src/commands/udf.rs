@@ -54,7 +54,7 @@ pub fn graph_udf(
     let mut args_iter = args.into_iter().skip(1);
     let subcommand = args_iter.next_str()?;
 
-    match subcommand.to_uppercase().as_str() {
+    match subcommand.to_ascii_uppercase().as_str() {
         "LOAD" => udf_load(ctx, args_iter),
         "DELETE" => udf_delete(ctx, args_iter),
         "FLUSH" => udf_flush(ctx, args_iter),
@@ -199,7 +199,7 @@ fn udf_list(
         let s = arg
             .try_as_str()
             .map_err(|_| ValkeyError::Str("ERR invalid argument"))?;
-        if s.to_uppercase().as_str() == "WITHCODE" {
+        if s.to_ascii_uppercase().as_str() == "WITHCODE" {
             with_code = true;
         } else {
             if filter.is_some() {

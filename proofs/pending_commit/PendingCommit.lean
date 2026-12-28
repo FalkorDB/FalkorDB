@@ -45,3 +45,4 @@ import PendingCommit.AccessorBridge
 import PendingCommit.AttrCallers
 import PendingCommit.AttrAlloc
 import PendingCommit.AttrLive
+import PendingCommit.Pinned

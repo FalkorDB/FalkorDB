@@ -15,6 +15,7 @@ import FalkorTemporal.Components
 import FalkorTemporal.DurationComponent
 import FalkorTemporal.SpatialFns
 import FalkorTemporal.VecDistance
+import FalkorTemporal.Pinned
 /-
 # functions_temporal
 

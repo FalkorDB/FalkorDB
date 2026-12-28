@@ -1011,3 +1011,43 @@ class testGraphMergeFlow():
         res = g.query("MATCH (a:A), (b:B) MERGE p = (a)-[r:R]->(b) RETURN r.k ORDER BY r.k")
         assert res.result_set == [[1], [2]]
         g.delete()
+
+    def test44_merge_after_aggregation_creates_every_row(self):
+        # A MERGE after `UNWIND ... MERGE ... WITH count(*)` hashed a slot left
+        # over from before the aggregation as if its node were already bound:
+        # every row got the same hash, so the first row's node was reused for
+        # all of them and `b2` was never created (#4072).
+        graph_name = "merge_after_aggregation"
+        # a run interrupted before its cleanup can leave the graph behind
+        if graph_name in self.db.list_graphs():
+            self.db.select_graph(graph_name).delete()
+        g = self.db.select_graph(graph_name)
+
+        queries = [
+            # map rows
+            """UNWIND [{id: 'a1'}] AS r0 MERGE (a:A {id: r0.id})
+               WITH count(*) AS c0
+               UNWIND [{id: 'b1'}, {id: 'b2'}] AS r1 MERGE (b:B {id: r1.id})
+               RETURN b.id ORDER BY b.id""",
+            # scalar rows
+            """UNWIND ['a1'] AS r0 MERGE (a:A {id: r0})
+               WITH count(*) AS c0
+               UNWIND ['b1', 'b2'] AS r1 MERGE (b:B {id: r1})
+               RETURN b.id ORDER BY b.id""",
+        ]
+        for q in queries:
+            res = g.query(q)
+            assert res.result_set == [['b1'], ['b2']]
+            assert res.nodes_created == 3
+            res = g.query("MATCH (b:B) RETURN b.id ORDER BY b.id")
+            assert res.result_set == [['b1'], ['b2']]
+            g.delete()
+
+        # without RETURN
+        res = g.query("""UNWIND ['a1'] AS r0 MERGE (a:A {id: r0})
+                         WITH count(*) AS c0
+                         UNWIND ['b1', 'b2'] AS r1 MERGE (b:B {id: r1})""")
+        assert res.nodes_created == 3
+        res = g.query("MATCH (b:B) RETURN b.id ORDER BY b.id")
+        assert res.result_set == [['b1'], ['b2']]
+        g.delete()

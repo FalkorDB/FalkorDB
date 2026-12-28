@@ -13,6 +13,7 @@ import GraphPersist.Traits
 import GraphPersist.Mvcc
 import GraphPersist.Persist
 import GraphPersist.RedisType
+import GraphPersist.Pinned
 
 /-! ## Rust functions covered without a declaration of their own -/
 

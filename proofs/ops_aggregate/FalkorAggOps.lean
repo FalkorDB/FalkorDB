@@ -19,6 +19,7 @@ import FalkorAggOps.MaxScalar
 import FalkorAggOps.TopKKeys
 import FalkorAggOps.IncludePendingReads
 import FalkorAggOps.ImplicitKeys
+import FalkorAggOps.Pinned
 
 /-
 # ops_aggregate

@@ -1,4 +1,5 @@
 import EndpointPaged.Arc
+import EndpointPaged.Pinned
 /-!
 # `Paged<T>` and its `Arc` pages: layout, page-level writes, copy-on-write isolation
 

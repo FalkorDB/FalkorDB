@@ -45,6 +45,7 @@ import FalkorNativeIndex.Labels
 import FalkorNativeIndex.Staging
 import FalkorNativeIndex.ScanNew
 import FalkorNativeIndex.Scope
+import FalkorNativeIndex.Pinned
 
 /-
 # `native_index`: the FalkorDB native numeric index (`graph/src/index/falkordb/**`)
