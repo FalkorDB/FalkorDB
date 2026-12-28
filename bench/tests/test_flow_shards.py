@@ -526,21 +526,24 @@ with open({str(seen)!r}, "a") as f:
 
 
 def run_alone_and_class(tmp_path, monkeypatch, class_passes, entries=("tests/flow/a.py::testA::test03",),
-                        passing_classes=("tests/flow/a.py::testA",)):
+                        passing_classes=("tests/flow/a.py::testA",), flaky=()):
     """run_shard.main() on `entries`, with a flow.sh that fails every test run
-    alone, passes a whole file, and passes a class run if it is one of
-    `passing_classes` and `class_passes`; (exit status, runs, results)."""
+    alone (a test in `flaky` only the first time), passes a whole file, and
+    passes a class run if it is one of `passing_classes` and `class_passes`;
+    (exit status, runs, results)."""
     seen = tmp_path / "seen.jsonl"
     fake_flow_sh(
         tmp_path,
         f"""
 import json, os, sys
 tests = open(os.environ["TESTS_FILE"]).read().split() if "TESTS_FILE" in os.environ else [os.environ["TEST"]]
+before = open({str(seen)!r}).read().count(json.dumps(tests)) if os.path.exists({str(seen)!r}) else 0
 with open({str(seen)!r}, "a") as f:
     f.write(json.dumps(tests) + "\\n")
 whole = "::" not in tests[0]
 ok_class = tests[0].count("::") == 1 and tests[0] in {list(passing_classes)!r} and {class_passes!r}
-sys.exit(0 if whole or ok_class else 1)
+ok_flaky = tests[0] in {list(flaky)!r} and before > 0
+sys.exit(0 if whole or ok_class or ok_flaky else 1)
 """,
     )
     monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
@@ -560,15 +563,30 @@ def test_a_test_that_fails_alone_and_passes_with_its_class_does_not_fail_the_sha
     tmp_path, monkeypatch, capsys
 ):
     code, runs, files = run_alone_and_class(tmp_path, monkeypatch, class_passes=True)
-    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA"]]
-    assert [(f["classes"], f["result"]) for f in files] == [
-        (["testA::test03"], shard_runner.NEEDS_CLASS),
-        (["testA"], "passed"),
+    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA::test03"],
+                    ["tests/flow/a.py::testA"]]
+    assert [(f["classes"], f["result"], f.get("again")) for f in files] == [
+        (["testA::test03"], shard_runner.NEEDS_CLASS, None),
+        (["testA::test03"], shard_runner.NEEDS_CLASS, True),
+        (["testA"], "passed", None),
     ]
     assert code == 0
     out = capsys.readouterr().out
-    assert "::warning title=testA%3A%3Atest03::tests/flow/a.py::testA::test03 fails alone" in out
+    assert "::warning title=testA%3A%3Atest03::tests/flow/a.py::testA::test03 fails alone, twice" in out
     assert "::error" not in out
+    assert "(testA::test03, alone again)" in out
+
+
+def test_a_test_that_fails_alone_once_is_flaky_and_fails_the_shard(tmp_path, monkeypatch, capsys):
+    # A change can make a test flaky: a pass with its class must not hide that.
+    code, runs, files = run_alone_and_class(tmp_path, monkeypatch, class_passes=True,
+                                            flaky=("tests/flow/a.py::testA::test03",))
+    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA::test03"]]
+    assert [(f["result"], f.get("rerun_of")) for f in files] == [("failed", None), ("passed", 0)]
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "test03 failed alone, then passed alone: it is flaky" in out
+    assert "::warning" not in out
 
 
 def test_each_rerun_follows_its_test_and_the_shard_goes_on(tmp_path, monkeypatch, capsys):
@@ -577,29 +595,33 @@ def test_each_rerun_follows_its_test_and_the_shard_goes_on(tmp_path, monkeypatch
     code, runs, files = run_alone_and_class(
         tmp_path, monkeypatch, class_passes=True,
         entries=("tests/flow/a.py::testA::test03", "tests/flow/a.py::testB::test05", "tests/flow/b.py"))
-    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA"],
-                    ["tests/flow/a.py::testB::test05"], ["tests/flow/a.py::testB"], ["tests/flow/b.py"]]
+    a, b = "tests/flow/a.py::testA::test03", "tests/flow/a.py::testB::test05"
+    assert runs == [[a], [a], ["tests/flow/a.py::testA"], [b], [b], ["tests/flow/a.py::testB"],
+                    ["tests/flow/b.py"]]
     assert [(f["classes"], f["result"], f.get("rerun_of")) for f in files] == [
         (["testA::test03"], shard_runner.NEEDS_CLASS, None),
+        (["testA::test03"], shard_runner.NEEDS_CLASS, 0),
         (["testA"], "passed", 0),
         (["testB::test05"], "failed", None),
-        (["testB"], "failed", 2),
+        (["testB::test05"], "failed", 3),
+        (["testB"], "failed", 3),
         (None, "passed", None),
     ]
     assert code == 1
     out = capsys.readouterr().out
-    assert "test05 failed alone, and its class failed" in out
+    assert "test05 failed alone, then failed alone again, and its class failed" in out
     assert "::warning title=testA%3A%3Atest03::" in out
-    assert "test03 failed alone, and its class" not in out
+    assert "test03 failed alone, then" not in out
 
 
 def test_a_test_that_fails_alone_and_with_its_class_fails_the_shard(tmp_path, monkeypatch, capsys):
     code, runs, files = run_alone_and_class(tmp_path, monkeypatch, class_passes=False)
-    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA"]]
-    assert [f["result"] for f in files] == ["failed", "failed"]
+    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA::test03"],
+                    ["tests/flow/a.py::testA"]]
+    assert [f["result"] for f in files] == ["failed", "failed", "failed"]
     assert code == 1
     out = capsys.readouterr().out
-    assert "test03 failed alone, and its class failed" in out
+    assert "test03 failed alone, then failed alone again, and its class failed" in out
     assert "::warning" not in out
 
 

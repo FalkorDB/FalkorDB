@@ -11,11 +11,13 @@ request's change can reach. The classes of one file run together, as one
 `./flow.sh` run and one row of the results; each test runs alone, in a
 `./flow.sh` run and a row of its own, with its class's set-up.
 
-A test that fails alone is run again with its whole class, right after. If the
+A test that fails alone runs alone once more, right after. If it passes then,
+it is flaky, which may be the change's doing: its first row stays failed, and
+fails the shard. If it fails again, its whole class runs, right after. If the
 class passes, the test needs an earlier test of its class (it passes after
-them, and fails without): the change did not break it, so its row shows
-"needs its class", with a warning, and does not fail the shard. If the class
-fails too, both rows fail.
+them, and fails without them every time): the change did not break it, so its
+two rows show "needs its class", with a warning, and do not fail the shard. If
+the class fails too, all three rows fail.
 
 Each file keeps what it had as a job of its own: its own `./flow.sh` run with
 FAIL_FAST, its own exit status and its own timeout (--file-timeout). A failed
@@ -67,7 +69,7 @@ import xml.etree.ElementTree as ET
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# The result of a test that failed alone and passed with its class.
+# The result of a test that failed alone twice and passed with its class.
 NEEDS_CLASS = "needs its class"
 
 FLOW_LOGS = os.path.join(REPO_ROOT, "tests", "flow", "logs")
@@ -433,7 +435,8 @@ def summary(name, results, restarts, broken):
              "|---|---|---:|---:|---:|---:|"]
     for r in results:
         failed = (r["failed"] or 0) + (r["errors"] or 0)
-        only = f" ({', '.join(r['classes'])}{', alone' if r.get('alone') else ''})" if r.get("classes") else ""
+        alone = (", alone again" if r.get("again") else ", alone") if r.get("alone") else ""
+        only = f" ({', '.join(r['classes'])}{alone})" if r.get("classes") else ""
         lines.append(f"| `{r['file']}`{only} | {icon.get(r['result'], '')} {r['result']} | "
                      f"{r['passed'] if r['passed'] is not None else ''} | "
                      f"{failed if r['passed'] is not None else ''} | "
@@ -485,6 +488,8 @@ def main():
              "failed": None, "errors": None, "skipped": None, "seconds": 0}
         if "rerun_of" in run:
             r["rerun_of"] = run["rerun_of"]
+        if run.get("again"):
+            r["again"] = True
         results.append(r)
         if broken:
             continue
@@ -511,18 +516,23 @@ def main():
         else:
             r["result"] = "passed"
 
-        if run.get("rerun_of") is not None:
-            alone = results[run["rerun_of"]]
+        first = run.get("rerun_of", len(results) - 1)  # the test's first run alone
+        if run.get("rerun_of") is not None and not run["alone"]:
             if r["result"] in ("passed", "skipped"):
-                alone["result"] = NEEDS_CLASS
-                log(f"::warning title={annotation_property(alone['classes'][0])}::"
-                    f"{path}::{alone['classes'][0]} fails "
-                    f"alone and passes after the earlier tests of its class: it needs one of "
+                for alone in (x for x in results if x is results[first] or
+                              (x.get("rerun_of") == first and x["alone"])):
+                    alone["result"] = NEEDS_CLASS
+                test = results[first]["classes"][0]
+                log(f"::warning title={annotation_property(test)}::{path}::{test} fails alone, "
+                    f"twice, and passes after the earlier tests of its class: it needs one of "
                     f"them, so this change did not break it ({args.name})")
         elif run["alone"] and r["result"] == "failed":
-            # Run the class whole, right after: does the test only need its class?
-            files.insert(i + 1, {"file": path, "nodeids": [nodeids[0].rsplit("::", 1)[0]],
-                                 "alone": False, "rerun_of": len(results) - 1})
+            # Once more alone, right after: a flaky test passes now. Then its class whole: does
+            # the test only need its class?
+            files.insert(i + 1, {"file": path, "nodeids": nodeids, "alone": True, "again": True,
+                                 "rerun_of": first} if not run.get("again") else
+                         {"file": path, "nodeids": [nodeids[0].rsplit("::", 1)[0]],
+                          "alone": False, "rerun_of": first})
 
         if r["result"] in ("failed", "timeout"):
             dest = keep_logs(path, args.logs, ", ".join(r["classes"]) if r["classes"] else None)
@@ -532,12 +542,13 @@ def main():
                 except Exception as e:  # noqa: BLE001 - the logs are extra; the result is not
                     log(f"{path}: the servers' logs could not be saved: {e}")
             if code is not None and not (run["alone"] and i + 1 < len(files)
-                                         and files[i + 1].get("rerun_of") == len(results) - 1):
+                                         and files[i + 1].get("rerun_of") == first):
                 # a timeout was annotated when it happened; a test that failed
-                # alone is annotated once its class has run
+                # alone is annotated once its reruns have run
                 log(f"::error title={path}::{path} failed (exit {code}) in {args.name}")
             elif code is not None:
-                log(f"{path}::{r['classes'][0]} failed alone; running its class")
+                log(f"{path}::{r['classes'][0]} failed alone"
+                    + ("; running its class" if run.get("again") else "; running it alone again"))
 
         if services:
             why = services.check(path)
@@ -561,14 +572,22 @@ def main():
     else:
         log(table)
     bad = [r["file"] for r in results if r["result"] in ("failed", "timeout", "not run")]
-    # a test that failed alone is annotated here, with what its class did
+    # a test that failed alone is annotated here, with what its reruns did
     for n, r in enumerate(results):
-        if r.get("alone") and r["result"] == "failed":
-            rerun = next((x for x in results if x.get("rerun_of") == n), None)
-            with_class = (f"and its class {rerun['result']}" if rerun and rerun["result"] != "not run"
-                          else "and its class did not run")
+        if r.get("alone") and "rerun_of" not in r and r["result"] == "failed":
+            again = next((x for x in results if x.get("rerun_of") == n and x["alone"]), None)
+            whole = next((x for x in results if x.get("rerun_of") == n and not x["alone"]), None)
+            if again is None or again["result"] == "not run":
+                what = "and did not run again"
+            elif again["result"] in ("passed", "skipped"):
+                what = "then passed alone: it is flaky"
+            else:
+                did = {"failed": "failed", "timeout": "timed out"}[again["result"]]
+                what = (f"then {did} alone again, and its class did not run"
+                        if whole is None or whole["result"] == "not run" else
+                        f"then {did} alone again, and its class {whole['result']}")
             log(f"::error title={r['file']}::{r['file']}::{r['classes'][0]} failed alone, "
-                f"{with_class}, in {args.name}")
+                f"{what}, in {args.name}")
     log(f"{len(results) - len(bad)} of {len(results)} runs passed or skipped"
         + (f" ({total} planned)" if total != len(results) else "")
         + (f"; not passed: {' '.join(bad)}" if bad else ""))
