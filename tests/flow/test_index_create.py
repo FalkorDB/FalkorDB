@@ -19,6 +19,12 @@ class testIndexCreationFlow():
         cls.conn = cls.env.getConnection()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+    def _clear_graph(self):
+        # GRAPH.DELETE refuses a graph that does not exist, which is the case
+        # when no earlier test of this class created it
+        if GRAPH_ID in self.db.list_graphs():
+            self.graph.delete()
+
     # full-text index creation
     def test01_fulltext_index_creation(self):
         # create an index over L:v0
@@ -457,7 +463,7 @@ class testIndexCreationFlow():
 
         min_node_v = 0
         max_node_v = 1000000
-        self.graph.delete()
+        self._clear_graph()
 
         #-----------------------------------------------------------------------
         # create a large graph
@@ -556,7 +562,7 @@ class testIndexCreationFlow():
         max_node_v = 1000000
 
         # clear DB
-        self.graph.delete()
+        self._clear_graph()
 
         #-----------------------------------------------------------------------
         # create a large graph
@@ -716,7 +722,7 @@ class testIndexCreationFlow():
         max_node_v = 500000
 
         # clear DB
-        self.graph.delete()
+        self._clear_graph()
 
         #-----------------------------------------------------------------------
         # create a large graph
@@ -765,7 +771,7 @@ class testIndexCreationFlow():
 
     def test14_multi_type_index_listing(self):
         # clear DB
-        self.graph.delete()
+        self._clear_graph()
 
         # create index of multiple types
         # Label | Attributes | Types

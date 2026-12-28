@@ -63,6 +63,13 @@ class testQueryTimeout():
         # set timeout to unlimited
         self.db.config_set("timeout", 0)
 
+        # start from a graph holding only test01's Person nodes, created with its
+        # command: with neither TIMEOUT_MAX nor TIMEOUT_DEFAULT set, a timeout does
+        # not stop a write
+        self.env.getConnection().delete(GRAPH_ID)
+        res = self.graph.query("""UNWIND range(0, 1000000) AS x CREATE (p:Person {age: x%90, height: x%200, weight: x%80})""", timeout=1)
+        assert res.nodes_created == 1000001
+
         create_node_range_index(self.graph, 'Person', 'age', 'height', 'weight', sync=True)
 
         queries = [
@@ -192,6 +199,9 @@ class testQueryTimeout():
             assert False
 
     def test07_read_write_query_timeout_default(self):
+        self.db.config_set("TIMEOUT_MAX", 10)
+        self.db.config_set("TIMEOUT_DEFAULT", 5)
+
         queries = [
             "UNWIND range(0,1000000) AS x WITH x AS x WHERE x = 10000 RETURN x",
             "UNWIND range(0,1000000) AS x CREATE (:N {v: x})"
@@ -232,6 +242,9 @@ class testQueryTimeout():
         self.db.config_set("TIMEOUT_DEFAULT", 10)
 
     def test08_enforce_timeout_configuration(self):
+        self.db.config_set("TIMEOUT_MAX", 10)
+        self.db.config_set("TIMEOUT_DEFAULT", 10)
+
         read_q = "RETURN 1"
         write_q = "CREATE ()"
         queries = [read_q, write_q]

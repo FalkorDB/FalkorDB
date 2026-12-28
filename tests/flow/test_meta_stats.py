@@ -100,6 +100,10 @@ class testMetaStats():
 
     def test_03_partial_yield(self):
         """CALL db.meta.stats() YIELD nodeCount, relCount"""
+        # start from a graph holding only populate_graph's entities
+        self.env.getConnection().delete(GRAPH_ID)
+        self.populate_graph()
+
         record = self.meta_stats(["nodeCount", "relCount"])
 
         assert record["nodeCount"] == 3
