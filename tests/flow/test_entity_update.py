@@ -20,13 +20,18 @@ class testEntityUpdate():
         # update existing attribute 'v'
         result = self.graph.query("MATCH (n) SET n.v = 2")
         assert result.properties_set == 1
+        assert self.graph.query("MATCH (n) RETURN n.v").result_set == [[2]]
 
     def test02_update_none_existing_attr(self):
         # introduce a new attribute 'x'
         result = self.graph.query("MATCH (n) SET n.x = 1")
         assert result.properties_set == 1
+        assert self.graph.query("MATCH (n) RETURN n.x").result_set == [[1]]
 
     def test03_update_no_change(self):
+        self.graph.delete()
+        self.graph.query("CREATE ({v:2, x:1})")
+
         # setting 'x' to its current value
         result = self.graph.query("MATCH (n) SET n.x = 1")
         assert result.properties_set == 0
@@ -42,8 +47,12 @@ class testEntityUpdate():
         # update 'x' to a new value, 'v' remains the same
         result = self.graph.query("MATCH (n) SET n.v = 1, n.x = 2")
         assert result.properties_set == 1
+        assert self.graph.query("MATCH (n) RETURN n.v, n.x").result_set == [[1, 2]]
 
     def test04_update_remove_attribute(self):
+        self.graph.delete()
+        self.graph.query("CREATE ({v:1, x:2})")
+
         # remove the 'x' attribute
         result = self.graph.query("MATCH (n) SET n.x = NULL")
         assert result.properties_set == 0
@@ -68,18 +77,28 @@ class testEntityUpdate():
         result = self.graph.query("MATCH (n:N) DELETE(n)")
         assert result.nodes_deleted == 1
 
+        # only the first node is left, without 'x'
+        assert self.graph.query("MATCH (n) RETURN n").result_set == [[Node(properties={'v': 1})]]
+
     def test05_update_from_projection(self):
+        self.graph.delete()
+        self.graph.query("CREATE ({v:1})")
+
         result = self.graph.query("MATCH (n) UNWIND ['Calgary'] as city_name SET n.name = city_name RETURN n.v, n.name")
         expected_result = [[1, 'Calgary']]
         assert result.properties_set == 1
         assert result.result_set == expected_result
+        assert self.graph.query("MATCH (n) RETURN n").result_set == [[Node(properties={'v': 1, 'name': 'Calgary'})]]
 
     # Set the entity's properties to an empty map
     def test06_replace_property_map(self):
+        self.graph.delete()
+        self.graph.query("CREATE ({v:1, name:'Calgary'})")
+
         empty_node = Node()
         result = self.graph.query("MATCH (n) SET n = {} RETURN n")
         expected_result = [[empty_node]]
-        # The node originally had 2 properties, 'name' and 'city_name'
+        # The node originally had 2 properties, 'v' and 'name'
         assert result.properties_set == 0
         assert result.properties_removed == 2
         assert result.result_set == expected_result
@@ -92,8 +111,14 @@ class testEntityUpdate():
         assert result.properties_removed == 0
         assert len(n.properties) == 1
 
+        # the first node is stored empty, the second one is not stored
+        assert self.graph.query("MATCH (n) RETURN n").result_set == [[empty_node]]
+
     # Update the entity's properties by setting a specific property and merging property maps
     def test07_update_property_map(self):
+        self.graph.delete()
+        self.graph.query("CREATE ()")
+
         node = Node(properties={"v": 1, "v2": 2})
         result = self.graph.query("MATCH (n) SET n.v = 1, n += {v2: 2} RETURN n")
         expected_result = [[node]]
@@ -102,13 +127,20 @@ class testEntityUpdate():
 
     # Replacement maps overwrite existing properties and previous SETs but do not modify subsequent non-replacement SETs
     def test08_multiple_updates_to_property_map(self):
+        self.graph.delete()
+        self.graph.query("CREATE ({v:1, v2:2})")
+
         node = Node(properties={"v": 1, "v2": 2, "v4": 4})
         result = self.graph.query("MATCH (n) SET n.v3 = 3, n = {v: 1}, n += {v2: 2}, n.v4 = 4 RETURN n")
         expected_result = [[node]]
         assert result.result_set == expected_result
+        assert self.graph.query("MATCH (n) RETURN n").result_set == expected_result
 
     # MERGE updates should support the same operations as SET updates
     def test09_merge_update_map(self):
+        self.graph.delete()
+        self.graph.query("CREATE ({v:1, v2:2, v4:4})")
+
         node = Node(properties={"v": 5})
         result = self.graph.query("MERGE (n {v: 1}) ON MATCH SET n = {}, n.v = 5 RETURN n")
         expected_result = [[node]]
@@ -130,6 +162,9 @@ class testEntityUpdate():
 
     # Update properties with a map retrieved from a parameter
     def test11_property_map_from_parameter(self):
+        self.graph.delete()
+        self.graph.query("CREATE ({v1:true, v2:10})")
+
         # Overwrite existing properties
         node = Node(properties={"v2": 10})
         result = self.graph.query("CYPHER props={v2: 10} MATCH (n) SET n = $props RETURN n")
@@ -228,6 +263,11 @@ class testEntityUpdate():
 
     # repeated attribute set reassignment
     def test16_assign_entity_properties(self):
+        # the graph as test15 leaves it: the first node has the edge's attribute set
+        self.multiple_entity_graph.delete()
+        self.multiple_entity_graph.query("CREATE (:L {v1: 3})-[:R {v1: 3}]->(:L {v2: 2})")
+        create_node_range_index(self.multiple_entity_graph, 'L', 'v1', 'v2', sync=True)
+
         # repeated merges to the attribute set of a node
         node = Node(labels="L", properties={"v1": 3, "v2": 2})
         result = self.multiple_entity_graph.query("MATCH (n), (x) WHERE ID(n) = 0 WITH n, x ORDER BY ID(x) SET n += x RETURN n")
@@ -864,6 +904,11 @@ class testEntityUpdateReplication():
         cls.master_graph = Graph(cls.master, GRAPH_ID)
         cls.replica_graph = Graph(cls.replica, GRAPH_ID)
 
+    def clear_graph(self):
+        """start from an empty graph; there is none to delete when a test runs alone"""
+        if self.master.exists(GRAPH_ID):
+            self.master_graph.delete()
+
     # verify label matrix is resized and updated
     # when it is dimensions are lagging behind
     def test01_update_node_labels(self):
@@ -928,7 +973,7 @@ class testEntityUpdateReplication():
         5. Verify labels statistics
         """
 
-        self.master_graph.delete()
+        self.clear_graph()
 
         M = self.db.config_get("NODE_CREATION_BUFFER")
 
@@ -983,7 +1028,7 @@ class testEntityUpdateReplication():
         6. Verify labels statistics
         """
 
-        self.master_graph.delete()
+        self.clear_graph()
 
         M = self.db.config_get("NODE_CREATION_BUFFER")
 
