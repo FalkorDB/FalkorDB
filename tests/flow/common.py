@@ -30,7 +30,7 @@ from base import FlowTestsBase
 from infra.clients import NO_RETRY, SOCKET_TIMEOUT
 from infra.docker import mountable_mkdtemp, mountable_mkstemp
 from infra.env import Env, FalkorEnv, teardown_all, uses_existing_service
-from infra.local import module_path, server_binary, server_env
+from infra.local import module_path, self_started, server_binary, server_env
 from infra.module_args import partition
 
 SANITIZER     = os.getenv('SANITIZER', '')      != ''
@@ -79,8 +79,8 @@ def start_local_server(workdir, *server_args, module_args=(), listen=False):
     cmd = [server_binary(), "--port", str(port), "--bind", "127.0.0.1",
            "--dir", workdir, "--dbfilename", "dump.rdb", "--logfile", log,
            *server_args, "--loadmodule", module_path(), *module_args]
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            env=server_env())
+    proc = self_started(subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, env=server_env()))
     return proc, log
 
 

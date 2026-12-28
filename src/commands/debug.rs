@@ -24,7 +24,7 @@
 //! - `COVERAGE_DUMP`: writes this process's code coverage counters to its profile file
 //!   (`LLVM_PROFILE_FILE`) and sets them to zero. Only a build with the `coverage-dump` feature
 //!   and `-C instrument-coverage` has it. The flow tests call it before and after each test, so
-//!   one server records what each test ran (tests/infra/test_coverage.py).
+//!   one server records what each test ran (tests/infra/per_test_coverage.py).
 //!
 //! `MVCC_STATS`, `INDEX_BUILD` and `COVERAGE_DUMP` are this instance's own state, so none is
 //! replicated.

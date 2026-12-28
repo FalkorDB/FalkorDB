@@ -39,10 +39,15 @@ def pytest_sessionstart(session):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item):
-    """Around a test's body: what the servers ran during it is the test's own."""
+    """Around a test's body: what the servers ran during it is the test's own.
+    A skip or an xfail inside the body leaves the rest of it unrecorded."""
     coverage_before_call(item.nodeid)
-    yield
-    coverage_after_call(item.nodeid)
+    outcome = yield
+    excinfo = outcome.excinfo
+    cut_short = None
+    if excinfo is not None and issubclass(excinfo[0], (pytest.skip.Exception, pytest.xfail.Exception)):
+        cut_short = f"{excinfo[0].__name__} inside its body"
+    coverage_after_call(item.nodeid, cut_short)
 
 
 def pytest_runtest_logfinish(nodeid, location):

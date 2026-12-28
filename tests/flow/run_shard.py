@@ -70,13 +70,6 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 # The result of a test that failed alone and passed with its class.
 NEEDS_CLASS = "needs its class"
 
-
-def annotation_property(value):
-    """`value` as a workflow command's property (`title=`): GitHub ends the
-    properties at the first `::`, so `:` and `,` are escaped, with `%` first."""
-    for char, code in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A"), (":", "%3A"), (",", "%2C")):
-        value = value.replace(char, code)
-    return value
 FLOW_LOGS = os.path.join(REPO_ROOT, "tests", "flow", "logs")
 
 # How long a restarted server and its replica get to answer and link again.
@@ -93,6 +86,14 @@ KILL_WAIT_SECONDS = 10
 
 def log(msg):
     print(msg, flush=True)
+
+
+def annotation_property(value):
+    """`value` as a workflow command's property (`title=`): GitHub ends the
+    properties at the first `::`, so `:` and `,` are escaped, with `%` first."""
+    for char, code in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A"), (":", "%3A"), (",", "%2C")):
+        value = value.replace(char, code)
+    return value
 
 
 # ── the shared service ──────────────────────────────────────────────────────

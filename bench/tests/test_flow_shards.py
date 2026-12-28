@@ -25,6 +25,7 @@ RUN_SHARD = ROOT / "tests" / "flow" / "run_shard.py"
 PER_TEST_LCOV = ROOT / "tests" / "flow" / "per_test_lcov.py"
 AURYN_RUNNER = ROOT / "tests" / "flow" / "auryn_runner.py"
 PER_TEST_COVERAGE = ROOT / "tests" / "infra" / "per_test_coverage.py"
+FLOW_CONFTEST = ROOT / "tests" / "flow" / "conftest.py"
 
 
 def load(path, name):
@@ -211,16 +212,26 @@ def test_picked_tests_run_alone_in_their_classs_order():
 
 
 def test_the_selection_uses_the_release_durations(tmp_path):
-    # Through the script, which reads tests/flow/durations.json: the class runs
-    # whole exactly when running its picked tests alone would cost more.
-    path, cls, tests = a_class_with_tests()
-    units = split.collected_units(path)
-    file_tests = sum(split.test_count(t) for _, t in units.values())
-    seconds = split.durations()["release"][path]
+    # A class whose two picked tests run alone by tests/flow/durations.json, and
+    # whose class would run whole without it (selected() then counts 1 s a file).
+    release = split.durations()["release"]
+    for path in outputs()["test_files"]:
+        units = split.collected_units(path)
+        file_tests = sum(split.test_count(t) for _, t in units.values())
+        for cls, (_, tests) in units.items():
+            if (len(tests) >= 4 and release.get(path)
+                    and split.alone_is_cheaper(tests[:2], tests, release[path], file_tests)
+                    and not split.alone_is_cheaper(tests[:2], tests, 1, file_tests)):
+                break
+        else:
+            continue
+        break
+    else:
+        pytest.fail("no class whose picked tests the durations decide")
     lines = [f"{path}::{cls}::{t}" for t in tests[:2]]
-    alone = split.alone_is_cheaper(tests[:2], units[cls][1], seconds, file_tests)
-    expected = lines if alone else [f"{path}::{cls}"]
-    assert selection(tmp_path, *lines)["test_files"] == expected
+    assert selection(tmp_path, *lines)["test_files"] == lines
+    # the class whole, which is the file whole when the file has one class
+    assert split.selected(lines)[path] == ([path] if len(units) == 1 else [f"{path}::{cls}"])
 
 
 def test_a_class_runs_whole_when_that_costs_less_than_its_picked_tests_alone():
@@ -514,23 +525,27 @@ with open({str(seen)!r}, "a") as f:
     ]
 
 
-def run_alone_and_class(tmp_path, monkeypatch, class_passes):
-    """run_shard.main() on one test picked alone, with a flow.sh that fails the
-    test alone and passes or fails its class; (exit status, runs, results, log)."""
+def run_alone_and_class(tmp_path, monkeypatch, class_passes, entries=("tests/flow/a.py::testA::test03",),
+                        passing_classes=("tests/flow/a.py::testA",)):
+    """run_shard.main() on `entries`, with a flow.sh that fails every test run
+    alone, passes a whole file, and passes a class run if it is one of
+    `passing_classes` and `class_passes`; (exit status, runs, results)."""
     seen = tmp_path / "seen.jsonl"
     fake_flow_sh(
         tmp_path,
         f"""
 import json, os, sys
-tests = open(os.environ["TESTS_FILE"]).read().split()
+tests = open(os.environ["TESTS_FILE"]).read().split() if "TESTS_FILE" in os.environ else [os.environ["TEST"]]
 with open({str(seen)!r}, "a") as f:
     f.write(json.dumps(tests) + "\\n")
-sys.exit(0 if tests == ["tests/flow/a.py::testA"] and {class_passes!r} else 1)
+whole = "::" not in tests[0]
+ok_class = tests[0].count("::") == 1 and tests[0] in {list(passing_classes)!r} and {class_passes!r}
+sys.exit(0 if whole or ok_class else 1)
 """,
     )
     monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
     monkeypatch.setattr(shard_runner, "Services", lambda args: None)
-    monkeypatch.setenv("SHARD_FILES", json.dumps(["tests/flow/a.py::testA::test03"]))
+    monkeypatch.setenv("SHARD_FILES", json.dumps(list(entries)))
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     results = tmp_path / "results.json"
     monkeypatch.setattr(sys, "argv", ["run_shard.py", "--name", "shard", "--results",
@@ -554,6 +569,28 @@ def test_a_test_that_fails_alone_and_passes_with_its_class_does_not_fail_the_sha
     out = capsys.readouterr().out
     assert "::warning title=testA%3A%3Atest03::tests/flow/a.py::testA::test03 fails alone" in out
     assert "::error" not in out
+
+
+def test_each_rerun_follows_its_test_and_the_shard_goes_on(tmp_path, monkeypatch, capsys):
+    # Two tests that fail alone, of two classes: testA passes whole, testB does
+    # not. Each class runs right after its test, and the file after them.
+    code, runs, files = run_alone_and_class(
+        tmp_path, monkeypatch, class_passes=True,
+        entries=("tests/flow/a.py::testA::test03", "tests/flow/a.py::testB::test05", "tests/flow/b.py"))
+    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA"],
+                    ["tests/flow/a.py::testB::test05"], ["tests/flow/a.py::testB"], ["tests/flow/b.py"]]
+    assert [(f["classes"], f["result"], f.get("rerun_of")) for f in files] == [
+        (["testA::test03"], shard_runner.NEEDS_CLASS, None),
+        (["testA"], "passed", 0),
+        (["testB::test05"], "failed", None),
+        (["testB"], "failed", 2),
+        (None, "passed", None),
+    ]
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "test05 failed alone, and its class failed" in out
+    assert "::warning title=testA%3A%3Atest03::" in out
+    assert "test03 failed alone, and its class" not in out
 
 
 def test_a_test_that_fails_alone_and_with_its_class_fails_the_shard(tmp_path, monkeypatch, capsys):
@@ -687,6 +724,9 @@ def harness(tmp_path, monkeypatch, servers):
     monkeypatch.setattr(coverage, "_body", {})
     monkeypatch.setattr(coverage, "_clients", {})
     monkeypatch.setattr(coverage, "_seq", itertools.count())
+    monkeypatch.setattr(coverage, "_refused", set())
+    monkeypatch.setattr(coverage, "_filed", set())
+    monkeypatch.setattr(coverage, "_settled", set())
     fake_llvm(tmp_path, monkeypatch, coverage)
     client = fake_client(servers)
     return out, {
@@ -764,6 +804,112 @@ def test_a_server_stopped_during_a_body_that_wrote_its_profile_is_the_tests(tmp_
     unit = out / "tests_flow_test_z.py--test_z"
     assert merged(unit / "test_z") == ["1-falkordb-31-1.profraw"]
     assert not (unit / "test_z" / "incomplete").exists()
+
+
+def test_the_flow_suite_wraps_each_body_and_says_when_it_was_cut_short(monkeypatch):
+    conftest = load(FLOW_CONFTEST, "flow_conftest")
+    assert conftest.pytest_runtest_call.pytest_impl["hookwrapper"]
+    calls = []
+    monkeypatch.setattr(conftest, "coverage_before_call", lambda n: calls.append(("before", n)))
+    monkeypatch.setattr(conftest, "coverage_after_call", lambda n, why: calls.append(("after", n, why)))
+    monkeypatch.setattr(conftest, "coverage_after_test", lambda n: calls.append(("finish", n)))
+
+    class Item:
+        nodeid = "tests/flow/test_x.py::testX::test01"
+
+    class Outcome:
+        def __init__(self, excinfo):
+            self.excinfo = excinfo
+
+    def body(excinfo):
+        calls.clear()
+        wrapper = conftest.pytest_runtest_call(Item())
+        next(wrapper)
+        assert calls == [("before", Item.nodeid)], "before the body, and only that"
+        with pytest.raises(StopIteration):
+            wrapper.send(Outcome(excinfo))
+        return calls[1:]
+
+    assert body(None) == [("after", Item.nodeid, None)]
+    assert body((AssertionError, AssertionError(), None)) == [("after", Item.nodeid, None)]
+    [(_, _, why)] = body((pytest.skip.Exception, pytest.skip.Exception("no"), None))
+    assert "Skipped inside its body" in why
+    [(_, _, why)] = body((pytest.xfail.Exception, pytest.xfail.Exception("no"), None))
+    assert "inside its body" in why
+    calls.clear()
+    conftest.pytest_runtest_logfinish(Item.nodeid, None)
+    assert calls == [("finish", Item.nodeid)]
+
+
+class FakeProc:
+    """A server a test started on its own (tests/infra/local.py `self_started`)."""
+
+    def __init__(self, pid, profile_dir):
+        self.pid, self.profile_dir, self.code = pid, profile_dir, None
+
+    def poll(self):
+        return self.code
+
+    def exit(self, writes_profile):
+        self.code = 0 if writes_profile else -9
+        if writes_profile:
+            (self.profile_dir / f"falkordb-{self.pid}-0.profraw").write_text("")
+
+
+def test_a_skip_inside_a_body_or_a_lost_server_of_its_own_marks_the_test_incomplete(
+    tmp_path, monkeypatch
+):
+    profiles = tmp_path / "profraw"
+    profiles.mkdir()
+    primary = FakeServer("primary", 51, profiles)
+    out, hook = harness(tmp_path, monkeypatch, [primary])
+    monkeypatch.setattr(coverage, "_filed", set())
+    monkeypatch.setattr(coverage, "_settled", set())
+    client = fake_client([primary])
+    t1, t2, t3 = (f"tests/flow/test_v.py::testV::test0{i}" for i in (1, 2, 3))
+    hook["before"](t1)
+    coverage.after_call(t1, [primary], str(profiles), client, (), "Skipped inside its body")
+    hook["finish"](t1)
+    killed, clean = FakeProc(61, profiles), FakeProc(62, profiles)
+    hook["before"](t2)
+    killed.exit(writes_profile=False)  # start_local_server, then proc.kill()
+    clean.exit(writes_profile=True)
+    coverage.after_call(t2, [primary], str(profiles), client, [killed, clean])
+    hook["finish"](t2)
+    hook["before"](t3)
+    coverage.after_call(t3, [primary], str(profiles), client, [killed, clean])  # already seen
+    unit = out / "tests_flow_test_v.py--testV"
+    assert "Skipped inside its body" in (unit / "test01" / "incomplete").read_text()
+    why = (unit / "test02" / "incomplete").read_text()
+    assert "pid 61" in why and "pid 62" not in why
+    assert sorted(n.split("-", 1)[1] for n in merged(unit / "test02")) == [
+        "falkordb-51-3.profraw", "falkordb-62-0.profraw"]  # 51: dumps 0-3, 3 after the body
+    assert not (unit / "test03" / "incomplete").exists()
+
+
+def test_a_replicas_profiles_are_its_classs_even_when_it_stops_or_is_promoted_in_a_body(
+    tmp_path, monkeypatch
+):
+    profiles = tmp_path / "profraw"
+    profiles.mkdir()
+    primary = FakeServer("primary", 71, profiles)
+    replica = FakeServer("replica", 72, profiles, replica=True)
+    out, hook = harness(tmp_path, monkeypatch, [primary, replica])
+    monkeypatch.setattr(coverage, "_refused", set())
+    t1, t2 = "tests/flow/test_u.py::testU::test01", "tests/flow/test_u.py::testU::test02"
+    hook["before"](t1)  # the replica refuses: it is the class's from now on
+    replica.replica = False  # promoted during test01's body: it takes the dump
+    hook["after"](t1)
+    hook["finish"](t1)
+    hook["before"](t2)
+    replica.stop()  # stops during test02's body
+    hook["after"](t2)
+    hook["finish"](t2)
+    unit = out / "tests_flow_test_u.py--testU"
+    assert not any("falkordb-72-" in name for name in merged(unit / "test01") + merged(unit / "test02"))
+    assert sum("falkordb-72-" in name for name in merged(unit / "_shared")) == 3
+    assert merged(unit / "test01") == ["2-falkordb-71-1.profraw"]
+    assert not list(out.rglob("incomplete"))
 
 
 def test_the_raw_profiles_stay_when_they_cannot_be_merged(tmp_path, monkeypatch):

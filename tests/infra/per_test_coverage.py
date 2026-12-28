@@ -19,20 +19,24 @@ up, its body runs, and everything tears down. So a test's coverage, for Auryn,
 is its class's shared part and its own (tests/flow/per_test_lcov.py).
 
 A replica refuses the command (it is a write command), so what a replica runs
-is filed when it stops: with its class's shared part when it stops at the end
-of the class, which credits it to every test of the class.
+cannot be split by test: every profile of a server that ever refused the dump
+goes to its class's shared part, which credits it to every test of the class.
+That includes the dumps of a replica a test promotes (the first holds what it
+ran before) and its profile when it stops.
 
 A server a test starts on its own, outside Env() (tests/flow/common.py
-`start_local_server`), takes no dump: its profile is filed when it stops, under
-the test whose body stops it, or with the class's shared part.
+`start_local_server`, registered with `self_started`), takes no dump: its
+profile is filed when it stops, under the test whose body stops it, or with
+the class's shared part.
 
 A test is incomplete when part of what it ran may be missing: a server that
 was up when its body started is gone after it and wrote no profile (it was
-killed, or shut itself down), a server other than a replica did not take the
-dump, or the body of the test (or of one of its parametrized cases) never ran,
-because it was skipped. Its folder then holds `incomplete`, with the reason; it
-gets no coverage report, so Auryn records it as failed and every pull request
-runs it.
+killed, or shut itself down), a server it started on its own stopped and wrote
+no profile, a server other than a replica did not take the dump, or its body
+(or that of one of its parametrized cases) did not run to its end: it was
+skipped before or during its body, or xfailed. Its folder then holds
+`incomplete`, with the reason; it gets no coverage report, so Auryn records it
+as failed and every pull request runs it.
 
 Each batch of profiles is merged into one sparse .profdata right away
 (LLVM_PROFDATA, default llvm-profdata-23): a raw profile holds every counter,
@@ -64,6 +68,9 @@ _seq = itertools.count()
 _clients = {}       # server pid -> client
 _body = {}          # what before_call saw: {"nodeid", "pids"}
 _ran = set()        # node ids whose body ran
+_refused = set()    # pids of servers that refused the dump: their profiles are the class's
+_filed = set()      # pids that have had a profile filed
+_settled = set()    # pids of self-started servers already checked after they stopped
 
 
 def unit(nodeid):
@@ -102,28 +109,37 @@ def _write(folder, name, text):
         f.write(text + "\n")
 
 
-def _file(profile_dir, folder):
-    """Move the profiles written since the last filing into `folder`, merged
-    into one sparse .profdata. Returns the pids that wrote them."""
+def _pid(path):
+    m = re.match(r"falkordb-(\d+)-", os.path.basename(path))
+    return int(m.group(1)) if m else None
+
+
+def _file(profile_dir, folder, shared):
+    """Move the profiles written since the last filing into `folder`, or into
+    `shared`, the class's shared part, for a server that refused the dump;
+    each folder's batch merged into one sparse .profdata. Returns the pids that
+    wrote them."""
     paths = glob.glob(os.path.join(profile_dir, "*.profraw"))
-    if not paths:
-        return set()
-    os.makedirs(folder, exist_ok=True)
-    n = next(_seq)
-    staged = []
+    pids = {_pid(p) for p in paths} - {None}
+    _filed.update(pids)
+    batches = {}
     for path in paths:
-        staged.append(os.path.join(folder, f"{n}-{os.path.basename(path)}"))
-        shutil.move(path, staged[-1])
-    pids = {int(m.group(1)) for p in paths
-            if (m := re.match(r"falkordb-(\d+)-", os.path.basename(p)))}
-    try:
-        subprocess.run([PROFDATA, "merge", "-sparse", *staged, "-o",
-                        os.path.join(folder, f"{n}.profdata")],
-                       check=True, capture_output=True)
-    except (OSError, subprocess.CalledProcessError):
-        return pids  # the raw profiles stay; the export merges them as well
-    for path in staged:
-        os.remove(path)
+        batches.setdefault(shared if _pid(path) in _refused else folder, []).append(path)
+    for dest, batch in batches.items():
+        os.makedirs(dest, exist_ok=True)
+        n = next(_seq)
+        staged = []
+        for path in batch:
+            staged.append(os.path.join(dest, f"{n}-{os.path.basename(path)}"))
+            shutil.move(path, staged[-1])
+        try:
+            subprocess.run([PROFDATA, "merge", "-sparse", *staged, "-o",
+                            os.path.join(dest, f"{n}.profdata")],
+                           check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError):
+            continue  # the raw profiles stay; the export merges them as well
+        for path in staged:
+            os.remove(path)
     return pids
 
 
@@ -133,7 +149,7 @@ def _live(servers):
 
 def _dump(server, client):
     """Write the server's counters and zero them. None when it did, else why not;
-    a replica's refusal is not a failure."""
+    a replica's refusal is not a failure, but its profiles go to the class."""
     try:
         if server.pid not in _clients:
             _clients[server.pid] = client(server.host, server.port)
@@ -142,13 +158,19 @@ def _dump(server, client):
     except Exception as e:  # noqa: BLE001 - any failure leaves the counters unread
         # redis-py raises ReadOnlyError for a replica's READONLY, without the code
         if type(e).__name__ == "ReadOnlyError":
+            _refused.add(server.pid)
             return None
         _clients.pop(server.pid, None)
         return f"{server.name}: {e}"
 
 
+
 def _on(profile_dir):
     return PER_TEST_DIR is not None and bool(profile_dir)
+
+
+def shared_folder(nodeid):
+    return os.path.join(unit_folder(nodeid), SHARED)
 
 
 def before_call(nodeid, servers, profile_dir, client):
@@ -158,45 +180,68 @@ def before_call(nodeid, servers, profile_dir, client):
     live = _live(servers)
     for server in live:
         _dump(server, client)  # a failure leaves the counters to the body: more, not less
-    _file(profile_dir, os.path.join(unit_folder(nodeid), SHARED))
+    _file(profile_dir, shared_folder(nodeid), shared_folder(nodeid))
     _write(unit_folder(nodeid), "id", unit(nodeid))
     _body.clear()
     _body.update(nodeid=nodeid, pids={s.pid: s.name for s in live})
 
 
-def after_call(nodeid, servers, profile_dir, client):
-    """Right after a test's body: what the servers ran since is the test's."""
+def after_call(nodeid, servers, profile_dir, client, self_started=(), cut_short=None):
+    """Right after a test's body: what the servers ran since is the test's.
+    `cut_short` says why the body did not run to its end (a skip inside it)."""
     if not _on(profile_dir):
         return
     _ran.add(nodeid)
     live = _live(servers)
     why = [w for s in live if (w := _dump(s, client))]
     folder = test_folder(nodeid)
-    written = _file(profile_dir, folder)
+    written = _file(profile_dir, folder, shared_folder(nodeid))
     _write(folder, "id", test_id(nodeid))
     if _body.get("nodeid") == nodeid:
         gone = set(_body["pids"]) - {s.pid for s in live} - written
         why += [f"{_body['pids'][pid]} stopped during the test and wrote no profile"
                 for pid in sorted(gone)]
+    if cut_short:
+        why.append(f"{nodeid}: {cut_short}")
+    why += _self_started_lost(self_started, profile_dir)
     if why:
         _mark(folder, why)
     for pid in set(_clients) - {s.pid for s in live}:
         _clients.pop(pid).close()
 
 
-def after_test(nodeid, profile_dir):
+def after_test(nodeid, profile_dir, self_started=()):
     """After a test's tear-down: what the servers ran since its body is its
     class's, the profiles of the servers the class stopped included."""
     if not _on(profile_dir):
         return
-    _file(profile_dir, os.path.join(unit_folder(nodeid), SHARED))
+    _file(profile_dir, shared_folder(nodeid), shared_folder(nodeid))
     _write(unit_folder(nodeid), "id", unit(nodeid))
+    folder = test_folder(nodeid)
+    why = _self_started_lost(self_started, profile_dir)
     if nodeid not in _ran:
-        folder = test_folder(nodeid)
         _write(folder, "id", test_id(nodeid))
-        _mark(folder, [f"{nodeid} did not run its body in the coverage run"])
+        why.append(f"{nodeid} did not run its body in the coverage run")
+    if why:
+        _mark(folder, why)
+
+
+def _self_started_lost(self_started, profile_dir):
+    """Why, for each server a test started on its own that has stopped since
+    the last look and never had a profile filed (killed, or crashed)."""
+    why = []
+    for proc in self_started:
+        if proc.pid in _settled or proc.poll() is None:
+            continue
+        if glob.glob(os.path.join(profile_dir, f"falkordb-{proc.pid}-*.profraw")):
+            continue  # it stopped since the filing: its profile is filed next time
+        _settled.add(proc.pid)
+        if proc.pid not in _filed:
+            why.append(f"a server started on its own (pid {proc.pid}) stopped and wrote no profile")
+    return why
 
 
 def _mark(folder, reasons):
+    os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, INCOMPLETE), "a") as f:
         f.writelines(r + "\n" for r in reasons)

@@ -3,7 +3,7 @@ import subprocess
 import tempfile
 import time
 from common import *
-from infra.local import module_path, server_binary, server_env
+from infra.local import module_path, self_started, server_binary, server_env
 from infra.ports import reserve_port
 
 # Module-load arguments (`--loadmodule falkordb.so NAME VALUE ...`) are parsed
@@ -104,9 +104,9 @@ REGISTERED_MAXIMA = [
 def _serve_from_config(conf, port, log):
     """Start a server from the config file `conf` and return (process,
     connection), or raise with its log if it exits before answering."""
-    proc = subprocess.Popen([server_binary(), conf],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            env=server_env())
+    proc = self_started(subprocess.Popen([server_binary(), conf],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         env=server_env()))
     conn = redis.Redis(port=port, decode_responses=True)
     deadline = time.monotonic() + 30
     while True:

@@ -53,6 +53,17 @@ def server_env():
     return _child_env()
 
 
+# The servers tests started on their own (`self_started`), for per-test
+# coverage to notice one that stops without writing its profile.
+_SELF_STARTED = []
+
+
+def self_started(proc):
+    """Register `proc`, a server a test started on its own with server_env(); returns it."""
+    _SELF_STARTED.append(proc)
+    return proc
+
+
 def _profile_dir():
     """Where the servers write their coverage profiles (LLVM_PROFILE_FILE's folder)."""
     return os.path.dirname(_child_env().get("LLVM_PROFILE_FILE", ""))
@@ -64,14 +75,17 @@ def coverage_before_call(nodeid):
     per_test_coverage.before_call(nodeid, list(_LIVE_PROCS), _profile_dir(), make_client)
 
 
-def coverage_after_call(nodeid):
-    """Right after a test's body: file what the servers ran during it under the test."""
-    per_test_coverage.after_call(nodeid, list(_LIVE_PROCS), _profile_dir(), make_client)
+def coverage_after_call(nodeid, cut_short=None):
+    """Right after a test's body: file what the servers ran during it under the test.
+    `cut_short`: why the body did not run to its end, if it did not."""
+    per_test_coverage.after_call(nodeid, list(_LIVE_PROCS), _profile_dir(), make_client,
+                                 list(_SELF_STARTED), cut_short)
 
 
 def coverage_after_test(nodeid):
     """After a test's tear-down: file what the servers ran since its body under its class."""
-    per_test_coverage.after_test(nodeid, _profile_dir())
+    per_test_coverage.after_test(nodeid, _profile_dir(), list(_SELF_STARTED))
+    _SELF_STARTED[:] = [p for p in _SELF_STARTED if p.poll() is None]
 
 
 # Module args whose value is a filesystem path. Callers write them relative
