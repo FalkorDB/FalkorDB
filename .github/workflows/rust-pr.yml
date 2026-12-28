@@ -491,10 +491,17 @@ jobs:
           path: fuzz/corpus
         continue-on-error: true
       - name: Run fuzz tests
+        env:
+          # A pull request fuzzes for 60 seconds, a smoke test; the merge
+          # queue, which every merge passes through, fuzzes for the full 300.
+          FUZZ_SECONDS: ${{ github.event_name == 'merge_group' && '300' || '60' }}
         run: |
           cargo build --features fuzz
           . /data/venv/bin/activate
           mkdir -p fuzz/corpus/fuzz_target_runtime/
+          # Not a repeat of the TCK run in `coverage`: the `fuzz` feature makes
+          # the server write every query it runs into the corpus, so this seeds
+          # the fuzzer (about 7 seconds).
           pytest tests/tck/test_tck.py -s
           # cargo-fuzz sets its own RUSTFLAGS (sanitizer), which replaces the
           # .cargo/config.toml flags; repeat the duplicate-symbol allowance so
@@ -502,7 +509,7 @@ jobs:
           # appends to an existing RUSTFLAGS env.
           export RUSTFLAGS="-C link-arg=-Wl,--allow-multiple-definition"
           CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz build fuzz_target_runtime
-          CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz run fuzz_target_runtime -- -max_total_time=300
+          CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz run fuzz_target_runtime -- -max_total_time="$FUZZ_SECONDS"
           CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz cmin fuzz_target_runtime
           CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz coverage fuzz_target_runtime
           TOOLCHAIN_LLVM_COV=$(find $(rustc --print sysroot) -name "llvm-cov" -type f | head -1)
