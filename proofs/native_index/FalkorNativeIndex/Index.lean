@@ -88,7 +88,7 @@ abbrev IndexKey := String × String
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::indexer_catch_up` [PROVEN] trait signature; the IndexColumn impl: Rebase.indexerCatchUp_spec; contract catchUp_spec, catchUp_inv
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::indexer_insert` [PROVEN] trait signature; the IndexColumn impl: Rebase.indexerInsert_mem (#3568)
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::batch_len` [PROVEN] trait signature; the IndexColumn impl: Memory.batchLen_spec
--- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::memory_usage` [PROVEN] trait signature; the IndexColumn impl: Memory.IndexColumn.memoryUsage; IndexEntry::memory_usage: Memory.EN.memoryUsage_*
+-- RUST graph/src/index/falkordb/versioned.rs `StoredIndex::memory_usage` [PROVEN] trait signature; the IndexColumn impl: Memory.IndexColumn.memoryUsage; IndexEntry::memory_usage: Memory.EN.memoryUsage_*
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::writer_record` [PROVEN] trait signature (its contract is stateLog_removes/stateLog_adds/building_reuse_removed); the IndexColumn impl: writerRecord_eq_sequential
 /-- `IndexColumn` (`falkordb_index.rs`): `Range(RangeIndex)`; the model's `numeric` is the
     `RangeIndex { numeric }` (its only kind so far, `range.rs`), so the column's methods are the

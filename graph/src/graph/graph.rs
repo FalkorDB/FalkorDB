@@ -83,8 +83,7 @@ use parking_lot::{Mutex, MutexGuard};
 use roaring::RoaringTreemap;
 use thiserror::Error;
 
-use crate::index::falkordb::falkordb_index::ScanFilter;
-#[cfg(test)]
+use crate::index::falkordb::falkordb_index::{IndexDdlError, ScanFilter};
 use crate::index::falkordb::versioned::IndexId;
 use crate::index::falkordb::{
     cch::{CchError, CchIndex, CchIndexDef},
@@ -124,6 +123,11 @@ use crate::{
     },
     threadpool::spawn,
 };
+
+/// Whether this build holds an index of `index_type` as a native vector index, not in RediSearch.
+const fn native_vector(index_type: IndexType) -> bool {
+    cfg!(feature = "vector-index") && matches!(index_type, IndexType::Vector)
+}
 
 /// The index fields RediSearch is fed: Fulltext and Vector. Range fields are the native index's.
 ///
@@ -3698,6 +3702,9 @@ impl Graph {
         attrs: &Vec<ArcStr>,
         options: Option<IndexOptions>,
     ) -> Result<(), String> {
+        if native_vector(*index_type) {
+            return self.create_vector_index(*entity_type, label, attrs, options);
+        }
         match entity_type {
             EntityType::Node => {
                 let len = self.get_label_matrix_mut(label).nvals();
@@ -3724,6 +3731,34 @@ impl Graph {
             }
         }
         graph_writes::create_index(self, index_type, *entity_type, label, attrs);
+        Ok(())
+    }
+
+    /// [`Self::create_index`] for a native vector index, which is this version's alone.
+    fn create_vector_index(
+        &mut self,
+        entity: EntityType,
+        label: &ArcStr,
+        attributes: &[ArcStr],
+        options: Option<IndexOptions>,
+    ) -> Result<(), String> {
+        let Some(IndexOptions::Vector(options)) = options else {
+            return Err("Invalid vector index configuration".into());
+        };
+        // Either call adds the label or the relationship type if it is new, as for any index.
+        let entities = match entity {
+            EntityType::Node => self.get_label_matrix_mut(label).nvals(),
+            EntityType::Relationship => self.get_relationship_matrix_mut(label).edge_count(),
+        };
+        self.falkordb_index
+            .create_vector_index(entity, label, attributes, &options, entities > 0)
+            .map_err(|refused| refused.to_string())?;
+        for attribute in attributes {
+            match entity {
+                EntityType::Node => self.add_node_attribute_name(attribute),
+                EntityType::Relationship => self.add_rel_attribute_name(attribute),
+            }
+        }
         Ok(())
     }
 
@@ -4109,6 +4144,12 @@ impl Graph {
         label: &ArcStr,
         attrs: &[ArcStr],
     ) -> Result<usize, String> {
+        if native_vector(*index_type) {
+            return self
+                .falkordb_index
+                .drop_vector_index(*entity_type, label, attrs)
+                .map_err(|refused| refused.to_string());
+        }
         // Expand an empty `attrs` to the full set of fields of `index_type`
         // (matches the `target_attrs` derivation in `Indexer::drop_index`);
         // otherwise an empty-attr drop would bypass constraint protection.
@@ -4165,24 +4206,7 @@ impl Graph {
                     .drop_index(index_type, *entity_type, label, &effective_attrs);
                 Ok(dropped)
             }
-            _ => {
-                // Include every requested attr so multi-attribute
-                // drops don't silently trim the list in the error.
-                let attr_list = attrs
-                    .iter()
-                    .map(arcstr::ArcStr::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                // `db.idx.fulltext.drop('L')` names no attribute: `:L`, as C.
-                let attrs = if attr_list.is_empty() {
-                    String::new()
-                } else {
-                    format!("({attr_list})")
-                };
-                Err(format!(
-                    "Unable to drop index on :{label}{attrs}: no such index."
-                ))
-            }
+            _ => Err(IndexDdlError::no_such_index(label, attrs).to_string()),
         }
     }
 
@@ -4508,11 +4532,15 @@ impl Graph {
     #[must_use]
     pub fn index_info(&self) -> Vec<IndexInfo> {
         let mut infos = self.node_indexer.index_info();
+        self.falkordb_index
+            .vector_index_info(EntityType::Node, &mut infos);
         for info in &mut infos {
             info.entity_type = String::from("NODE");
             self.add_native_build(EntityType::Node, info);
         }
         let mut edge_infos = self.edge_indexer.index_info();
+        self.falkordb_index
+            .vector_index_info(EntityType::Relationship, &mut edge_infos);
         for info in &mut edge_infos {
             info.entity_type = String::from("RELATIONSHIP");
             self.add_native_build(EntityType::Relationship, info);
@@ -4521,32 +4549,35 @@ impl Graph {
         infos
     }
 
-    /// `info`'s label is under construction while any of its Range
-    /// attributes' native columns is `Building` in this version: each such column counts as
+    /// `info`'s label is under construction while any of its Range columns or native vector
+    /// indexes is `Building` in this version: each such index counts as
     /// pending. The progress shown is the label's build as a whole, out of the label's or type's
-    /// entities, as C shows it: the least any of those columns has read, or what RediSearch has
+    /// entities, as C shows it: the least any of those indexes has read, or what RediSearch has
     /// populated of another of the label's fields (a fulltext or vector one) if that is less. The
-    /// label's or type's entities are counted once, and only while one of its columns builds.
+    /// label's or type's entities are counted once, and only while one of its indexes builds.
     fn add_native_build(
         &self,
         entity: EntityType,
         info: &mut IndexInfo,
     ) {
         let mut building: Option<(i32, u64)> = None;
-        for attr in &info.field_order {
-            let range = info
-                .fields
-                .get(attr)
-                .is_some_and(|fields| fields.iter().any(|f| f.ty == IndexType::Range));
-            if range
-                && let Some(read) = self.falkordb_index.building_read(entity, &info.label, attr)
-            {
-                building = Some(
-                    building.map_or((1, read), |(columns, least)| (columns + 1, least.min(read))),
-                );
+        for (attr, fields) in &info.fields {
+            for field in fields {
+                let key = (info.label.clone(), attr.clone());
+                let id = match field.ty {
+                    IndexType::Range => IndexId::Column(entity, key),
+                    IndexType::Vector => IndexId::Vector(entity, key),
+                    IndexType::Fulltext => continue,
+                };
+                if let Some(read) = self.index_build_read(&id) {
+                    building = Some(
+                        building
+                            .map_or((1, read), |(indexes, least)| (indexes + 1, least.min(read))),
+                    );
+                }
             }
         }
-        let Some((columns, least)) = building else {
+        let Some((indexes, least)) = building else {
             return;
         };
         let total = self.native_build_total(entity, &info.label);
@@ -4557,7 +4588,7 @@ impl Graph {
         } else {
             done
         };
-        info.pending += columns;
+        info.pending += indexes;
         info.total = total;
     }
 

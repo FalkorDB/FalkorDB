@@ -1,0 +1,296 @@
+//! One vector index in one version of the graph: what CREATE fixed, and the graphs a query
+//! searches.
+
+use std::ffi::{CString, NulError};
+use std::iter::once;
+use std::sync::Arc;
+
+#[cfg(test)]
+use roaring::RoaringTreemap;
+
+use super::search_graph::VectorSearchGraph;
+use crate::entity_type::EntityType;
+use crate::index::falkordb::falkordb_index::IndexKey;
+use crate::index::falkordb::versioned::StoredIndex;
+use crate::index::vector_index_options::VectorIndexOptions;
+use crate::vector_kernels::Metric;
+
+const DEFAULT_M: usize = 16;
+const DEFAULT_EF_CONSTRUCTION: usize = 200;
+const DEFAULT_EF_RUNTIME: usize = 10;
+
+/// The largest M that CREATE accepts: 2M links have to be countable in 16 bits.
+const MAX_M: usize = 32_767;
+
+/// What CREATE fixes for an index's whole life.
+#[derive(Debug)]
+pub struct VectorIndexDefinition {
+    pub entity: EntityType,
+    pub key: IndexKey,
+    /// As given: an option CREATE left out is `None`.
+    pub options: VectorIndexOptions,
+}
+
+impl VectorIndexDefinition {
+    /// What `db.indexes()` calls the field of `attribute`.
+    pub fn field_name(attribute: &str) -> Result<CString, NulError> {
+        CString::new(format!("vector:{attribute}"))
+    }
+
+    /// Whether CREATE refuses `options`: at a dimension above 0, an M of 1 or above [`MAX_M`], and
+    /// a dimension whose vectors' size in bytes is a multiple of 2⁶⁴. At dimension 0 the index
+    /// holds nothing, and any M goes. These are the limits of the RediSearch vector index.
+    pub fn refuses(options: &VectorIndexOptions) -> bool {
+        let m = options.m.unwrap_or(DEFAULT_M);
+        let vector_bytes = options.dimension.wrapping_mul(size_of::<f32>() as u64);
+        options.dimension > 0 && (m == 1 || m > MAX_M || vector_bytes == 0)
+    }
+}
+
+/// An index's options, each one given or its default. A 0 given for M, efConstruction or
+/// efRuntime stays 0 here, and means the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedVectorOptions {
+    pub dimension: u64,
+    pub metric: Metric,
+    pub m: usize,
+    pub ef_construction: usize,
+    pub ef_runtime: usize,
+}
+
+impl ResolvedVectorOptions {
+    fn new(given: &VectorIndexOptions) -> Self {
+        let metric = match given.similarity_function.as_deref() {
+            Some(name) if name.eq_ignore_ascii_case("ip") => Metric::Ip,
+            Some(name) if name.eq_ignore_ascii_case("cosine") => Metric::Cosine,
+            _ => Metric::Euclidean,
+        };
+        Self {
+            dimension: given.dimension,
+            metric,
+            m: given.m.unwrap_or(DEFAULT_M),
+            ef_construction: given.ef_construction.unwrap_or(DEFAULT_EF_CONSTRUCTION),
+            ef_runtime: given.ef_runtime.unwrap_or(DEFAULT_EF_RUNTIME),
+        }
+    }
+}
+
+/// One vector index in one version. A clone shares every graph.
+///
+/// An id can have an entry in several graphs, and its newest entry says whether the index holds
+/// it. From oldest to newest: `main`, `sealed`, `open`, `unfolded`.
+#[derive(Clone)]
+pub struct VectorIndexVersion {
+    definition: Arc<VectorIndexDefinition>,
+    main: Arc<VectorSearchGraph>,
+    /// Full graphs that wait for their merge into `main`, oldest first.
+    sealed: Arc<[Arc<VectorSearchGraph>]>,
+    /// The graph that `unfolded` is folded into.
+    open: Option<Arc<VectorSearchGraph>>,
+    /// The graphs that commits added since the last fold, oldest first.
+    unfolded: Arc<[Arc<VectorSearchGraph>]>,
+}
+
+impl VectorIndexVersion {
+    /// An index that holds nothing yet.
+    pub fn new(definition: VectorIndexDefinition) -> Self {
+        let m = definition.options.m.filter(|&m| m > 0).unwrap_or(DEFAULT_M);
+        Self {
+            definition: Arc::new(definition),
+            main: Arc::new(VectorSearchGraph::new(m as u64)),
+            sealed: Arc::default(),
+            open: None,
+            unfolded: Arc::default(),
+        }
+    }
+
+    pub fn definition(&self) -> &VectorIndexDefinition {
+        &self.definition
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4321"))]
+    pub fn options(&self) -> ResolvedVectorOptions {
+        ResolvedVectorOptions::new(&self.definition.options)
+    }
+
+    /// Every graph but main, oldest first.
+    fn graphs_not_in_main(&self) -> impl DoubleEndedIterator<Item = &VectorSearchGraph> {
+        self.sealed
+            .iter()
+            .chain(&self.open)
+            .chain(self.unfolded.iter())
+            .map(Arc::as_ref)
+    }
+
+    /// How many entries the graphs other than main have, one per id per graph.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4327"))]
+    pub fn entries_not_in_main(&self) -> u64 {
+        self.graphs_not_in_main().map(entry_count).sum()
+    }
+
+    /// How many graphs a query searches: main, even an empty one, and every other graph that has
+    /// an entry.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4322"))]
+    pub fn graph_count(&self) -> usize {
+        1 + self
+            .graphs_not_in_main()
+            .filter(|graph| entry_count(graph) > 0)
+            .count()
+    }
+
+    #[cfg(test)]
+    pub fn main_mut(&mut self) -> &mut VectorSearchGraph {
+        Arc::make_mut(&mut self.main)
+    }
+
+    /// The ids whose newest entry is a record.
+    #[cfg(test)]
+    pub fn held_ids(&self) -> RoaringTreemap {
+        let mut held = RoaringTreemap::new();
+        let mut decided = RoaringTreemap::new();
+        let newest_first = self.graphs_not_in_main().rev();
+        for graph in newest_first.chain(once(self.main.as_ref())) {
+            held |= graph.record_set() - graph.tombstones() - &decided;
+            decided |= graph.record_set() | graph.tombstones();
+        }
+        held
+    }
+}
+
+/// How many ids have an entry in `graph`.
+fn entry_count(graph: &VectorSearchGraph) -> u64 {
+    graph.record_count() + graph.tombstone_count()
+}
+
+impl StoredIndex for VectorIndexVersion {
+    /// One job builds the whole index, so there is no place to resume from.
+    type Cursor = ();
+
+    fn memory_usage(&self) -> usize {
+        once(self.main.as_ref())
+            .chain(self.graphs_not_in_main())
+            .map(|graph| size_of::<VectorSearchGraph>() + graph.memory_usage())
+            .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::shared_vector::counting_allocator;
+
+    fn index(options: VectorIndexOptions) -> VectorIndexVersion {
+        VectorIndexVersion::new(VectorIndexDefinition {
+            entity: EntityType::Node,
+            key: ("L".into(), "v".into()),
+            options,
+        })
+    }
+
+    /// A graph with these records and tombstones.
+    fn graph(
+        records: &[u64],
+        tombstones: &[u64],
+    ) -> Arc<VectorSearchGraph> {
+        let mut graph = VectorSearchGraph::new(4);
+        for &id in records {
+            graph.insert_record(id, &[]);
+        }
+        for &id in tombstones {
+            graph.insert_tombstone(id);
+        }
+        Arc::new(graph)
+    }
+
+    /// L7: an option left out is its default, and one given is reported as it is, a 0 included.
+    #[test]
+    fn options_are_the_given_ones_or_the_defaults() {
+        let given = |name: Option<&str>, [m, ef_construction, ef_runtime]: [Option<usize>; 3]| {
+            let index = index(VectorIndexOptions {
+                dimension: 3,
+                similarity_function: name.map(str::to_owned),
+                m,
+                ef_construction,
+                ef_runtime,
+            });
+            let options = index.options();
+            let numbers = [options.m, options.ef_construction, options.ef_runtime];
+            (
+                options.dimension,
+                options.metric,
+                numbers,
+                index.main.max_links(),
+            )
+        };
+        let left_out = given(None, [None; 3]);
+        assert_eq!(left_out, (3, Metric::Euclidean, [16, 200, 10], 36));
+        // An M of 0 builds as 16: 1.1 times 2M links.
+        for (name, metric) in [("ip", Metric::Ip), ("cosine", Metric::Cosine)] {
+            let zeros = given(Some(name), [Some(0); 3]);
+            assert_eq!(zeros, (3, metric, [0; 3], 36));
+        }
+        let all = given(Some("euclidean"), [Some(5), Some(6), Some(usize::MAX)]);
+        assert_eq!(all, (3, Metric::Euclidean, [5, 6, usize::MAX], 11));
+    }
+
+    /// What falkordb-server 6.4.0 and 6.4.1 refuse and accept.
+    #[test]
+    fn create_refuses_what_the_released_engine_does() {
+        let refuses = |dimension, m| {
+            VectorIndexDefinition::refuses(&VectorIndexOptions {
+                dimension,
+                m,
+                ..VectorIndexOptions::default()
+            })
+        };
+        let all = |dimension| {
+            [None, Some(0), Some(1), Some(32_767), Some(32_768)].map(|m| refuses(dimension, m))
+        };
+        assert_eq!(all(4), [false, false, true, false, true]);
+        assert_eq!(all(0), [false; 5]);
+        assert_eq!(all(1 << 62), [true; 5]);
+        let large = [65_536, (1 << 62) - 1, i64::MAX as u64];
+        assert_eq!(large.map(|dimension| refuses(dimension, None)), [false; 3]);
+    }
+
+    /// An id's newest entry decides, whichever graph it is in, and an id counts once per graph.
+    #[test]
+    fn held_ids_and_the_counts_follow_the_newest_entry() {
+        let state = |version: &VectorIndexVersion| {
+            let held: Vec<u64> = version.held_ids().iter().collect();
+            (held, version.graph_count(), version.entries_not_in_main())
+        };
+        let mut version = index(VectorIndexOptions::default());
+        assert_eq!(state(&version), (vec![], 1, 0));
+        version.main = graph(&[1, 2, 3, 4, 5], &[]);
+        assert_eq!(state(&version), (vec![1, 2, 3, 4, 5], 1, 0));
+        // 2 is deleted, then written again. 6's record is hidden by its own graph's tombstone, so
+        // that graph has one entry for it.
+        version.sealed = Arc::new([graph(&[3, 6], &[2, 6]), graph(&[2], &[])]);
+        assert_eq!(state(&version), (vec![1, 2, 3, 4, 5], 3, 4));
+        version.open = Some(graph(&[7], &[3]));
+        assert_eq!(state(&version), (vec![1, 2, 4, 5, 7], 4, 6));
+        // An empty graph is not searched.
+        version.unfolded = Arc::new([graph(&[], &[]), graph(&[3], &[1])]);
+        assert_eq!(state(&version), (vec![2, 3, 4, 5, 7], 5, 8));
+    }
+
+    /// Constraint 20: the reported size is what the index's graphs hold, wherever they are.
+    #[test]
+    fn memory_usage_is_what_every_graph_allocated() {
+        let graphs = [1, 2, 3, 4].map(|size| {
+            let count = counting_allocator::start();
+            let mut graph = VectorSearchGraph::new(16);
+            (0..size * 1_000).for_each(|id| graph.insert_record(id, &[id; 32]));
+            graph.shrink_to_fit();
+            let held = usize::try_from(count.live_bytes()).unwrap();
+            (Arc::new(graph), size_of::<VectorSearchGraph>() + held)
+        });
+        let expected: usize = graphs.iter().map(|(_, bytes)| bytes).sum();
+        let [main, sealed, open, unfolded] = graphs.map(|(graph, _)| graph);
+        let mut version = index(VectorIndexOptions::default());
+        (version.main, version.open) = (main, Some(open));
+        (version.sealed, version.unfolded) = (Arc::new([sealed]), Arc::new([unfolded]));
+        assert_eq!(version.memory_usage(), expected);
+    }
+}

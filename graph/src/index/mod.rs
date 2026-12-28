@@ -172,6 +172,7 @@ impl Hash for Field {
     }
 }
 
+#[derive(Default)]
 pub struct IndexInfo {
     pub label: ArcStr,
     pub pending: i32,
@@ -182,6 +183,7 @@ pub struct IndexInfo {
     /// preserves the order the user added them, since `HashMap` iteration
     /// is non-deterministic and `CALL db.indexes()` must surface
     /// properties in the order they were declared for parity with edge.
+    /// An attribute with a native vector index alone comes after the others.
     pub field_order: Vec<ArcStr>,
     pub language: Option<ArcStr>,
     pub stopwords: Option<Vec<ArcStr>>,

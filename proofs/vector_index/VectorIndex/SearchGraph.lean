@@ -162,7 +162,6 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `treemap_bytes` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_equals_the_allocators_live_bytes
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_ids` [NOT COVERED] an iterator over the blocks; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_set` [NOT COVERED] the blocks' bits as a roaring set, `LinkBlocks::id_set`; tested against the records read back by a_graph_reads_back_what_its_edits_wrote, and by a_record_set_holds_each_record_across_every_boundary
--- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstone_ids` [NOT COVERED] an iterator over the bitmaps; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_count` [NOT COVERED] a counter of the records no tombstone hides, kept beside the map and not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstone_count` [NOT COVERED] the roaring crate's count; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::entry_point` [NOT COVERED] a field read; tested by a_graph_reads_back_what_its_edits_wrote

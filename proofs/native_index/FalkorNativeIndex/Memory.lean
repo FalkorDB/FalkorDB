@@ -5,7 +5,7 @@ import FalkorNativeIndex.Rebase
 | Lean | Rust |
 | --- | --- |
 | `NumericIndex.memoryUsage` | `NumericIndex::memory_usage` (`numeric.rs`) = `tree.heap_bytes()` |
-| `IndexColumn.memoryUsage` | `VersionedIndex::memory_usage` for `IndexColumn` (`falkordb_index.rs`) |
+| `IndexColumn.memoryUsage` | `StoredIndex::memory_usage` for `IndexColumn` (`falkordb_index.rs`) |
 | `EN.memoryUsage` | `IndexEntry::memory_usage` (`versioned.rs`) |
 | `memoryUsage` | `FalkorDbIndex::memory_usage` (`falkordb_index.rs`) |
 | `IndexColumn.batchLen` | `VersionedIndex::batch_len` for `IndexColumn` (`falkordb_index.rs`) = `EncodedTuples::len` |
@@ -22,7 +22,7 @@ namespace NI
 /-- `NumericIndex::memory_usage`: `hb` is `CowBTree::heap_bytes` of the tree. -/
 def NumericIndex.memoryUsage (hb : NumericIndex → Nat) (ix : NumericIndex) : Nat := hb ix
 
--- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::memory_usage` [PROVEN] Memory.IndexColumn.memoryUsage (delegates to NumericIndex::memory_usage = CowBTree::heap_bytes, proved in cow_btree heapBytes_eq for a TreeWF tree (every reachable tree is: Reachable_wf_asserted); the walk is the parameter hb) (#3569)
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as StoredIndex>::memory_usage` [PROVEN] Memory.IndexColumn.memoryUsage (delegates to NumericIndex::memory_usage = CowBTree::heap_bytes, proved in cow_btree heapBytes_eq for a TreeWF tree (every reachable tree is: Reachable_wf_asserted); the walk is the parameter hb) (#3569)
 def IndexColumn.memoryUsage (hb : NumericIndex → Nat) : IndexColumn → Nat
   | .numeric ix => ix.memoryUsage hb
 

@@ -957,6 +957,43 @@ class testIndexCreationFlow():
         res = graph.query("CALL db.indexes() YIELD label, options WHERE label = 'B' RETURN options")
         assert res.result_set[0][0]['v']['similarityFunction'] == 'euclidean'
 
+    def test29_vector_option_limits(self):
+        # a vector index of a dimension above 0 refuses an M of 1 or above 32,767, and any
+        # index refuses a dimension of 2^62; every other value is accepted and reported as given
+        graph = self.db.select_graph("vector_option_limits")
+
+        def create(dimension, m):
+            return graph.query("CREATE VECTOR INDEX FOR (n:L) ON (n.v) OPTIONS "
+                               f"{{dimension:{dimension}, similarityFunction:'euclidean', M:{m}}}")
+
+        def options():
+            return graph.query("CALL db.indexes() YIELD options RETURN options").result_set
+
+        largest = 2 ** 63 - 1
+        for dimension, m in [(4, 1), (4, 32768), (4, largest), (2 ** 62, 16)]:
+            try:
+                create(dimension, m)
+                assert False, (dimension, m)
+            except ResponseError as e:
+                assert str(e) == "failed to configure vector field 'vector:v'"
+            assert options() == [], (dimension, m)
+        for dimension, m in [(4, 0), (4, 2), (4, 32767), (0, 1), (0, 32768), (0, largest),
+                             (65536, 16), (2 ** 62 - 1, 16), (largest, 16)]:
+            assert create(dimension, m).indices_created == 1
+            reported = options()[0][0]["v"]
+            assert (reported["dimension"], reported["M"]) == (dimension, m)
+            graph.query("DROP VECTOR INDEX FOR (n:L) ON (n.v)")
+
+        # the options left out are reported as their defaults, and a query finds nothing after a DROP
+        graph.query("CREATE VECTOR INDEX FOR (n:L) ON (n.v) "
+                    "OPTIONS {dimension:2, similarityFunction:'euclidean'}")
+        assert [options()[0][0]["v"][o] for o in ("M", "efConstruction", "efRuntime")] == [16, 200, 10]
+        graph.query("CREATE (:L {v: vecf32([1, 2])})")
+        graph.query("DROP VECTOR INDEX FOR (n:L) ON (n.v)")
+        knn = "CALL db.idx.vector.queryNodes('L', 'v', 1, vecf32([1, 2])) YIELD node RETURN node"
+        assert graph.query(knn).result_set == []
+        graph.delete()
+
     def test17_index_catalog_response(self):
         graph_name = "index_catalog_response"
         graph = self.db.select_graph(graph_name)

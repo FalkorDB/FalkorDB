@@ -1,7 +1,7 @@
 //! What every native index carries, whatever its kind: its build state, and the two sides that
 //! change it, writers and indexer batches.
 //!
-//! A kind (today only the tuple column, [`IndexColumn`]) implements [`VersionedIndex`]: how it
+//! A kind that indexer batches build ([`IndexColumn`]) implements [`VersionedIndex`]: how it
 //! records a writer's changes, and how it reads and adds an indexer batch. The lifecycle around
 //! those operations is written once here, over [`IndexEntry<K>`], and never names a kind.
 
@@ -97,16 +97,18 @@ pub(crate) struct Written {
 pub(crate) enum IndexId {
     /// A tuple column: `(label, attr)` of a node label or a relationship type.
     Column(EntityType, IndexKey),
+    /// A vector index: `(label, attr)` of a node label or a relationship type.
+    Vector(EntityType, IndexKey),
 }
 
 /// One versioned index: the kind's own structure plus its build state.
 ///
-/// The kind (`K`, today [`IndexColumn`]) is only the data: a column's tuples. The build state is
+/// The kind (`K`) is only the data: a column's tuples, a vector index's graphs. The build state is
 /// the entry's, as are the generation and the batch count, so the build's rules are written once
 /// here for every kind. That is why a kind's operations are handed the state
 /// ([`VersionedIndex::writer_record`] and the rest) rather than reading it from `self`.
 #[derive(Clone)]
-pub(crate) struct IndexEntry<K: VersionedIndex> {
+pub(crate) struct IndexEntry<K: StoredIndex> {
     pub(crate) index: K,
     pub(crate) state: BuildState<K::Cursor>,
     /// Which index this is: the version's count of indexes created when this one was. An index
@@ -233,12 +235,21 @@ pub(crate) enum Discarded {
     CatchUpTooLarge,
 }
 
-/// What a kind of index does on each side of its lifecycle. The state those operations move is
-/// [`IndexEntry<K>`]'s, the same for every kind: `self` is the kind's data alone, so each operation
-/// is handed the state.
-pub(crate) trait VersionedIndex: Clone + Sized {
+/// What an [`IndexEntry`] holds, whatever the kind of index and however it is built.
+pub(crate) trait StoredIndex: Clone {
     /// Where a `Building` index's next batch resumes, and an entity's place in that order.
     type Cursor: Copy + Eq + fmt::Debug;
+
+    /// Heap bytes this index's own structure holds in this version: every page it reaches,
+    /// counted once, whether or not another version shares it. So the sizes of two versions that
+    /// share pages do not add up; each says what that version would cost alone.
+    fn memory_usage(&self) -> usize;
+}
+
+/// What a kind of index that indexer batches build does on each side of its lifecycle. The state
+/// those operations move is [`IndexEntry<K>`]'s, the same for every kind: `self` is the kind's data
+/// alone, so each operation is handed the state.
+pub(crate) trait VersionedIndex: StoredIndex {
     /// One unit of work's staged changes to one index.
     type Changes;
     /// What one indexer batch read, ready to add.
@@ -338,14 +349,9 @@ pub(crate) trait VersionedIndex: Clone + Sized {
         &mut self,
         batch: &mut Self::Batch,
     );
-
-    /// Heap bytes this index's own structure holds in this version: every page it reaches,
-    /// counted once, whether or not another version shares it. So the sizes of two versions that
-    /// share pages do not add up; each says what that version would cost alone.
-    fn memory_usage(&self) -> usize;
 }
 
-impl<K: VersionedIndex> IndexEntry<K> {
+impl<K: StoredIndex> IndexEntry<K> {
     pub(crate) const fn new(
         index: K,
         state: BuildState<K::Cursor>,
@@ -376,12 +382,14 @@ impl<K: VersionedIndex> IndexEntry<K> {
         changes: K::Changes,
         place: impl Fn(u64) -> Option<K::Cursor>,
         scratch: &mut K::Scratch,
-    ) {
+    ) where
+        K: VersionedIndex,
+    {
         self.index
             .writer_record(&mut self.state, changes, place, scratch);
     }
 
-    /// Heap bytes this index holds in this version: its structure ([`VersionedIndex::memory_usage`])
+    /// Heap bytes this index holds in this version: its structure ([`StoredIndex::memory_usage`])
     /// and, while `Building`, the entities written since a batch last committed on it
     /// ([`Written::since_last_indexer_step`]), by their serialized size.
     /// [`Written::by_this_version`] is not counted: a published version, which is what
@@ -404,7 +412,10 @@ impl<K: VersionedIndex> IndexEntry<K> {
         work: &mut K::Batch,
         next: Option<K::Cursor>,
         read: u64,
-    ) -> bool {
+    ) -> bool
+    where
+        K: VersionedIndex,
+    {
         if !self.is_building() {
             return false;
         }
@@ -484,6 +495,8 @@ impl Graph {
             IndexId::Column(entity, key) => self
                 .prepare_batch::<IndexColumn>((*entity, key.clone()), budget)
                 .map(|batch| PreparedBatch(Prepared::Column(batch))),
+            // Its own job builds it whole.
+            IndexId::Vector(..) => None,
         }
     }
 
@@ -496,7 +509,7 @@ impl Graph {
     /// - otherwise, nothing committed since: [`IndexerCommit::Same`];
     /// - otherwise only other indexes' batches did: [`IndexerCommit::Swap`].
     ///
-    /// Columns are the only kind of index, so this reads the batch's column entry directly. A
+    /// Columns are the only kind with batches, so this reads the batch's column entry directly. A
     /// second kind adds a variant to [`Prepared`], and the `let` below becomes a `match` on it,
     /// each arm asking these same questions of its kind's entry ([`VersionedIndex::entry`]). Once
     /// the arms differ only in the kind, move their body into one function generic over
@@ -787,6 +800,12 @@ impl Graph {
             IndexId::Column(entity, (label, attr)) => {
                 self.falkordb_index.building_read(*entity, label, attr)
             }
+            IndexId::Vector(entity, key) => {
+                match self.falkordb_index.vector_index(*entity, key)?.state {
+                    BuildState::Building { read, .. } => Some(read),
+                    BuildState::Ready => None,
+                }
+            }
         }
     }
 
@@ -802,6 +821,10 @@ impl Graph {
                 IndexColumn::entry(&self.falkordb_index, &(*entity, key.clone()))
                     .map(|entry| (entry.generation, entry.is_building()))
             }
+            IndexId::Vector(entity, key) => self
+                .falkordb_index
+                .vector_index(*entity, key)
+                .map(|entry| (entry.generation, entry.is_building())),
         }
     }
 

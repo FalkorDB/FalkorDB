@@ -11,14 +11,18 @@
 
 use arcstr::ArcStr;
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::{CString, NulError};
+use std::sync::Arc;
 
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashSet;
+use thiserror::Error;
 
 use crate::entity_type::EntityType;
 use crate::graph::endpoint_index::EndpointIndex;
 use crate::graph::graph::{Graph, NodeId, RelationshipId};
-use crate::index::{IndexQuery, IndexType};
+use crate::index::vector_index_options::VectorIndexOptions;
+use crate::index::{Field, IndexInfo, IndexQuery, IndexType};
 use crate::runtime::value::Value;
 
 use super::cch::{CchError, CchIndex, CchIndexDef};
@@ -28,7 +32,8 @@ use super::graph_writes;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
-use super::versioned::{BuildState, IndexEntry, VersionedIndex};
+use super::vector::version::{VectorIndexDefinition, VectorIndexVersion};
+use super::versioned::{BuildState, IndexEntry, StoredIndex, VersionedIndex};
 
 /// Identifies one index column: `(label, attribute)`.
 ///
@@ -312,11 +317,20 @@ impl EqualCandidates<'_> {
     }
 }
 
+impl StoredIndex for IndexColumn {
+    type Cursor = BuildCursor;
+
+    fn memory_usage(&self) -> usize {
+        match self {
+            Self::Range(idx) => idx.memory_usage(),
+        }
+    }
+}
+
 /// A column is a versioned index ([`BuildState`] has the rules its build keeps). It is found by
 /// entity and `(label, attr)`, writers stage its changes as a log of encoded tuples, and a batch
 /// reads the label's entities in build order ([`BuildCursor`]) into encoded tuples.
 impl VersionedIndex for IndexColumn {
-    type Cursor = BuildCursor;
     type Changes = Vec<IndexWrite>;
     type Batch = EncodedTuples;
     type Name = (EntityType, IndexKey);
@@ -426,12 +440,6 @@ impl VersionedIndex for IndexColumn {
         batch: &mut EncodedTuples,
     ) {
         self.add_encoded(batch);
-    }
-
-    fn memory_usage(&self) -> usize {
-        match self {
-            Self::Range(idx) => idx.memory_usage(),
-        }
     }
 }
 
@@ -627,6 +635,45 @@ pub struct FalkorDbIndex {
     /// update an entry in place (`CchIndex`'s [`VersionedIndex`] lookup); everything else goes
     /// through the CCH methods below.
     pub(super) cch_indexes: BTreeMap<CchIndexDef, IndexEntry<CchIndex>>,
+    /// Vector indexes, one per indexed `(label, attribute)` of a node label or a relationship type.
+    vector_indexes: HashMap<(EntityType, IndexKey), IndexEntry<VectorIndexVersion>>,
+}
+
+/// Why CREATE or DROP of a native index is refused. The texts are those of the same refusals by
+/// RediSearch's indexes.
+#[derive(Debug, Error)]
+pub enum IndexDdlError {
+    #[error("Attribute '{attribute}' is already indexed")]
+    AlreadyIndexed { attribute: ArcStr },
+    #[error("Attribute '{attribute}' is duplicated in the same request")]
+    DuplicatedInRequest { attribute: ArcStr },
+    /// The label or an attribute has a NUL byte in its name.
+    #[error(transparent)]
+    NulInName(#[from] NulError),
+    /// [`VectorIndexDefinition::refuses`].
+    #[error("failed to configure vector field 'vector:{attribute}'")]
+    VectorOptions { attribute: ArcStr },
+    /// `attributes` is empty for a DROP that named none.
+    #[error("Unable to drop index on :{label}{attributes}: no such index.")]
+    NoSuchIndex { label: ArcStr, attributes: String },
+}
+
+impl IndexDdlError {
+    /// No attribute of a DROP on `label` has the index. The message names all of them.
+    #[must_use]
+    pub fn no_such_index(
+        label: &ArcStr,
+        attributes: &[ArcStr],
+    ) -> Self {
+        Self::NoSuchIndex {
+            label: label.clone(),
+            attributes: if attributes.is_empty() {
+                String::new()
+            } else {
+                format!("({})", attributes.join(", "))
+            },
+        }
+    }
 }
 
 impl FalkorDbIndex {
@@ -669,9 +716,9 @@ impl FalkorDbIndex {
         self.node_columns.len() + self.edge_columns.len()
     }
 
-    /// Heap bytes every column holds in this version, node and edge
-    /// ([`VersionedIndex::memory_usage`]): what the native index adds to
-    /// `indices_sz_mb` in `GRAPH.MEMORY USAGE`. Walks every page of every column. The CCH
+    /// Heap bytes every column, node and edge, and every vector index holds in this version
+    /// ([`StoredIndex::memory_usage`]): what the native index adds to
+    /// `indices_sz_mb` in `GRAPH.MEMORY USAGE`. Walks every page of every one. The CCH
     /// indexes are not counted: their hierarchy holds no arrays until #3208 and #3209.
     #[must_use]
     pub fn memory_usage(&self) -> usize {
@@ -679,6 +726,7 @@ impl FalkorDbIndex {
             .values()
             .chain(self.edge_columns.values())
             .map(IndexEntry::memory_usage)
+            .chain(self.vector_indexes.values().map(IndexEntry::memory_usage))
             .sum()
     }
 
@@ -844,6 +892,128 @@ impl FalkorDbIndex {
             for attr in attrs {
                 self.drop_column(entity, label, attr);
             }
+        }
+    }
+
+    /// CREATE VECTOR INDEX: a vector index on each of `attributes`, holding nothing. With
+    /// `has_entities`, that `label` has a node or a relationship, they are `Building`; without, they
+    /// are built. A refusal changes nothing.
+    pub(crate) fn create_vector_index(
+        &mut self,
+        entity: EntityType,
+        label: &ArcStr,
+        attributes: &[ArcStr],
+        options: &VectorIndexOptions,
+        has_entities: bool,
+    ) -> Result<(), IndexDdlError> {
+        let mut seen = FxHashSet::default();
+        for attribute in attributes {
+            let attribute = attribute.clone();
+            if !seen.insert(attribute.clone()) {
+                return Err(IndexDdlError::DuplicatedInRequest { attribute });
+            }
+            let key = (label.clone(), attribute.clone());
+            if self.vector_index(entity, &key).is_some() {
+                return Err(IndexDdlError::AlreadyIndexed { attribute });
+            }
+        }
+        for attribute in attributes {
+            VectorIndexDefinition::field_name(attribute)?;
+        }
+        CString::new(label.as_str())?;
+        if let Some(attribute) = attributes.first()
+            && VectorIndexDefinition::refuses(options)
+        {
+            let attribute = attribute.clone();
+            return Err(IndexDdlError::VectorOptions { attribute });
+        }
+        for attribute in attributes {
+            let key = (label.clone(), attribute.clone());
+            let index = VectorIndexVersion::new(VectorIndexDefinition {
+                entity,
+                key: key.clone(),
+                options: options.clone(),
+            });
+            let state = if has_entities {
+                BuildState::building(())
+            } else {
+                BuildState::Ready
+            };
+            self.indexes_created += 1;
+            self.vector_indexes.insert(
+                (entity, key),
+                IndexEntry::new(index, state, self.indexes_created),
+            );
+        }
+        Ok(())
+    }
+
+    /// DROP VECTOR INDEX: drop the vector indexes on those of `attributes` that have one, or on every
+    /// attribute of `label` when `attributes` is empty. Returns how many were dropped; none is an
+    /// error.
+    pub(crate) fn drop_vector_index(
+        &mut self,
+        entity: EntityType,
+        label: &ArcStr,
+        attributes: &[ArcStr],
+    ) -> Result<usize, IndexDdlError> {
+        let before = self.vector_indexes.len();
+        self.vector_indexes.retain(|(of, (indexed, attribute)), _| {
+            *of != entity
+                || indexed != label
+                || !(attributes.is_empty() || attributes.contains(attribute))
+        });
+        match before - self.vector_indexes.len() {
+            0 => Err(IndexDdlError::no_such_index(label, attributes)),
+            dropped => Ok(dropped),
+        }
+    }
+
+    /// The vector index on `key`, if there is one.
+    pub(crate) fn vector_index(
+        &self,
+        entity: EntityType,
+        key: &IndexKey,
+    ) -> Option<&IndexEntry<VectorIndexVersion>> {
+        self.vector_indexes.get(&(entity, key.clone()))
+    }
+
+    /// Add this version's vector indexes on `entity` to `infos`, what is known of each label's other
+    /// indexes, sorted by label. A vector attribute that no other index has comes after the label's
+    /// others, in the order they were created.
+    pub(crate) fn vector_index_info(
+        &self,
+        entity: EntityType,
+        infos: &mut Vec<IndexInfo>,
+    ) {
+        let mut entries: Vec<_> = self
+            .vector_indexes
+            .values()
+            .filter(|entry| entry.index.definition().entity == entity)
+            .collect();
+        entries.sort_unstable_by_key(|entry| entry.generation);
+        for entry in entries {
+            let definition = entry.index.definition();
+            let (label, attribute) = &definition.key;
+            let place = infos
+                .binary_search_by(|info| info.label.cmp(label))
+                .unwrap_or_else(|place| {
+                    let mut info = IndexInfo::default();
+                    info.label.clone_from(label);
+                    infos.insert(place, info);
+                    place
+                });
+            let info = &mut infos[place];
+            let field = Field::new_with_vector_options(
+                VectorIndexDefinition::field_name(attribute).expect("CREATE refuses a NUL"),
+                IndexType::Vector,
+                definition.options.clone(),
+            );
+            let fields = info.fields.entry(attribute.clone()).or_default();
+            if fields.is_empty() {
+                info.field_order.push(attribute.clone());
+            }
+            fields.push(Arc::new(field));
         }
     }
 
@@ -1552,6 +1722,139 @@ mod tests {
         column
     }
 
+    // --- Vector indexes ---
+
+    fn arcs(names: &[&str]) -> Vec<ArcStr> {
+        names.iter().map(|&name| name.into()).collect()
+    }
+
+    /// CREATE VECTOR INDEX on a label, or a relationship type, that has entities.
+    fn create(
+        idx: &mut FalkorDbIndex,
+        (entity, label): (EntityType, &str),
+        attributes: &[&str],
+        m: usize,
+    ) -> Result<(), String> {
+        let options = VectorIndexOptions {
+            dimension: 4,
+            m: Some(m),
+            ..VectorIndexOptions::default()
+        };
+        idx.create_vector_index(entity, &label.into(), &arcs(attributes), &options, true)
+            .map_err(|refused| refused.to_string())
+    }
+
+    fn drop(
+        idx: &mut FalkorDbIndex,
+        (entity, label): (EntityType, &str),
+        attributes: &[&str],
+    ) -> Result<usize, String> {
+        idx.drop_vector_index(entity, &label.into(), &arcs(attributes))
+            .map_err(|refused| refused.to_string())
+    }
+
+    /// The vector indexes on `entity`: by label, then in the order they were created.
+    fn vectors(
+        idx: &FalkorDbIndex,
+        entity: EntityType,
+    ) -> Vec<(ArcStr, Vec<ArcStr>)> {
+        let mut infos = Vec::new();
+        idx.vector_index_info(entity, &mut infos);
+        let rows = infos.into_iter().map(|info| (info.label, info.field_order));
+        rows.collect()
+    }
+
+    /// Constraint 8: today's messages, checked in today's order, and a refusal changes nothing:
+    /// not the attributes before the refused one, not the next index's generation.
+    #[test]
+    fn a_refused_vector_create_says_what_it_did_and_changes_nothing() {
+        let mut idx = FalkorDbIndex::new();
+        create(&mut idx, (Node, "L"), &["v"], 16).unwrap();
+        let indexed = "Attribute 'v' is already indexed";
+        let twice = "Attribute 'a' is duplicated in the same request";
+        let nul = "nul byte found in provided data at position: 8";
+        for (attributes, m, message) in [
+            (["a", "v"], 16, indexed),
+            (["v", "v"], 16, indexed),
+            (["a", "v"], 1, indexed),
+            (["a", "a"], 1, twice),
+            (["a", "b"], 1, "failed to configure vector field 'vector:a'"),
+            (["a", "b\0"], 1, nul),
+        ] {
+            let refused = create(&mut idx, (Node, "L"), &attributes, m);
+            assert_eq!(refused, Err(message.to_owned()), "{attributes:?}");
+            assert_eq!(vectors(&idx, Node), [("L".into(), arcs(&["v"]))]);
+        }
+        assert_eq!(idx.indexes_created, 1);
+    }
+
+    /// Constraint 8: DROP takes the attributes that have an index, on its label and entity only, and
+    /// refuses when none has one, naming all it was given.
+    #[test]
+    fn a_vector_drop_takes_what_is_there_and_no_other_label_or_entity() {
+        let mut idx = FalkorDbIndex::new();
+        create(&mut idx, (Node, "L"), &["c", "b", "a"], 16).unwrap();
+        create(&mut idx, (Node, "K"), &["a"], 16).unwrap();
+        create(&mut idx, (Relationship, "L"), &["a"], 16).unwrap();
+        let k = ("K".into(), arcs(&["a"]));
+        let none = |named: &str| Err(format!("Unable to drop index on :L{named}: no such index."));
+        assert_eq!(drop(&mut idx, (Node, "L"), &["c", "x"]), Ok(1));
+        assert_eq!(drop(&mut idx, (Node, "L"), &["c", "x"]), none("(c, x)"));
+        let left = [k.clone(), ("L".into(), arcs(&["b", "a"]))];
+        assert_eq!(vectors(&idx, Node), left);
+        assert_eq!(drop(&mut idx, (Node, "L"), &[]), Ok(2), "all that L has");
+        assert_eq!(drop(&mut idx, (Node, "L"), &[]), none(""));
+        assert_eq!(vectors(&idx, Node), [k]);
+        assert_eq!(vectors(&idx, Relationship), [("L".into(), arcs(&["a"]))]);
+    }
+
+    /// Constraint 13: after DROP then CREATE the index is another one, which holds nothing of the
+    /// old one and has its own options. A version made before the DROP keeps the old one.
+    #[test]
+    fn a_vector_index_created_again_is_a_new_index() {
+        let key: IndexKey = ("L".into(), "v".into());
+        let mut idx = FalkorDbIndex::new();
+        create(&mut idx, (Node, "L"), &["v"], 16).unwrap();
+        let entry = idx.vector_indexes.get_mut(&(Node, key.clone())).unwrap();
+        entry.index.main_mut().insert_record(1, &[]);
+        let older = idx.clone();
+        let state = |idx: &FalkorDbIndex| {
+            let entry = idx.vector_index(Node, &key)?;
+            let held = entry.index.held_ids().len();
+            Some((entry.generation, held, entry.index.options().m))
+        };
+
+        drop(&mut idx, (Node, "L"), &["v"]).unwrap();
+        assert_eq!(state(&idx), None);
+        create(&mut idx, (Node, "L"), &["v"], 8).unwrap();
+        assert_eq!(state(&idx), Some((2, 0, 8)));
+        assert_eq!(state(&older), Some((1, 1, 16)));
+    }
+
+    /// A vector index goes on the row that `db.indexes()` has for its label's other indexes, and an
+    /// attribute they share is listed once.
+    #[test]
+    fn vector_index_info_joins_the_labels_other_indexes() {
+        let mut idx = FalkorDbIndex::new();
+        create(&mut idx, (Node, "L"), &["w", "a"], 0).unwrap();
+        let range = Field::new(c"range:a".to_owned(), IndexType::Range, None);
+        let mut infos = vec![IndexInfo {
+            label: "L".into(),
+            fields: HashMap::from([("a".into(), vec![Arc::new(range)])]),
+            field_order: arcs(&["a"]),
+            ..IndexInfo::default()
+        }];
+        idx.vector_index_info(Node, &mut infos);
+
+        assert_eq!(infos.len(), 1);
+        let info = &infos[0];
+        assert_eq!(info.field_order, arcs(&["a", "w"]));
+        let names = info.fields["a"].iter().map(|field| field.name.as_c_str());
+        assert!(names.eq([c"range:a", c"vector:a"]));
+        let options = info.fields["w"][0].vector_options().unwrap();
+        assert_eq!((options.dimension, options.m), (4, Some(0)));
+    }
+
     /// A column reports its pages, at sizes from empty to several levels of branches.
     ///
     /// Distinct ints are far apart once encoded, so every leaf stays in the 16-byte
@@ -1561,7 +1864,7 @@ mod tests {
     fn a_column_reports_its_pages() {
         let mut smaller = 0;
         for n in [0, 1, 255, 256, 257, 10_000, 200_000] {
-            let size = VersionedIndex::memory_usage(&column_of(tuples(n, |i| i as i64)));
+            let size = StoredIndex::memory_usage(&column_of(tuples(n, |i| i as i64)));
             let floor = usize::try_from(n).unwrap() * 16;
             let leaves = floor.div_ceil(256 * 16);
             assert!(
@@ -1582,7 +1885,7 @@ mod tests {
     #[test]
     fn a_compact_column_reports_its_pages() {
         for n in [256, 10_000, 200_000] {
-            let size = VersionedIndex::memory_usage(&column_of(tuples(n, |_| 7)));
+            let size = StoredIndex::memory_usage(&column_of(tuples(n, |_| 7)));
             let n = usize::try_from(n).unwrap();
             assert!(
                 (n..=n * 8).contains(&size),
@@ -1600,8 +1903,7 @@ mod tests {
         elements[KeyKind::Array].clone_from(&scalars[KeyKind::Scalar]);
         let mut both = scalars.clone();
         both[KeyKind::Array].clone_from(&scalars[KeyKind::Scalar]);
-        let size =
-            |tuples: &EncodedTuples| VersionedIndex::memory_usage(&column_of(tuples.clone()));
+        let size = |tuples: &EncodedTuples| StoredIndex::memory_usage(&column_of(tuples.clone()));
 
         assert!(size(&scalars) > 0);
         assert_eq!(size(&elements), size(&scalars));
@@ -1643,9 +1945,14 @@ mod tests {
             }
             idx
         };
-        let own = |n| VersionedIndex::memory_usage(&column_of(tuples(n, |i| i as i64)));
+        let own = |n| StoredIndex::memory_usage(&column_of(tuples(n, |i| i as i64)));
 
         assert_eq!(FalkorDbIndex::new().memory_usage(), 0);
+        let mut both = with(&[(Node, 1_000)]);
+        create(&mut both, (Relationship, "L"), &["v"], 16).unwrap();
+        let entry = both.vector_index(Relationship, &("L".into(), "v".into()));
+        let vector = entry.unwrap().index.memory_usage();
+        assert_eq!(both.memory_usage(), own(1_000) + vector);
         assert_eq!(with(&[(Node, 1_000)]).memory_usage(), own(1_000));
         assert_eq!(with(&[(Relationship, 3_000)]).memory_usage(), own(3_000));
         assert_eq!(
