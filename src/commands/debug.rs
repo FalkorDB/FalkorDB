@@ -5,7 +5,6 @@
 //! GRAPH.DEBUG AUX START|END
 //! GRAPH.DEBUG MVCC_STATS [RESET]
 //! GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>
-//! GRAPH.DEBUG COVERAGE_DUMP
 //! ```
 //!
 //! - `AUX`: the RDB aux-field phases, as C's.
@@ -21,13 +20,7 @@
 //!   batch, and `delay_ms` at most [`MAX_BUILD_DELAY_MS`], so a stray call slows builds but
 //!   cannot stall them or hold more in memory than a build does.
 //!
-//! - `COVERAGE_DUMP`: writes this process's code coverage counters to its profile file
-//!   (`LLVM_PROFILE_FILE`) and sets them to zero. Only a build with the `coverage-dump` feature
-//!   and `-C instrument-coverage` has it. The flow tests call it after each test, so one server
-//!   records what each test class ran (tests/infra/class_coverage.py).
-//!
-//! `MVCC_STATS`, `INDEX_BUILD` and `COVERAGE_DUMP` are this instance's own state, so none is
-//! replicated.
+//! `MVCC_STATS` and `INDEX_BUILD` are this instance's own state, so neither is replicated.
 
 use crate::redis_type::{create_virtual_keys, delete_stale_virtual_keys, finalize_pending_graphs};
 use crate::serializers::DECODE_STATE;
@@ -49,7 +42,6 @@ pub fn graph_debug(
         "AUX" => debug_aux(ctx, args_iter),
         "MVCC_STATS" => debug_mvcc_stats(args_iter),
         "INDEX_BUILD" => debug_index_build(args_iter),
-        "COVERAGE_DUMP" => debug_coverage_dump(args_iter),
         _ => Err(ValkeyError::String(format!(
             "Unknown DEBUG subcommand: {subcmd}"
         ))),
@@ -125,31 +117,4 @@ fn debug_index_build(mut args: impl Iterator<Item = ValkeyString>) -> ValkeyResu
     }
     online_build::set_test_sizing(batch, delay_ms);
     Ok(ValkeyValue::SimpleStringStatic("OK"))
-}
-
-#[cfg(feature = "coverage-dump")]
-fn debug_coverage_dump(mut args: impl Iterator<Item = ValkeyString>) -> ValkeyResult {
-    // The LLVM profile runtime that `-C instrument-coverage` links in.
-    unsafe extern "C" {
-        fn __llvm_profile_write_file() -> std::ffi::c_int;
-        fn __llvm_profile_reset_counters();
-    }
-    if args.next().is_some() {
-        return Err(ValkeyError::Str("Usage: GRAPH.DEBUG COVERAGE_DUMP"));
-    }
-    // SAFETY: both take no arguments and only touch the runtime's own counters and file.
-    if unsafe { __llvm_profile_write_file() } != 0 {
-        return Err(ValkeyError::Str(
-            "COVERAGE_DUMP: the profile file could not be written",
-        ));
-    }
-    unsafe { __llvm_profile_reset_counters() };
-    Ok(ValkeyValue::SimpleStringStatic("OK"))
-}
-
-#[cfg(not(feature = "coverage-dump"))]
-fn debug_coverage_dump(_args: impl Iterator<Item = ValkeyString>) -> ValkeyResult {
-    Err(ValkeyError::Str(
-        "COVERAGE_DUMP needs a build with the coverage-dump feature",
-    ))
 }

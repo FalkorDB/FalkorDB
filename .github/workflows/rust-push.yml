@@ -275,10 +275,8 @@ jobs:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
       - name: Build with coverage
-        # coverage-dump: GRAPH.DEBUG COVERAGE_DUMP, which coverage-flow calls
-        # after each test to keep what each test ran.
         run: |
-          RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build --features coverage-dump
+          RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
       - name: Upload coverage binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -338,7 +336,7 @@ jobs:
             keep { print }
             /^end_of_record/ { keep = 0 }
           ' codecov.txt > "auryn-lcov/$name.info"
-          # and each test class's, with start-up's (tests/flow/class_lcov.py)
+          # and each test class's (tests/flow/class_lcov.py)
           python3 tests/flow/class_lcov.py "$GITHUB_WORKSPACE/target/per-class" \
             target/debug/libfalkordb.so "auryn-lcov/$name"
           echo "name=$name" >> "$GITHUB_OUTPUT"

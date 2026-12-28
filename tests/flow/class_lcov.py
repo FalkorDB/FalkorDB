@@ -4,10 +4,9 @@
 Usage: class_lcov.py PER_CLASS_DIR MODULE OUT_DIR
 
 PER_CLASS_DIR is what a run with FLOW_COVERAGE_PER_CLASS left: a folder per
-test class and `_startup` (tests/infra/class_coverage.py). Each class's
-folder, with `_startup`, becomes OUT_DIR/<folder>.info, its source paths
-relative to the repository (`SF:graph/src/...`), as .auryn/tests.toml reads
-them. OUT_DIR/ids.txt lists the classes' ids in the order they ran. Run it
+test class (tests/infra/class_coverage.py). Each class's folder becomes
+OUT_DIR/<folder>.info, its source paths relative to the repository
+(`SF:graph/src/...`), as .auryn/tests.toml reads them. OUT_DIR/ids.txt lists the classes' ids in the order they ran. Run it
 only after a run that passed: a file whose run failed keeps no per-class
 coverage, and Auryn then records the whole file as one failed test
 (tests/flow/auryn_runner.py), which pull requests run.
@@ -25,7 +24,6 @@ import tempfile
 PROFDATA = os.environ.get("LLVM_PROFDATA", "llvm-profdata-23")
 COV = os.environ.get("LLVM_COV", "llvm-cov-23")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-STARTUP = "_startup"
 
 
 def profiles(folder):
@@ -54,10 +52,10 @@ def repository_lines(lcov):
     return "\n".join(out) + "\n"
 
 
-def export(folder, startup, module, out_path):
+def export(folder, module, out_path):
     with tempfile.TemporaryDirectory() as tmp:
         merged = os.path.join(tmp, "class.profdata")
-        subprocess.run([PROFDATA, "merge", "-sparse", *profiles(folder), *startup, "-o", merged],
+        subprocess.run([PROFDATA, "merge", "-sparse", *profiles(folder), "-o", merged],
                        check=True, capture_output=True)
         lcov = subprocess.run([COV, "export", "-format=lcov", "-instr-profile", merged, module],
                               check=True, capture_output=True, text=True).stdout
@@ -70,12 +68,10 @@ def main():
         sys.exit(__doc__)
     per_class_dir, module, out_dir = sys.argv[1:4]
     os.makedirs(out_dir, exist_ok=True)
-    startup_dir = os.path.join(per_class_dir, STARTUP)
-    startup = profiles(startup_dir) if os.path.isdir(startup_dir) else []
-    # A class whose servers wrote nothing has no coverage to record: Auryn would
-    # find no test to give it, so it is left out of ids.txt as well.
+    # A class that ran no server has no coverage to record: Auryn would find
+    # no test to give it, so it is left out of ids.txt as well.
     classes = [entry for entry in os.scandir(per_class_dir)
-               if entry.is_dir() and entry.name != STARTUP and profiles(entry.path)]
+               if entry.is_dir() and profiles(entry.path)]
     classes.sort(key=lambda entry: first_profile(entry.path))
     ids = []
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
@@ -83,7 +79,7 @@ def main():
         for entry in classes:
             with open(os.path.join(entry.path, "id")) as f:
                 ids.append(f.read().strip())
-            jobs.append(pool.submit(export, entry.path, startup, module,
+            jobs.append(pool.submit(export, entry.path, module,
                                     os.path.join(out_dir, entry.name + ".info")))
         for job in jobs:
             job.result()

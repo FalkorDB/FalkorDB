@@ -52,8 +52,9 @@ def _profile_dir():
 
 
 def coverage_after_test(nodeid):
-    """Credit a finished test's coverage to its class (FLOW_COVERAGE_PER_CLASS, tests/infra/class_coverage.py)."""
-    class_coverage.after_test(nodeid, list(_LIVE_PROCS), _profile_dir(), make_client)
+    """File the coverage profiles written since the last test under this test's class
+    (FLOW_COVERAGE_PER_CLASS, tests/infra/class_coverage.py)."""
+    class_coverage.after_test(nodeid, _profile_dir())
 
 
 # Module args whose value is a filesystem path. Callers write them relative
@@ -217,7 +218,6 @@ class ServerProcess:
         if self not in _LIVE_PROCS:
             _LIVE_PROCS.append(self)
         self._wait_ready()
-        class_coverage.after_start(self, _profile_dir(), make_client)
         return self
 
     def _link_fuzz_corpus(self):
