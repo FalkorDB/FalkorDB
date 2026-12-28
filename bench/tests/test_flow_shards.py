@@ -22,6 +22,7 @@ SPLIT = ROOT / "tests" / "flow" / "test_matrix_split.py"
 WORKFLOWS = ROOT / ".github" / "workflows"
 RUN_SHARD = ROOT / "tests" / "flow" / "run_shard.py"
 CLASS_LCOV = ROOT / "tests" / "flow" / "class_lcov.py"
+AURYN_RUNNER = ROOT / "tests" / "flow" / "auryn_runner.py"
 
 
 def load(path, name):
@@ -34,6 +35,7 @@ def load(path, name):
 split = load(SPLIT, "flow_matrix_split")
 shard_runner = load(RUN_SHARD, "flow_run_shard")
 class_lcov = load(CLASS_LCOV, "flow_class_lcov")
+auryn_runner = load(AURYN_RUNNER, "flow_auryn_runner")
 
 
 def outputs(*args):
@@ -453,6 +455,32 @@ def test_a_class_without_coverage_is_listed_without_a_report_so_pull_requests_ru
     assert (out / "ids.txt").read_text().split() == ["b.py::testC", "a.py::testA", "a.py::testB"]
     assert sorted(p.name for p in out.glob("*.info")) == ["a--testA.info", "b--testC.info"]
     assert (out / "a--testA.info").read_text() == "SF:graph/src/x.rs\nend_of_record\n"
+
+
+def test_auryn_records_a_class_or_a_file_without_coverage_as_failed(tmp_path, monkeypatch, capsys):
+    # What main's coverage job leaves for a.py: its classes' ids, and a report for
+    # testA only (testB wrote no counters). b.py's job failed: nothing at all.
+    lcov = tmp_path / "lcov"
+    (lcov / "a").mkdir(parents=True)
+    (lcov / "a" / "ids.txt").write_text("tests/flow/a.py::testA\ntests/flow/a.py::testB\n")
+    (lcov / "a" / "tests_flow_a.py--testA.info").write_text("SF:graph/src/x.rs\nend_of_record\n")
+    monkeypatch.setenv("FLOW_LCOV_DIR", str(lcov))
+    monkeypatch.setattr(auryn_runner, "flow_files", lambda: ["tests/flow/a.py", "tests/flow/b.py"])
+    auryn_runner.list_tests()
+    assert capsys.readouterr().out.split() == [
+        "tests/flow/a.py::testA",
+        "tests/flow/a.py::testB",
+        "tests/flow/b.py",  # no class ids: listed whole
+    ]
+    out = tmp_path / "out.info"
+    auryn_runner.run("tests/flow/a.py::testA", str(out))
+    assert out.read_text() == "SF:graph/src/x.rs\nend_of_record\n"
+    # No report: the run fails, Auryn records the test as failed, and pull
+    # requests run it.
+    for test_id in ("tests/flow/a.py::testB", "tests/flow/b.py"):
+        with pytest.raises(SystemExit) as exit_:
+            auryn_runner.run(test_id, str(out))
+        assert exit_.value.code
 
 
 def test_a_settings_read_that_fails_restarts_the_servers_and_the_shard_goes_on(
