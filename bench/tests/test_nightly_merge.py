@@ -3335,16 +3335,27 @@ def test_a_version_branchs_queue_does_not_look_for_landed_changes(tmp_path, monk
     assert _queue_image(tmp_path, work, base="6.4") == "latest"
 
 
-def test_an_agent_only_entry_behind_a_toolchain_change_builds_no_image(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "queued, builds",
+    [
+        ([TOOLCHAIN_FILE, "CLAUDE.md"], False),  # its code jobs skip: nothing would use the image
+        # Both checks find this commit once it has landed, so its image has to exist.
+        (["native-deps/CLAUDE.md"], True),
+    ],
+)
+def test_an_agent_only_entry_builds_an_image_only_for_its_own_files(
+    tmp_path, monkeypatch, queued, builds
+):
     work = _main_checkout(tmp_path, monkeypatch)
-    _squashed(work, TOOLCHAIN_FILE, "CLAUDE.md")
+    _squashed(work, *queued)
     checked = _queue_check(tmp_path, work)
-    assert (checked["changed"], checked["agent_only"]) == ("true", "true")
+    assert checked["agent_only"] == "true"
+    outputs = {"file_changed": checked["changed"], "agent_only": checked["agent_only"]}
     condition = workflow("rust-pr.yml")["jobs"]["docker"]["if"]
-    for agent_only, builds in (("true", False), ("false", True)):
-        outputs = {"file_changed": checked["changed"], "agent_only": agent_only}
-        context = {"needs": {"check-files": {"outputs": outputs}}}
-        assert bool(github_expression(condition, context)) == builds
+    assert (
+        bool(github_expression(condition, {"needs": {"check-files": {"outputs": outputs}}}))
+        == builds
+    )
 
 
 @pytest.mark.parametrize(

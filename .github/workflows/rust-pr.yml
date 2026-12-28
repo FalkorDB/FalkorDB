@@ -157,40 +157,7 @@ jobs:
           # must list its old path too, or the move would read as agent-only.
           # shellcheck disable=SC2086
           git diff --name-only --no-renames $RANGE > /tmp/changed-files.txt
-          # The toolchain image must match the whole tree under test, and :latest
-          # gets a toolchain change only about a minute after it lands on main. So
-          # in the queue, look at two more places:
-          #   - the entries ahead of this one: build an image that has their change;
-          #   - main itself: a change that landed in the last day (longer than an
-          #     entry waits in the queue) has the image the queue built for it, so
-          #     use that one by name. Keep this in step with rust-push.yml's check.
-          cp /tmp/changed-files.txt /tmp/toolchain-files.txt
-          landed=""
-          if [ "$EVENT" = "merge_group" ]; then
-            queue_base=${QUEUE_BASE_REF#refs/heads/}
-            git fetch --no-tags origin "$queue_base"
-            base=$(git merge-base "origin/$queue_base" HEAD)
-            # Appended: an entry that undoes the change of one ahead leaves no
-            # difference from the base, but rust-push.yml promotes its image.
-            git diff --name-only --no-renames "$base" HEAD >> /tmp/toolchain-files.txt
-            if [ "$queue_base" = main ]; then
-              commits=$(git rev-list --first-parent --since="24 hours ago" "$base")
-              for commit in $commits; do
-                git diff --name-only --no-renames "$commit^1" "$commit" > /tmp/landed-files.txt
-                if grep -qE "$PATTERN" /tmp/landed-files.txt; then
-                  landed="$commit"
-                  break
-                fi
-              done
-            fi
-          fi
-          echo "toolchain_landed=$landed" | tee -a "$GITHUB_OUTPUT"
           echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
-          if grep -qE "$PATTERN" /tmp/toolchain-files.txt; then
-            echo "changed=true" | tee -a "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" | tee -a "$GITHUB_OUTPUT"
-          fi
           if grep -qE '^(tests/jepsen/|\.github/workflows/jepsen\.yml$)' /tmp/changed-files.txt; then
             echo "jepsen=true" | tee -a "$GITHUB_OUTPUT"
           else
@@ -208,9 +175,49 @@ jobs:
           # rust-push.yml's promote-edge.
           AGENT_PATTERN='^((.*/)?CLAUDE\.md|REVIEW\.md|(.*/)?AGENTS\.md|\.claude/.*|\.github/copilot-instructions\.md|\.github/instructions/.*)$'
           if [ -s /tmp/changed-files.txt ] && ! grep -qvE "$AGENT_PATTERN" /tmp/changed-files.txt; then
-            echo "agent_only=true" | tee -a "$GITHUB_OUTPUT"
+            agent_only=true
           else
-            echo "agent_only=false" | tee -a "$GITHUB_OUTPUT"
+            agent_only=false
+          fi
+          echo "agent_only=$agent_only" | tee -a "$GITHUB_OUTPUT"
+          # The toolchain image must match the whole tree under test, and :latest
+          # gets a toolchain change only about a minute after it lands on main. So
+          # in the queue, look at two more places:
+          #   - the entries ahead of this one: build an image that has their change
+          #     (not for an agent-only entry, whose code jobs skip);
+          #   - main itself: a change that landed in the last day (longer than an
+          #     entry waits in the queue) has the image the queue built for it, so
+          #     use that one by name. Keep this in step with rust-push.yml's check.
+          cp /tmp/changed-files.txt /tmp/toolchain-files.txt
+          landed=""
+          if [ "$EVENT" = "merge_group" ]; then
+            queue_base=${QUEUE_BASE_REF#refs/heads/}
+            git fetch --no-tags origin "$queue_base"
+            base=$(git merge-base "origin/$queue_base" HEAD)
+            # Appended: an entry whose own files match always builds its image,
+            # because the check below and rust-push.yml's look for it once it has
+            # landed. So must one that undoes the change of an entry ahead, which
+            # leaves no difference from the base, and an agent-only one
+            # (native-deps/CLAUDE.md).
+            if [ "$agent_only" != true ]; then
+              git diff --name-only --no-renames "$base" HEAD >> /tmp/toolchain-files.txt
+            fi
+            if [ "$queue_base" = main ]; then
+              commits=$(git rev-list --first-parent --since="24 hours ago" "$base")
+              for commit in $commits; do
+                git diff --name-only --no-renames "$commit^1" "$commit" > /tmp/landed-files.txt
+                if grep -qE "$PATTERN" /tmp/landed-files.txt; then
+                  landed="$commit"
+                  break
+                fi
+              done
+            fi
+          fi
+          echo "toolchain_landed=$landed" | tee -a "$GITHUB_OUTPUT"
+          if grep -qE "$PATTERN" /tmp/toolchain-files.txt; then
+            echo "changed=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # Infrastructure changes from a fork are refused rather than handled.
@@ -346,9 +353,7 @@ jobs:
     needs: check-files
     # Forks are excluded above, so file_changed is only ever true here for a
     # branch in this repo or a merge-queue entry — both of which can push.
-    # An agent-only entry can sit behind a toolchain change in the queue; its
-    # code jobs skip, so nothing would use the image.
-    if: ${{ needs.check-files.outputs.file_changed == 'true' && needs.check-files.outputs.agent_only != 'true' }}
+    if: ${{ needs.check-files.outputs.file_changed == 'true' }}
     uses: ./.github/workflows/build-toolchain.yml
     permissions:
       contents: read
