@@ -237,6 +237,38 @@ def broken_of(check: dict) -> list[dict]:
     return [b for b in entries if isinstance(b, dict) and isinstance(b.get("name"), str)]
 
 
+BROKEN_BASELINE_TOO = "broken (baseline too)"
+
+
+def shown_verdict(check: dict) -> object:
+    """The check's verdict as the reports print it (the run list, a run page, the summary, the
+    /perf reply). A regression whose regression findings are all pass/fail checks the baseline
+    breaks too reads "broken (baseline too)": it still makes the night red (#4065), but nothing
+    got worse than the baseline (#4364). Anything else reads as its stored verdict, including a
+    result without `broken` (before v1.14) and one whose `incomplete` is set: a part left
+    unmeasured, or findings cut by the cap, may hide a break of the candidate's own. Every cut
+    counts, even the rare one that dropped only improvements (merge.untrusted tells them apart)."""
+    verdict, entries, findings = check.get("verdict"), check.get("broken"), check.get("findings")
+    if verdict != "regression" or not isinstance(entries, list) or not isinstance(findings, list):
+        return verdict
+    if isinstance(check.get("incomplete"), str) and check["incomplete"].strip():
+        return verdict
+    regressions = [f for f in findings if isinstance(f, dict) and f.get("status") == "regression"]
+    if not regressions or not all(
+        f.get("metric") in contract.PASS_FAIL_METRICS and isinstance(f.get("name"), str)
+        for f in regressions
+    ):
+        return verdict
+    if not all(
+        isinstance(e, dict) and isinstance(e.get("name"), str) and e.get("baseline_too") is True
+        for e in entries
+    ):
+        return verdict
+    # Every regression has an entry of its own, paired by name, and every entry says baseline too.
+    names = sorted(f["name"] for f in regressions)
+    return BROKEN_BASELINE_TOO if names == sorted(e["name"] for e in entries) else verdict
+
+
 def issue_of(entry: dict) -> int | None:
     issue = entry.get("issue")
     return issue if isinstance(issue, int) and not isinstance(issue, bool) and issue > 0 else None
@@ -506,7 +538,7 @@ def summary_markdown(night: dict, status: str, reason: str, environ: Mapping[str
             if isinstance(check.get("incomplete"), str) and check["incomplete"].strip():
                 cell += f" (incomplete: {markdown_plain(one_line(check['incomplete'], ''))})"
             lines.append(
-                f"| {markdown_plain(name_of(check))} | {markdown_plain(one_line(check.get('verdict'), '?'))} "
+                f"| {markdown_plain(name_of(check))} | {markdown_plain(one_line(shown_verdict(check), '?'))} "
                 f"| {cell} |"
             )
         lines.append("")

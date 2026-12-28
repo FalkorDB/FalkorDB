@@ -62,6 +62,16 @@ on:
         required: false
         type: boolean
         default: false
+      all_images:
+        description: >
+          Build all four RC images per server leg (x64 and arm64, `server` and
+          `full`) and run Valkey's flow cells on both architectures. False on a
+          pull request unless labelled `ci-all-images` (read from the event, so
+          push after adding the label): the x64 `server` image only, tested on
+          amd64. The merge queue always builds and tests all of them.
+        required: false
+        type: boolean
+        default: true
       browser_tag:
         description: "falkordb-browser tag the `full` images bundle (_image-leg.yml)"
         required: false
@@ -99,6 +109,8 @@ jobs:
       contents: read
       # the action deletes the graph's older cache entries
       actions: write
+      # Auryn telemetry: an OIDC token proves the repository and run
+      id-token: write
     outputs:
       scope: ${{ steps.pick.outputs.scope }}
       tests: ${{ steps.pick.outputs.tests }}
@@ -111,18 +123,19 @@ jobs:
 
       # Changes coverage cannot see run every file: the toolchain and images
       # (build/, deps/, native-deps/), the workflows the flow tests run in,
-      # the flow harness and its list, and Cargo manifests. So does any file
-      # under tests/flow/ that flow_tests_done.txt doesn't list (a helper,
-      # fixture, data file, or test_matrix_split.py), and a shared helper at the
-      # top of tests/ (conftest.py, record.py...). A changed listed test file is
-      # selected by the action itself.
+      # the flow harness, and Cargo manifests. So does any file
+      # under tests/flow/ that is not a flow test file (a helper, fixture,
+      # data file, or test_matrix_split.py), and a shared helper at the
+      # top of tests/ (conftest.py, record.py...). A changed flow test file is
+      # selected by the action itself, and an added or renamed one by "Pick the
+      # scope" below.
       - name: Changes that need every flow test
         id: paths
         run: |
           set -euo pipefail
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
-          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|flow_tests_done\.txt$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
-          sed -e '/^[[:space:]]*$/d' -e 's/\.py$//' -e 's/$/.py/' flow_tests_done.txt > "$RUNNER_TEMP/flow-files.txt"
+          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
+          python3 tests/flow/test_matrix_split.py --list > "$RUNNER_TEMP/flow-files.txt"
           hit=$( { grep -E "$FORCE" "$RUNNER_TEMP/changed.txt" || true
                    grep -E '^tests/flow/' "$RUNNER_TEMP/changed.txt" | grep -vxFf "$RUNNER_TEMP/flow-files.txt" || true
                    grep -E '^tests/[^/]+\.py$' "$RUNNER_TEMP/changed.txt" | grep -vE '^tests/test_[^/]*\.py$' || true; } | head -5)
@@ -131,22 +144,33 @@ jobs:
             echo "Every flow test: $(echo "$hit" | tr '\n' ' ')changed."
           fi
 
-      # Auryn 1.4.0 runs flow files as tests (FalkorDB/Auryn#1057). If this step
+      # Auryn runs flow files as tests (1.4.0+, FalkorDB/Auryn#1057). If this step
       # fails, the run falls back to every file.
       #
       # run-all-above: never by count. Auryn also lists tests it finds in the
       # code but no runner here records (bench/ pytest, Rust unit tests), so
       # a percentage of its list says nothing about the flow files; the step
       # below keeps only those.
+      #
+      # comment: off. Its "selected / total" counts that whole list against
+      # the flow files alone, so it would overstate what runs; the step
+      # below writes the count of flow files to the summary instead.
       - name: Select the flow tests
         id: auryn
         if: ${{ steps.paths.outputs.all != 'true' }}
         continue-on-error: true
-        uses: FalkorDB/auryn-test-impact@44af9959fc2db3da407ee8d92f932c884d217b9b # v1.2.0
+        uses: FalkorDB/auryn-test-impact@73802441b60f94bba402fc6da5930df55cd0af6a # v1.14.1
         with:
-          auryn-version: "1.4.0"
+          auryn-version: "1.13.0"
           runners: flow
           run-all-above: "100000"
+          comment: "false"
+          # opt-in (beta): the selection's numbers, never source or names;
+          # listed on https://tia-telemetry.falkordb.com. Its counts cover the
+          # tests the recording timed (the flow files), not bench/ pytest or
+          # Rust unit tests (v1.14.1+).
+          telemetry: dashboard
+          telemetry-public: "true"
 
       - name: Pick the scope
         id: pick
@@ -160,8 +184,14 @@ jobs:
             echo "Every flow test file runs." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Only flow files: the matrix split matches them against flow_tests_done.txt.
-          tests=$(grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" | jq -Rnc '[inputs]' || true)
+          # Only flow files: the matrix split matches them against its own list.
+          # A flow test file this pull request adds or renames has no coverage
+          # recorded, so Auryn cannot select it by the code it reaches: add it
+          # here. It runs, and nothing else has to.
+          { grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" || true
+            git diff --diff-filter=AR --name-only HEAD^1 HEAD | grep -E '^tests/flow/test_[^/]*\.py$' || true
+          } | sort -u > "$RUNNER_TEMP/selected.txt"
+          tests=$(jq -Rnc '[inputs]' < "$RUNNER_TEMP/selected.txt")
           echo "scope=selected" >> "$GITHUB_OUTPUT"
           echo "tests=${tests:-[]}" >> "$GITHUB_OUTPUT"
           echo "$(jq length <<< "${tests:-[]}") flow test files run." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -171,15 +201,19 @@ jobs:
   # the files select-tests picked; either bucket may be `[]`, and its matrix
   # jobs then skip. Otherwise, and whenever select-tests did not finish with a
   # selection, every file.
+  #
+  # The files run in shards, one job each: `shards` holds, per flavour, the
+  # services and spawn buckets' shards and a shard list of all the files (for
+  # the artifact vehicle). test_matrix_split.py packs them by each file's
+  # recorded seconds (tests/flow/durations.json) and checks that every file is
+  # in exactly one shard.
   flow-test-matrix:
     needs: [select-tests]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      services_files: ${{ steps.set-matrix.outputs.services_files }}
-      spawn_files: ${{ steps.set-matrix.outputs.spawn_files }}
-      test_files: ${{ steps.set-matrix.outputs.test_files }}
+      shards: ${{ steps.set-matrix.outputs.shards }}
       # `all` or `selected`; rust-pr.yml's ci-gate requires `all` outside a pull request
       scope: ${{ steps.set-matrix.outputs.scope }}
     steps:
@@ -192,14 +226,17 @@ jobs:
           SELECT: ${{ inputs.select_tests }}
           SCOPE: ${{ needs.select-tests.result == 'success' && needs.select-tests.outputs.scope || 'all' }}
           SELECTED: ${{ needs.select-tests.outputs.tests }}
+          # Seconds of tests a shard aims at: fewer, longer shards cost fewer
+          # runner minutes and take longer to finish.
+          SHARD_SECONDS: "300"
         run: |
           set -euo pipefail
           if [ "$SELECT" = true ] && [ "$SCOPE" = selected ]; then
             jq -r '.[]' <<< "$SELECTED" > "$RUNNER_TEMP/selected.txt"
-            python3 tests/flow/test_matrix_split.py --only "$RUNNER_TEMP/selected.txt" >> "$GITHUB_OUTPUT"
+            python3 tests/flow/test_matrix_split.py --only "$RUNNER_TEMP/selected.txt" --shard-seconds "$SHARD_SECONDS" >> "$GITHUB_OUTPUT"
             echo "scope=selected" >> "$GITHUB_OUTPUT"
           else
-            python3 tests/flow/test_matrix_split.py >> "$GITHUB_OUTPUT"
+            python3 tests/flow/test_matrix_split.py --shard-seconds "$SHARD_SECONDS" >> "$GITHUB_OUTPUT"
             echo "scope=all" >> "$GITHUB_OUTPUT"
           fi
 
@@ -250,7 +287,7 @@ jobs:
       - name: Run TCK tests
         run: |
           . /data/venv/bin/activate
-          RELEASE=1 TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          RELEASE=1 pytest tests/tck/test_tck.py -s
   # Release flavour. The vehicle is the whole difference between the events: a
   # fork pull request tests the binary it just built; a same-repo pull request
   # and the queue test the images (image-valkey, image-redis below). Same file
@@ -267,13 +304,16 @@ jobs:
       flavour: release
       server: valkey
       archs: '["amd64"]'
-      test_files: ${{ needs.flow-test-matrix.outputs.test_files }}
+      shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.all) }}
       build_image: ${{ inputs.build_image }}
     secrets: inherit
 
   # Coverage is artifact-only, both events. The profiles have to land in the
   # workspace, and the queue run's upload is what gives main its Codecov
   # baseline - it is keyed on the commit SHA, which is the SHA that lands.
+  # A run of every file uploads as flow-coverage; a pull request's selection
+  # as flow-coverage-selected, so Codecov carries the files it skipped forward
+  # from the parent commit (codecov.yml).
   flow-coverage:
     needs: [build-engine-coverage, flow-test-matrix]
     if: ${{ !cancelled() && needs.build-engine-coverage.result == 'success' && needs.flow-test-matrix.result == 'success' }}
@@ -284,17 +324,19 @@ jobs:
       flavour: coverage
       server: valkey
       archs: '["amd64"]'
-      test_files: ${{ needs.flow-test-matrix.outputs.test_files }}
+      shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).coverage.all) }}
       build_image: ${{ inputs.build_image }}
       artifact_name: coverage-binary
       artifact_path: target/debug
       collect_coverage: true
+      flow_scope: ${{ needs.flow-test-matrix.outputs.scope }}
     secrets: inherit
 
   # The image vehicle, one leg per server: build the RC images, then run
   # test-image, the release flow matrix and Trivy against them. Valkey's flow
   # cells run on amd64 and arm64. Redis's run on amd64; its arm64 images are
-  # built (and scanned) but not tested. Each leg builds its own images, so it
+  # built (and scanned) but not tested. A pull request without all_images
+  # builds only the x64 `server` image per leg and runs amd64 only. Each leg builds its own images, so it
   # starts once flow-test-matrix has its file lists: the leg's inputs are fixed
   # when it starts, the build included. On a pull request that is after
   # select-tests; in the merge queue select-tests is skipped and the split
@@ -311,9 +353,10 @@ jobs:
       ci_key: ${{ inputs.ci_key }}
       commit_sha: ${{ inputs.commit_sha }}
       build_image: ${{ inputs.build_image }}
-      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
-      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
-      flow_archs: '["amd64", "arm64"]'
+      services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.services) }}
+      spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.spawn) }}
+      flow_archs: ${{ inputs.all_images && '["amd64", "arm64"]' || '["amd64"]' }}
+      all_images: ${{ inputs.all_images }}
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
     secrets: inherit
@@ -330,9 +373,10 @@ jobs:
       ci_key: ${{ inputs.ci_key }}
       commit_sha: ${{ inputs.commit_sha }}
       build_image: ${{ inputs.build_image }}
-      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
-      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
+      services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.services) }}
+      spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.spawn) }}
       flow_archs: '["amd64"]'
+      all_images: ${{ inputs.all_images }}
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
     secrets: inherit
@@ -358,12 +402,17 @@ jobs:
       create_manifest: false
 
   # Per-flavour flow-test cells. Each `flow-<flavour>` block calls
-  # _flow-flavour.yml, which runs the services + spawn matrices for that
-  # one flavour. Calling the reusable workflow once per flavour gives each
-  # call its own 256-cell GHA matrix budget — splitting the otherwise
-  # over-the-limit (97 × multi-flavour × multi-arch) matrix into chunks.
+  # _flow-flavour.yml, which runs the services + spawn shards for that
+  # one flavour, packed for it (flow-test-matrix's `shards`, by flavour).
   # Adding a new flavour later = one more block here + one Dockerfile.<f> +
-  # one build-rc-<f>-image job.
+  # one build-rc-<f>-image job + its name in FLAVOURS in
+  # tests/flow/test_matrix_split.py, and its seconds in
+  # tests/flow/durations.json (without them its shards are packed by the
+  # median).
+  #
+  # The sanitizer restarts the services before every file
+  # (restart_each_file), so whatever a crash reports is about the file that
+  # ran.
   flow-asan:
     needs: [build-rc-asan-image, flow-test-matrix]
     if: ${{ inputs.use_image && (!cancelled() && needs.build-rc-asan-image.result == 'success' && needs.flow-test-matrix.result == 'success') }}
@@ -378,7 +427,8 @@ jobs:
       # — historical from when the asan image bundled the browser stage.
       image: ghcr.io/falkordb/falkordb:rc-${{ inputs.ci_key }}-asan-valkey
       archs: '["amd64"]'
-      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
-      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
+      services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards)['a-sanitizer'].services) }}
+      spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards)['a-sanitizer'].spawn) }}
       build_image: ${{ inputs.build_image }}
       sanitizer_env: address
+      restart_each_file: true

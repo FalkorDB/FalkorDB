@@ -6,6 +6,7 @@ Argument handling and reply shapes; key access, locks and replication calls are 
 -/
 namespace RedisLayer.Commands
 
+/-- `str::to_ascii_uppercase`: `Char.toUpper` folds only `a`–`z`, so a dotless `ı` (U+0131) stays. -/
 def up (s : String) : String := String.ofList (s.toList.map Char.toUpper)
 
 /-! ## GRAPH.DEBUG -/
@@ -104,8 +105,8 @@ def debugIndexBuild (parseU : String → Option Nat) (rest : List String) : Res 
     | _, _ => (.err debugIndexBuildUsage, none)
   | _ => (.err debugIndexBuildUsage, none)
 
--- RUST src/commands/debug.rs `graph_debug` [PROVEN] Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated; MVCC_STATS and INDEX_BUILD in every build (test_hooks dropped): debug_mvcc_stats_dispatched, debug_index_build_dispatched
--- RUST src/commands/debug.rs `debug_aux` [PROVEN] Commands.debugCmd: debug_bad_action_replicated
+-- RUST src/commands/debug.rs `graph_debug` [PROVEN] Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated, debug_dotless_i_unknown; MVCC_STATS and INDEX_BUILD in every build (test_hooks dropped): debug_mvcc_stats_dispatched, debug_index_build_dispatched
+-- RUST src/commands/debug.rs `debug_aux` [PROVEN] Commands.debugCmd: debug_bad_action_replicated, debug_aux_non_ascii_unknown
 /-- `graph_debug`: result and whether the command is replicated (`debug_aux` replicates verbatim on
 every path past its action, the unknown-action error included; `next_str` with no action is
 `WrongArity`, before the replicate). Since #4133 the arity floor is 2 and `MVCC_STATS` /
@@ -153,6 +154,18 @@ theorem debug_new_not_replicated (rest : List String) :
     (debugCmd ("GRAPH.DEBUG" :: "MVCC_STATS" :: rest)).2 = false ∧
     (debugCmd ("GRAPH.DEBUG" :: "INDEX_BUILD" :: rest)).2 = false := by
   constructor <;> simp [debugCmd, up] <;> split <;> rfl
+
+/-- Subcommand names fold ASCII case only: `ındex_build` (dotless `ı`) is not `INDEX_BUILD`. -/
+theorem debug_dotless_i_unknown :
+    debugCmd ["GRAPH.DEBUG", "ındex_build"] = (.err "Unknown DEBUG subcommand: ındex_build", false) := by
+  decide
+
+/-- AUX actions fold ASCII case only: `ſtart` (long `ſ`, U+017F, whose Unicode upper case is `S`)
+is an unknown action, still replicated; `staRt` is START. -/
+theorem debug_aux_non_ascii_unknown :
+    debugCmd ["GRAPH.DEBUG", "AUX", "ſtart"] = (.err "Unknown AUX action: ſtart", true) ∧
+    debugCmd ["GRAPH.DEBUG", "AUX", "staRt"] = (.int 1, true) := by
+  decide
 
 theorem debug_mvcc_stats_reset (c : Counts) :
     debugMvccStats ["reset"] c = (.ok, statsReset c) := by
@@ -664,7 +677,7 @@ def udfLoadCheck : Udf → Except String Udf
 def udfLoadArgs (args : List String) : Except String Udf :=
   (udfLoadParse args).bind udfLoadCheck
 
--- RUST src/commands/udf.rs `udf_list` [PROVEN] Commands.udfListArgs: udf_list_two_filters, udf_list_withcode_anywhere
+-- RUST src/commands/udf.rs `udf_list` [PROVEN] Commands.udfListArgs: udf_list_two_filters, udf_list_withcode_anywhere, udf_list_dotless_i_filter
 def udfListArgs : List String → Option String → Bool → Except String Udf
   | [], f, w => .ok (.list f w)
   | s :: rest, f, w =>
@@ -673,7 +686,7 @@ def udfListArgs : List String → Option String → Bool → Except String Udf
       | some _ => .error ("Unknown option given: '" ++ s ++ "'")
       | none => udfListArgs rest (some s) w
 
--- RUST src/commands/udf.rs `graph_udf` [PROVEN] Commands.udfCmd: udf_unknown
+-- RUST src/commands/udf.rs `graph_udf` [PROVEN] Commands.udfCmd: udf_unknown, udf_dotless_i_unknown
 -- RUST src/commands/udf.rs `udf_delete` [PROVEN] Commands.udfCmd DELETE: udf_delete_one, udf_delete_extra
 -- RUST src/commands/udf.rs `udf_flush` [PROVEN] Commands.udfCmd FLUSH: udf_flush_noargs
 def udfCmd (args : List String) : Except String Udf :=
@@ -731,6 +744,17 @@ theorem udf_delete_one : udfCmd ["GRAPH.UDF", "delete", "lib"] = .ok (.delete "l
 theorem udf_delete_extra : (udfCmd ["GRAPH.UDF", "DELETE", "a", "b"]).toOption = none := by decide
 theorem udf_flush_noargs : udfCmd ["GRAPH.UDF", "flush"] = .ok .flush := by decide
 theorem udf_unknown : (udfCmd ["GRAPH.UDF", "x"]).toOption = none := by decide
+
+/-- Subcommand names fold ASCII case only: `lıst` (dotless `ı`) is unknown, `list` is LIST. -/
+theorem udf_dotless_i_unknown :
+    udfCmd ["GRAPH.UDF", "lıst"] = .error "Unknown UDF subcommand: lıst" ∧
+    udfCmd ["GRAPH.UDF", "list"] = .ok (.list none false) := by
+  decide
+
+/-- `wıthcode` (dotless `ı`) is not `WITHCODE`, so it is taken as the name filter. -/
+theorem udf_list_dotless_i_filter :
+    udfCmd ["GRAPH.UDF", "LIST", "wıthcode"] = .ok (.list (some "wıthcode") false) := by
+  decide
 
 /-! ## GRAPH.COPY: `waitpid` status (`copy.rs`) -/
 

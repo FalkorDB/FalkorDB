@@ -123,11 +123,21 @@ theorem countStar_rowwise (acc : Int) (n : Nat) :
 def sumStep (t : Float) (v : V) : Float := t + v.num
 def sumBatch (acc : Float) (xs : List V) : Float := skipFold sumStep acc xs
 
-/-- `collect_batch` (aggregation.rs). -/
+/-- `collect_batch` (aggregation.rs): the push loop, after the nesting check (`collectBatchE`). -/
 def collectStep (l : List V) (v : V) : List V := l ++ [v]
 def collectBatch (acc : List V) (xs : List V) : List V := skipFold collectStep acc xs
 
--- RUST graph/src/runtime/functions/aggregation.rs `collect_batch` [PROVEN] collectBatch_spec, collect_hom
+/-- The error `check_nesting` returns (value.rs). -/
+def valueNestingError : String := "Value nesting exceeds the maximum depth of 4096"
+
+/-- `collect_batch` (aggregation.rs, since #4471): `check_nesting(inputs)?`, then the push loop.
+This file's `V` does not hold lists, so the check is the parameter `fits1 v`, "`check_nesting(&[v])`
+is `Ok`": `check_nesting` accepts a slice iff it accepts each child alone (proofs/core
+`FalkorCore.Nest.fits_ok_iff`), and accepts `Null` (`fits1 .null = true`). -/
+def collectBatchE (fits1 : V → Bool) (acc xs : List V) : Except String (List V) :=
+  if xs.all fits1 then .ok (collectBatch acc xs) else .error valueNestingError
+
+-- RUST graph/src/runtime/functions/aggregation.rs `collect_batch` [PROVEN] collectBatchE/collectBatch (#4471: check_nesting(inputs)? first): collectBatch_spec, collect_hom, collectBatchE_spec, collectE_hom
 theorem collectBatch_spec (acc xs : List V) :
     collectBatch acc xs = acc ++ xs.filter (fun v => !v.isNull) := by
   induction xs generalizing acc with
@@ -427,6 +437,60 @@ theorem sum_hom (a : Float) (bs : List (List V)) :
 theorem collect_hom (a : List V) (bs : List (List V)) :
     batchDriver collectBatch a bs = rowDriver collectBatch a bs.flatten :=
   vectorized_eq_rowwise collectStep a bs
+
+/-- `collect_batch` since #4471: the inputs pass `check_nesting`, then the non-null ones are
+appended in order; else the nesting error. -/
+theorem collectBatchE_spec (fits1 : V → Bool) (acc xs : List V) :
+    collectBatchE fits1 acc xs =
+      if xs.all fits1 then .ok (acc ++ xs.filter (fun v => !v.isNull))
+      else .error valueNestingError := by
+  simp only [collectBatchE, collectBatch_spec]
+
+/-- `batchDriver` / `rowDriver` for a kernel that can fail (`?` in aggregate.rs). -/
+def batchDriverE {S : Type} (kernel : S → List V → Except String S) (acc : S) :
+    List (List V) → Except String S
+  | [] => .ok acc
+  | b :: bs => kernel acc b >>= fun a => batchDriverE kernel a bs
+def rowDriverE {S : Type} (kernel : S → List V → Except String S) (acc : S) :
+    List V → Except String S
+  | [] => .ok acc
+  | v :: vs => (if v.isNull then .ok acc else kernel acc [v]) >>= fun a => rowDriverE kernel a vs
+
+theorem rowDriverE_collect (fits1 : V → Bool) (hn : fits1 .null = true) (a xs : List V) :
+    rowDriverE (collectBatchE fits1) a xs =
+      if xs.all fits1 then .ok (rowDriver collectBatch a xs) else .error valueNestingError := by
+  induction xs generalizing a with
+  | nil => rfl
+  | cons x xs ih =>
+    by_cases hnx : x.isNull = true
+    · have : x = .null := by cases x <;> simp_all [V.isNull]
+      subst this
+      simp [rowDriverE, V.isNull, hn, ih, rowDriver, bind, Except.bind]
+    · have hnx' : x.isNull = false := by simpa using hnx
+      by_cases hx : fits1 x = true
+      · simp [rowDriverE, hnx', hx, collectBatchE, ih, rowDriver, bind, Except.bind]
+      · simp [rowDriverE, hnx', hx, collectBatchE, bind, Except.bind]
+
+theorem batchDriverE_collect (fits1 : V → Bool) (a : List V) (bs : List (List V)) :
+    batchDriverE (collectBatchE fits1) a bs =
+      if bs.flatten.all fits1 then .ok (batchDriver collectBatch a bs)
+      else .error valueNestingError := by
+  induction bs generalizing a with
+  | nil => rfl
+  | cons b bs ih =>
+    by_cases hb : b.all fits1 = true
+    · simp only [batchDriverE, collectBatchE, hb, ite_true, bind, Except.bind, ih,
+        List.flatten_cons, List.all_append, Bool.true_and, batchDriver, List.foldl_cons]
+    · have hb' : b.all fits1 = false := by simpa using hb
+      simp only [batchDriverE, collectBatchE, hb', bind, Except.bind, List.flatten_cons,
+        List.all_append, Bool.false_and, Bool.false_eq_true, ite_false]
+
+/-- `collect_hom` for #4471's `collect_batch`: one kernel call per batch and one per non-null
+row give the same list, or both the nesting error. -/
+theorem collectE_hom (fits1 : V → Bool) (hn : fits1 .null = true) (a : List V)
+    (bs : List (List V)) :
+    batchDriverE (collectBatchE fits1) a bs = rowDriverE (collectBatchE fits1) a bs.flatten := by
+  rw [batchDriverE_collect, rowDriverE_collect fits1 hn, collect_hom]
 theorem avg_hom (a : AvgS) (bs : List (List V)) :
     batchDriver avgBatch a bs = rowDriver avgBatch a bs.flatten :=
   vectorized_eq_rowwise avgStep a bs

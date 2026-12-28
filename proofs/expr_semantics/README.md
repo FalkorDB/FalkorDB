@@ -110,6 +110,7 @@ Each bug was reproduced against the real engine (see [`../FINDINGS.md`](../FINDI
 | `EvalMore.lean` | Batch evaluation (`eval_batch`), `classify_join_keys`, UNWIND iteration, compiled regex, map projection |
 | `BFS.lean` | `NeighborIter` and the bidirectional BFS behind `shortestPath`; `bfs_sound` |
 | `FnRegistry.lean` | #2724: the registered function names vs. C's user-callable built-ins |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Shared foundations (`wrap`, `wAdd`/`wSub`/`wMul`/`wDiv`/`wRem`, `InI64`, `I64MIN`/`I64MAX`, `wrap_id`, and the lazy range iterator `rangeLen`/`rangeList`/`rangeIter`/`rangeIterRel`/`rangeIter_of_inRange`, also used by `functions_str_list`) come from [`../core`](../core) through a Lake path dependency.

@@ -215,7 +215,6 @@ fn workload_env(root: &Path) -> BTreeMap<String, String> {
     // tests/common.py loads target/release when RELEASE=1, which is the build
     // the JIT is enabled in.
     env.insert("RELEASE".into(), "1".into());
-    env.insert("TCK_DONE".into(), "tck_done.txt".into());
     // JIT-compiled kernels link their own libomp; next to the module's static
     // one, OpenMP aborts on the duplicate runtime unless told to tolerate it.
     env.insert("KMP_DUPLICATE_LIB_OK".into(), "TRUE".into());

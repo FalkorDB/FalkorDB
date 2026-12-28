@@ -741,4 +741,23 @@ theorem differs_overapprox :
   refine ⟨{ reuseWorld with deleted := fun _ => some ⟨[], []⟩, deletedEmpty := false },
     ⟨[], [], [], []⟩, by decide, by decide, by decide⟩
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::committed_node_labels` [PROVEN] Accessors.committedNodeLabels, labelsFast; labelsFast_eq (entity.rs `labels` fast path = get_node_labels names)
+/-- `Runtime::committed_node_labels` (`runtime.rs`): the committed label row, as names. -/
+def committedNodeLabels (w : W) (id : Nat) : List String :=
+  (w.committedLabels id).map w.labelName
+
+/-- `labels(n)` (entity.rs, #4402): `get_node_labels` when the guard trips, else the
+committed row. -/
+def labelsFast (w : W) (k : Keys) (id : Nat) : List String :=
+  if differs w k id then (getLabelIds w id).map w.labelName else committedNodeLabels w id
+
+/-- **PROVEN**: the fast path of `labels(n)` returns exactly the names `get_node_labels`
+gives, for every node. -/
+theorem labelsFast_eq (w : W) (k : Keys) (hd : w.deletedOk) (hk : k.coherent w) (id : Nat) :
+    labelsFast w k id = (getLabelIds w id).map w.labelName := by
+  unfold labelsFast
+  cases h : differs w k id
+  · simp [committedNodeLabels, not_differs_labels w k hd hk id h]
+  · rfl
+
 end RuntimeCore.Accessors

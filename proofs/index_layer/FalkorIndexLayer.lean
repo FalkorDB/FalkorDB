@@ -34,6 +34,7 @@ import FalkorIndexLayer.LeafBlockCopy2
 import FalkorIndexLayer.LeafOps
 import FalkorIndexLayer.LeafTree
 import FalkorIndexLayer.LeafAosD
+import FalkorIndexLayer.Pinned
 
 /-! ## Rust functions covered without a declaration of their own -/
 
