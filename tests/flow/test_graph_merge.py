@@ -4,11 +4,26 @@ from index_utils import *
 
 GRAPH_ID = "merge_1"
 
+# Entities the first tests create, and later ones match or update.
+CRITIC = "(:Critic)"
+CHARLIE = "({name: 'Charlie Sheen', age: 10})"
+MICHAEL = "(:Person {name: 'Michael Douglas'})"
+ACTED_IN = "(:ACTOR)-[:ACTED_IN]->(:MOVIE)"
+
 class testGraphMergeFlow():
     @classmethod
     def setup_class(cls):
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
+        # create the graph: GRAPH.DELETE and GRAPH.EXPLAIN fail on a missing key
+        cls.graph.query("RETURN 1")
+
+    # Replace the graph with one holding only `patterns`. A test that expects
+    # entities to exist creates them here, so that it also passes alone. List
+    # only what the tests before it create: the next tests expect theirs to be new.
+    def start_with(self, *patterns):
+        self.graph.delete()
+        self.graph.query("CREATE " + ", ".join(patterns))
 
     # Create a single node without any labels or properties.
     def test01_single_node_with_label(self):
@@ -20,6 +35,8 @@ class testGraphMergeFlow():
 
     # Retry to create an existing entity.
     def test02_existing_single_node_with_label(self):
+        self.start_with(CRITIC)
+
         query = """MERGE (robert:Critic)"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -36,6 +53,8 @@ class testGraphMergeFlow():
 
     # Retry to create an existing entity.
     def test04_existing_single_node_with_properties(self):
+        self.start_with(CRITIC, CHARLIE)
+
         query = """MERGE (charlie { name: 'Charlie Sheen', age: 10 })"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -52,6 +71,8 @@ class testGraphMergeFlow():
 
     # Retry to create an existing entity.
     def test06_existing_single_node_both_label_and_property(self):
+        self.start_with(CRITIC, CHARLIE, MICHAEL)
+
         query = """MERGE (michael:Person { name: 'Michael Douglas' })"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -69,6 +90,8 @@ class testGraphMergeFlow():
 
     # Retry to create a single edge and additional two nodes.
     def test08_existing_merge_on_relationship(self):
+        self.start_with(CRITIC, CHARLIE, MICHAEL, ACTED_IN)
+
         query = """MERGE (charlie:ACTOR)-[r:ACTED_IN]->(wallStreet:MOVIE)"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -78,6 +101,8 @@ class testGraphMergeFlow():
 
     # Update existing entity
     def test09_update_existing_node(self):
+        self.start_with(CRITIC, CHARLIE, MICHAEL, ACTED_IN)
+
         query = """MERGE (charlie { name: 'Charlie Sheen' }) SET charlie.age = 11, charlie.lastname='Sheen' """
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -92,6 +117,8 @@ class testGraphMergeFlow():
 
     # Update new entity
     def test10_update_new_node(self):
+        self.start_with(CRITIC, CHARLIE, MICHAEL, ACTED_IN)
+
         query = """MERGE (tamara:ACTOR { name: 'tamara tunie' }) SET tamara.age = 59, tamara.name = 'Tamara Tunie' """
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -106,6 +133,8 @@ class testGraphMergeFlow():
 
     # Create a single edge and additional two nodes.
     def test11_update_new_relationship(self):
+        self.start_with(CRITIC, CHARLIE, MICHAEL, ACTED_IN)
+
         query = """MERGE (franklin:ACTOR { name: 'Franklin Cover' })-[r:ACTED_IN {rate:5.7}]->(almostHeroes:MOVIE) SET r.date=1998, r.rate=5.8"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -115,6 +144,9 @@ class testGraphMergeFlow():
 
     # Update existing relation
     def test12_update_existing_edge(self):
+        self.start_with(CRITIC, CHARLIE, MICHAEL, ACTED_IN,
+                        "(:ACTOR {name: 'Franklin Cover'})-[:ACTED_IN {rate: 5.8, date: 1998}]->(:MOVIE)")
+
         query = """MERGE (franklin:ACTOR { name: 'Franklin Cover' })-[r:ACTED_IN {rate:5.8, date:1998}]->(almostHeroes:MOVIE) SET r.date=1998, r.rate=5.9"""
         result = self.graph.query(query)
         assert result.labels_added == 0
@@ -152,6 +184,9 @@ class testGraphMergeFlow():
 
     # Update multiple nodes
     def test14_merge_unbounded_pattern(self):
+        # four persons that already match the pattern's first node
+        self.start_with(*["(:person {age: 31, newprop: 100})"] * 4)
+
         query = """MERGE (p:person {age:31})-[:owns]->(d:dog {name:'max'})"""
         result = self.graph.query(query)
         assert result.labels_added == 1
