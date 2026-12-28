@@ -537,6 +537,8 @@ class testGraphMergeFlow():
             assert "Path" in str(e)
 
     def test27_merge_create_invalid_entity(self):
+        # Starting with an empty graph.
+        self.graph.delete()
         try:
             # Try to create a node with an invalid NULL property.
             query = """MERGE (n {v: NULL})"""
@@ -701,6 +703,7 @@ class testGraphMergeFlow():
         # MERGE need to match the second record applying the ON MATCH directive
         # on it and include it in its output
 
+        self.graph.delete()
         q = """UNWIND [{a:1, b:1}, {a:1, b:2}, {a:1, b:3}] AS x
                MERGE (n {v:x.a})
                ON CREATE SET n.created = true
