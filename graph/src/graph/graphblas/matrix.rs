@@ -760,11 +760,11 @@ impl<T> Decode<19> for Matrix<T> {
             } else {
                 (*container).nrows_nonempty = nonempty;
             }
-            (*container).x = ManuallyDrop::new(x.load()?).ptr();
-            (*container).h = ManuallyDrop::new(h.load()?).ptr();
-            (*container).p = ManuallyDrop::new(p.load()?).ptr();
-            (*container).i = ManuallyDrop::new(i.load()?).ptr();
-            (*container).b = ManuallyDrop::new(b.load()?).ptr();
+            x.load_into(&mut (*container).x)?;
+            h.load_into(&mut (*container).h)?;
+            p.load_into(&mut (*container).p)?;
+            i.load_into(&mut (*container).i)?;
+            b.load_into(&mut (*container).b)?;
 
             // Create matrix and load from container
             let mut m: MaybeUninit<GrB_Matrix> = MaybeUninit::uninit();
