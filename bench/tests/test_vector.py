@@ -254,6 +254,35 @@ def test_knn_latency_is_judged_only_at_equal_or_higher_candidate_recall():
     assert lower["status"] == "info" and "not judged" in lower["name"]
 
 
+def test_the_windows_after_the_deletes_are_gated_on_the_deleted_states_recall():
+    """The writer and the big write read the graph the deletes left: their KNN rows are judged
+    only where the candidate's recall there is not lower; the idle rows go by the loaded state."""
+    p = plan()
+    slow = {
+        "idle": {"p99": 9.0},
+        "reads under one writer": {"p999": 9.0},
+        "reads during big write": {"p999": 9.0},
+    }
+    quick = {"idle": {"p99": 1.0}, "reads under one writer": {"p999": 1.0}}
+
+    def rows(loaded, deleted):
+        c = full_side(**slow)
+        c.hits.update({"loaded k40": np.full(8, loaded), "deleted k40": np.full(8, deleted)})
+        b = full_side(**quick)
+        b.hits.update({"loaded k40": np.full(8, 9), "deleted k40": np.full(8, 9)})
+        found = check.judge(p, c, b)
+        pick = ("Target 2 KNN p99,", "Target 2 KNN p99.9 under one writer", "Constraint 17")
+        return [next(f for f in found if f["name"].startswith(n)) for n in pick]
+
+    idle, writer, big = rows(loaded=9, deleted=8)
+    assert idle["status"] == "regression"
+    assert writer["status"] == big["status"] == "info"
+    assert "ef 40, deleted, is lower" in writer["name"] and "deleted, is lower" in big["name"]
+    idle, writer, big = rows(loaded=8, deleted=9)
+    assert idle["status"] == "info" and "ef 40, loaded, is lower" in idle["name"]
+    assert writer["status"] == big["status"] == "regression"
+
+
 class Stats:
     """A server's GRAPH.DEBUG MVCC_STATS reply, or the error an older engine answers."""
 

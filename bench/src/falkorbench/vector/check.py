@@ -244,6 +244,7 @@ def omitted(ms, interval_ms: float) -> np.ndarray:
 
 
 WINDOWS = ("reads during load", "reads under one writer", "reads during big write")
+AFTER_DELETES = ("reads under one writer", "reads during big write")  # on the graph they left
 DRIFTED = "drift the interleaving did not cancel"  # a row's note where its window drifted
 
 
@@ -474,7 +475,7 @@ class Control:
             if self.conn.poll(timeout_s):
                 return self.conn.recv()
         except EOFError:
-            pass
+            pass  # the control process closed its end of the pipe: it died, as raised below
         self.close()
         raise RuntimeError(f"the control did not answer (exit code {self.proc.exitcode})")
 
@@ -1242,11 +1243,17 @@ def judge(
             ),
         ),
     ]
-    at_k = [f for f in found if f["name"] == f"Target 1 recall@{truth.K}, loaded, ef {k}"]
-    fair = not at_k or at_k[0]["candidate"] >= at_k[0]["baseline"]  # equal ef = equal recall
+
+    def fair(state: str) -> bool:
+        """Equal ef is equal recall where the candidate's, in the index state a window reads, is
+        not lower."""
+        at = [f for f in found if f["name"] == f"Target 1 recall@{truth.K}, {state}, ef {k}"]
+        return not at or at[0]["candidate"] >= at[0]["baseline"]
+
     for kind, name, metric, measure, q, ratio, floor in rows:
         row = latency(f"{name}, k {k}" if kind else name, metric, *both(measure, q), ratio, floor)
-        found.append(row if fair or not kind else unfair(row, k))
+        state = read_state(measure)
+        found.append(row if fair(state) or not kind else unfair(row, k, state))
     found.append(
         {
             **latency(
@@ -1371,7 +1378,7 @@ def judge(
         p.writer_ratio,
         tail,
     )
-    found.append(row if fair else unfair(row, k))
+    found.append(row if fair("deleted") else unfair(row, k, "deleted"))
     found.append(
         kit.finding(
             f"Target 2 load: writes a second under one writer ({p.write_rate:g} wanted, "
@@ -1582,11 +1589,17 @@ def at_load(m: dict, p: Params) -> bool:
     return reached and waited(get(m, "one writer", "stats"), p.min_merges) != 0
 
 
-def unfair(row: dict, k: int) -> dict:
+def read_state(window: str) -> str:
+    """The index state whose recall gates a window's KNN rows: the writer and the big write run
+    on the graph the deletes left, the other windows on the loaded graph."""
+    return "deleted" if window in AFTER_DELETES else "loaded"
+
+
+def unfair(row: dict, k: int, state: str) -> dict:
     """#4030: equal parameters are equal recall only where the candidate's is not lower."""
     return {
         **row,
-        "name": f"{row['name']} (not judged: the candidate's recall at ef {k} is lower)",
+        "name": f"{row['name']} (not judged: the candidate's recall at ef {k}, {state}, is lower)",
         "status": "info",
     }
 
