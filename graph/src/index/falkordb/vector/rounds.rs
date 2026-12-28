@@ -109,7 +109,8 @@ pub fn insert_pending(
 const VECTOR_READ_BATCH: usize = 256;
 
 /// Keeps the ids whose vector in `attributes` is valid: of the index's dimension, with every
-/// element finite (#4030's reference).
+/// element finite (#4030's reference). An index of dimension 0 keeps none, an empty vector
+/// included.
 fn retain_valid_vectors(
     options: WriteOptions,
     attributes: &AttributeStore,
@@ -120,6 +121,10 @@ fn retain_valid_vectors(
         dimension,
         ..
     } = options;
+    if dimension == 0 {
+        ids.clear();
+        return;
+    }
     let mut vectors = Vec::with_capacity(VECTOR_READ_BATCH);
     let mut kept = 0;
     for first in (0..ids.len()).step_by(VECTOR_READ_BATCH) {
@@ -659,7 +664,8 @@ mod tests {
         assert!(held < -pending_bytes / 2, "{held} held, P {pending_bytes}");
     }
 
-    /// A NaN or infinite element, another dimension, no vector: the id is left out.
+    /// A NaN or infinite element, another dimension, no vector: the id is left out. An index of
+    /// dimension 0 holds nothing, though an empty vector is of its dimension.
     #[test]
     fn an_id_with_no_valid_vector_is_left_out() {
         let mut vectors = subspace(&mut StdRng::seed_from_u64(5), 0, 100, 4, 0.0);
@@ -677,6 +683,9 @@ mod tests {
         let held: Vec<u64> = main.graph().record_ids().collect();
         let expected: Vec<u64> = (0..100).filter(|id| ![3, 4, 5].contains(id)).collect();
         assert_eq!(held, expected);
+        let empty = store(&[(0, vec![])]);
+        let main = build_on(test_spawn(1), options(Euclidean, 0, 2, 8), &[0], &empty);
+        assert_eq!(main.graph().record_count(), 0);
     }
 
     /// An ip index links as a euclidean one: its search uses the metric links are chosen by.

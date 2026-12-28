@@ -21,7 +21,9 @@ What it proves:
   max(1, ⌊count / 50⌋), count being main''s records when the round starts (`schedule_bound`);
 - a round's links do not depend on which task searched which id, nor on the order the tasks
   finished in (`gather_eq`): Constraint 18's part here, since each id's links are a function of the
-  graph before the round and the id;
+  graph before the round and the id. A merge's seeds also read where the round ends, which that
+  graph fixes too, given the order: the round starts after the order's ids it holds, and
+  `schedule` sizes it by its record count;
 - after the rounds the ids are records, and every other id's entry is what it was
   (`rounds_entry`); a build holds exactly the ids given that have a valid vector (`build_entry`),
   L1's part at one graph.
@@ -154,7 +156,7 @@ theorem insertRound_entry (edits : Stored → List Edit) (g : Stored)
       = if y ∈ round.map Prod.fst then some .record else g.toGraph.entry y := by
   rw [insertRound, applyAll_entry, writeAll_entry]
 
--- RUST graph/src/index/falkordb/vector/rounds.rs `run_round` [CONDITIONAL] Rounds.schedule: schedule_flatten, schedule_bound; Rounds.gather: gather_eq, gather_order (no order of the tasks reaches a round's links); Rounds.rounds: rounds_entry; tested by a_round_takes_at_most_2_percent_of_main and the_lists_do_not_depend_on_the_threads
+-- RUST graph/src/index/falkordb/vector/rounds.rs `run_round` [CONDITIONAL] Rounds.schedule: schedule_flatten, schedule_bound; Rounds.gather: gather_eq, gather_order (the tasks' slots, read in task order, do not depend on the order the tasks finish in; that `rounds` takes each id's links from them is not modelled); Rounds.rounds: rounds_entry; tested by a_round_takes_at_most_2_percent_of_main and the_lists_do_not_depend_on_the_threads
 -- RUST graph/src/index/falkordb/vector/rounds.rs `insert_pending` [CONDITIONAL] Rounds.rounds: rounds_entry (P's live ids that no newer graph decides, which main' holds none of, become records, and no other id's entry changes); the decided ones go in first through `insert_as_is`, Insert.lean's row; tested by the_lists_do_not_depend_on_the_threads and a_merge_passes_over_the_ids_a_newer_graph_decides
 /-- The rounds over main': a round's links are `choose`'s, from the graph before the round. -/
 def rounds (choose : Stored → EntityId → List EntityId) (edits : Stored → List Edit) :
