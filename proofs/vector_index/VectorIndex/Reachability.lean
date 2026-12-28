@@ -32,6 +32,8 @@ What the model leaves out:
   it through the first, and keeps that link's bit. The model looks for the first again. It is the same
   link: a list changes only at a link that is not such a first one or at its end, and only to an id
   that was not marked.
+- `Walk::passed`. The Rust reads a dead id's list once: all it leads to is marked then, and stays so,
+  and no dead id's list changes. The model reads it at each link, and finds nothing new after the first.
 - The order `mark_from` takes the open records in. The Rust takes all that one link leads to, ascending,
   then all that two do; the model takes the newest first. Each marks a record once, before any it
   leads to, which is all the proof uses.
@@ -58,7 +60,7 @@ section Model
 
 variable (newer : Stack) (ids : List EntityId)
 
-/-- A live record of the graph: `GraphWriter::is_live`. -/
+/-- A live record of the graph: `GraphWriter::is_live`, which `Walk::live` holds as a set. -/
 def live (g : Graph) (x : EntityId) : Bool := ids.contains x && isLive newer g x
 
 /-- The live records one link leads to: itself, or a dead id's live links. -/
@@ -790,6 +792,5 @@ end Proofs
 /-! ## Not covered -/
 
 -- RUST graph/src/index/falkordb/vector/reachability.rs `near` [NOT COVERED] a search by f32 distances, `Choice.near`: the claim holds whatever it meets; tested by every_live_record_is_found_after_the_walk
--- RUST graph/src/index/falkordb/vector/reachability.rs `links` [NOT COVERED] an iterator over the stored list; every test reads through it
 
 end VectorIndex.Reachability

@@ -390,14 +390,20 @@ impl GraphWriter {
         live_ids_in(&self.graph, &self.newer)
     }
 
-    /// The links of `id`'s record, a deleted one's included.
+    /// The links of `id`'s record, a deleted one's included, read in place. None if it has no record.
+    pub(super) fn iter_links(
+        &self,
+        id: u64,
+    ) -> impl Iterator<Item = u64> {
+        self.graph.links(id).into_iter().flat_map(Links::iter)
+    }
+
+    /// [`Self::iter_links`], copied into a list.
     pub(super) fn links(
         &self,
         id: u64,
     ) -> Vec<u64> {
-        self.graph
-            .links(id)
-            .map_or_default(|links| links.iter().collect())
+        self.iter_links(id).collect()
     }
 
     /// The live records that link to `id`, ascending.

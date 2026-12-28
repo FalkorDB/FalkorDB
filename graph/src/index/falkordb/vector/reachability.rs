@@ -39,9 +39,9 @@
 //! step marks at least one more, and the walk ends with every live record marked. It never links to
 //! a dead id, and never edits a dead record's list.
 //!
-//! **Memory.** The walk keeps two bitmaps and no list of ids: the marked records, and the used
-//! links, at most one for each marked record. A used link takes about 2 bytes from M 8 on, where
-//! their bits are too far apart to share more.
+//! **Memory.** The walk keeps four bitmaps and no list of ids: the live records, the marked ones,
+//! the dead ids it went through, and the used links, at most one for each marked record. A used
+//! link takes about 2 bytes from M 8 on, where their bits are too far apart to share more.
 
 use std::mem::take;
 
@@ -50,7 +50,7 @@ use roaring::RoaringTreemap;
 use super::insert::GraphWriter;
 use super::linker::Linker;
 use super::search::{Candidate, SearchOptions, expanded};
-use super::search_graph::{Links, VectorSearchGraph, for_each_id};
+use super::search_graph::{VectorSearchGraph, for_each_id};
 use crate::graph::attribute_store::AttributeStore;
 
 /// Settles the entry point of main', then adds links until a search from it can reach every live
@@ -74,13 +74,13 @@ pub fn connect(
         writer.choose_entry_point(&linker);
     }
     let Some(entry_point) = live(writer) else {
+        // No live record: nothing to enter by, nothing to link.
         return;
     };
     let mut walk = Walk::new(writer, entry_point);
-    let unmarked: RoaringTreemap = writer
-        .live_ids()
-        .filter(|&id| !walk.marked.contains(id))
-        .collect();
+    let unmarked = &walk.live - &walk.marked;
+    // First those no live record links to: each needs a link anyway, and may lead to others. Then
+    // the closed groups.
     for only_stranded in [true, false] {
         for id in &unmarked {
             if !walk.marked.contains(id) && (!only_stranded || writer.is_stranded(id)) {
@@ -113,8 +113,13 @@ fn near(
 
 /// The walk's state. The file's comment defines marked, used and spare.
 struct Walk {
+    /// The live records. The walk edits links only, so none is added or removed.
+    live: RoaringTreemap,
     /// The marked records.
     marked: RoaringTreemap,
+    /// The dead ids it has gone through. All they lead to is marked, and their lists never change,
+    /// so each is read once.
+    passed: RoaringTreemap,
     /// The used links, each as its [`link_bit`].
     through: RoaringTreemap,
     /// The last record marked. None of its links is used: a record marked through one would have
@@ -128,8 +133,16 @@ impl Walk {
         writer: &GraphWriter,
         entry_point: u64,
     ) -> Self {
+        let mut live = writer.graph().record_set();
+        live -= writer.graph().tombstones();
+        for graph in writer.newer() {
+            live -= graph.record_set();
+            live -= graph.tombstones();
+        }
         let mut walk = Self {
-            marked: RoaringTreemap::from_iter([entry_point]),
+            live,
+            marked: RoaringTreemap::from([entry_point]),
+            passed: RoaringTreemap::new(),
             through: RoaringTreemap::new(),
             last: entry_point,
         };
@@ -144,20 +157,23 @@ impl Walk {
         writer: &GraphWriter,
         id: u64,
     ) {
-        let mut open = RoaringTreemap::from_iter([id]);
+        let mut open = RoaringTreemap::from([id]);
         while !open.is_empty() {
             for_each_id(&take(&mut open), |host| {
-                for (place, link) in links(writer, host).enumerate() {
+                for (place, link) in writer.iter_links(host).enumerate() {
                     if self.marked.contains(link) {
                         continue;
                     }
-                    if writer.is_live(link) {
+                    if self.live.contains(link) {
                         self.mark(link, link_bit(writer, host, place));
                         open.insert(link);
                         continue;
                     }
-                    for behind in links(writer, link) {
-                        if !self.marked.contains(behind) && writer.is_live(behind) {
+                    if !self.passed.insert(link) {
+                        continue;
+                    }
+                    for behind in writer.iter_links(link) {
+                        if !self.marked.contains(behind) && self.live.contains(behind) {
                             self.mark(behind, link_bit(writer, host, place));
                             open.insert(behind);
                         }
@@ -190,7 +206,7 @@ impl Walk {
         let met = || near.iter().copied().filter(|&id| self.marked.contains(id));
         let max_links = writer.graph().max_links();
         let host = met()
-            .find(|&host| links(writer, host).count() < max_links)
+            .find(|&host| writer.iter_links(host).count() < max_links)
             .or_else(|| met().find(|&host| self.spare(writer, host).is_some()))
             .unwrap_or(self.last);
         let mut links = writer.links(host);
@@ -212,7 +228,7 @@ impl Walk {
         writer: &GraphWriter,
         host: u64,
     ) -> Option<usize> {
-        let places = 0..links(writer, host).count();
+        let places = 0..writer.iter_links(host).count();
         places
             .rev()
             .find(|&place| !self.through.contains(link_bit(writer, host, place)))
@@ -232,14 +248,6 @@ const fn link_bit(
 ) -> u64 {
     let max_links = writer.graph().max_links() as u64;
     host.wrapping_mul(max_links).wrapping_add(place as u64)
-}
-
-fn links(
-    writer: &GraphWriter,
-    id: u64,
-) -> impl Iterator<Item = u64> {
-    let links = writer.graph().links(id);
-    links.into_iter().flat_map(Links::iter)
 }
 
 #[cfg(test)]
@@ -401,7 +409,12 @@ mod tests {
                 let id = first + id;
                 graph.insert_record(id, &links);
                 if one_in > 0 && rng.random_range(0..one_in) == 0 {
-                    newer.insert_tombstone(id);
+                    // Deleted, or rewritten.
+                    if id % 2 == 0 {
+                        newer.insert_tombstone(id);
+                    } else {
+                        newer.insert_record(id, &[]);
+                    }
                 } else {
                     // Copies among them.
                     let at = |rng: &mut StdRng| rng.random_range(0..12) as f32;
@@ -646,18 +659,21 @@ mod tests {
     }
 
     /// 5 links to 4, and 4 to 3, but nothing links to 5. If 5 goes first, one new link gives all
-    /// three a path. If 3 went first, they would need three.
+    /// three a path. If 3 went first, they would need three. Nothing links to 6 either, but it is
+    /// deleted, and gets no link.
     #[test]
     fn a_record_with_no_incoming_link_goes_first() {
-        let graph: [(u64, &[u64]); 6] = [
+        let graph: [(u64, &[u64]); 7] = [
             (2, &[1]),
             (1, &[2]),
             (3, &[]),
             (4, &[3]),
             (5, &[4]),
             (0, &[1]),
+            (6, &[]),
         ];
         let (mut writer, attributes) = line(&graph, &[], Some(2));
+        writer.insert_tombstone(6);
         let before: usize = lists(&writer).values().map(Vec::len).sum();
         connect(&mut writer, &attributes, false);
         assert_eq!(missed(&writer, &attributes), []);
