@@ -8,6 +8,9 @@ class testStarProjections():
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+        # an empty graph: GRAPH.DELETE fails on a graph that does not exist
+        cls.graph.query("RETURN 1")
+
     # verify that star projections in RETURN clauses perform as
     # expected with all clause modifiers
     def test01_return_star(self):
