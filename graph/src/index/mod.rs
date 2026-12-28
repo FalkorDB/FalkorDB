@@ -882,8 +882,9 @@ pub struct Index {
     /// `Indexer::changes_since` reports only an `Index` the published version lacks.
     population_owed: bool,
     /// Set on an `Index` a statement that only added fields built over a spec that already
-    /// answered queries: the fields the spec held stay complete while the new ones populate,
-    /// so a fulltext query may be answered from it though the index is not operational.
+    /// answered fulltext queries: the fulltext fields the spec held stay complete while the new
+    /// ones populate, so a fulltext query may be answered from it though the index is not
+    /// operational. Not set over a spec that held only Vector fields.
     answers_while_building: bool,
     /// Fields added to a spec this `Index` shares with the published one
     /// ([`Self::fork_for_ddl`] with `share_spec`), not yet registered in it.
@@ -1098,8 +1099,8 @@ impl Index {
             stopwords: self.stopwords.clone(),
             population_owed: false,
             answers_while_building: share_spec
-                && self.spec.is_some()
-                && (self.answers_while_building || self.is_operational()),
+                && self.has_fulltext_field()
+                && self.answers_fulltext(),
             deferred_fields: Mutex::new(if share_spec {
                 self.deferred_fields.lock().clone()
             } else {
