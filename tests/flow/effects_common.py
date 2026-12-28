@@ -203,6 +203,17 @@ class _EffectsBase():
         cls.wait_for_replica_offset()
         return res
 
+    @classmethod
+    def start_over(cls):
+        """Drop the class's graph, if there is one, so a test can build the
+        state it starts from instead of inheriting an earlier test's."""
+        cls.master.delete(cls.GRAPH_ID)
+        # Each client reads label, type and attribute ids through the names it
+        # cached, and the next graph gives the same ids to other names: without
+        # this an edge's `{x: 1, y: 2}` can read as `{xa: 1, xc: 2}`.
+        cls.master_graph.schema.clear()
+        cls.replica_graph.schema.clear()
+
     #-------------------------------------------------------------------------
     # reading both sides
     #-------------------------------------------------------------------------

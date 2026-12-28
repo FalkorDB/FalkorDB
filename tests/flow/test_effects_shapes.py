@@ -28,9 +28,32 @@ class testEffects_01_Shapes(_EffectsBase):
 
     GRAPH_ID = "effects_shapes"
 
+    # nodes in the large batch, and edges between them
+    BULK = 100_000
+    BULK_EDGES = 20_000
+
     @classmethod
     def setup_class(cls):
         cls._setup()
+
+    def _create_bulk_nodes(self):
+        return self.query_and_sync(
+            f"UNWIND range(1, {self.BULK}) AS x CREATE (:Bulk {{v: x, s: 's' + x}})")
+
+    def _create_bulk_edges(self):
+        return self.query_and_sync(
+            f"""MATCH (a:Bulk), (b:Bulk)
+                WHERE a.v <= {self.BULK_EDGES} AND b.v = a.v + 1
+                CREATE (a)-[:NEXT {{w: a.v}}]->(b)""")
+
+    def _replace_even_bulk_with_fresh(self):
+        # One query that deletes and creates, so a single effects buffer holds
+        # both a delete record and a create record. It leaves 50k freed ids,
+        # each between two live ones.
+        return self.query_and_sync(
+            """MATCH (n:Bulk) WHERE n.v % 2 = 0 DELETE n
+               WITH count(1) AS x
+               UNWIND range(1, 100) AS i CREATE (:Fresh {i: i})""")
 
     def test01_multi_label_nodes(self):
         # Three label sets in one CREATE is three record partitions: the writer
@@ -114,9 +137,8 @@ class testEffects_01_Shapes(_EffectsBase):
         # the id-list encodings and the block sizing actually get exercised.
         # Aggregate probes rather than graph_eq — comparing 100k whole nodes
         # twice measures the client, not the wire.
-        N = 100_000
-        res = self.query_and_sync(
-            f"UNWIND range(1, {N}) AS x CREATE (:Bulk {{v: x, s: 's' + x}})")
+        N = self.BULK
+        res = self._create_bulk_nodes()
         assert res.nodes_created == N
 
         self.assert_agree("MATCH (n:Bulk) RETURN count(n)", [[N]])
@@ -131,22 +153,18 @@ class testEffects_01_Shapes(_EffectsBase):
             "MATCH (n:Bulk) WHERE n.s <> 's' + n.v RETURN count(n)", [[0]])
 
         # a large batch of edges over those nodes
-        E = 20_000
-        res = self.query_and_sync(
-            f"""MATCH (a:Bulk), (b:Bulk)
-                WHERE a.v <= {E} AND b.v = a.v + 1
-                CREATE (a)-[:NEXT {{w: a.v}}]->(b)""")
+        E = self.BULK_EDGES
+        res = self._create_bulk_edges()
         assert res.relationships_created == E
         self.assert_agree("MATCH ()-[e:NEXT]->() RETURN count(e), sum(e.w)",
                           [[E, E * (E + 1) // 2]])
 
     def test05_deletes_interleaved_with_creates(self):
-        # One query that deletes and creates, so a single effects buffer holds
-        # both a delete record and a create record.
-        res = self.query_and_sync(
-            """MATCH (n:Bulk) WHERE n.v % 2 = 0 DELETE n
-               WITH count(1) AS x
-               UNWIND range(1, 100) AS i CREATE (:Fresh {i: i})""")
+        self.start_over()
+        self._create_bulk_nodes()
+        self._create_bulk_edges()
+
+        res = self._replace_even_bulk_with_fresh()
         assert res.nodes_deleted == 50_000
         assert res.nodes_created == 100
 
@@ -173,6 +191,9 @@ class testEffects_01_Shapes(_EffectsBase):
         # refuses a node id the replica cannot legitimately hold, so a recycled
         # id is exactly the case where that check has to agree with the
         # primary's allocator rather than fight it.
+        self.start_over()
+        self._create_bulk_nodes()
+        self._replace_even_bulk_with_fresh()
         before = self.master_graph.ro_query(
             "MATCH (n:Fresh) RETURN min(ID(n)), max(ID(n))").result_set[0]
 
@@ -256,8 +277,37 @@ class testEffects_01_Shapes(_EffectsBase):
         assert graph_eq(m, r)
 
     def test08_everything_still_agrees(self):
-        # A whole-graph comparison once the shapes above have all been applied.
-        # Cheap now: test05 removed the bulk of the nodes.
+        # A whole-graph comparison once the shapes of test01 to test06 have all
+        # been applied to one graph.
+        self.start_over()
+        for q in (
+                "CREATE (:A), (:B), (:A:B)",
+                "MATCH (n:A) WHERE NOT n:B SET n:C:D",
+                "MATCH (n:C) REMOVE n:C",
+                "CREATE (:S {a: 1}), (:S {a: 1, b: 2}), (:S {b: 2, c: 3}), (:S)",
+                "CREATE ()-[:E {x: 1}]->(), ()-[:E]->(), ()-[:F {y: 's', z: [1, 2]}]->()",
+                """CREATE (:Geo {p: point({latitude: 32.07, longitude: 34.79}),
+                                 l: [1, 'two', [3.5], true], empty: []})""",
+                """CREATE ()-[:GEO {p: point({latitude: -12.5, longitude: 0.0}),
+                                    l: ['a', [1, 2], 3]}]->()"""):
+            self.query_and_sync(q)
+        self._create_bulk_nodes()
+        self._create_bulk_edges()
+        self._replace_even_bulk_with_fresh()
+        for q in (
+                """MATCH (a:Fresh {i: 1}), (b:Fresh {i: 2})
+                   CREATE (a)-[:TMP]->(b), (b)-[:TMP]->(a)""",
+                """MATCH ()-[e:TMP]->() DELETE e
+                   WITH count(1) AS x
+                   CREATE (:AfterEdgeDelete)""",
+                "MATCH (n:Fresh) DELETE n",
+                "UNWIND range(1, 100) AS i CREATE (:Recycled {i: i})",
+                """MATCH (n:Recycled) DELETE n
+                   WITH count(1) AS x
+                   UNWIND range(1, 100) AS i CREATE (:Recycled2 {i: i})"""):
+            self.query_and_sync(q)
+
+        # comparing the bulk node by node measures the client, not the wire
         self.query_and_sync("MATCH (n:Bulk) DELETE n")
         wait_for_indices_to_sync(self.master_graph)
         wait_for_indices_to_sync(self.replica_graph)

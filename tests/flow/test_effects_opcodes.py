@@ -20,37 +20,82 @@ from effects_common import _EffectsBase
 
 
 class testEffects_01_OpcodeWalk(_EffectsBase):
-    """Every opcode in turn, against one graph that accumulates as it goes.
+    """Every opcode in turn, against a graph holding what the creates wrote.
 
-    The tests are a chain and that is the method, not debt: `test07` relabels
-    the `:A:B` node `test03` created carrying eight properties, so SET_LABELS
-    is exercised against a real attribute set rather than a bare one, and
-    `test08` then removes a label `test07` added. `test02` and `test05` both
-    update the `:L` node `test01` introduced. pytest runs a class's tests in
-    definition order, which is the sorted order here,
-    so the order holds -- but a test inserted between them has to leave those
-    nodes alone.
-
-    `test10` ends with `MATCH (n) DELETE n`; nothing after this class depends
-    on anything it leaves behind.
+    The creates (`test01`, `test03`, `test04`) add to whatever is there. A test
+    that updates, relabels or deletes needs something to act on, so it rebuilds
+    its starting graph first (`_rebuild`) and passes without the tests before
+    it. It rebuilds what those tests write rather than one bare entity, and
+    that is the method: `test07` relabels an `:A:B` node carrying eight
+    properties, so SET_LABELS is exercised against a real attribute set,
+    `test05` and `test06` pick their entity out of several, and `test10`
+    deletes a node whose labels were registered after it was created.
     """
 
     GRAPH_ID = "effects_opcodes"
+
+    # What `test01` writes.
+    SCHEMA_WRITES = (
+        "CREATE (:L)",
+        "CREATE (:X:Y)",
+        "CREATE ()-[:R]->()",
+    )
+
+    # What `test01` to `test04` write.
+    CREATE_WRITES = SCHEMA_WRITES + (
+        """MATCH (n:L) WITH n LIMIT 1
+           SET n.a = 1, n.b = 'str', n.c = True, n.d = [1, [2], '3'],
+               n.v = vecf32([1.0, 2.0, 3.0])""",
+        """MATCH ()-[e]->() WITH e LIMIT 1
+           SET e.e = point({latitude: 51, longitude: 0}), e.f = 3.14,
+               e.empty_string = '', e.v = vecf32([1.0, 2.0, 3.0])""",
+        "CREATE ()",
+        """CREATE ({i: 1, s: 'str', b: True, a: [1, [2], '3'],
+                    p: point({latitude: 51, longitude: 0}), f: 3.14,
+                    empty_string: '', v: vecf32([1.0, 2.0, 3.0])})""",
+        "CREATE (:L)",
+        """CREATE (:A:B {i: 1, s: 'str', b: True, a: [1, [2], '3'],
+                         p: point({latitude: 51, longitude: 0}), f: 3.14,
+                         empty_string: '', v: vecf32([1.0, 2.0, 3.0])})""",
+        "CREATE ()-[:R]->()",
+        """CREATE ()-[:CONNECT {ei: 1, s: 'str', eb: True, a: [1, [2], '3'],
+                                ep: point({latitude: 51, longitude: 0}),
+                                f: 3.14, empty_string: '',
+                                v: vecf32([1.0, 2.0, 3.0])}]->()""",
+        "MATCH (a) WITH a LIMIT 1 CREATE (a)-[:R]->()",
+        "MATCH (a), (b) WITH a, b LIMIT 1 CREATE (a)-[:R]->(b)",
+    )
+
+    # What `test07` writes.
+    LABEL_WRITES = (
+        "MATCH (n:A:B) SET n:C",
+        "MATCH (n:A:B:C) SET n:C:D",
+    )
 
     @classmethod
     def setup_class(cls):
         cls._setup()
         cls.start_monitor('GRAPH.EFFECT')
+        cls._build()
 
+    @classmethod
+    def _build(cls, writes=()):
         # create indices
         create_node_range_index(cls.master_graph, "L", "a", "b", "c")
         create_edge_range_index(cls.master_graph, "R", "a", "b", "c")
+        for q in writes:
+            cls.master_graph.query(q)
         cls.wait_for_replica_offset()
 
-        # Index DDL ships as effects of its own. Discard them so the first
-        # test's window starts empty and `assert_effect_emitted` counts only
-        # what that test wrote.
+        # Index DDL ships as effects of its own, and so do `writes`. Discard
+        # them so the test's window starts empty and `assert_effect_emitted`
+        # counts only what the test itself wrote.
         cls.monitor_mark()
+
+    def _rebuild(self, writes):
+        """Replace the graph with the indices and what `writes` leave."""
+        self.start_over()
+        self._build(writes)
 
     def test01_add_schema_effect(self):
         # test the introduction of a schema by an effect
@@ -87,6 +132,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
 
         # no leftovers from previous test
         self.assert_effect_emitted(0)
+
+        self._rebuild(self.SCHEMA_WRITES)
 
         # set a new attribute for each supported attribute type
         q = """MATCH (n:L) WITH n
@@ -207,6 +254,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
 
         # no leftovers from previous test
         self.assert_effect_emitted(0)
+
+        self._rebuild(self.CREATE_WRITES)
 
         q = """MATCH (n:L)
                WITH n
@@ -343,6 +392,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
 
         # no leftovers from previous test
         self.assert_effect_emitted(0)
+
+        self._rebuild(self.CREATE_WRITES)
 
         # test an edge attribute set update by an effect
         q = """MATCH ()-[e]->()
@@ -482,6 +533,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         # no leftovers from previous test
         self.assert_effect_emitted(0)
 
+        self._rebuild(self.CREATE_WRITES)
+
         q = """MATCH (n:A:B) SET n:C"""
         res = self.query_and_sync(q)
         assert res.labels_added == 1
@@ -505,6 +558,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         # no leftovers from previous test
         self.assert_effect_emitted(0)
 
+        self._rebuild(self.CREATE_WRITES + self.LABEL_WRITES)
+
         q = """MATCH (n:C) REMOVE n:C RETURN n"""
         res = self.query_and_sync(q)
         assert res.labels_removed == 1
@@ -519,6 +574,10 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         # no leftovers from previous test
         self.assert_effect_emitted(0)
 
+        # the edge the delete picks carries attributes
+        self._rebuild(self.CREATE_WRITES + (
+            "MATCH ()-[e]->() WITH e LIMIT 1 SET e = {x: 1, y: 2}",))
+
         q = """MATCH ()-[e]->() WITH e LIMIT 1 DELETE e"""
         res = self.query_and_sync(q)
         assert res.relationships_deleted == 1
@@ -532,6 +591,12 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
 
         # no leftovers from previous test
         self.assert_effect_emitted(0)
+
+        # labels added and removed since the nodes were created, and a freed
+        # edge id: what `test07` to `test09` write
+        self._rebuild(self.CREATE_WRITES + self.LABEL_WRITES + (
+            "MATCH (n:C) REMOVE n:C",
+            "MATCH ()-[e]->() WITH e LIMIT 1 DELETE e"))
 
         # using 'n' and 'x' to try and introduce "duplicated" deletions
         q = "MATCH (n) WITH n as n, n as x DELETE n, x"
