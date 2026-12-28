@@ -33,6 +33,9 @@ use crate::graph::attribute_store::AttributeStore;
 /// The entry point is chosen again when the graph reaches this many records, then at each doubling.
 const FIRST_MEDOID: u64 = 64;
 
+/// How many records' distances a choice of the entry point holds at once.
+const MEDOID_BATCH: usize = 1024;
+
 /// How many live records the guard's last resort looks at. Without a cap it would read every
 /// vector for one id; this many distances is about an insert's own search.
 const LAST_RESORT: usize = 1024;
@@ -376,19 +379,28 @@ impl GraphWriter {
         self.newer.iter().any(|graph| graph.entry(id).is_some())
     }
 
-    fn is_live(
+    pub(super) fn is_live(
         &self,
         id: u64,
     ) -> bool {
         is_live_in(&self.graph, &self.newer, id)
     }
 
-    fn live_ids(&self) -> impl Iterator<Item = u64> {
+    pub(super) fn live_ids(&self) -> impl Iterator<Item = u64> {
         live_ids_in(&self.graph, &self.newer)
     }
 
-    /// The links of `id`'s record, a deleted one's included.
-    fn links(
+    /// The links of `id`'s record, a deleted one's included, read in place. None if it has no record.
+    pub(super) fn iter_links(
+        &self,
+        id: u64,
+    ) -> impl Iterator<Item = u64> {
+        self.graph.links(id).into_iter().flat_map(Links::iter)
+    }
+
+    /// [`Self::iter_links`]'s links, copied into a list. Collecting that iterator instead costs an
+    /// insert about 1% more instructions, and the open of a fold's writer 10%.
+    pub(super) fn links(
         &self,
         id: u64,
     ) -> Vec<u64> {
@@ -414,7 +426,7 @@ impl GraphWriter {
     }
 
     /// Replaces a live record's links.
-    fn set_links(
+    pub(super) fn set_links(
         &mut self,
         id: u64,
         links: &[u64],
@@ -520,14 +532,14 @@ impl GraphWriter {
     }
 
     /// Whether no search can reach the live `id` through a live record's link.
-    fn is_stranded(
+    pub(super) fn is_stranded(
         &self,
         id: u64,
     ) -> bool {
         self.in_links.count(id) == 0 && self.graph.entry_point() != Some(id) && self.is_live(id)
     }
 
-    fn link_if_room(
+    pub(super) fn link_if_room(
         &mut self,
         host: u64,
         id: u64,
@@ -655,24 +667,36 @@ impl GraphWriter {
     }
 
     /// Makes the live record closest to the mean of the live vectors the entry point.
-    fn choose_entry_point(
+    pub(super) fn choose_entry_point(
         &mut self,
         linker: &Linker,
     ) {
-        let ids: Vec<u64> = self.live_ids().collect();
-        let mut sums = vec![0.0f64; self.options.dimension];
-        for vector in ids.iter().filter_map(|&id| linker.vector(id)) {
-            for (sum, &x) in sums.iter_mut().zip(&**vector) {
+        let (mut sums, mut count) = (vec![0.0f64; self.options.dimension], 0u64);
+        for id in self.live_ids() {
+            count += 1;
+            for (sum, &x) in sums
+                .iter_mut()
+                .zip(linker.vector(id).into_iter().flat_map(|v| &**v))
+            {
                 *sum += f64::from(x);
             }
         }
-        let mean: Vec<f32> = sums.iter().map(|s| (s / ids.len() as f64) as f32).collect();
+        let mean: Vec<f32> = sums.iter().map(|s| (s / count as f64) as f32).collect();
         let old = self.graph.entry_point();
-        if let Some(closest) = linker
-            .candidates(&mean, &ids)
-            .into_iter()
-            .min_by(Candidate::order)
-        {
+        // A batch at a time: a candidate of each record at once would take 80 bytes a record.
+        let (mut live, mut ids) = (self.live_ids(), Vec::with_capacity(MEDOID_BATCH));
+        let mut closest = None;
+        loop {
+            ids.clear();
+            ids.extend(live.by_ref().take(MEDOID_BATCH));
+            if ids.is_empty() {
+                break;
+            }
+            let batch = linker.candidates(&mean, &ids).into_iter();
+            closest = batch.chain(closest).min_by(Candidate::order);
+        }
+        drop(live);
+        if let Some(closest) = closest {
             self.graph.set_entry_point(closest.id);
         }
         // The old one may have had no incoming link: as the entry point it needed none.
