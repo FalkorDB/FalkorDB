@@ -15,3 +15,9 @@ leak:_sdsnewlen
 
 # Dynamic linker (ld-linux.so) startup allocations — not freed at exit.
 leak:ld-linux-x86-64.so
+
+# Not a leak: an index with no full-text field, such as a vector index, has an
+# empty array in RediSearch's IndexSpec (`fieldIdToIndex`). An empty array is
+# only a header, and the pointer to it points just past the header, which LSan
+# does not count as a pointer to the block.
+leak:initializeIndexSpec

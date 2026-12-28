@@ -266,14 +266,27 @@ class FakeServices(shard_runner.Services):
     def restart(self):
         return self.answer("restart", None)
 
+    def stop(self):
+        return self.answer("stop", None)
+
+    def reports_since(self, since):
+        return self.answer("reports", [])
+
     def logs_since(self, since, directory):
         pass
 
 
-def run_main(tmp_path, monkeypatch, services, files=("tests/flow/a.py", "tests/flow/b.py")):
-    """run_shard.main() on `files` with a flow.sh that passes and `services`;
-    (exit status, results JSON)."""
-    fake_flow_sh(tmp_path, "pass\n")
+def run_main(
+    tmp_path,
+    monkeypatch,
+    services,
+    files=("tests/flow/a.py", "tests/flow/b.py"),
+    options=("--services",),
+    body="pass\n",
+):
+    """run_shard.main() on `files` with a flow.sh that runs `body`, by default
+    one that passes, and `services`; (exit status, results JSON)."""
+    fake_flow_sh(tmp_path, body)
     monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
     monkeypatch.setattr(shard_runner, "Services", lambda args: services)
     monkeypatch.setenv("SHARD_FILES", json.dumps(list(files)))
@@ -286,7 +299,7 @@ def run_main(tmp_path, monkeypatch, services, files=("tests/flow/a.py", "tests/f
             "run_shard.py",
             "--name",
             "shard",
-            "--services",
+            *options,
             "--results",
             str(results),
             "--logs",
@@ -408,3 +421,83 @@ def test_a_udf_library_the_snapshot_had_is_not_flushed():
     master.udf = []
     assert not services.set_back(services.changes())  # so the servers restart instead
     assert ("GRAPH.UDF", "FLUSH") not in master.commands
+
+
+LEAK = """==1==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 7200 byte(s) in 30 object(s) allocated from:
+    #0 0x55e9b3273a98 in malloc (/usr/local/bin/valkey-server+0x261a98)
+
+SUMMARY: AddressSanitizer: 7200 byte(s) leaked in 30 allocation(s)."""
+
+USE_AFTER_FREE = """==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x602000000010
+READ of size 8 at 0x602000000010 thread T0
+SUMMARY: AddressSanitizer: heap-use-after-free graph.rs:1 in graph_free"""
+
+# What a server without a leak prints as it stops.
+NO_LEAK = """-----------------------------------------------------
+Suppressions used:
+  count      bytes template
+      4        106 createEmbeddedStringObject
+-----------------------------------------------------
+"""
+
+
+def test_the_runner_finds_each_sanitizer_report():
+    assert shard_runner.sanitizer_reports(NO_LEAK) == []
+    output = f"\n====\n{USE_AFTER_FREE}\n{NO_LEAK}\n====\n{LEAK}\n{NO_LEAK}"
+    assert shard_runner.sanitizer_reports(output) == [USE_AFTER_FREE, LEAK]
+
+
+def test_a_leak_check_that_could_not_run_is_a_report():
+    output = "==1==LeakSanitizer has encountered a fatal error.\n==1==HINT: ptrace\n"
+    assert len(shard_runner.sanitizer_reports(output)) == 1
+
+
+def test_a_sanitizer_report_fails_the_file_whose_servers_printed_it(tmp_path, monkeypatch, capsys):
+    # The tests of both files pass. The report is the last file's, whose
+    # servers are stopped only to have it printed.
+    services = FakeServices({"reports": [[], [LEAK]]})
+    options = ("--services", "--restart-each-file")
+    code, out = run_main(tmp_path, monkeypatch, services, options=options)
+    assert code == 1
+    assert [f["result"] for f in out["files"]] == ["passed", "failed"]
+    assert [f["sanitizer_reports"] for f in out["files"]] == [0, 1]
+    # Each time the servers are stopped first, then read; after the last file
+    # they are not started again.
+    order = [call for call in services.calls if call in ("restart", "stop", "reports")]
+    assert order == ["restart", "reports", "stop", "reports"]
+    printed = capsys.readouterr().out
+    assert LEAK in printed
+    assert "::error title=tests/flow/b.py::" in printed
+    assert "| `tests/flow/b.py` | ❌ failed, sanitizer reports: 1 |" in printed
+
+
+def test_servers_that_cannot_be_stopped_after_the_last_file_fail_the_shard(tmp_path, monkeypatch):
+    services = FakeServices({"stop": ["no container has the network alias replica"]})
+    options = ("--services", "--restart-each-file")
+    code, out = run_main(tmp_path, monkeypatch, services, options=options)
+    assert code == 1
+    assert "could not be stopped after tests/flow/b.py" in out["broken"]
+
+
+def test_servers_whose_output_cannot_be_read_fail_the_shard(tmp_path, monkeypatch):
+    services = FakeServices({"reports": [subprocess.CalledProcessError(1, "docker logs")]})
+    options = ("--services", "--restart-each-file")
+    code, out = run_main(tmp_path, monkeypatch, services, options=options)
+    assert code == 1
+    assert "output could not be read" in out["broken"]
+
+
+def test_a_sanitizer_report_of_a_spawned_server_fails_the_file(tmp_path, monkeypatch):
+    # tests/infra/docker.py saves the output of each server a file spawned.
+    logs = tmp_path / "flow-logs"
+    logs.mkdir()
+    monkeypatch.setattr(shard_runner, "FLOW_LOGS", str(logs))
+    body = f"open({str(logs / 'spawned-0123456789ab.log')!r}, 'w').write({LEAK!r})\n"
+    code, out = run_main(
+        tmp_path, monkeypatch, None, files=("tests/flow/a.py",), options=(), body=body
+    )
+    assert code == 1
+    assert [(f["result"], f["sanitizer_reports"]) for f in out["files"]] == [("failed", 1)]
+    assert (tmp_path / "logs" / "a" / "spawned-0123456789ab.log").exists()
