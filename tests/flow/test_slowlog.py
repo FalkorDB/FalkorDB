@@ -49,8 +49,9 @@ class testSlowLog():
             self.graph.query(slow_query(POPULATE_ROWS, i))
 
     def reset_slowlog(self):
-        # RESET refuses a missing graph, so make sure the key exists first
-        self.graph.query("RETURN 1")
+        # RESET refuses a missing graph, so make sure the key exists first. Not with
+        # test05's query: that one has to run uncached there
+        self.graph.query("RETURN 0")
         self.redis_con.execute_command("GRAPH.SLOWLOG", GRAPH_ID, "RESET")
 
     def test01_slowlog(self):
@@ -118,7 +119,7 @@ class testSlowLog():
             assert "Invalid graph operation on empty key" in str(e)
 
         # make sure the graph key exists, so GRAPH.SLOWLOG works when run on its own
-        self.graph.query("RETURN 1")
+        self.graph.query("RETURN 0")
 
         # issue an unknown slowlog sub command
         try:
