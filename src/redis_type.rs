@@ -429,8 +429,7 @@ unsafe extern "C" fn graph_aux_load(
 ///
 /// Slices without an own key waiting for them are dropped. C deletes virtual
 /// keys in database 0 only, so the ones it loaded from a file of this module
-/// can stay, and be saved again: next to a graph that is whole without them, or
-/// after the graph was deleted.
+/// can stay, and be saved again next to a graph that is whole without them.
 fn finish_loading_graphs() -> i32 {
     finalize_pending_graphs();
     let mut decode_state = DECODE_STATE.lock();

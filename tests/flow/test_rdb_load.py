@@ -1740,9 +1740,19 @@ class testRdbLoadVirtualKeysInDatabase0():
                 assert self.db1.keys("*") == ["g"]
                 assert self.db0.keys("*") == []
 
-        # They stay when C deletes the graph.
-        self.load((1, self.virtual(slices[:-1], "left")))
-        assert self.db1.keys("*") == []
+
+    def test_copies_c_left_of_a_deleted_graph_are_ignored(self):
+        # When C deleted the graph and created it again, each virtual key left next to
+        # it holds the whole old graph.
+        old = self.slices(1001, 1005)
+        assert len(old) == 1
+        slices = self.slices()
+        left = self.virtual(old * 4, "left")
+        self.load((0, self.virtual(slices[:-1])),
+                  (1, left[:2] + [self.key("g", slices[-1])] + left[2:]))
+        assert self.nodes(self.db1) == [[100, 100, 1, 100]]
+        assert self.db1.keys("*") == ["g"]
+        assert self.db0.keys("*") == []
 
     def test_a_graph_with_a_missing_key_fails_the_load(self):
         slices = self.slices()
