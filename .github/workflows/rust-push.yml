@@ -336,9 +336,14 @@ jobs:
             keep { print }
             /^end_of_record/ { keep = 0 }
           ' codecov.txt > "auryn-lcov/$name.info"
-          # and each test class's (tests/flow/class_lcov.py)
-          python3 tests/flow/class_lcov.py "$GITHUB_WORKSPACE/target/per-class" \
-            target/debug/libfalkordb.so "auryn-lcov/$name"
+          # and each test class's (tests/flow/class_lcov.py). If that fails, the
+          # file keeps only its whole-file LCOV, which Auryn records as one
+          # test, and the Codecov upload below still runs.
+          if ! python3 tests/flow/class_lcov.py "$GITHUB_WORKSPACE/target/per-class" \
+              target/debug/libfalkordb.so "auryn-lcov/$name"; then
+            echo "::warning title=$TEST_FILE::the per-class coverage export failed; Auryn records the file whole"
+            rm -rf "auryn-lcov/$name"
+          fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Upload the coverage for Auryn
         if: ${{ steps.auryn-lcov.outcome == 'success' }}
