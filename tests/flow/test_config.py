@@ -97,9 +97,10 @@ class testConfig(FlowTestsBase):
 
         # C's strtoll accepts leading ASCII whitespace in integer configs.
         response = self.redis_con.execute_command("GRAPH.CONFIG", "SET", config_name, " 5")
-        self.env.assertEqual(response, "OK")
-        self.env.assertEqual(self.db.config_get(config_name), 5)
-        self.env.assertEqual(self.db.config_set(config_name, config_value), "OK")
+        assert response == "OK"
+        assert self.db.config_get(config_name) == 5
+        response = self.db.config_set(config_name, config_value)
+        assert response == "OK"
 
         config_name = "QUERY_MEM_CAPACITY"
         config_value = 1<<20 # 1MB
