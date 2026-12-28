@@ -84,7 +84,6 @@ use roaring::RoaringTreemap;
 use thiserror::Error;
 
 use crate::index::falkordb::falkordb_index::ScanFilter;
-#[cfg(test)]
 use crate::index::falkordb::versioned::IndexId;
 use crate::index::falkordb::{
     cch::{CchError, CchIndex, CchIndexDef},
@@ -92,6 +91,8 @@ use crate::index::falkordb::{
     graph_writes,
 };
 use crate::index::index_docs::IndexDocs;
+#[cfg(feature = "vector-index")]
+use crate::index::vector_index_options::VectorIndexOptions;
 use crate::mvcc_stats::{self, Event};
 use crate::{
     entity_type::EntityType,
@@ -125,7 +126,8 @@ use crate::{
     threadpool::spawn,
 };
 
-/// The index fields RediSearch is fed: Fulltext and Vector. Range fields are the native index's.
+/// The index fields RediSearch is fed ([`IndexType::in_redisearch`]). The others are the native
+/// index's.
 ///
 /// Every path that fills RediSearch goes through it: the per-write commits
 /// (`commit_index_kind`, `commit_edge_index_locked`), the build after `CREATE INDEX`
@@ -139,7 +141,7 @@ fn redisearch_fields(fields: HashMap<ArcStr, Vec<Arc<Field>>>) -> HashMap<ArcStr
         .filter_map(|(key, fields)| {
             let kept: Vec<Arc<Field>> = fields
                 .into_iter()
-                .filter(|f| !matches!(f.ty, IndexType::Range))
+                .filter(|f| f.ty.in_redisearch())
                 .collect();
             (!kept.is_empty()).then_some((key, kept))
         })
@@ -273,8 +275,7 @@ pub struct MemoryUsageReport {
     pub unlabeled_node_attr_sz: usize,
     pub edge_block_storage_sz: usize,
     pub edge_attr_by_type: Vec<(ArcStr, usize)>,
-    /// RediSearch's own estimate of its (Fulltext and Vector) indexes, plus the native index's
-    /// columns.
+    /// RediSearch's own estimate of its indexes, plus what the native index holds.
     pub indices_sz: usize,
 }
 
@@ -3727,6 +3728,21 @@ impl Graph {
         Ok(())
     }
 
+    /// The options that the vector index on `label.attr` was created with.
+    #[cfg(feature = "vector-index")]
+    pub(crate) fn vector_index_options(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+        attr: &ArcStr,
+    ) -> Option<VectorIndexOptions> {
+        let indexer = match entity {
+            EntityType::Node => &self.node_indexer,
+            EntityType::Relationship => &self.edge_indexer,
+        };
+        indexer.vector_options(label, attr).cloned()
+    }
+
     /// Create an index and populate it synchronously (for RDB load).
     /// Unlike `create_index`, this doesn't spawn async tasks.
     ///
@@ -3773,6 +3789,10 @@ impl Graph {
         // The native columns start empty too; `populate_indexes_sync` builds them.
         self.falkordb_index
             .create_unpopulated(index_type, *entity_type, label, attrs);
+        #[cfg(feature = "vector-index")]
+        if *index_type == IndexType::Vector {
+            graph_writes::create_index(self, index_type, *entity_type, label, attrs);
+        }
         Ok(())
     }
 
@@ -4186,10 +4206,10 @@ impl Graph {
         }
     }
 
-    /// Whether the graph has a Fulltext or Vector index on nodes or edges: an index RediSearch
-    /// holds, outside the graph's versions and changed in place by a writer's commit. With none,
-    /// a write touches nothing that a reader of another version could see before it is
-    /// published, so the host can let it run beside the readers.
+    /// Whether the graph has an index on nodes or edges that RediSearch holds
+    /// ([`IndexType::in_redisearch`]): it is outside the graph's versions, and a writer's commit
+    /// changes it in place. With none, a write touches nothing that a reader of another version
+    /// could see before it is published, so the host can let it run beside the readers.
     ///
     /// Each version owns its indexers' maps, so this is the state of the version it is asked
     /// of; ask the committed graph for the state now.
@@ -4521,32 +4541,35 @@ impl Graph {
         infos
     }
 
-    /// `info`'s label is under construction while any of its Range
-    /// attributes' native columns is `Building` in this version: each such column counts as
+    /// `info`'s label is under construction while any of its Range columns or native vector
+    /// indexes is `Building` in this version: each such index counts as
     /// pending. The progress shown is the label's build as a whole, out of the label's or type's
-    /// entities, as C shows it: the least any of those columns has read, or what RediSearch has
-    /// populated of another of the label's fields (a fulltext or vector one) if that is less. The
-    /// label's or type's entities are counted once, and only while one of its columns builds.
+    /// entities, as C shows it: the least any of those indexes has read, or what RediSearch has
+    /// populated of another of the label's fields if that is less. The
+    /// label's or type's entities are counted once, and only while one of its indexes builds.
     fn add_native_build(
         &self,
         entity: EntityType,
         info: &mut IndexInfo,
     ) {
         let mut building: Option<(i32, u64)> = None;
-        for attr in &info.field_order {
-            let range = info
-                .fields
-                .get(attr)
-                .is_some_and(|fields| fields.iter().any(|f| f.ty == IndexType::Range));
-            if range
-                && let Some(read) = self.falkordb_index.building_read(entity, &info.label, attr)
-            {
-                building = Some(
-                    building.map_or((1, read), |(columns, least)| (columns + 1, least.min(read))),
-                );
+        for (attr, fields) in &info.fields {
+            for field in fields {
+                let key = (info.label.clone(), attr.clone());
+                let id = match field.ty {
+                    IndexType::Range => IndexId::Column(entity, key),
+                    IndexType::Vector => IndexId::Vector(entity, key),
+                    IndexType::Fulltext => continue,
+                };
+                if let Some(read) = self.index_build_read(&id) {
+                    building = Some(
+                        building
+                            .map_or((1, read), |(indexes, least)| (indexes + 1, least.min(read))),
+                    );
+                }
             }
         }
-        let Some((columns, least)) = building else {
+        let Some((indexes, least)) = building else {
             return;
         };
         let total = self.native_build_total(entity, &info.label);
@@ -4557,12 +4580,12 @@ impl Graph {
         } else {
             done
         };
-        info.pending += columns;
+        info.pending += indexes;
         info.total = total;
     }
 
     /// The entities of `label`, or of relationship type `label`: what a build's progress is out of.
-    fn native_build_total(
+    pub(crate) fn native_build_total(
         &self,
         entity: EntityType,
         label: &ArcStr,
@@ -5184,8 +5207,8 @@ impl Graph {
         }
 
         // --- indices ---
-        // RediSearch's own estimate, as C reports it. The native columns hold the Range fields
-        // and RediSearch the rest, so both count: this version's pages, including those it shares
+        // RediSearch's own estimate, as C reports it. The native index holds the fields that
+        // RediSearch does not, so both count: what this version holds, including what it shares
         // with another version.
         let indices_sz = self.node_indexer.memory_usage() + self.edge_indexer.memory_usage();
         let indices_sz = indices_sz + self.falkordb_index.memory_usage();

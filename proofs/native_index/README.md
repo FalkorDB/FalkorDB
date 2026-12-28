@@ -116,7 +116,7 @@ No. `snapshot_isolated` proves a reader holding version `v` gets the same answer
 | `lookupSel_fromEntries`, `disjunction_agrees`, `combine_or_ok`, `combine_and_ok` | #2453 / #3736 / #3737: list values (a second, array tree), `Selection`, and several attributes: the scan that stands in for a building column keeps exactly what the built column returns | `Numeric.lean`, `Query.lean`, `Scan.lean` |
 | `fit_after_other_batch`, `fit_after_writer`, `commit_swap`, `commit_not_stale` | #3566: an indexer batch commits as a version of its own; the fit against what was published meanwhile | `Batch.lean` |
 | `rebase_inv`, `catchUp_inv`, `insert_inv`, `fit_catchUp_how` | #3567 / #3568: writers rebase onto indexer batches and a batch catches up on writers by Refresh or Insert (conditional on `Frame`, below) | `Rebase.lean`, `Batch.lean` |
-| `memoryUsage_add`, `EN.memoryUsage_ready` | #3569: `GRAPH.MEMORY USAGE` counts every node and edge column (CCH not counted) | `Memory.lean` |
+| `memoryUsage_add`, `EN.memoryUsage_ready` | #3569: `GRAPH.MEMORY USAGE` counts every node and edge column (CCH not counted); #4544: and every native vector index | `Memory.lean` |
 | `isWellFormed_iff`, `defNew_eq_of_same_members` | #3319: the CCH contract skeleton; every `unimplemented!()` body is an always-panicking function | `Cch.lean` |
 | `topoBuild_correct`, `customize_correct`, `buildCch_correct`, `cch_query_end_to_end` | CCH phases 1-3: `Cch::query` returns a shortest path (over `Nat` weights in rank space) | `CchOrder.lean` to `CchSeq.lean` |
 

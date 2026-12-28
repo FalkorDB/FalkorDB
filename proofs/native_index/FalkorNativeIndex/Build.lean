@@ -493,6 +493,8 @@ theorem indexerAdd_mem (ix : NumericIndex) (batch : EncodedTuples) (e : Nat) :
 /-- `IndexId` (`versioned.rs`). -/
 inductive IndexId where
   | column (e : EntityType) (k : IndexKey)
+  /-- A native vector index (#4544): built whole by its own job, never by an indexer batch. -/
+  | vector (e : EntityType) (k : IndexKey)
 
 -- RUST graph/src/index/falkordb/versioned.rs `Graph::prepare_batch` [PROVEN] G.prepareBatch: prepareBatch_building (reads from the cursor, applies to the same version), prepareBatch_idle (gone / Ready: nothing changes, false)
 /-- `Graph::prepare_batch::<IndexColumn>` (`versioned.rs`): read the batch from the column's
@@ -509,10 +511,15 @@ def G.prepareBatch (g : G) (e : EntityType) (k : IndexKey) (budget : Nat) : G ×
       let a := g.idx.applyIndexerBatch e k r.1 r.2
       ({ g with idx := a.1 }, a.2)
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_prepare` [PROVEN] G.indexerPrepare: prepareBatch_building, prepareBatch_idle; #3566: returns Option<PreparedBatch> (Some iff the index was Building = the bool before): Batch.V.applyBatch, fit_fresh
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_prepare` [PROVEN] G.indexerPrepare: prepareBatch_building, prepareBatch_idle, indexerPrepare_vector (#4544: no batch for a vector index); #3566: returns Option<PreparedBatch> (for a column, Some iff it was Building = the bool before): Batch.V.applyBatch, fit_fresh
 /-- `Graph::indexer_prepare` (`versioned.rs`). -/
 def G.indexerPrepare (g : G) (id : IndexId) (budget : Nat) : G × Bool :=
   match id with
   | .column e k => g.prepareBatch e k budget
+  | .vector _ _ => (g, false)
+
+/-- A vector index gets no indexer batch (`None`): nothing changes. -/
+theorem indexerPrepare_vector (g : G) (e : EntityType) (k : IndexKey) (budget : Nat) :
+    g.indexerPrepare (.vector e k) budget = (g, false) := rfl
 
 end NI

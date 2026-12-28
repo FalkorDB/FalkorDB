@@ -12,11 +12,16 @@ use crate::index::falkordb::graph_writes;
 use crate::index::falkordb::online_build::{
     self, BuildHost, Builder, Job, LocalHost, Sizing, Step,
 };
+#[cfg(feature = "vector-index")]
+use crate::index::falkordb::vector::version::VectorIndexVersion;
 use crate::index::falkordb::versioned::{
     BuildState, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch, REFRESH_COST,
     VersionedIndex,
 };
 use crate::index::index_docs::IndexDocs;
+#[cfg(feature = "vector-index")]
+use crate::index::indexer::IndexOptions;
+use crate::index::vector_index_options::VectorIndexOptions;
 use crate::index::{IndexInfo, IndexQuery, IndexType};
 use crate::locks::WriteEscalation;
 use crate::planner::IR;
@@ -4538,6 +4543,102 @@ fn a_labels_progress_is_the_slower_of_its_column_and_redisearch() {
         "RediSearch at 5, the column at 4"
     );
     assert_eq!(info(&g, 0, 1), (1, 4, 6), "RediSearch done");
+}
+
+// --- Vector indexes ---
+
+/// A `Building` vector index counts in its label's build, beside a Range column that is further
+/// on. No indexer batch builds it.
+#[test]
+fn a_building_vector_index_counts_in_its_labels_build() {
+    let v = ArcStr::from("v");
+    let (mut g, label, _) = people_with(&v, &(0..6).collect::<Vec<_>>());
+    let key = (label.clone(), v.clone());
+    let options = VectorIndexOptions::default();
+    g.falkordb_index
+        .create_vector_index(EntityType::Node, key.clone(), &options, true);
+    create_index_on(&mut g, &label, &v);
+    let vector = IndexId::Vector(EntityType::Node, key.clone());
+    assert!(g.indexer_prepare(&vector, 4).is_none());
+    let column = IndexId::Column(EntityType::Node, key);
+    assert!(g.indexer_prepare(&column, 4).is_some());
+    let field = |ty| Arc::new(Field::new(CString::default(), ty, None));
+    let both = vec![field(IndexType::Range), field(IndexType::Vector)];
+    let mut info = IndexInfo {
+        label,
+        pending: 0,
+        progress: 0,
+        total: 0,
+        fields: HashMap::from([(v.clone(), both)]),
+        field_order: vec![v],
+        language: None,
+        stopwords: None,
+        entity_type: String::from("NODE"),
+    };
+    g.add_native_build(EntityType::Node, &mut info);
+    assert_eq!((info.pending, info.progress, info.total), (2, 0, 6));
+}
+
+/// Under the feature a vector index takes a Range index's route, on nodes and on relationships, for
+/// CREATE and for a load: the `Indexer` has its definition, the native index is `Building` with
+/// entities and built without, and RediSearch has nothing, so a graph with no other index still
+/// lets writes run beside the readers.
+#[cfg(feature = "vector-index")]
+#[test]
+fn vector_ddl_takes_the_range_route() {
+    let v = ArcStr::from("v");
+    let (mut g, person, ids) = people_with(&v, &[0, 1, 2]);
+    let knows = ArcStr::from("KNOWS");
+    add_edges(&mut g, &knows, &v, &ids[..1], &ids[1..2], 0);
+    let attributes = vec![ArcStr::from("embedding"), ArcStr::from("picture")];
+    let vector = IndexType::Vector;
+    for (entity, label, entities) in [
+        (EntityType::Node, &person, 3),
+        (EntityType::Relationship, &knows, 1),
+        (EntityType::Node, &ArcStr::from("New"), 0),
+        (EntityType::Relationship, &ArcStr::from("NEW"), 0),
+    ] {
+        let names = [0, 1].map(|at: usize| (entity, (label.clone(), attributes[at].clone())));
+        let index = |g: &Graph, at: usize| {
+            let entry = VectorIndexVersion::entry(&g.falkordb_index, &names[at])?;
+            Some((entry.is_building(), entry.index.options().m))
+        };
+        let first = IndexId::Vector(entity, names[0].1.clone());
+        let mut generations = Vec::new();
+        let creates = [Graph::create_index, Graph::create_index_sync];
+        // `create_index` leaves one more build to wait for: the `Indexer`'s, which has nothing to do.
+        for (create, indexer_builds) in creates.into_iter().zip([1, 0]) {
+            let mut create = |m| {
+                let options = IndexOptions::Vector(VectorIndexOptions {
+                    dimension: 4,
+                    m: Some(m),
+                    ..VectorIndexOptions::default()
+                });
+                create(&mut g, &vector, &entity, label, &attributes, Some(options))
+            };
+            let refused = "failed to configure vector field 'vector:embedding'";
+            assert_eq!(create(1), Err(refused.to_owned()));
+            create(8).unwrap();
+            let refused = "Attribute 'embedding' is already indexed";
+            assert_eq!(create(8), Err(refused.to_owned()));
+
+            generations.push(g.index_generation(&first).unwrap().0);
+            let building = entities > 0;
+            assert_eq!([0, 1].map(|at| index(&g, at)), [Some((building, 8)); 2]);
+            let builds = indexer_builds + 2 * i32::from(building);
+            let infos = g.index_info();
+            assert_eq!((infos.len(), infos[0].pending), (1, builds), "{label}");
+            assert!(!g.has_redisearch_indexes());
+
+            let mut drop = || g.drop_index(&vector, &entity, label, &attributes);
+            assert_eq!(drop(), Ok(2));
+            let refused =
+                format!("Unable to drop index on :{label}(embedding, picture): no such index.");
+            assert_eq!(drop(), Err(refused));
+            assert_eq!([0, 1].map(|at| index(&g, at)), [None; 2]);
+        }
+        assert!(generations[0] < generations[1], "another index");
+    }
 }
 
 // --- List values: the array tree ---

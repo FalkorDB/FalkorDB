@@ -412,7 +412,7 @@ theorem edgeScan_building_agrees (g : G) (ep : Nat → Option (Nat × Nat)) (t :
     kind. -/
 def redisearchFieldsAll (fields : List (String × List Field)) : List (String × List Field) := fields
 
--- RUST graph/src/graph/graph.rs `redisearch_fields` [PROVEN] redisearchFields (index-falkordb: drop each key's Range fields, drop a key left with none): redisearchFields_mem, redisearchFields_no_range, redisearchFields_keeps_nonrange (Fulltext/Vector kept, also beside a Range field), redisearchFields_nonempty, redisearchFields_drops_range_only, redisearchFields_idem, native_owns_range (the Range attribute is built natively by populate)
+-- RUST graph/src/graph/graph.rs `redisearch_fields` [PROVEN] redisearchFields (index-falkordb: drop each key's Range fields, drop a key left with none): redisearchFields_mem, redisearchFields_no_range, redisearchFields_keeps_nonrange (Fulltext/Vector kept, also beside a Range field), redisearchFields_nonempty, redisearchFields_drops_range_only, redisearchFields_idem, native_owns_range (the Range attribute is built natively by populate); #4544 `in_redisearch`: redisearchFieldsIn_default (the default build is this model), redisearchFieldsIn_feature_fulltext (with the `vector-index` feature only Fulltext is fed), redisearchFieldsIn_keeps_fulltext
 /-- `redisearch_fields` with `index-falkordb` (`graph.rs`): per key, drop the Range fields
     (`!matches!(f.ty, IndexType::Range)`), and drop the key when nothing is left. The `HashMap` is an
     association list with unique keys; the statements are per entry. -/
@@ -493,6 +493,49 @@ theorem redisearchFields_idem (fields : List (String × List Field)) :
           l.filter (fun f => !(f.ty == .range)) := by
         rw [List.filter_filter]; congr 1; funext f; simp
       simp only [hf, he, Bool.false_eq_true, ite_false, ih]
+
+/-- `IndexType::in_redisearch` (`mod.rs`, #4544; index_layer's `Meta.IType.inRedisearch`): `vi` is the
+    `vector-index` cargo feature. Off (the default build) every type but Range is RediSearch's; on, only
+    Fulltext. -/
+def inRedisearch (vi : Bool) (t : FalkorDbIndex.IndexType) : Bool := if vi then t == .fulltext else t != .range
+
+/-- `redisearch_fields` as written since #4544, `.filter(|f| f.ty.in_redisearch())`, in either build. -/
+def redisearchFieldsIn (vi : Bool) (fields : List (String × List Field)) : List (String × List Field) :=
+  fields.filterMap (fun kf =>
+    let kept := kf.2.filter (fun f => inRedisearch vi f.ty)
+    if kept.isEmpty then none else some (kf.1, kept))
+
+/-- The default build is `redisearchFields`, which every theorem above is about. -/
+theorem redisearchFieldsIn_default (fields : List (String × List Field)) :
+    redisearchFieldsIn false fields = redisearchFields fields := rfl
+
+/-- With the `vector-index` feature, RediSearch is fed Fulltext fields only: no Range and no Vector field. -/
+theorem redisearchFieldsIn_feature_fulltext (fields : List (String × List Field)) :
+    ∀ k l, (k, l) ∈ redisearchFieldsIn true fields → ∀ f ∈ l, f.ty = .fulltext := by
+  intro k l h f hf
+  unfold redisearchFieldsIn at h
+  obtain ⟨⟨k', l'⟩, -, h⟩ := List.mem_filterMap.1 h
+  by_cases he : (l'.filter (fun f => inRedisearch true f.ty)).isEmpty = true
+  · simp [he] at h
+  · simp only [he, Bool.false_eq_true, ite_false, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    simp only [List.mem_filter, inRedisearch, ite_true, beq_iff_eq] at hf
+    exact hf.2
+
+/-- A Fulltext field is fed in either build, also beside a Range or Vector field. -/
+theorem redisearchFieldsIn_keeps_fulltext (vi : Bool) (fields : List (String × List Field)) (k : String)
+    (l : List Field) (hm : (k, l) ∈ fields) (f : Field) (hf : f ∈ l) (ht : f.ty = .fulltext) :
+    ∃ kept, (k, kept) ∈ redisearchFieldsIn vi fields ∧ f ∈ kept := by
+  have hin : f ∈ l.filter (fun f => inRedisearch vi f.ty) := by
+    simp only [List.mem_filter, inRedisearch, ht]; cases vi <;> simp [hf]
+  refine ⟨l.filter (fun f => inRedisearch vi f.ty), ?_, hin⟩
+  unfold redisearchFieldsIn
+  refine List.mem_filterMap.2 ⟨(k, l), hm, ?_⟩
+  have : (l.filter (fun f => inRedisearch vi f.ty)).isEmpty = false := by
+    cases h : (l.filter (fun f => inRedisearch vi f.ty)) with
+    | nil => rw [h] at hin; simp at hin
+    | cons _ _ => rfl
+  simp [this]
 
 /-- **Range is the native index's alone**: an attribute with a Range field is built natively by
     `populate` (from every field, `native_attrs`), and the Range fields are never fed to RediSearch (an attribute

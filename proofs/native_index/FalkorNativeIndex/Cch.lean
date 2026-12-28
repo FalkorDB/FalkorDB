@@ -102,7 +102,7 @@ def graphCchIndex {G X Cch : Type} (g : G) (index : G → X) (d : Def) : Res (Op
 -- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::indexer_add` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!)
 -- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::indexer_insert` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!: no IndexId variant dispatches to CCH yet)
 -- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::batch_len` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!)
--- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::memory_usage` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!: FalkorDbIndex::memory_usage counts node and edge columns only)
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::memory_usage` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!: FalkorDbIndex::memory_usage counts no CCH index)
 /-- The `VersionedIndex for CchIndex` bodies that are `unreachable!`: `writer_record`,
     `writer_rebase`, `indexer_catch_up`, `indexer_insert`, `batch_len`, `indexer_read`, `indexer_add`,
     `memory_usage` (#3568, #3569). No `IndexId` variant dispatches to them

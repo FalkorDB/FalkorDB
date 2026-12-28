@@ -132,6 +132,30 @@ def test_mvcc_history_fulltext_ddl_cycles():
         c.delete(LIVE, SHADOW)
 
 
+@pytest.mark.skipif(
+    "vector-index" not in os.environ.get("FALKORDB_FEATURES", "").split(","),
+    reason="needs a module with the native vector index")
+def test_mvcc_native_vector_index_leaves_writes_concurrent():
+    """A graph whose only index is a native vector index: a write runs beside the readers, as
+    with no index. A Fulltext index next to it, which RediSearch holds, brings the lock back."""
+    c = conn()
+
+    def events(query):
+        c.execute_command("GRAPH.DEBUG", "MVCC_STATS", "RESET")
+        c.execute_command("GRAPH.QUERY", LIVE, query)
+        return [mh.sync_stats(c).get(event, 0) for event in ("concurrent_publish", "locked_escalation")]
+
+    try:
+        c.execute_command("GRAPH.QUERY", LIVE, "CREATE (:L {v: vecf32([1, 2])})")
+        c.execute_command("GRAPH.QUERY", LIVE, "CREATE VECTOR INDEX FOR (n:L) ON (n.v) "
+                          "OPTIONS {dimension: 2, similarityFunction: 'euclidean'}")
+        assert events("CREATE (:L {v: vecf32([3, 4])})") == [1, 0]
+        c.execute_command("GRAPH.QUERY", LIVE, "CREATE FULLTEXT INDEX FOR (n:L) ON (n.t)")
+        assert events("CREATE (:L {v: vecf32([5, 6])})") == [0, 1]
+    finally:
+        c.delete(LIVE)
+
+
 # --------------------------------------------------------------------------------------------
 # Tests on servers of their own: persistence and replication
 # --------------------------------------------------------------------------------------------

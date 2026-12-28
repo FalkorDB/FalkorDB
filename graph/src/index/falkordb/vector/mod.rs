@@ -8,21 +8,39 @@
 //! the seal rule. [`delete_step`] is the merge's first step. [`rounds`] inserts many records into
 //! main at once, on the build pool, through [`fan_out`](super::online_build::fan_out). [`reachability`]
 //! ends a merge: main's entry point, and a link to every record a search from it could not reach.
+//! [`version`] is one index in one version of the graph: its options, and the graphs a query
+//! searches.
 
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4326"))]
 pub mod delete_step;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4325"))]
 pub mod fold;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4321"))]
 pub mod insert;
 
 mod link_blocks;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4321"))]
 pub mod linker;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4321"))]
 pub mod reachability;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4321"))]
 pub mod rounds;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4321"))]
 pub mod search;
 
 pub mod search_graph;
+
+#[cfg_attr(
+    not(any(test, feature = "vector-index")),
+    expect(
+        dead_code,
+        reason = "CREATE makes no native vector index without the feature"
+    )
+)]
+pub mod version;
