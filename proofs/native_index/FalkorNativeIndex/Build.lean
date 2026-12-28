@@ -511,7 +511,7 @@ def G.prepareBatch (g : G) (e : EntityType) (k : IndexKey) (budget : Nat) : G ×
       let a := g.idx.applyIndexerBatch e k r.1 r.2
       ({ g with idx := a.1 }, a.2)
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_prepare` [PROVEN] G.indexerPrepare: prepareBatch_building, prepareBatch_idle, indexerPrepare_vector (#4544: no batch for a vector index); #3566: returns Option<PreparedBatch> (Some iff the index was Building = the bool before): Batch.V.applyBatch, fit_fresh
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_prepare` [PROVEN] G.indexerPrepare: prepareBatch_building, prepareBatch_idle, indexerPrepare_vector (#4544: no batch for a vector index); #3566: returns Option<PreparedBatch> (for a column, Some iff it was Building = the bool before): Batch.V.applyBatch, fit_fresh
 /-- `Graph::indexer_prepare` (`versioned.rs`). -/
 def G.indexerPrepare (g : G) (id : IndexId) (budget : Nat) : G × Bool :=
   match id with

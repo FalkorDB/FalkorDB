@@ -88,7 +88,7 @@ abbrev IndexKey := String × String
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::indexer_catch_up` [PROVEN] trait signature; the IndexColumn impl: Rebase.indexerCatchUp_spec; contract catchUp_spec, catchUp_inv
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::indexer_insert` [PROVEN] trait signature; the IndexColumn impl: Rebase.indexerInsert_mem (#3568)
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::batch_len` [PROVEN] trait signature; the IndexColumn impl: Memory.batchLen_spec
--- RUST graph/src/index/falkordb/versioned.rs `StoredIndex::memory_usage` [PROVEN] trait signature; the IndexColumn impl: Memory.IndexColumn.memoryUsage; IndexEntry::memory_usage: Memory.EN.memoryUsage_*
+-- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::memory_usage` [PROVEN] trait signature; the IndexColumn impl: Memory.IndexColumn.memoryUsage; IndexEntry::memory_usage: Memory.EN.memoryUsage_*
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::writer_record` [PROVEN] trait signature (its contract is stateLog_removes/stateLog_adds/building_reuse_removed); the IndexColumn impl: writerRecord_eq_sequential
 /-- `IndexColumn` (`falkordb_index.rs`): `Range(RangeIndex)`; the model's `numeric` is the
     `RangeIndex { numeric }` (its only kind so far, `range.rs`), so the column's methods are the
@@ -322,7 +322,7 @@ deriving DecidableEq, Repr
 def createUnpopulated (x : FalkorDbIndex) (t : IndexType) (e : EntityType) (label : String) (attrs : List String) :
     FalkorDbIndex :=
   if t = .range then attrs.foldl (fun x a => x.createNumeric e label a) x else x
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::drop_index` [PROVEN] dropIndex: dropIndex_removes, dropIndex_nonrange
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::drop_index` [PROVEN] dropIndex: dropIndex_removes, dropIndex_nonrange (Vector: only without the `vector-index` feature; with it, VectorIndex.Version.drop in proofs/vector_index)
 /-- `drop_index`. -/
 def dropIndex (x : FalkorDbIndex) (t : IndexType) (e : EntityType) (label : String) (attrs : List String) :
     FalkorDbIndex :=

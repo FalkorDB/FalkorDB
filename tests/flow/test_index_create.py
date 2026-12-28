@@ -1,4 +1,5 @@
 import asyncio
+import pytest
 from common import *
 from time import sleep
 from index_utils import *
@@ -972,10 +973,8 @@ class testIndexCreationFlow():
         largest = 2 ** 63 - 1
         # RediSearch refuses an M by an exception, which ends an ASan server (see test_rdb_load.py)
         for dimension, m in [] if SANITIZER else [(4, 1), (4, 32768), (4, largest), (2 ** 62, 16)]:
-            try:
+            with pytest.raises(ResponseError, match="^failed to configure vector field 'vector:v'$"):
                 create(dimension, m)
-            except ResponseError as e:
-                assert str(e) == "failed to configure vector field 'vector:v'"
             assert options() == [], (dimension, m)
         for dimension, m in [(4, 0), (4, 2), (4, 32767), (0, 1), (0, 32768), (0, largest),
                              (65536, 16), (2 ** 62 - 1, 16), (largest, 16)]:
@@ -985,14 +984,33 @@ class testIndexCreationFlow():
             graph.query("DROP VECTOR INDEX FOR (n:L) ON (n.v)")
 
         # the options left out are reported as their defaults, and a query finds nothing after a DROP
-        graph.query("CREATE VECTOR INDEX FOR (n:L) ON (n.v) "
-                    "OPTIONS {dimension:2, similarityFunction:'euclidean'}")
+        graph.query("CREATE VECTOR INDEX FOR (n:L) ON (n.v) OPTIONS {dimension:2, similarityFunction:'euclidean'}")
         assert [options()[0][0]["v"][o] for o in ("M", "efConstruction", "efRuntime")] == [16, 200, 10]
         graph.query("CREATE (:L {v: vecf32([1, 2])})")
-        graph.query("DROP VECTOR INDEX FOR (n:L) ON (n.v)")
         knn = "CALL db.idx.vector.queryNodes('L', 'v', 1, vecf32([1, 2])) YIELD node RETURN node"
+        # the native index answers no query until #4322
+        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
+            assert len(graph.query(knn).result_set) == 1
+        graph.query("DROP VECTOR INDEX FOR (n:L) ON (n.v)")
         assert graph.query(knn).result_set == []
         graph.delete()
+
+    def test30_a_copied_vector_index_is_the_copys_own(self):
+        # the copy refuses a second index on the attribute, and its DROP leaves the source's
+        source, copy = (self.db.select_graph(name) for name in ("vector_source", "vector_copy"))
+        create = ("CREATE VECTOR INDEX FOR (n:L) ON (n.v) "
+                  "OPTIONS {dimension:2, similarityFunction:'euclidean'}")
+        source.query("CREATE (:L {v: vecf32([1, 2])})")
+        source.query(create)
+        source.copy("vector_copy")
+        with pytest.raises(ResponseError, match="^Attribute 'v' is already indexed$"):
+            copy.query(create)
+        assert copy.query("DROP VECTOR INDEX FOR (n:L) ON (n.v)").indices_deleted == 1
+        indexes = "CALL db.indexes() YIELD types RETURN types"
+        assert copy.query(indexes).result_set == []
+        assert len(source.query(indexes).result_set) == 1
+        source.delete()
+        copy.delete()
 
     def test17_index_catalog_response(self):
         graph_name = "index_catalog_response"

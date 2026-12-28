@@ -1065,11 +1065,11 @@ theorem fixed_range_after_fulltext :
 `Graph::has_redisearch_indexes` (`graph.rs`): the `has_indices` / `has_index` /
 `has_indexed_attr` questions restricted to Fulltext and Vector fields. -/
 
--- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_indexes` [PROVEN] Meta.Ixr.hasRedisearchIndexes (#4133): hasRedisearchIndexes_iff, hasRedisearchIndexes_imp (implies has_indices), hasRedisearchIndexes_range_only
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_indexes` [PROVEN] Meta.Ixr.hasRedisearchIndexes (#4133; with the `vector-index` feature, Vector fields are native and do not count): hasRedisearchIndexes_iff, hasRedisearchIndexes_imp (implies has_indices), hasRedisearchIndexes_range_only
 def hasRedisearchIndexes (I : Ixr) : Bool := I.map.any (·.2.hasRedisearchField)
--- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_index` [PROVEN] Meta.Ixr.hasRedisearchIndex (#4133): hasRedisearchIndex_spec, hasRedisearchIndex_imp (implies has_index)
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_index` [PROVEN] Meta.Ixr.hasRedisearchIndex (#4133; with the `vector-index` feature, Vector fields are native and do not count): hasRedisearchIndex_spec, hasRedisearchIndex_imp (implies has_index)
 def hasRedisearchIndex (I : Ixr) (l : String) : Bool := (I.map.get l).any (·.hasRedisearchField)
--- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_attr` [PROVEN] Meta.Ixr.hasRedisearchAttr (#4133): hasRedisearchAttr_spec (= has_field_for_label Fulltext || Vector; any_not_range), hasRedisearchAttr_imp (implies has_indexed_attr)
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_attr` [PROVEN] Meta.Ixr.hasRedisearchAttr (#4133; with the `vector-index` feature, Vector fields are native and do not count): hasRedisearchAttr_spec (= has_field_for_label Fulltext || Vector; any_not_range), hasRedisearchAttr_imp (implies has_indexed_attr)
 def hasRedisearchAttr (I : Ixr) (l a : String) : Bool :=
   (I.map.get l).any fun x => (x.getFields a).any (·.any (·.ty != .range))
 

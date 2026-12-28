@@ -104,6 +104,24 @@ pub enum IndexType {
     Vector,
 }
 
+impl IndexType {
+    /// Whether RediSearch holds an index of this type. If not, the native index does, and the
+    /// [`Indexer`](indexer::Indexer) has its definition only.
+    #[cfg(not(feature = "vector-index"))]
+    #[must_use]
+    pub const fn in_redisearch(self) -> bool {
+        !matches!(self, Self::Range)
+    }
+
+    /// Whether RediSearch holds an index of this type. If not, the native index does, and the
+    /// [`Indexer`](indexer::Indexer) has its definition only.
+    #[cfg(feature = "vector-index")]
+    #[must_use]
+    pub const fn in_redisearch(self) -> bool {
+        matches!(self, Self::Fulltext)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Field {
     pub name: CString,
@@ -172,7 +190,6 @@ impl Hash for Field {
     }
 }
 
-#[derive(Default)]
 pub struct IndexInfo {
     pub label: ArcStr,
     pub pending: i32,
@@ -183,7 +200,6 @@ pub struct IndexInfo {
     /// preserves the order the user added them, since `HashMap` iteration
     /// is non-deterministic and `CALL db.indexes()` must surface
     /// properties in the order they were declared for parity with edge.
-    /// An attribute with a native vector index alone comes after the others.
     pub field_order: Vec<ArcStr>,
     pub language: Option<ArcStr>,
     pub stopwords: Option<Vec<ArcStr>>,
@@ -1300,9 +1316,10 @@ impl Index {
             // the ForkGC timer callback on the main thread can read concurrently — a
             // heap-corrupting race otherwise (reliably reproducible only in coverage
             // builds, where the window is 10-100× wider).
-            for field in fields.values().flat_map(|f| f.iter()) {
+            let fields = fields.values().flatten();
+            for field in fields.filter(|field| field.ty.in_redisearch()) {
                 match field.ty {
-                    // The native index holds Range fields; RediSearch gets no schema for them.
+                    // The native index holds Range fields.
                     IndexType::Range => {}
                     IndexType::Fulltext => {
                         let mut field_options_flag = RSFLDOPT_NONE;
@@ -1690,13 +1707,12 @@ impl Index {
 
     // --- fields ---
 
-    /// Whether RediSearch holds any field of this index: a Fulltext or Vector one. A Range field
-    /// is the native index's, so an index of Range fields only has nothing in RediSearch.
+    /// Whether RediSearch holds any field of this index ([`IndexType::in_redisearch`]).
     #[must_use]
     pub fn has_redisearch_field(&self) -> bool {
         self.fields
             .values()
-            .any(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+            .any(|fields| fields.iter().any(|f| f.ty.in_redisearch()))
     }
 
     /// Check if any field has the Fulltext index type.
@@ -1973,14 +1989,8 @@ impl Index {
         // in-flight readers keeps it alive until then. `create_rs_index`
         // below installs a fresh `self.spec`.
         self.spec = None;
-        // RediSearch holds only Fulltext and Vector fields, so a label left with only Range
-        // fields gets no spec back (as on create): the native index serves them.
-        if self
-            .fields
-            .values()
-            .flatten()
-            .any(|f| f.ty != IndexType::Range)
-        {
+        // A label left with no field that RediSearch holds gets no spec back (as on create).
+        if self.has_redisearch_field() {
             let stopwords = self.stopwords.clone();
             let language = self.language.clone();
             self.create_rs_index(label, stopwords.as_ref(), language.as_ref())?;

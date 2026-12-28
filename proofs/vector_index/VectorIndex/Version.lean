@@ -12,11 +12,12 @@ A version is the label's entities, the attribute's values, and the index if ther
 `Later` is those, any at all, and the claim holds whatever they are.
 
 What the model leaves out:
-- A statement that names several attributes: the model has one. That every one is checked before
-  any changes is tested by a_refused_vector_create_says_what_it_did_and_changes_nothing.
+- A statement that names several attributes: the model has one. The `Indexer`, which has the
+  definition of every index, checks them all before any changes.
 - The generation, by which a job tells an index from one dropped before it: tested by
   a_vector_index_created_again_is_a_new_index.
-- The refusals' texts, and the row the index adds to `db.indexes()`: tested, as their rows say.
+- The refusals' texts, and the row of the index in `db.indexes()`: the `Indexer`'s, tested by
+  test29_vector_option_limits and vector_ddl_takes_the_range_route.
 -/
 
 namespace VectorIndex4030
@@ -49,7 +50,6 @@ def Listed.empty : Listed :=
   { graph := Stored.empty, ids := [], once := List.nodup_nil
     complete := fun x => by simp [empty_entry] }
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::definition` [NOT COVERED] a field read; tested by vector_index_info_joins_the_labels_other_indexes
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::graphs_not_in_main` [MODELLED] Index.newer, reversed: `sealed`, `open` and `unfolded` one after another, oldest first; tested by held_ids_and_the_counts_follow_the_newest_entry
 structure Index where
   given : Given
@@ -64,7 +64,7 @@ structure Version where
   prop : EntityId → Option Val
   index : Option Index
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexDefinition::refuses` [CONDITIONAL] refuses_zero, refuses_defaults; which values the released engine refuses is measured, not proved: tested by create_refuses_what_the_released_engine_does and tests/flow/test_index_create.py's test29_vector_option_limits
+-- RUST graph/src/index/falkordb/vector/version.rs `refuses` [CONDITIONAL] refuses_zero, refuses_defaults; which values the released engine refuses is measured, not proved: tested by create_refuses_what_the_released_engine_does and tests/flow/test_index_create.py's test29_vector_option_limits
 def refuses (g : Given) : Bool :=
   decide (0 < g.dim) &&
     (g.m.getD 16 == 1 || decide (32767 < g.m.getD 16) || g.dim * 4 % 2 ^ 64 == 0)
@@ -73,14 +73,14 @@ def refuses (g : Given) : Bool :=
 def Index.new (g : Given) (building : Bool) : Index :=
   { given := g, building := building, main := Listed.empty, newer := [] }
 
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::create_vector_index` [CONDITIONAL] createDrop, for one attribute; `has_entities` is whether the label has any (Graph::create_vector_index's row); several attributes, the texts and the generation are not modelled, tested by a_refused_vector_create_says_what_it_did_and_changes_nothing and a_vector_index_created_again_is_a_new_index
--- RUST graph/src/graph/graph.rs `Graph::create_vector_index` [CONDITIONAL] createDrop: `Building` when the label's matrix (the type's tensor) has an entry, GraphBLAS's count; that the label and the attribute names are registered is not modelled, tested by vector_ddl_goes_to_the_native_index_alone
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::create_vector_index` [CONDITIONAL] createDrop; `has_entities` is whether the label's matrix (the type's tensor) has an entry, GraphBLAS's count; the `Indexer` refuses before it (`v.index.isSome`, `refuses`); the generation is not modelled, tested by a_vector_index_created_again_is_a_new_index and vector_ddl_takes_the_range_route
 def create (v : Version) (g : Given) : Except String Version :=
   if v.index.isSome then .error "already indexed"
   else if refuses g then .error "refused options"
   else .ok { v with index := some (Index.new g (!v.ids.isEmpty)) }
 
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::drop_vector_index` [CONDITIONAL] createDrop, for one index; which indexes a list of attributes names is not modelled, tested by a_vector_drop_takes_what_is_there_and_no_other_label_or_entity
+/-- `FalkorDbIndex::drop_index` (its row is in proofs/native_index) for a Vector index, one attribute;
+    tested by vector_ddl_takes_the_range_route. -/
 def drop (v : Version) : Version := { v with index := none }
 
 /-- The ids whose newest entry is a record, as the test-only `held_ids` collects them: each graph
@@ -227,11 +227,19 @@ theorem refuses_defaults (g : Given) (hm : g.m = none ∨ g.m = some 0) (hd : g.
 Each row names the test that checks it.
 -/
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexDefinition::field_name` [NOT COVERED] a text, and the refusal of a NUL byte; tested by a_refused_vector_create_says_what_it_did_and_changes_nothing and vector_index_info_joins_the_labels_other_indexes
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::entries_not_in_main` [NOT COVERED] the sum of entry_count, which no claim reads; tested by held_ids_and_the_counts_follow_the_newest_entry
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as StoredIndex>::memory_usage` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_is_what_every_graph_allocated
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::vector_index` [NOT COVERED] a map lookup; tested by a_vector_index_created_again_is_a_new_index
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::vector_index_info` [NOT COVERED] the rows of `db.indexes()`; tested by vector_index_info_joins_the_labels_other_indexes
--- RUST graph/src/graph/graph.rs `native_vector` [NOT COVERED] whether the build has the feature; tested by vector_ddl_goes_to_the_native_index_alone
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::memory_usage` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_is_what_every_graph_allocated
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::entry` [NOT COVERED] a map lookup; tested by a_vector_index_created_again_is_a_new_index
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::entry_mut` [NOT COVERED] a map lookup, with no caller until #4321
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_record` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_rebase` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_catch_up` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_insert` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::batch_len` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_read` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_add` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
+-- RUST graph/src/index/mod.rs `IndexType::in_redisearch` [NOT COVERED] whether RediSearch holds Vector indexes depends on the build; tested by vector_ddl_takes_the_range_route
+-- RUST graph/src/index/indexer.rs `Indexer::vector_options` [NOT COVERED] a map lookup; tested by vector_ddl_takes_the_range_route
+-- RUST graph/src/graph/graph.rs `Graph::vector_index_options` [NOT COVERED] `Indexer::vector_options` of the entity's `Indexer`; tested by vector_ddl_takes_the_range_route
 
 end VectorIndex.Version

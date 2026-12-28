@@ -74,8 +74,8 @@ theorem getLabelMatMut_attrs (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : Strin
   · rw [resize_attrs]; exact h1
   · exact h1
 
--- RUST graph/src/graph/graph.rs `Graph::create_index` [PROVEN] Index.createIndex_node_spec; the native vector dispatch (`native_vector`, create_vector_index): Index.createIndexNative: createIndexNative_spec, createIndexNative_bad_options (Rust also calls graph_writes::create_index for the native column: proofs/native_index)
--- RUST graph/src/graph/graph.rs `Graph::create_index_sync` [PROVEN] Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index)
+-- RUST graph/src/graph/graph.rs `Graph::create_index` [PROVEN] Index.createIndex_node_spec (Rust also calls graph_writes::create_index for the native column: proofs/native_index)
+-- RUST graph/src/graph/graph.rs `Graph::create_index_sync` [PROVEN] Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index; with the `vector-index` feature, graph_writes::create_index for a Vector index: proofs/vector_index)
 /-- The label is registered whether or not the indexer accepts the index
 (Rust replies `Labels added: 1` to `CREATE INDEX` on a new label; C does not). -/
 theorem createIndex_node_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (label : String)
@@ -96,31 +96,6 @@ theorem createIndex_node_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (label : 
       rw [hl2]; rfl
     · show a ∈ attrs.foldl nmInsert (getLabelMatMut chunk hc g label).1.attrs
       apply foldl_nmInsert_has _ _ _ ha; rw [hk]; exact hcap
-
-/-- `create_index` with its native vector dispatch (#4544): with the `vector-index` feature a Vector index
-(`vec`) goes to `create_vector_index`, which refuses options that are not vector options (`optsOk = false`)
-before it registers the label; otherwise it registers the label, asks `FalkorDbIndex::create_vector_index`
-(`res`) and on success registers the attribute names, the same steps as `createIndex`. Without `vec` it is
-`createIndex` (`res` is the RediSearch indexer's answer). -/
-def createIndexNative (chunk : Nat) (hc : 0 < chunk) (g : G V) (isNode : Bool) (label : String)
-    (attrs : List String) (vec optsOk res : Bool) : G V × Bool :=
-  if vec && !optsOk then (g, false) else createIndex chunk hc g isNode label attrs res
-
-/-- Every path that reaches an index (any non-vector index, or a vector index with vector options) is
-`createIndex`, so `createIndex_node_spec` holds of it. -/
-theorem createIndexNative_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (label : String)
-    (attrs : List String) (vec optsOk res : Bool) (hok : vec = true → optsOk = true) (h : LInv g)
-    (hcap : g.attrs.length + attrs.length ≤ MAXA) :
-    let r := createIndexNative chunk hc g true label attrs vec optsOk res
-    (getLabelId r.1 label).isSome ∧ r.2 = res ∧ (res = true → ∀ a ∈ attrs, a ∈ r.1.attrs) := by
-  have hv : (vec && !optsOk) = false := by cases vec <;> cases optsOk <;> simp_all
-  simp only [createIndexNative, hv]
-  exact createIndex_node_spec chunk hc g label attrs res h hcap
-
-/-- A native vector index without vector options is refused and changes nothing, the label included. -/
-theorem createIndexNative_bad_options (chunk : Nat) (hc : 0 < chunk) (g : G V) (isNode : Bool)
-    (label : String) (attrs : List String) (res : Bool) :
-    createIndexNative chunk hc g isNode label attrs true false res = (g, false) := rfl
 
 /-- `populate_indexes_sync`: a document per entity carrying ≥ 1 indexed
 attribute, holding exactly the present fields. -/
@@ -222,18 +197,12 @@ theorem commitEdgeDocs_mem (tn : Ten) (ids : List Nat) (s d e : Nat) (hnd : (tn.
       · have : y.2.2 ≠ e := fun h => hnd.1 (h ▸ List.mem_map_of_mem hm')
         simp [this, ih hnd.2 hm']
 
--- RUST graph/src/index/falkordb/falkordb_index.rs `IndexDdlError::no_such_index` [PROVEN] Index.noSuchIndexMsg (with `NoSuchIndex`'s Display): dropIndex_none_noattr, noSuchIndexMsg_named
-/-- The "no such index" text (`IndexDdlError::no_such_index`, falkordb_index.rs): `:L` when no attribute
-is named (`db.idx.fulltext.drop('L')`, as C), else `:L(a, b)`. -/
+/-- The "no such index" text (graph.rs): `:L` when no attribute is named
+(`db.idx.fulltext.drop('L')`, as C), else `:L(a, b)`. -/
 def noSuchIndexMsg (label : String) (attrs : List String) : String :=
-  let a := if attrs = [] then "" else "(" ++ ", ".intercalate attrs ++ ")"
+  let attrList := ", ".intercalate attrs
+  let a := if attrList = "" then "" else "(" ++ attrList ++ ")"
   "Unable to drop index on :" ++ label ++ a ++ ": no such index."
-
-/-- Any named attribute list is shown in parentheses, even a single empty name. -/
-theorem noSuchIndexMsg_named (label : String) (attrs : List String) (h : attrs ≠ []) :
-    noSuchIndexMsg label attrs =
-      "Unable to drop index on :" ++ label ++ ("(" ++ ", ".intercalate attrs ++ ")") ++ ": no such index." := by
-  simp [noSuchIndexMsg, h]
 
 /-- `drop_index`: empty attrs expand to the index type's fields; a UNIQUE
 constraint over any of them blocks the drop; otherwise the indexer decides.
@@ -247,7 +216,7 @@ def dropIndex (dependsOn : String → Bool) (fieldsOfType : List String) (label 
     | .error e => .error e
     | .ok dropped => if dropped > 0 then .ok dropped else .error (noSuchIndexMsg label attrs)
 
--- RUST graph/src/graph/graph.rs `Graph::drop_index` [PROVEN] Index.dropIndex_protects, Index.dropIndex_none_noattr, Index.dropIndex_indexer, Constraints.drop_blocked; the native vector dispatch: Index.dropVectorIndex_eq (no constraint depends on a Vector index; FalkorDbIndex::drop_vector_index's count is the answer) (the native column is dropped by falkordb_index.drop_index after the indexer confirmed the drop: proofs/native_index)
+-- RUST graph/src/graph/graph.rs `Graph::drop_index` [PROVEN] Index.dropIndex_protects, Index.dropIndex_none_noattr, Index.dropIndex_indexer, Constraints.drop_blocked (the native column is dropped by falkordb_index.drop_index after the indexer confirmed the drop: proofs/native_index)
 theorem dropIndex_protects (dependsOn : String → Bool) (fieldsOfType : List String) (label : String)
     (attrs : List String) (res : Except String Nat)
     (a : String) (ha : a ∈ (if attrs = [] then fieldsOfType else attrs)) (hd : dependsOn a = true) :
@@ -273,23 +242,8 @@ theorem dropIndex_indexer (dependsOn : String → Bool) (fieldsOfType : List Str
   · unfold dropIndex; simp only at h ⊢; rw [if_neg (by simp [h])]
   · unfold dropIndex; simp only at h ⊢; rw [if_neg (by simp [h])]; simp [hd]
 
-/-- `drop_index`'s native vector path (#4544): `FalkorDbIndex::drop_vector_index` dropped `dropped`
-indexes; none is `no such index`. -/
-def dropVectorIndex (label : String) (attrs : List String) (dropped : Nat) : Except String Nat :=
-  if dropped > 0 then .ok dropped else .error (noSuchIndexMsg label attrs)
-
-/-- The vector path is `dropIndex` with no constraint depending on the index
-(`constraint_depends_on_index` is false for any non-Range index) and the native count as the answer. -/
-theorem dropVectorIndex_eq (fieldsOfType : List String) (label : String) (attrs : List String) (dropped : Nat) :
-    dropVectorIndex label attrs dropped = dropIndex (fun _ => false) fieldsOfType label attrs (.ok dropped) := by
-  simp [dropVectorIndex, dropIndex]
-
 /-- With attributes named, the message lists them all: `:L(a, b)`. -/
 example : noSuchIndexMsg "L" ["a", "b"] = "Unable to drop index on :L(a, b): no such index." := by
-  decide +kernel
-
-/-- An attribute named with an empty name is still shown: `:L()`. -/
-example : noSuchIndexMsg "L" [""] = "Unable to drop index on :L(): no such index." := by
   decide +kernel
 
 /-! ## `add_native_build` / `native_build_total` (#3585; unconditional since #3751)
@@ -443,7 +397,7 @@ structure InfoIn where
   attrs : List (Bool × Option Nat)
   info : BuildInfo
 
--- RUST graph/src/graph/graph.rs `Graph::index_info` [PROVEN] Index.indexInfo (each info through add_native_build, unconditional since #3751; the infos are the indexer's with FalkorDbIndex::vector_index_info's native vector fields merged in, #4544): indexInfo_length, indexInfo_spec, indexInfo_progress_le; per info Index.addNativeBuild_none / _pending / _progress_le
+-- RUST graph/src/graph/graph.rs `Graph::index_info` [PROVEN] Index.indexInfo (each info through add_native_build, unconditional since #3751): indexInfo_length, indexInfo_spec, indexInfo_progress_le; per info Index.addNativeBuild_none / _pending / _progress_le
 /-- `index_info`: node infos tagged `NODE`, then edge infos tagged `RELATIONSHIP`, each passed through
 `add_native_build` with its own label/type (`EntityType::Node` / `Relationship`). -/
 def indexInfo (g : G V) (nodeInfos edgeInfos : List InfoIn) : List (String × BuildInfo) :=

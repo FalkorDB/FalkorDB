@@ -31,7 +31,7 @@ use std::sync::Arc;
 use roaring::RoaringTreemap;
 
 use super::falkordb_index::FalkorDbIndex;
-use super::versioned::{BuildState, IndexEntry, StoredIndex, VersionedIndex};
+use super::versioned::{BuildState, IndexEntry, VersionedIndex};
 use crate::graph::graph::{Graph, TypeId};
 use crate::graph::graphblas::tensor::GrB_INDEX_MAX;
 use customize::Metric;
@@ -338,16 +338,6 @@ pub struct CchIndex {
     pub cch: Arc<Cch>,
 }
 
-impl StoredIndex for CchIndex {
-    type Cursor = ();
-
-    /// Never called: [`FalkorDbIndex::memory_usage`] counts no CCH index, since the hierarchy
-    /// holds no arrays until #3208 and #3209.
-    fn memory_usage(&self) -> usize {
-        unreachable!("GRAPH.MEMORY USAGE counts no CCH index until the hierarchy holds arrays")
-    }
-}
-
 /// CCH as a kind of versioned index. An entry is found by its whole definition, and until the
 /// background build every entry is built synchronously and held [`BuildState::Ready`].
 ///
@@ -358,6 +348,7 @@ impl StoredIndex for CchIndex {
 ///   stage it; an index keeps what [`CchDirty`] says touches its definition.
 /// - `Scratch = ()`: nothing is reused from one index to the next.
 impl VersionedIndex for CchIndex {
+    type Cursor = ();
     type Changes = CchDirty;
     type Batch = Arc<Cch>;
     type Name = CchIndexDef;
@@ -454,6 +445,12 @@ impl VersionedIndex for CchIndex {
         _batch: &mut Arc<Cch>,
     ) {
         unreachable!("CCH is not dispatched through IndexId until the background build")
+    }
+
+    /// Never called: [`FalkorDbIndex::memory_usage`] counts no CCH index, since the
+    /// hierarchy holds no arrays until #3208 and #3209.
+    fn memory_usage(&self) -> usize {
+        unreachable!("GRAPH.MEMORY USAGE counts no CCH index until the hierarchy holds arrays")
     }
 }
 

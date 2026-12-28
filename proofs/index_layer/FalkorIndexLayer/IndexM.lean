@@ -800,7 +800,7 @@ theorem registerDeferred_spec (x : Idx) (tk : Bool) :
 
 /-! ### `has_redisearch_field` (#4133) -/
 
--- RUST graph/src/index/mod.rs `Index::has_redisearch_field` [PROVEN] Meta.Idx.hasRedisearchField (#4133): hasRedisearchField_iff (some Fulltext or Vector field), hasRedisearchField_of_fulltext, hasRedisearchField_range_only
+-- RUST graph/src/index/mod.rs `Index::has_redisearch_field` [PROVEN] Meta.Idx.hasRedisearchField (#4133): hasRedisearchField_iff (some Fulltext or Vector field; with the `vector-index` feature, Vector fields are native and do not count), hasRedisearchField_of_fulltext, hasRedisearchField_range_only
 /-- `has_redisearch_field`: some field is not `Range` (Fulltext or Vector: the fields
 RediSearch holds documents for; Range is the native index's). -/
 def hasRedisearchField (x : Idx) : Bool := x.fields.any (·.2.any (·.ty != .range))

@@ -1,17 +1,15 @@
-//! One vector index in one version of the graph: what CREATE fixed, and the graphs a query
-//! searches.
+//! One vector index in one version of the graph: its options, and the graphs a query searches.
 
-use std::ffi::{CString, NulError};
 use std::iter::once;
 use std::sync::Arc;
 
-#[cfg(test)]
 use roaring::RoaringTreemap;
 
 use super::search_graph::VectorSearchGraph;
 use crate::entity_type::EntityType;
-use crate::index::falkordb::falkordb_index::IndexKey;
-use crate::index::falkordb::versioned::StoredIndex;
+use crate::graph::graph::Graph;
+use crate::index::falkordb::falkordb_index::{FalkorDbIndex, IndexKey};
+use crate::index::falkordb::versioned::{BuildState, IndexEntry, VersionedIndex};
 use crate::index::vector_index_options::VectorIndexOptions;
 use crate::vector_kernels::Metric;
 
@@ -22,29 +20,13 @@ const DEFAULT_EF_RUNTIME: usize = 10;
 /// The largest M that CREATE accepts: 2M links have to be countable in 16 bits.
 const MAX_M: usize = 32_767;
 
-/// What CREATE fixes for an index's whole life.
-#[derive(Debug)]
-pub struct VectorIndexDefinition {
-    pub entity: EntityType,
-    pub key: IndexKey,
-    /// As given: an option CREATE left out is `None`.
-    pub options: VectorIndexOptions,
-}
-
-impl VectorIndexDefinition {
-    /// What `db.indexes()` calls the field of `attribute`.
-    pub fn field_name(attribute: &str) -> Result<CString, NulError> {
-        CString::new(format!("vector:{attribute}"))
-    }
-
-    /// Whether CREATE refuses `options`: at a dimension above 0, an M of 1 or above [`MAX_M`], and
-    /// a dimension whose vectors' size in bytes is a multiple of 2⁶⁴. At dimension 0 the index
-    /// holds nothing, and any M goes. These are the limits of the RediSearch vector index.
-    pub fn refuses(options: &VectorIndexOptions) -> bool {
-        let m = options.m.unwrap_or(DEFAULT_M);
-        let vector_bytes = options.dimension.wrapping_mul(size_of::<f32>() as u64);
-        options.dimension > 0 && (m == 1 || m > MAX_M || vector_bytes == 0)
-    }
+/// Whether CREATE refuses `options`: at a dimension above 0, an M of 1 or above [`MAX_M`], and a
+/// dimension whose vectors' size in bytes is a multiple of 2⁶⁴. At dimension 0 the index holds
+/// nothing, and any M goes. These are the limits of the RediSearch vector index.
+pub fn refuses(options: &VectorIndexOptions) -> bool {
+    let m = options.m.unwrap_or(DEFAULT_M);
+    let vector_bytes = options.dimension.wrapping_mul(size_of::<f32>() as u64);
+    options.dimension > 0 && (m == 1 || m > MAX_M || vector_bytes == 0)
 }
 
 /// An index's options, each one given or its default. A 0 given for M, efConstruction or
@@ -81,7 +63,7 @@ impl ResolvedVectorOptions {
 /// it. From oldest to newest: `main`, `sealed`, `open`, `unfolded`.
 #[derive(Clone)]
 pub struct VectorIndexVersion {
-    definition: Arc<VectorIndexDefinition>,
+    options: ResolvedVectorOptions,
     main: Arc<VectorSearchGraph>,
     /// Full graphs that wait for their merge into `main`, oldest first.
     sealed: Arc<[Arc<VectorSearchGraph>]>,
@@ -93,10 +75,10 @@ pub struct VectorIndexVersion {
 
 impl VectorIndexVersion {
     /// An index that holds nothing yet.
-    pub fn new(definition: VectorIndexDefinition) -> Self {
-        let m = definition.options.m.filter(|&m| m > 0).unwrap_or(DEFAULT_M);
+    pub fn new(options: &VectorIndexOptions) -> Self {
+        let m = options.m.filter(|&m| m > 0).unwrap_or(DEFAULT_M);
         Self {
-            definition: Arc::new(definition),
+            options: ResolvedVectorOptions::new(options),
             main: Arc::new(VectorSearchGraph::new(m as u64)),
             sealed: Arc::default(),
             open: None,
@@ -104,13 +86,9 @@ impl VectorIndexVersion {
         }
     }
 
-    pub fn definition(&self) -> &VectorIndexDefinition {
-        &self.definition
-    }
-
     #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4321"))]
-    pub fn options(&self) -> ResolvedVectorOptions {
-        ResolvedVectorOptions::new(&self.definition.options)
+    pub const fn options(&self) -> ResolvedVectorOptions {
+        self.options
     }
 
     /// Every graph but main, oldest first.
@@ -162,9 +140,93 @@ fn entry_count(graph: &VectorSearchGraph) -> u64 {
     graph.record_count() + graph.tombstone_count()
 }
 
-impl StoredIndex for VectorIndexVersion {
-    /// One job builds the whole index, so there is no place to resume from.
+/// One job builds the whole index, so it has no batches, and no place to resume from. Its writes do
+/// not go through [`IndexEntry::writer_record`] either.
+impl VersionedIndex for VectorIndexVersion {
     type Cursor = ();
+    type Changes = ();
+    type Batch = ();
+    type Name = (EntityType, IndexKey);
+    type Scratch = ();
+
+    fn entry<'a>(
+        index: &'a FalkorDbIndex,
+        name: &Self::Name,
+    ) -> Option<&'a IndexEntry<Self>> {
+        index.vector_indexes.get(name)
+    }
+
+    fn entry_mut<'a>(
+        index: &'a mut FalkorDbIndex,
+        name: &Self::Name,
+    ) -> Option<&'a mut IndexEntry<Self>> {
+        index.vector_indexes.get_mut(name)
+    }
+
+    fn writer_record(
+        &mut self,
+        _state: &mut BuildState<()>,
+        _changes: (),
+        _place: impl Fn(u64) -> Option<()>,
+        _scratch: &mut (),
+    ) {
+        unreachable!("one job builds a vector index, not indexer batches")
+    }
+
+    fn writer_rebase(
+        &mut self,
+        _state: &BuildState<()>,
+        _name: &Self::Name,
+        _written: &RoaringTreemap,
+        _published: &Graph,
+        _fork: &Graph,
+    ) {
+        unreachable!("one job builds a vector index, not indexer batches")
+    }
+
+    fn indexer_catch_up(
+        &mut self,
+        _state: &BuildState<()>,
+        _name: &Self::Name,
+        _written: &RoaringTreemap,
+        _batch_version: &Graph,
+        _published: &Graph,
+    ) {
+        unreachable!("one job builds a vector index, not indexer batches")
+    }
+
+    fn indexer_insert(
+        &mut self,
+        _name: &Self::Name,
+        _batch: &(),
+        _written: &RoaringTreemap,
+        _from: (),
+        _next: Option<()>,
+        _published: &Graph,
+    ) {
+        unreachable!("one job builds a vector index, not indexer batches")
+    }
+
+    fn batch_len(_batch: &()) -> usize {
+        unreachable!("one job builds a vector index, not indexer batches")
+    }
+
+    fn indexer_read(
+        &self,
+        _version: &Graph,
+        _name: &Self::Name,
+        _from: (),
+        _budget: usize,
+    ) -> ((), Option<()>) {
+        unreachable!("one job builds a vector index, not indexer batches")
+    }
+
+    fn indexer_add(
+        &mut self,
+        _batch: &mut (),
+    ) {
+        unreachable!("one job builds a vector index, not indexer batches")
+    }
 
     fn memory_usage(&self) -> usize {
         once(self.main.as_ref())
@@ -178,14 +240,6 @@ impl StoredIndex for VectorIndexVersion {
 mod tests {
     use super::*;
     use crate::graph::shared_vector::counting_allocator;
-
-    fn index(options: VectorIndexOptions) -> VectorIndexVersion {
-        VectorIndexVersion::new(VectorIndexDefinition {
-            entity: EntityType::Node,
-            key: ("L".into(), "v".into()),
-            options,
-        })
-    }
 
     /// A graph with these records and tombstones.
     fn graph(
@@ -206,7 +260,7 @@ mod tests {
     #[test]
     fn options_are_the_given_ones_or_the_defaults() {
         let given = |name: Option<&str>, [m, ef_construction, ef_runtime]: [Option<usize>; 3]| {
-            let index = index(VectorIndexOptions {
+            let index = VectorIndexVersion::new(&VectorIndexOptions {
                 dimension: 3,
                 similarity_function: name.map(str::to_owned),
                 m,
@@ -237,7 +291,7 @@ mod tests {
     #[test]
     fn create_refuses_what_the_released_engine_does() {
         let refuses = |dimension, m| {
-            VectorIndexDefinition::refuses(&VectorIndexOptions {
+            refuses(&VectorIndexOptions {
                 dimension,
                 m,
                 ..VectorIndexOptions::default()
@@ -260,7 +314,7 @@ mod tests {
             let held: Vec<u64> = version.held_ids().iter().collect();
             (held, version.graph_count(), version.entries_not_in_main())
         };
-        let mut version = index(VectorIndexOptions::default());
+        let mut version = VectorIndexVersion::new(&VectorIndexOptions::default());
         assert_eq!(state(&version), (vec![], 1, 0));
         version.main = graph(&[1, 2, 3, 4, 5], &[]);
         assert_eq!(state(&version), (vec![1, 2, 3, 4, 5], 1, 0));
@@ -288,7 +342,7 @@ mod tests {
         });
         let expected: usize = graphs.iter().map(|(_, bytes)| bytes).sum();
         let [main, sealed, open, unfolded] = graphs.map(|(graph, _)| graph);
-        let mut version = index(VectorIndexOptions::default());
+        let mut version = VectorIndexVersion::new(&VectorIndexOptions::default());
         (version.main, version.open) = (main, Some(open));
         (version.sealed, version.unfolded) = (Arc::new([sealed]), Arc::new([unfolded]));
         assert_eq!(version.memory_usage(), expected);

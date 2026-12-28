@@ -445,7 +445,7 @@ structure VEN where
 def VEN.buildingRead (v : VEN) : Option Nat := if v.building then some v.read else none
 
 /-- `Graph::index_build_read` (`versioned.rs`), dispatched on `IndexId`: `col`/`vec` are the version's
-    lookups (`FalkorDbIndex::entry`, `FalkorDbIndex::vector_index`). -/
+    lookups (`FalkorDbIndex::entry`, `VectorIndexVersion::entry`). -/
 def indexBuildReadId (col : EntityType → IndexKey → Option EN) (vec : EntityType → IndexKey → Option VEN) :
     IndexId → Option Nat
   | .column e k => indexBuildRead (col e k)

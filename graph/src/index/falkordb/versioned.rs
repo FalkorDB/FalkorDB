@@ -1,7 +1,7 @@
 //! What every native index carries, whatever its kind: its build state, and the two sides that
 //! change it, writers and indexer batches.
 //!
-//! A kind that indexer batches build ([`IndexColumn`]) implements [`VersionedIndex`]: how it
+//! A kind ([`IndexColumn`], for one) implements [`VersionedIndex`]: how it
 //! records a writer's changes, and how it reads and adds an indexer batch. The lifecycle around
 //! those operations is written once here, over [`IndexEntry<K>`], and never names a kind.
 
@@ -14,17 +14,19 @@ use crate::entity_type::EntityType;
 use crate::graph::graph::Graph;
 
 use super::falkordb_index::{FalkorDbIndex, IndexColumn, IndexKey};
+use super::vector::version::VectorIndexVersion;
 
 /// Build state of a versioned index, generic over its kind's cursor.
 ///
-/// An index is filled by indexer batches. Each reads the next entities from the cursor at the
-/// values they hold *then* ([`VersionedIndex::indexer_read`]), adds them, and moves the cursor past
-/// them ([`IndexEntry::indexer_apply`]). The batch that reaches the end flips the index
+/// An index is filled by indexer batches, except a vector index, which one job builds whole. A
+/// batch reads the next entities from the cursor at the values they hold *then*
+/// ([`VersionedIndex::indexer_read`]), adds them, and moves the cursor past them
+/// ([`IndexEntry::indexer_apply`]). The batch that reaches the end flips the index
 /// [`Ready`](Self::Ready). While [`Building`](Self::Building), a read the index would serve is
 /// answered with a [`ScanFilter`](super::falkordb_index::ScanFilter) and the read path scans
 /// instead. `CREATE INDEX` leaves its index `Building` for the background builder
-/// ([`online_build`](super::online_build)); an RDB load takes one batch over every entity, so the
-/// index is `Ready` once the graph is loaded.
+/// ([`online_build`](super::online_build)); an RDB load fills a column in one batch over every
+/// entity, so it is `Ready` once the graph is loaded.
 ///
 /// A `Building` index holds exactly the current tuples of the entities below its cursor, and
 /// nothing at or above it. Live writes keep that true ([`VersionedIndex::writer_record`]). An
@@ -108,7 +110,7 @@ pub(crate) enum IndexId {
 /// here for every kind. That is why a kind's operations are handed the state
 /// ([`VersionedIndex::writer_record`] and the rest) rather than reading it from `self`.
 #[derive(Clone)]
-pub(crate) struct IndexEntry<K: StoredIndex> {
+pub(crate) struct IndexEntry<K: VersionedIndex> {
     pub(crate) index: K,
     pub(crate) state: BuildState<K::Cursor>,
     /// Which index this is: the version's count of indexes created when this one was. An index
@@ -235,21 +237,12 @@ pub(crate) enum Discarded {
     CatchUpTooLarge,
 }
 
-/// What an [`IndexEntry`] holds, whatever the kind of index and however it is built.
-pub(crate) trait StoredIndex: Clone {
+/// What a kind of index does on each side of its lifecycle. The state those operations move is
+/// [`IndexEntry<K>`]'s, the same for every kind: `self` is the kind's data alone, so each operation
+/// is handed the state.
+pub(crate) trait VersionedIndex: Clone + Sized {
     /// Where a `Building` index's next batch resumes, and an entity's place in that order.
     type Cursor: Copy + Eq + fmt::Debug;
-
-    /// Heap bytes this index's own structure holds in this version: every page it reaches,
-    /// counted once, whether or not another version shares it. So the sizes of two versions that
-    /// share pages do not add up; each says what that version would cost alone.
-    fn memory_usage(&self) -> usize;
-}
-
-/// What a kind of index that indexer batches build does on each side of its lifecycle. The state
-/// those operations move is [`IndexEntry<K>`]'s, the same for every kind: `self` is the kind's data
-/// alone, so each operation is handed the state.
-pub(crate) trait VersionedIndex: StoredIndex {
     /// One unit of work's staged changes to one index.
     type Changes;
     /// What one indexer batch read, ready to add.
@@ -349,9 +342,14 @@ pub(crate) trait VersionedIndex: StoredIndex {
         &mut self,
         batch: &mut Self::Batch,
     );
+
+    /// Heap bytes this index's own structure holds in this version: every page it reaches,
+    /// counted once, whether or not another version shares it. So the sizes of two versions that
+    /// share pages do not add up; each says what that version would cost alone.
+    fn memory_usage(&self) -> usize;
 }
 
-impl<K: StoredIndex> IndexEntry<K> {
+impl<K: VersionedIndex> IndexEntry<K> {
     pub(crate) const fn new(
         index: K,
         state: BuildState<K::Cursor>,
@@ -382,14 +380,12 @@ impl<K: StoredIndex> IndexEntry<K> {
         changes: K::Changes,
         place: impl Fn(u64) -> Option<K::Cursor>,
         scratch: &mut K::Scratch,
-    ) where
-        K: VersionedIndex,
-    {
+    ) {
         self.index
             .writer_record(&mut self.state, changes, place, scratch);
     }
 
-    /// Heap bytes this index holds in this version: its structure ([`StoredIndex::memory_usage`])
+    /// Heap bytes this index holds in this version: its structure ([`VersionedIndex::memory_usage`])
     /// and, while `Building`, the entities written since a batch last committed on it
     /// ([`Written::since_last_indexer_step`]), by their serialized size.
     /// [`Written::by_this_version`] is not counted: a published version, which is what
@@ -412,10 +408,7 @@ impl<K: StoredIndex> IndexEntry<K> {
         work: &mut K::Batch,
         next: Option<K::Cursor>,
         read: u64,
-    ) -> bool
-    where
-        K: VersionedIndex,
-    {
+    ) -> bool {
         if !self.is_building() {
             return false;
         }
@@ -801,7 +794,8 @@ impl Graph {
                 self.falkordb_index.building_read(*entity, label, attr)
             }
             IndexId::Vector(entity, key) => {
-                match self.falkordb_index.vector_index(*entity, key)?.state {
+                let name = (*entity, key.clone());
+                match VectorIndexVersion::entry(&self.falkordb_index, &name)?.state {
                     BuildState::Building { read, .. } => Some(read),
                     BuildState::Ready => None,
                 }
@@ -821,14 +815,14 @@ impl Graph {
                 IndexColumn::entry(&self.falkordb_index, &(*entity, key.clone()))
                     .map(|entry| (entry.generation, entry.is_building()))
             }
-            IndexId::Vector(entity, key) => self
-                .falkordb_index
-                .vector_index(*entity, key)
-                .map(|entry| (entry.generation, entry.is_building())),
+            IndexId::Vector(entity, key) => {
+                VectorIndexVersion::entry(&self.falkordb_index, &(*entity, key.clone()))
+                    .map(|entry| (entry.generation, entry.is_building()))
+            }
         }
     }
 
-    /// The indexes this version holds `Building` that `older` does not hold as the same index,
+    /// The columns this version holds `Building` that `older` does not hold as the same index,
     /// with their generations: created since, or dropped and created again. What a commit hands
     /// the builder, so each build starts once, however many commits it spans. Every writer's commit
     /// asks, so with no index `Building` here it answers without looking any index up by name.
