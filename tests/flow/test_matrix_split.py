@@ -34,23 +34,26 @@ suitable for `>> $GITHUB_OUTPUT`.
 
 `--only FILE` keeps only what FILE names, one per line as Auryn's test
 selection prints them: a test file (`tests/flow/test_xyz.py`, the .py always
-there) or a test class in one (`tests/flow/test_xyz.py::testXyz`, or a test
-function outside any class); the pull-request run passes it (_ci-pipeline.yml,
-`select-tests`). A file whose lines name only some of its classes runs those
-classes, as entries `file::Class`, in the file's order; any other file named
-runs whole (see `selected()`). Either bucket may then be empty: its matrix jobs
-skip on `[]`. Without `--only` every entry is a whole file.
+there), a test class in one (`tests/flow/test_xyz.py::testXyz`, or a test
+function outside any class), or a test (`tests/flow/test_xyz.py::testXyz::test01`);
+the pull-request run passes it (_ci-pipeline.yml, `select-tests`). A picked test
+runs alone, as an entry `file::Class::test` (tests/flow/run_shard.py), unless
+running its class whole costs less; a class runs whole as an entry
+`file::Class`, and a file all of whose classes run whole runs whole (see
+`selected()`). Either bucket may then be empty: its matrix jobs skip on `[]`.
+Without `--only` every entry is a whole file.
 
 `shards=<json>` packs the same files into shards, one CI job each (see
 tests/flow/run_shard.py), so a job's start-up is paid per shard rather than
 per file. For each flavour that runs the flow tests (release, a-sanitizer,
 coverage) it holds three lists of shards: `services` and `spawn` for the image
 vehicle's two buckets, `all` for the artifact vehicle's single matrix. A shard
-is {"index", "count", "seconds", "files"}; "files" holds its entries, files or
-classes. Entries are packed longest first into the shard with the least work
-so far, by their seconds in tests/flow/durations.json; a file the table does
-not know counts as its flavour's median, so a stale table only unbalances the
-shards, and a class counts as its share of its file's test functions. The shard
+is {"index", "count", "seconds", "files"}; "files" holds its entries, files,
+classes or tests. Entries are packed longest first into the shard with the
+least work so far, by their seconds in tests/flow/durations.json; a file the
+table does not know counts as its flavour's median, so a stale table only
+unbalances the shards. A class counts as its share of its file's test
+functions, and a test run alone as its share plus ALONE_SECONDS. The shard
 count aims at `--shard-seconds` of tests each (default 300)."""
 
 import ast
@@ -74,6 +77,12 @@ MAX_ARCHS = 1
 # seconds of tests a shard aims at (`--shard-seconds`).
 FLAVOURS = ("release", "a-sanitizer", "coverage")
 SHARD_SECONDS = 300
+
+# What running one test alone costs on top of its share of its file's time:
+# starting pytest, the class's servers and its set-up. 0.4 s per test was the
+# median over 104 files on a Mac (12-28, every test alone vs each file whole);
+# CI is slower and starts containers for the spawn bucket, so count more.
+ALONE_SECONDS = 2
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -144,17 +153,25 @@ def flow_files():
 
 
 def split_entry(entry):
-    """`file::Class` -> (file, "Class"); a whole file -> (file, None)."""
+    """`file::Class` -> (file, "Class"); `file::Class::test` -> (file, "Class");
+    a whole file -> (file, None)."""
     path, _, unit = entry.partition("::")
-    return path, unit or None
+    return path, unit.split("::", 1)[0] or None
 
 
-@functools.lru_cache(maxsize=None)
+def entry_test(entry):
+    """`file::Class::test` -> "test"; any other entry -> None."""
+    parts = entry.split("::")
+    return parts[2] if len(parts) > 2 else None
+
+
+@functools.cache
 def collected_units(path):
     """What pytest collects at the top of `path` (pytest.ini: `test*` and
     `Test*` classes, `test*` functions), in the file's order:
-    {name: (position, test functions)}. A class counts its own `test*` methods,
-    at least one."""
+    {name: (position, its test functions' names)}. A class has its own `test*`
+    methods (those it inherits are not seen here); a function outside any class
+    is its own one test."""
     with open(os.path.join(REPO_ROOT, path), encoding="utf-8") as f:
         source = f.read()
     with warnings.catch_warnings():
@@ -164,54 +181,105 @@ def collected_units(path):
     units = {}
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name.startswith(("test", "Test")):
-            tests = sum(isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and b.name.startswith("test") for b in node.body)
-            units[node.name] = (len(units), max(tests, 1))
+            tests = tuple(b.name for b in node.body
+                          if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))
+                          and b.name.startswith("test"))
+            units[node.name] = (len(units), tests)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            units[node.name] = (len(units), 1)
+            units[node.name] = (len(units), (node.name,))
     return units
 
 
+def test_count(tests):
+    """A class's test functions for its share of its file's time: at least one."""
+    return max(len(tests), 1)
+
+
 def entry_key(entry):
-    """Files in order, and a file's classes in the order the file has them."""
+    """Files in order, a file's classes in the order the file has them, and a
+    class's tests in the order the class has them, after the class itself."""
     path, unit = split_entry(entry)
-    return (path, -1 if unit is None else collected_units(path).get(unit, (math.inf,))[0])
+    if unit is None:
+        return (path, -1, -1)
+    position, tests = collected_units(path).get(unit, (math.inf, ()))
+    test = entry_test(entry)
+    return (path, position, -1 if test is None else
+            tests.index(test) if test in tests else math.inf)
 
 
 def share(entry):
-    """The part of its file's run time an entry takes: a class's test functions
-    over the file's."""
+    """The part of its file's run time an entry takes: a class's test functions,
+    or one test, over the file's."""
     path, unit = split_entry(entry)
     if unit is None:
         return 1
     units = collected_units(path)
-    return units[unit][1] / sum(tests for _, tests in units.values())
+    total = sum(test_count(tests) for _, tests in units.values())
+    if entry_test(entry) is not None:
+        return 1 / total
+    return test_count(units[unit][1]) / total
 
 
-def selected(lines):
-    """{file: its entries} for --only's lines. A file runs whole when a line
-    names it, when a line names a class its file here does not define at the top
-    (one it imports, say: pytest runs whatever the id names, but nothing here
-    can check that it still exists), or when its lines name every class it has.
-    A line naming a test (`file::Class::test`) names its class."""
-    picked = {}
+def alone_is_cheaper(picked, tests, file_seconds, file_tests):
+    """Whether running `picked` tests of a class alone, each with its own
+    servers and set-up, costs less than running the class's `tests` whole."""
+    each = file_seconds / file_tests
+    return len(picked) * (each + ALONE_SECONDS) < test_count(tests) * each + ALONE_SECONDS
+
+
+def selected(lines, seconds=None):
+    """{file: its entries} for --only's lines.
+
+    A test a line names (`file::Class::test`) runs alone, as that entry, unless
+    the class runs whole: when a line names the class, when its lines name a
+    test the class does not define itself (one it inherits, say), when they name
+    every test it has, or when running the picked tests alone costs more than
+    the class (alone_is_cheaper(), by `seconds`, {file: seconds}, its file's
+    time). A function outside any class is its own one test, its entry
+    `file::test_f`.
+
+    A file runs whole when a line names it, when a line names a class its file
+    here does not define at the top (one it imports, say: pytest runs whatever
+    the id names, but nothing here can check that it still exists), or when
+    every class it has runs whole."""
+    seconds = seconds or {}
+    picked = {}  # {file: None (whole) or {unit: None (whole) or {tests}}}
     for line in lines:
         path, _, rest = line.strip().partition("::")
         if not path:
             continue
-        unit = rest.split("::", 1)[0].split("[", 1)[0]
+        unit, _, test = rest.split("[", 1)[0].partition("::")
         if not unit:
             picked[path] = None
         elif picked.get(path, ()) is not None:
-            picked.setdefault(path, set()).add(unit)
+            units = picked.setdefault(path, {})
+            if not test:
+                units[unit] = None
+            elif units.get(unit, ()) is not None:
+                units.setdefault(unit, set()).add(test.split("::", 1)[0])
+    known = [s for s in seconds.values() if s is not None]
+    default = statistics.median(known) if known else 1
     out = {}
     for path, units in picked.items():
         if not os.path.exists(os.path.join(REPO_ROOT, path)):
             continue  # not a test file here: flow_files() drops it anyway
-        if units is None or not units < collected_units(path).keys():
+        here = collected_units(path)
+        if units is None or not units.keys() <= here.keys():
+            out[path] = [path]
+            continue
+        file_tests = sum(test_count(tests) for _, tests in here.values())
+        entries = []
+        for unit, tests in units.items():
+            own = here[unit][1]
+            if (tests is None or not tests <= set(own) or tests == set(own)
+                    or not alone_is_cheaper(tests, own, seconds.get(path, default), file_tests)):
+                entries.append(f"{path}::{unit}")
+            else:
+                entries.extend(f"{path}::{unit}::{t}" for t in tests)
+        if all(entry_test(e) is None for e in entries) and len(entries) == len(here):
             out[path] = [path]
         else:
-            out[path] = sorted((f"{path}::{u}" for u in units), key=entry_key)
+            out[path] = sorted(entries, key=entry_key)
     return out
 
 
@@ -254,11 +322,12 @@ def durations():
 
 
 def pack(files, seconds, target):
-    """Pack `files`, the entries (whole files or `file::Class`), into shards of
-    about `target` seconds of tests each.
+    """Pack `files`, the entries (whole files, `file::Class` or
+    `file::Class::test`), into shards of about `target` seconds of tests each.
 
     `seconds` maps a file to its run time; a file it lacks counts as the
-    median of the times it has, and a class as its share() of its file's.
+    median of the times it has, a class as its share() of its file's, and a test
+    run alone as its share plus ALONE_SECONDS.
     Longest first, each entry goes to the shard with the least work so far.
     Every entry lands in exactly one shard, which is checked here: an entry no
     shard runs is a test that silently stops running."""
@@ -267,7 +336,9 @@ def pack(files, seconds, target):
     known = [s for s in seconds.values() if s is not None]
     default = statistics.median(known) if known else 1
     # An entry under a second still costs its start-up: count it as one.
-    cost = {f: max(seconds.get(split_entry(f)[0], default) * share(f), 1) for f in files}
+    cost = {f: max(seconds.get(split_entry(f)[0], default) * share(f)
+                   + (ALONE_SECONDS if entry_test(f) is not None else 0), 1)
+            for f in files}
     count = max(1, min(len(files), math.ceil(sum(cost.values()) / target)))
     shards = [{"seconds": 0, "files": []} for _ in range(count)]
     for f in sorted(files, key=lambda f: (-cost[f], f)):
@@ -307,7 +378,7 @@ def main():
     if "--only" in args:
         i = args.index("--only")
         with open(args[i + 1]) as f:
-            only = selected(f)
+            only = selected(f, durations()["release"])
         del args[i:i + 2]
     target = SHARD_SECONDS
     if "--shard-seconds" in args:
@@ -350,7 +421,7 @@ def main():
     #
     # rust-push.yml still runs one cell per file (`test_files`), so the file
     # count is the worst case; a call of the shard matrices is far below it.
-    # Files, not entries: the classes of one file are still one file there.
+    # Files, not entries: the classes and tests of one file are still one file there.
     worst_case = len({split_entry(e)[0] for e in services + spawn}) * MAX_ARCHS
     if worst_case > GHA_MATRIX_CAP:
         print(

@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import time
 
-from . import class_coverage
+from . import per_test_coverage
 from .clients import make_client, probe_client
 from .ports import reserve_port
 
@@ -58,10 +58,20 @@ def _profile_dir():
     return os.path.dirname(_child_env().get("LLVM_PROFILE_FILE", ""))
 
 
+def coverage_before_call(nodeid):
+    """Right before a test's body: file what the servers ran so far under its class
+    (FLOW_COVERAGE_PER_TEST, tests/infra/per_test_coverage.py)."""
+    per_test_coverage.before_call(nodeid, list(_LIVE_PROCS), _profile_dir(), make_client)
+
+
+def coverage_after_call(nodeid):
+    """Right after a test's body: file what the servers ran during it under the test."""
+    per_test_coverage.after_call(nodeid, list(_LIVE_PROCS), _profile_dir(), make_client)
+
+
 def coverage_after_test(nodeid):
-    """File the coverage profiles written since the last test under this test's class
-    (FLOW_COVERAGE_PER_CLASS, tests/infra/class_coverage.py)."""
-    class_coverage.after_test(nodeid, _profile_dir())
+    """After a test's tear-down: file what the servers ran since its body under its class."""
+    per_test_coverage.after_test(nodeid, _profile_dir())
 
 
 # Module args whose value is a filesystem path. Callers write them relative

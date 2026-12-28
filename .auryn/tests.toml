@@ -1,12 +1,13 @@
 # Auryn test impact (.github/workflows/_ci-pipeline.yml `select-tests`, rust-push.yml `auryn-record`).
 #
-# One flow test class is one test: its id is pytest's, `tests/flow/test_x.py::testX` (a class runs
-# whole, since its later tests may read what its earlier ones built). The coverage is not produced
-# here: rust-push.yml's coverage-flow job already runs every flow file under the coverage build on
-# each push to main, keeps what each of its classes ran, and uploads it as LCOV;
+# One flow test function is one test: its id is pytest's, `tests/flow/test_x.py::testX::test01`
+# (its parametrized cases together). A pull request runs a test it picks alone, its class's set-up
+# included. The coverage is not produced here: rust-push.yml's coverage-flow job already runs every
+# flow file under the coverage build on each push to main, keeps what each of its tests ran (and its
+# class around it), and uploads it as LCOV;
 # auryn-record downloads them into $FLOW_LCOV_DIR (not AURYN_*: Auryn keeps its own settings out of
 # the tests' environment). "Running" a test is copying its LCOV (tests/flow/auryn_runner.py). A file
-# whose coverage job failed keeps no classes: it is listed as one test, its path, whose copy fails, so
+# whose coverage job failed keeps no tests: it is listed as one test, its path, whose copy fails, so
 # it counts as failed and pull requests run it.
 [[runner]]
 name = "flow"

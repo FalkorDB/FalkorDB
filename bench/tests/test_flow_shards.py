@@ -7,6 +7,7 @@ a test that silently stops running, in the merge queue as well.
 """
 
 import importlib.util
+import itertools
 import json
 import os
 import subprocess
@@ -21,8 +22,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SPLIT = ROOT / "tests" / "flow" / "test_matrix_split.py"
 WORKFLOWS = ROOT / ".github" / "workflows"
 RUN_SHARD = ROOT / "tests" / "flow" / "run_shard.py"
-CLASS_LCOV = ROOT / "tests" / "flow" / "class_lcov.py"
+PER_TEST_LCOV = ROOT / "tests" / "flow" / "per_test_lcov.py"
 AURYN_RUNNER = ROOT / "tests" / "flow" / "auryn_runner.py"
+PER_TEST_COVERAGE = ROOT / "tests" / "infra" / "per_test_coverage.py"
 
 
 def load(path, name):
@@ -34,8 +36,9 @@ def load(path, name):
 
 split = load(SPLIT, "flow_matrix_split")
 shard_runner = load(RUN_SHARD, "flow_run_shard")
-class_lcov = load(CLASS_LCOV, "flow_class_lcov")
+per_test_lcov = load(PER_TEST_LCOV, "flow_per_test_lcov")
 auryn_runner = load(AURYN_RUNNER, "flow_auryn_runner")
+coverage = load(PER_TEST_COVERAGE, "flow_per_test_coverage")
 
 
 def outputs(*args):
@@ -152,8 +155,8 @@ def test_a_selection_of_classes_runs_those_classes_in_the_files_order(tmp_path):
             break
     else:
         pytest.fail("no flow test file has its classes out of name order")
-    # Auryn's order is not the file's, and a test's id names its class.
-    out = selection(tmp_path, f"{path}::{last}", f"{path}::{first}::test01[case]")
+    # Auryn's order is not the file's.
+    out = selection(tmp_path, f"{path}::{last}", f"{path}::{first}")
     assert out["test_files"] == [f"{path}::{first}", f"{path}::{last}"]
     for buckets in out["shards"].values():
         assert files_of(buckets["all"]) == [f"{path}::{first}", f"{path}::{last}"]
@@ -178,11 +181,93 @@ def test_a_file_named_whole_runs_whole_with_its_classes_named_too(tmp_path):
 
 def test_a_class_costs_its_share_of_its_files_seconds():
     path, units = a_file_with_classes()
-    tests = {name: split.collected_units(path)[name][1] for name in units}
+    tests = {name: split.test_count(split.collected_units(path)[name][1]) for name in units}
     seconds = {path: 1000}
     for name in units:
         [shard] = split.pack([f"{path}::{name}"], seconds, 10_000)
         assert shard["seconds"] == max(round(1000 * tests[name] / sum(tests.values())), 1)
+
+
+def a_class_with_tests(count=4):
+    """A flow test file, a class of it with at least `count` test functions of its
+    own, and their names in the class's order."""
+    for path in outputs()["test_files"]:
+        for name, (_, tests) in split.collected_units(path).items():
+            if len(tests) >= count and len(split.collected_units(path)) >= 2:
+                return path, name, list(tests)
+    pytest.fail(f"no flow test file has a class with {count} tests and another class")
+
+
+def test_picked_tests_run_alone_in_their_classs_order():
+    path, cls, tests = a_class_with_tests()
+    # Slow tests, so running two alone costs less than the class whole. Auryn's
+    # order is not the class's; a parametrized case names its test.
+    slow = {path: 100_000}
+    out = split.selected([f"{path}::{cls}::{tests[2]}", f"{path}::{cls}::{tests[0]}[case]"], slow)
+    picked = [f"{path}::{cls}::{tests[0]}", f"{path}::{cls}::{tests[2]}"]
+    assert out[path] == picked
+    [shard] = split.pack(list(reversed(picked)), slow, 10**9)
+    assert shard["files"] == picked
+
+
+def test_the_selection_uses_the_release_durations(tmp_path):
+    # Through the script, which reads tests/flow/durations.json: the class runs
+    # whole exactly when running its picked tests alone would cost more.
+    path, cls, tests = a_class_with_tests()
+    units = split.collected_units(path)
+    file_tests = sum(split.test_count(t) for _, t in units.values())
+    seconds = split.durations()["release"][path]
+    lines = [f"{path}::{cls}::{t}" for t in tests[:2]]
+    alone = split.alone_is_cheaper(tests[:2], units[cls][1], seconds, file_tests)
+    expected = lines if alone else [f"{path}::{cls}"]
+    assert selection(tmp_path, *lines)["test_files"] == expected
+
+
+def test_a_class_runs_whole_when_that_costs_less_than_its_picked_tests_alone():
+    path, cls, tests = a_class_with_tests()
+    n = len(split.collected_units(path)[cls][1])
+    file_tests = sum(split.test_count(t) for _, t in split.collected_units(path).values())
+    lines = [f"{path}::{cls}::{t}" for t in tests[:-1]]  # all but one
+    # Fast tests: starting each alone costs more than the class whole.
+    fast = {path: file_tests * 0.1}
+    assert split.selected(lines, fast)[path] == [f"{path}::{cls}"]
+    # Slow tests: running all but one alone still costs more than the class whole
+    # when n - 1 > n * t / (t + ALONE_SECONDS) + ...; one slow test alone costs less.
+    slow = {path: file_tests * 1000}
+    assert split.selected(lines[:1], slow)[path] == [lines[0]]
+    assert split.alone_is_cheaper(tests[:1], tests, 1000 * file_tests, file_tests)
+    assert not split.alone_is_cheaper(tests[: n - 1], tests, 0.1 * file_tests, file_tests)
+
+
+def test_a_test_the_class_does_not_define_itself_runs_the_class_whole():
+    path, cls, tests = a_class_with_tests()
+    slow = {path: 100_000}
+    out = split.selected([f"{path}::{cls}::{tests[0]}", f"{path}::{cls}::test_inherited"], slow)
+    assert out[path] == [f"{path}::{cls}"]
+
+
+def test_every_test_of_a_class_runs_the_class_whole_and_every_class_the_file():
+    path, cls, tests = a_class_with_tests()
+    slow = {path: 100_000}
+    assert split.selected([f"{path}::{cls}::{t}" for t in tests], slow)[path] == [f"{path}::{cls}"]
+    units = split.collected_units(path)
+    lines = [f"{path}::{u}::{t}" for u, (_, own) in units.items() for t in own]
+    lines += [f"{path}::{u}" for u, (_, own) in units.items() if not own]
+    assert split.selected(lines, slow)[path] == [path]
+
+
+def test_a_class_named_whole_runs_whole_with_its_tests_named_too():
+    path, cls, tests = a_class_with_tests()
+    slow = {path: 100_000}
+    out = split.selected([f"{path}::{cls}::{tests[0]}", f"{path}::{cls}"], slow)
+    assert out[path] == [f"{path}::{cls}"]
+
+
+def test_a_test_alone_costs_its_share_and_its_start():
+    path, cls, tests = a_class_with_tests()
+    file_tests = sum(split.test_count(t) for _, t in split.collected_units(path).values())
+    [shard] = split.pack([f"{path}::{cls}::{tests[0]}"], {path: 1000}, 10_000)
+    assert shard["seconds"] == round(1000 / file_tests + split.ALONE_SECONDS)
 
 
 def test_smaller_shards_make_more_of_them():
@@ -384,7 +469,10 @@ with open({str(seen)!r}, "a") as f:
             [
                 "tests/flow/a.py::testA1",
                 "tests/flow/b.py",
+                "tests/flow/a.py::testA3::test01",
                 "tests/flow/a.py::testA2",
+                "tests/flow/a.py::testA3::test02",
+                "tests/flow/a.py::testA1::test09",  # its class runs: not alone too
                 "tests/flow/c.py::testC",
                 "tests/flow/c.py",
             ]
@@ -411,73 +499,307 @@ with open({str(seen)!r}, "a") as f:
     runs = [json.loads(line) for line in seen.read_text().splitlines()]
     assert runs == [
         [None, ["tests/flow/a.py::testA1", "tests/flow/a.py::testA2"]],
+        [None, ["tests/flow/a.py::testA3::test01"]],  # each test alone
+        [None, ["tests/flow/a.py::testA3::test02"]],
         ["tests/flow/b.py", None],
         ["tests/flow/c.py", None],  # named whole too: it runs whole
     ]
     files = json.loads(results.read_text())["files"]
-    assert [(f["file"], f["classes"]) for f in files] == [
-        ("tests/flow/a.py", ["testA1", "testA2"]),
-        ("tests/flow/b.py", None),
-        ("tests/flow/c.py", None),
+    assert [(f["file"], f["classes"], f["alone"]) for f in files] == [
+        ("tests/flow/a.py", ["testA1", "testA2"], False),
+        ("tests/flow/a.py", ["testA3::test01"], True),
+        ("tests/flow/a.py", ["testA3::test02"], True),
+        ("tests/flow/b.py", None, False),
+        ("tests/flow/c.py", None, False),
     ]
 
 
-def test_a_class_without_coverage_is_listed_without_a_report_so_pull_requests_run_it(
-    tmp_path, monkeypatch
+def run_alone_and_class(tmp_path, monkeypatch, class_passes):
+    """run_shard.main() on one test picked alone, with a flow.sh that fails the
+    test alone and passes or fails its class; (exit status, runs, results, log)."""
+    seen = tmp_path / "seen.jsonl"
+    fake_flow_sh(
+        tmp_path,
+        f"""
+import json, os, sys
+tests = open(os.environ["TESTS_FILE"]).read().split()
+with open({str(seen)!r}, "a") as f:
+    f.write(json.dumps(tests) + "\\n")
+sys.exit(0 if tests == ["tests/flow/a.py::testA"] and {class_passes!r} else 1)
+""",
+    )
+    monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(shard_runner, "Services", lambda args: None)
+    monkeypatch.setenv("SHARD_FILES", json.dumps(["tests/flow/a.py::testA::test03"]))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    results = tmp_path / "results.json"
+    monkeypatch.setattr(sys, "argv", ["run_shard.py", "--name", "shard", "--results",
+                                      str(results), "--logs", str(tmp_path / "logs")])
+    with pytest.raises(SystemExit) as exit_:
+        shard_runner.main()
+    runs = [json.loads(line) for line in seen.read_text().splitlines()]
+    return exit_.value.code, runs, json.loads(results.read_text())["files"]
+
+
+def test_a_test_that_fails_alone_and_passes_with_its_class_does_not_fail_the_shard(
+    tmp_path, monkeypatch, capsys
 ):
-    # Folders as tests/infra/class_coverage.py leaves them: profiles named by
-    # the order they were filed, and the class's id. testB shut its server down
-    # and wrote no profile.
-    per_class = tmp_path / "per-class"
-    for folder, profile in (
-        ("a--testA", "3-x.profraw"),
-        ("a--testB", None),
-        ("b--testC", "1-y.profraw"),
-    ):
-        (per_class / folder).mkdir(parents=True)
-        (per_class / folder / "id").write_text(folder.replace("--", ".py::") + "\n")
-        if profile:
-            (per_class / folder / profile).write_bytes(b"")
-    # Stand-ins for llvm-profdata (writes its -o file) and llvm-cov (one record).
+    code, runs, files = run_alone_and_class(tmp_path, monkeypatch, class_passes=True)
+    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA"]]
+    assert [(f["classes"], f["result"]) for f in files] == [
+        (["testA::test03"], shard_runner.NEEDS_CLASS),
+        (["testA"], "passed"),
+    ]
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "::warning title=testA%3A%3Atest03::tests/flow/a.py::testA::test03 fails alone" in out
+    assert "::error" not in out
+
+
+def test_a_test_that_fails_alone_and_with_its_class_fails_the_shard(tmp_path, monkeypatch, capsys):
+    code, runs, files = run_alone_and_class(tmp_path, monkeypatch, class_passes=False)
+    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA"]]
+    assert [f["result"] for f in files] == ["failed", "failed"]
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "test03 failed alone, and its class failed" in out
+    assert "::warning" not in out
+
+
+def fake_llvm(tmp_path, monkeypatch, module):
+    """Stand-ins for llvm-profdata (writes its -o file, listing its inputs) and
+    llvm-cov (one record per input the profile lists)."""
     profdata, cov = tmp_path / "profdata", tmp_path / "cov"
-    profdata.write_text('#!/bin/sh\nfor a; do last="$a"; done; : > "$last"\n')
-    cov.write_text(f"#!/bin/sh\nprintf 'SF:{class_lcov.ROOT}/graph/src/x.rs\\nend_of_record\\n'\n")
+    profdata.write_text(
+        '#!/bin/sh\nout=""; ins=""\n'
+        'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift;; merge|-sparse) ;; '
+        '*) ins="$ins $(basename "$1")";; esac; shift; done\necho "$ins" > "$out"\n'
+    )
+    cov.write_text(
+        "#!/bin/sh\nfor a; do case \"$a\" in *.profdata) p=\"$a\";; esac; done\n"
+        f"for f in $(cat \"$p\"); do printf 'SF:{per_test_lcov.ROOT}/graph/src/%s.rs\\nend_of_record\\n' \"$f\"; done\n"
+    )
     profdata.chmod(0o755)
     cov.chmod(0o755)
-    monkeypatch.setattr(class_lcov, "PROFDATA", str(profdata))
-    monkeypatch.setattr(class_lcov, "COV", str(cov))
+    monkeypatch.setattr(module, "PROFDATA", str(profdata))
+    if hasattr(module, "COV"):
+        monkeypatch.setattr(module, "COV", str(cov))
+
+
+def test_a_tests_report_is_its_own_coverage_and_its_classs_shared_part(tmp_path, monkeypatch):
+    # Folders as tests/infra/per_test_coverage.py leaves them: profiles named by
+    # the order they were filed, ids, the shared part of each class. testB's
+    # test02 is incomplete (it stopped a server that wrote no profile); testC's
+    # servers wrote nothing at all.
+    per_test = tmp_path / "per-test"
+    layout = {
+        "a--testA/_shared": ["0.profdata", "5.profdata"],
+        "a--testA/test01": ["1.profdata"],
+        "a--testA/test02": ["3-falkordb-9-1.profraw"],
+        "a--testB/_shared": ["6.profdata"],
+        "a--testB/test01": ["7.profdata"],
+        "a--testB/test02": ["8.profdata"],
+        "c--testC/test01": [],
+    }
+    for folder, profiles in layout.items():
+        (per_test / folder).mkdir(parents=True)
+        for profile in profiles:
+            (per_test / folder / profile).write_text("")
+        unit, _, test = folder.partition("/")
+        (per_test / unit / "id").write_text(unit.replace("--", ".py::") + "\n")
+        if test != "_shared":
+            (per_test / folder / "id").write_text(unit.replace("--", ".py::") + f"::{test}\n")
+    (per_test / "a--testB/test02/incomplete").write_text("x stopped and wrote no profile\n")
+    fake_llvm(tmp_path, monkeypatch, per_test_lcov)
     out = tmp_path / "out"
-    monkeypatch.setattr(sys, "argv", ["class_lcov.py", str(per_class), "module.so", str(out)])
-    class_lcov.main()
-    # The covered classes in the order they ran, then the uncovered one, which
-    # has no report: tests/flow/auryn_runner.py fails it, and Auryn records it
-    # as failed, which pull requests run.
-    assert (out / "ids.txt").read_text().split() == ["b.py::testC", "a.py::testA", "a.py::testB"]
-    assert sorted(p.name for p in out.glob("*.info")) == ["a--testA.info", "b--testC.info"]
-    assert (out / "a--testA.info").read_text() == "SF:graph/src/x.rs\nend_of_record\n"
+    monkeypatch.setattr(sys, "argv", ["per_test_lcov.py", str(per_test), "module.so", str(out)])
+    per_test_lcov.main()
+    # The covered tests in the order their bodies ran, then those without a
+    # report, which tests/flow/auryn_runner.py fails: pull requests run them.
+    assert (out / "ids.txt").read_text().split() == [
+        "a.py::testA::test01", "a.py::testA::test02", "a.py::testB::test01",
+        "a.py::testB::test02", "c.py::testC::test01",
+    ]
+    assert sorted(p.name for p in out.glob("*.info")) == [
+        "a.py--testA--test01.info", "a.py--testA--test02.info", "a.py--testB--test01.info"]
+    # A test's report: its own profiles and its class's shared part, nothing of
+    # another test's.
+    def files_in(name):
+        return sorted(line[len("SF:graph/src/"):-len(".rs")]
+                      for line in (out / name).read_text().splitlines() if line.startswith("SF:"))
+    assert files_in("a.py--testA--test01.info") == ["0.profdata", "1.profdata", "5.profdata"]
+    assert files_in("a.py--testA--test02.info") == ["0.profdata", "3-falkordb-9-1.profraw", "5.profdata"]
+    assert files_in("a.py--testB--test01.info") == ["6.profdata", "7.profdata"]
 
 
-def test_auryn_records_a_class_or_a_file_without_coverage_as_failed(tmp_path, monkeypatch, capsys):
-    # What main's coverage job leaves for a.py: its classes' ids, and a report for
-    # testA only (testB wrote no counters). b.py's job failed: nothing at all.
+class FakeServer:
+    """A server as tests/infra/local.py's _LIVE_PROCS holds it; `profile_dir` is
+    where its coverage profile goes when it dumps or stops."""
+
+    def __init__(self, name, pid, profile_dir, replica=False):
+        self.name, self.pid, self.host, self.port = name, pid, "127.0.0.1", pid
+        self.profile_dir, self.replica, self.alive, self.dumps = profile_dir, replica, True, 0
+
+    def poll(self):
+        return None if self.alive else 0
+
+    def write_profile(self):
+        (self.profile_dir / f"falkordb-{self.pid}-{self.dumps}.profraw").write_text("")
+        self.dumps += 1
+
+    def stop(self, writes_profile=True):
+        self.alive = False
+        if writes_profile:
+            self.write_profile()
+
+
+class ReadOnlyError(Exception):
+    """As redis-py raises it for a replica's READONLY: the code is not in the message."""
+
+
+def fake_client(servers):
+    by_port = {s.port: s for s in servers}
+
+    class Client:
+        def __init__(self, host, port):
+            self.server = by_port[port]
+
+        def execute_command(self, *args):
+            assert args == ("GRAPH.DEBUG", "COVERAGE_DUMP")
+            if self.server.replica:
+                raise ReadOnlyError("You can't write against a read only replica.")
+            if not self.server.alive:
+                raise ConnectionError("Connection refused")
+            self.server.write_profile()
+
+        def close(self):
+            pass
+
+    return Client
+
+
+def harness(tmp_path, monkeypatch, servers):
+    """per_test_coverage's three hooks, as tests/infra/local.py calls them."""
+    profiles = tmp_path / "profraw"
+    out = tmp_path / "per-test"
+    monkeypatch.setattr(coverage, "PER_TEST_DIR", str(out))
+    monkeypatch.setattr(coverage, "_ran", set())
+    monkeypatch.setattr(coverage, "_body", {})
+    monkeypatch.setattr(coverage, "_clients", {})
+    monkeypatch.setattr(coverage, "_seq", itertools.count())
+    fake_llvm(tmp_path, monkeypatch, coverage)
+    client = fake_client(servers)
+    return out, {
+        "before": lambda n: coverage.before_call(n, servers, str(profiles), client),
+        "after": lambda n: coverage.after_call(n, servers, str(profiles), client),
+        "finish": lambda n: coverage.after_test(n, str(profiles)),
+    }
+
+
+def merged(folder):
+    """The raw profiles each .profdata in `folder` merged, by the fake llvm-profdata."""
+    return sorted(name for p in folder.glob("*.profdata") for name in p.read_text().split())
+
+
+def test_each_tests_body_is_filed_apart_from_what_its_class_runs_around_it(tmp_path, monkeypatch):
+    profiles = tmp_path / "profraw"
+    profiles.mkdir()
+    primary = FakeServer("primary", 11, profiles)
+    replica = FakeServer("replica", 12, profiles, replica=True)
+    servers = [primary, replica]
+    out, hook = harness(tmp_path, monkeypatch, servers)
+    t1, t2 = "tests/flow/test_x.py::testX::test01[a]", "tests/flow/test_x.py::testX::test02"
+    primary.write_profile()  # start-up and class set-up, before any dump: falkordb-11-0
+    hook["before"](t1)  # dumps falkordb-11-1; the replica refuses, which is fine
+    hook["after"](t1)  # falkordb-11-2: test01's body
+    hook["finish"](t1)
+    hook["before"](t2)  # falkordb-11-3: test01's tear-down, test02's set-up
+    hook["after"](t2)  # falkordb-11-4
+    primary.stop()  # class tear-down: falkordb-11-5
+    replica.stop()  # its whole run, written when it stops: falkordb-12-0
+    hook["finish"](t2)
+    unit = out / "tests_flow_test_x.py--testX"
+    assert (unit / "id").read_text() == "tests/flow/test_x.py::testX\n"
+    assert (unit / "test01" / "id").read_text() == "tests/flow/test_x.py::testX::test01\n"
+    assert merged(unit / "_shared") == ["0-falkordb-11-0.profraw", "0-falkordb-11-1.profraw",
+                                        "2-falkordb-11-3.profraw", "4-falkordb-11-5.profraw",
+                                        "4-falkordb-12-0.profraw"]
+    assert merged(unit / "test01") == ["1-falkordb-11-2.profraw"]
+    assert merged(unit / "test02") == ["3-falkordb-11-4.profraw"]
+    assert not list(out.rglob("*.profraw")), "merged profiles are removed"
+    assert not list(out.rglob("incomplete"))
+
+
+def test_a_test_whose_coverage_may_be_missing_is_marked_incomplete(tmp_path, monkeypatch):
+    profiles = tmp_path / "profraw"
+    profiles.mkdir()
+    primary = FakeServer("primary", 21, profiles)
+    killed = FakeServer("killed", 22, profiles)
+    out, hook = harness(tmp_path, monkeypatch, [primary, killed])
+    t1, t2, t3 = (f"tests/flow/test_y.py::testY::test0{i}" for i in (1, 2, 3))
+    hook["before"](t1)
+    killed.stop(writes_profile=False)  # killed during the body: its counters are lost
+    hook["after"](t1)
+    hook["finish"](t1)
+    hook["finish"](t2)  # skipped: its body never ran
+    hook["before"](t3)
+    hook["after"](t3)
+    hook["finish"](t3)
+    unit = out / "tests_flow_test_y.py--testY"
+    assert "killed stopped during the test and wrote no profile" in (unit / "test01" / "incomplete").read_text()
+    assert "did not run its body" in (unit / "test02" / "incomplete").read_text()
+    assert not (unit / "test03" / "incomplete").exists()
+
+
+def test_a_server_stopped_during_a_body_that_wrote_its_profile_is_the_tests(tmp_path, monkeypatch):
+    profiles = tmp_path / "profraw"
+    profiles.mkdir()
+    restarted = FakeServer("primary", 31, profiles)
+    out, hook = harness(tmp_path, monkeypatch, [restarted])
+    t = "tests/flow/test_z.py::test_z"  # a function outside any class: its own unit
+    hook["before"](t)
+    restarted.stop()  # writes falkordb-31-1 as it stops
+    hook["after"](t)
+    hook["finish"](t)
+    unit = out / "tests_flow_test_z.py--test_z"
+    assert merged(unit / "test_z") == ["1-falkordb-31-1.profraw"]
+    assert not (unit / "test_z" / "incomplete").exists()
+
+
+def test_the_raw_profiles_stay_when_they_cannot_be_merged(tmp_path, monkeypatch):
+    profiles = tmp_path / "profraw"
+    profiles.mkdir()
+    server = FakeServer("primary", 41, profiles)
+    out, hook = harness(tmp_path, monkeypatch, [server])
+    monkeypatch.setattr(coverage, "PROFDATA", str(tmp_path / "no-such-tool"))
+    t = "tests/flow/test_w.py::testW::test01"
+    hook["before"](t)
+    hook["after"](t)
+    assert [p.name for p in (out / "tests_flow_test_w.py--testW" / "test01").glob("*.profraw")] == [
+        "1-falkordb-41-1.profraw"]
+
+
+def test_auryn_records_a_test_or_a_file_without_coverage_as_failed(tmp_path, monkeypatch, capsys):
+    # What main's coverage job leaves for a.py: its tests' ids, and a report for
+    # test01 only (test02 is incomplete). b.py's job failed: nothing at all.
     lcov = tmp_path / "lcov"
     (lcov / "a").mkdir(parents=True)
-    (lcov / "a" / "ids.txt").write_text("tests/flow/a.py::testA\ntests/flow/a.py::testB\n")
-    (lcov / "a" / "tests_flow_a.py--testA.info").write_text("SF:graph/src/x.rs\nend_of_record\n")
+    (lcov / "a" / "ids.txt").write_text("tests/flow/a.py::testA::test01\ntests/flow/a.py::testA::test02\n")
+    (lcov / "a" / "tests_flow_a.py--testA--test01.info").write_text("SF:graph/src/x.rs\nend_of_record\n")
     monkeypatch.setenv("FLOW_LCOV_DIR", str(lcov))
     monkeypatch.setattr(auryn_runner, "flow_files", lambda: ["tests/flow/a.py", "tests/flow/b.py"])
     auryn_runner.list_tests()
     assert capsys.readouterr().out.split() == [
-        "tests/flow/a.py::testA",
-        "tests/flow/a.py::testB",
-        "tests/flow/b.py",  # no class ids: listed whole
+        "tests/flow/a.py::testA::test01",
+        "tests/flow/a.py::testA::test02",
+        "tests/flow/b.py",  # no test ids: listed whole
     ]
     out = tmp_path / "out.info"
-    auryn_runner.run("tests/flow/a.py::testA", str(out))
+    auryn_runner.run("tests/flow/a.py::testA::test01", str(out))
     assert out.read_text() == "SF:graph/src/x.rs\nend_of_record\n"
     # No report: the run fails, Auryn records the test as failed, and pull
     # requests run it.
-    for test_id in ("tests/flow/a.py::testB", "tests/flow/b.py"):
+    for test_id in ("tests/flow/a.py::testA::test02", "tests/flow/b.py"):
         with pytest.raises(SystemExit) as exit_:
             auryn_runner.run(test_id, str(out))
         assert exit_.value.code

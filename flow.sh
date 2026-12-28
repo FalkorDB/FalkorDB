@@ -60,12 +60,12 @@ if [[ "${FALKORDB_USE_SERVICE:-}" != "" || "${EXISTING_ENV:-}" == "1" ]]; then
   fi
   PARALLELISM=1
 fi
-# Per-class coverage (tests/infra/class_coverage.py) forces serial as well:
-# after each test it files every profile in the one profile folder under that
-# test's class, so a second worker's profiles would land in the wrong class.
-if [[ "${FLOW_COVERAGE_PER_CLASS:-}" != "" ]]; then
+# Per-test coverage (tests/infra/per_test_coverage.py) forces serial as well:
+# around each test it files every profile in the one profile folder under that
+# test, so a second worker's profiles would land in the wrong test.
+if [[ "${FLOW_COVERAGE_PER_TEST:-}" != "" ]]; then
   if [[ "${PARALLELISM:-1}" != 1 ]]; then
-    echo "flow.sh: per-class coverage files profiles by the running class; forcing PARALLELISM=1" >&2
+    echo "flow.sh: per-test coverage files profiles by the running test; forcing PARALLELISM=1" >&2
   fi
   PARALLELISM=1
 fi

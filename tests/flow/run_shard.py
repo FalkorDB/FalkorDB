@@ -5,9 +5,17 @@ A shard is a list of flow test files that one CI job runs, so the job's
 start-up (runner, container, checkout) is paid once per shard instead of once
 per file. tests/flow/test_matrix_split.py packs the shards; this script runs
 one of them. The files come as a JSON array in $SHARD_FILES. An entry may name
-a test class in a file (`tests/flow/test_x.py::testX`) instead of the whole
-file: the classes a pull request's change can reach. The entries of one file
-run together, as that file's one `./flow.sh` run and one row of the results.
+a test class in a file (`tests/flow/test_x.py::testX`) or a test
+(`tests/flow/test_x.py::testX::test01`) instead of the whole file: what a pull
+request's change can reach. The classes of one file run together, as one
+`./flow.sh` run and one row of the results; each test runs alone, in a
+`./flow.sh` run and a row of its own, with its class's set-up.
+
+A test that fails alone is run again with its whole class, right after. If the
+class passes, the test needs an earlier test of its class (it passes after
+them, and fails without): the change did not break it, so its row shows
+"needs its class", with a warning, and does not fail the shard. If the class
+fails too, both rows fail.
 
 Each file keeps what it had as a job of its own: its own `./flow.sh` run with
 FAIL_FAST, its own exit status and its own timeout (--file-timeout). A failed
@@ -58,6 +66,17 @@ import time
 import xml.etree.ElementTree as ET
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# The result of a test that failed alone and passed with its class.
+NEEDS_CLASS = "needs its class"
+
+
+def annotation_property(value):
+    """`value` as a workflow command's property (`title=`): GitHub ends the
+    properties at the first `::`, so `:` and `,` are escaped, with `%` first."""
+    for char, code in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A"), (":", "%3A"), (",", "%2C")):
+        value = value.replace(char, code)
+    return value
 FLOW_LOGS = os.path.join(REPO_ROOT, "tests", "flow", "logs")
 
 # How long a restarted server and its replica get to answer and link again.
@@ -286,24 +305,37 @@ def counts(junit):
 
 def runs(entries):
     """$SHARD_FILES' entries as `./flow.sh` runs, in the order their files first
-    come: [(file, its classes' node ids, or None to run the whole file)]. A
-    file that is also named whole runs whole."""
-    order, classes = [], {}
+    come: [{"file", "nodeids": None to run the whole file, "alone": a test run
+    alone}]. A file's classes run together, before its tests, each alone; a file
+    that is also named whole runs whole."""
+    order, classes, tests = [], {}, {}
     for entry in entries:
-        path, _, unit = entry.partition("::")
+        path, _, rest = entry.partition("::")
         if path not in classes:
             order.append(path)
-            classes[path] = []
-        if classes[path] is not None:
-            if unit:
-                classes[path].append(entry)
-            else:
-                classes[path] = None
-    return [(path, classes[path]) for path in order]
+            classes[path], tests[path] = [], []
+        if classes[path] is None:
+            continue
+        if not rest:
+            classes[path] = None
+        elif "::" in rest:
+            tests[path].append(entry)
+        else:
+            classes[path].append(entry)
+    out = []
+    for path in order:
+        if classes[path] is None:
+            out.append({"file": path, "nodeids": None, "alone": False})
+            continue
+        if classes[path]:
+            out.append({"file": path, "nodeids": classes[path], "alone": False})
+        out += [{"file": path, "nodeids": [t], "alone": True} for t in tests[path]
+                if t.rsplit("::", 1)[0] not in classes[path]]
+    return out
 
 
 def run_file(path, timeout, junit, shard, nodeids=None):
-    """Run one file with ./flow.sh, or only `nodeids`, some of its classes.
+    """Run one file with ./flow.sh, or only `nodeids`, some of its classes or one test.
     Returns (exit code or None on timeout, seconds).
 
     A timeout is annotated as it happens, before the up to two minutes of
@@ -378,9 +410,11 @@ def stop_group(proc, grace):
         log(f"a process of the stopped file is still there after {KILL_WAIT_SECONDS} s")
 
 
-def keep_logs(path, logs_dir):
-    """Move this file's tests/flow/logs out before the next flow.sh empties it."""
-    dest = os.path.join(logs_dir, os.path.basename(path)[:-3])
+def keep_logs(path, logs_dir, part=None):
+    """Move this file's tests/flow/logs out before the next flow.sh empties it;
+    `part` names the class or test the run was, when it was not the whole file."""
+    name = os.path.basename(path)[:-3] + (f"--{part.replace('::', '--')}" if part else "")
+    dest = os.path.join(logs_dir, name)
     os.makedirs(dest, exist_ok=True)
     if os.path.isdir(FLOW_LOGS):
         for name in os.listdir(FLOW_LOGS):
@@ -391,13 +425,14 @@ def keep_logs(path, logs_dir):
 # ── the shard ───────────────────────────────────────────────────────────────
 
 def summary(name, results, restarts, broken):
-    icon = {"passed": "✅", "failed": "❌", "timeout": "⏱️", "skipped": "⚠️", "not run": "⛔"}
+    icon = {"passed": "✅", "failed": "❌", "timeout": "⏱️", "skipped": "⚠️", "not run": "⛔",
+            NEEDS_CLASS: "⚠️"}
     lines = [f"### {name}", "",
              "| File | Result | Passed | Failed | Skipped | Seconds |",
              "|---|---|---:|---:|---:|---:|"]
     for r in results:
         failed = (r["failed"] or 0) + (r["errors"] or 0)
-        only = f" ({', '.join(r['classes'])})" if r.get("classes") else ""
+        only = f" ({', '.join(r['classes'])}{', alone' if r.get('alone') else ''})" if r.get("classes") else ""
         lines.append(f"| `{r['file']}`{only} | {icon.get(r['result'], '')} {r['result']} | "
                      f"{r['passed'] if r['passed'] is not None else ''} | "
                      f"{failed if r['passed'] is not None else ''} | "
@@ -430,6 +465,7 @@ def main():
     files = runs(json.loads(os.environ["SHARD_FILES"]))
     if not files:
         raise SystemExit("error: SHARD_FILES is empty")
+    total = len(files)
     os.makedirs(args.logs, exist_ok=True)
     services = Services(args) if args.services else None
     results, restarts, broken = [], [], None
@@ -438,10 +474,16 @@ def main():
         if why:
             broken = f"the servers were not ready before the first file: {why}"
     tmp = tempfile.mkdtemp(prefix="shard-")
-    for i, (path, nodeids) in enumerate(files):
+    i = -1
+    while i + 1 < len(files):
+        i += 1
+        run = files[i]
+        path, nodeids = run["file"], run["nodeids"]
         r = {"file": path, "classes": [n.split("::", 1)[1] for n in nodeids] if nodeids else None,
-             "result": "not run", "exit_code": None, "passed": None,
+             "alone": run["alone"], "result": "not run", "exit_code": None, "passed": None,
              "failed": None, "errors": None, "skipped": None, "seconds": 0}
+        if "rerun_of" in run:
+            r["rerun_of"] = run["rerun_of"]
         results.append(r)
         if broken:
             continue
@@ -468,15 +510,33 @@ def main():
         else:
             r["result"] = "passed"
 
+        if run.get("rerun_of") is not None:
+            alone = results[run["rerun_of"]]
+            if r["result"] in ("passed", "skipped"):
+                alone["result"] = NEEDS_CLASS
+                log(f"::warning title={annotation_property(alone['classes'][0])}::"
+                    f"{path}::{alone['classes'][0]} fails "
+                    f"alone and passes after the earlier tests of its class: it needs one of "
+                    f"them, so this change did not break it ({args.name})")
+        elif run["alone"] and r["result"] == "failed":
+            # Run the class whole, right after: does the test only need its class?
+            files.insert(i + 1, {"file": path, "nodeids": [nodeids[0].rsplit("::", 1)[0]],
+                                 "alone": False, "rerun_of": len(results) - 1})
+
         if r["result"] in ("failed", "timeout"):
-            dest = keep_logs(path, args.logs)
+            dest = keep_logs(path, args.logs, ", ".join(r["classes"]) if r["classes"] else None)
             if services:
                 try:
                     services.logs_since(since, dest)
                 except Exception as e:  # noqa: BLE001 - the logs are extra; the result is not
                     log(f"{path}: the servers' logs could not be saved: {e}")
-            if code is not None:  # a timeout was annotated when it happened
+            if code is not None and not (run["alone"] and i + 1 < len(files)
+                                         and files[i + 1].get("rerun_of") == len(results) - 1):
+                # a timeout was annotated when it happened; a test that failed
+                # alone is annotated once its class has run
                 log(f"::error title={path}::{path} failed (exit {code}) in {args.name}")
+            elif code is not None:
+                log(f"{path}::{r['classes'][0]} failed alone; running its class")
 
         if services:
             why = services.check(path)
@@ -500,7 +560,16 @@ def main():
     else:
         log(table)
     bad = [r["file"] for r in results if r["result"] in ("failed", "timeout", "not run")]
-    log(f"{len(files) - len(bad)} of {len(files)} files passed or skipped"
+    # a test that failed alone is annotated here, with what its class did
+    for n, r in enumerate(results):
+        if r.get("alone") and r["result"] == "failed":
+            rerun = next((x for x in results if x.get("rerun_of") == n), None)
+            with_class = (f"and its class {rerun['result']}" if rerun and rerun["result"] != "not run"
+                          else "and its class did not run")
+            log(f"::error title={r['file']}::{r['file']}::{r['classes'][0]} failed alone, "
+                f"{with_class}, in {args.name}")
+    log(f"{len(results) - len(bad)} of {len(results)} runs passed or skipped"
+        + (f" ({total} planned)" if total != len(results) else "")
         + (f"; not passed: {' '.join(bad)}" if bad else ""))
     # `broken` fails the shard even when every file passed: after the last
     # file there is none left to mark "not run", and the servers still broke.

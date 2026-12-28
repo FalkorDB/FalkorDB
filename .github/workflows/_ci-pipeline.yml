@@ -186,10 +186,11 @@ jobs:
             echo "Every flow test file runs." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Only flow tests. Auryn knows them as test classes,
-          # `tests/flow/test_x.py::testX` (.auryn/tests.toml), or, for a file
-          # whose coverage job failed on main, as the file alone, which then
-          # runs whole. The matrix split runs the classes picked in a file
+          # Only flow tests. Auryn knows them as test functions,
+          # `tests/flow/test_x.py::testX::test01` (.auryn/tests.toml), or, for
+          # a file whose coverage job failed on main, as the file alone, which
+          # then runs whole. The matrix split runs each picked test alone, or
+          # its class whole when that costs less
           # (tests/flow/test_matrix_split.py --only).
           # A flow test file this pull request adds, renames or edits runs
           # whole: Auryn has no coverage of a new class, nor of a test the
@@ -204,15 +205,18 @@ jobs:
           python3 tests/flow/test_matrix_split.py --only "$RUNNER_TEMP/selected.txt" 2>/dev/null \
             | sed -n 's/^test_files=//p' > "$RUNNER_TEMP/entries.json"
           jq -r '([.[] | select(contains("::") | not)] | length) as $whole
-                 | [.[] | select(contains("::"))] as $classes
-                 | "\($whole) flow test files run whole, and \($classes | length) test classes in \($classes | map(split("::")[0]) | unique | length) more."' \
+                 | [.[] | select(split("::") | length == 2)] as $classes
+                 | [.[] | select(split("::") | length > 2)] as $tests
+                 | ($classes + $tests | map(split("::")[0]) | unique | length) as $files
+                 | "\($whole) flow test files run whole; \($classes | length) test classes and \($tests | length) single tests run from \($files) more."' \
             "$RUNNER_TEMP/entries.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Flow-test file split, shared by the artifact and image vehicles below. One
   # definition; every flow job reads the same buckets. With select_tests, only
-  # what select-tests picked: whole files, and the picked test classes of the
-  # others (`file::Class` entries, which run_shard.py runs one flow.sh per
-  # file); either bucket may be `[]`, and its matrix jobs then skip. Otherwise,
+  # what select-tests picked: whole files, and the picked test classes and
+  # tests of the others (`file::Class` entries, which run_shard.py runs in one
+  # flow.sh per file, and `file::Class::test`, each in a flow.sh of its own);
+  # either bucket may be `[]`, and its matrix jobs then skip. Otherwise,
   # and whenever select-tests did not finish with a selection, every file.
   #
   # The files run in shards, one job each: `shards` holds, per flavour, the
