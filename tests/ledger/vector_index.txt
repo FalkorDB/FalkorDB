@@ -32,5 +32,3 @@
 # line naming it. The file goes when the native index becomes the default.
 #
 # Empty: no path is gated yet.
-tests/flow/test_list.py::testGraphList::test_graph_list  #4312
-tests/flow/test_planted_missing.py::testPlanted::test_never  #4312
