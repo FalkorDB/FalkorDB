@@ -335,6 +335,8 @@ jobs:
       packages: write
       # select-tests (FalkorDB/auryn-test-impact) deletes the graph's older cache entries
       actions: write
+      # select-tests' Auryn telemetry (OIDC); _ci-pipeline grants it to that job alone
+      id-token: write
     with:
       ci_key: ${{ needs.check-files.outputs.ci_key }}
       commit_sha: ${{ github.event.pull_request.head.sha || github.sha }}
