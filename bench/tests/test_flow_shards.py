@@ -124,7 +124,7 @@ def a_file_with_classes(count=3):
     """A flow test file pytest collects at least `count` classes or functions from,
     and their names in the file's order."""
     for path in outputs()["test_files"]:
-        units = split.test_units(path)
+        units = split.collected_units(path)
         if len(units) >= count:
             return path, sorted(units, key=lambda name: units[name][0])
     pytest.fail(f"no flow test file has {count} test classes")
@@ -140,7 +140,7 @@ def test_a_selection_of_classes_runs_those_classes_in_the_files_order(tmp_path):
     # Two classes the file has in the opposite of their names' order: sorting
     # by name would swap them.
     for path in outputs()["test_files"]:
-        units = split.test_units(path)
+        units = split.collected_units(path)
         order = sorted(units, key=lambda name: units[name][0])
         pairs = [(a, b) for i, a in enumerate(order) for b in order[i + 1 :] if a > b]
         if len(units) >= 3 and pairs:
@@ -174,7 +174,7 @@ def test_a_file_named_whole_runs_whole_with_its_classes_named_too(tmp_path):
 
 def test_a_class_costs_its_share_of_its_files_seconds():
     path, units = a_file_with_classes()
-    tests = {name: split.test_units(path)[name][1] for name in units}
+    tests = {name: split.collected_units(path)[name][1] for name in units}
     seconds = {path: 1000}
     for name in units:
         [shard] = split.pack([f"{path}::{name}"], seconds, 10_000)

@@ -46,6 +46,13 @@ def _child_env():
     return env
 
 
+def server_env():
+    """The environment for a server a test starts on its own, outside Env()
+    (tests/flow/common.py `start_local_server`): the harness's, so that under a
+    coverage build its profile lands with the others instead of in its --dir."""
+    return _child_env()
+
+
 def _profile_dir():
     """Where the servers write their coverage profiles (LLVM_PROFILE_FILE's folder)."""
     return os.path.dirname(_child_env().get("LLVM_PROFILE_FILE", ""))

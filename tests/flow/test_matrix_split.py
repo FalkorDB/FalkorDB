@@ -150,7 +150,7 @@ def split_entry(entry):
 
 
 @functools.lru_cache(maxsize=None)
-def test_units(path):
+def collected_units(path):
     """What pytest collects at the top of `path` (pytest.ini: `test*` and
     `Test*` classes, `test*` functions), in the file's order:
     {name: (position, test functions)}. A class counts its own `test*` methods,
@@ -175,7 +175,7 @@ def test_units(path):
 def entry_key(entry):
     """Files in order, and a file's classes in the order the file has them."""
     path, unit = split_entry(entry)
-    return (path, -1 if unit is None else test_units(path).get(unit, (math.inf,))[0])
+    return (path, -1 if unit is None else collected_units(path).get(unit, (math.inf,))[0])
 
 
 def share(entry):
@@ -184,7 +184,7 @@ def share(entry):
     path, unit = split_entry(entry)
     if unit is None:
         return 1
-    units = test_units(path)
+    units = collected_units(path)
     return units[unit][1] / sum(tests for _, tests in units.values())
 
 
@@ -208,7 +208,7 @@ def selected(lines):
     for path, units in picked.items():
         if not os.path.exists(os.path.join(REPO_ROOT, path)):
             continue  # not a test file here: flow_files() drops it anyway
-        if units is None or not units < test_units(path).keys():
+        if units is None or not units < collected_units(path).keys():
             out[path] = [path]
         else:
             out[path] = sorted((f"{path}::{u}" for u in units), key=entry_key)
