@@ -381,7 +381,8 @@ unsafe extern "C" fn graph_aux_load(
     when: i32,
 ) -> i32 {
     if when == raw::Aux::Before as i32 {
-        // BEFORE_RDB: Load UDFs.
+        // BEFORE_RDB: no key of the file has been read yet. Load UDFs.
+        DECODE_STATE.lock().begin_file();
         let Ok(count) = load_unsigned(rdb) else {
             return 1;
         };
@@ -418,9 +419,40 @@ unsafe extern "C" fn graph_aux_load(
         if load_unsigned(rdb).is_err() {
             return 1;
         }
-        finalize_pending_graphs();
-        0
+        finish_loading_graphs()
     }
+}
+
+/// The end of the keyspace in an RDB file, for an `aux_load` callback: installs
+/// the multi-key graphs, and fails the load (1) when one of them lacks a key.
+/// Its own key would otherwise hold an empty graph.
+///
+/// Slices without an own key waiting for them are dropped. C deletes virtual
+/// keys in database 0 only, so the ones it loaded from a file of this module
+/// can stay, and be saved again: next to a graph that is whole without them, or
+/// after the graph was deleted.
+fn finish_loading_graphs() -> i32 {
+    finalize_pending_graphs();
+    let mut decode_state = DECODE_STATE.lock();
+    let mut is_missing_keys = false;
+    for (graph_key, pg) in std::mem::take(&mut decode_state.pending) {
+        let (db, graph_name) = &graph_key;
+        let graph_name = log_text(graph_name.text());
+        if decode_state.placeholders.contains_key(&graph_key) {
+            is_missing_keys = true;
+            log_warning(format!(
+                "Failed loading graph key '{graph_name}': {} of its {} keys are missing (database {db})",
+                pg.keys_remaining, pg.header.key_count,
+            ));
+        } else {
+            log_notice(format!(
+                "Ignored virtual keys of graph '{graph_name}' that no graph key needs (database {db})"
+            ));
+        }
+    }
+    decode_state.placeholders.clear();
+    decode_state.loading_file = false;
+    i32::from(is_missing_keys)
 }
 
 // ---------------------------------------------------------------------------
@@ -1146,7 +1178,7 @@ unsafe extern "C" fn graphmeta_aux_load(
         return 1;
     }
     if when == raw::Aux::After as i32 {
-        finalize_pending_graphs();
+        return finish_loading_graphs();
     }
     0
 }

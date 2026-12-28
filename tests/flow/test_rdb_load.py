@@ -1567,6 +1567,19 @@ class testRdbLoadDamagedVirtualKey():
             "UNWIND range(1, 100) AS i CREATE (:N {v: i})")
         _assert_truncated_load(self.conn, "graphmeta")
 
+    def test_a_damaged_key_of_a_split_graph_exits(self):
+        # The server checks the file again, inside the read that failed: the module
+        # must not wait there for a lock it holds while it reads.
+        self.db.select_graph(MALFORMED_GRAPH).query(
+            f"UNWIND range(1, 100) AS i CREATE (:N {{v: '{'x' * 60000}' + toString(i)}})")
+        rdb = bytearray(_save_graph_rdb(self.conn))
+        _, _, start, _ = rdb_module_values(rdb)[0]
+        chunks = GraphValue(rdb, start, parse=False).chunks
+        assert len(chunks) > 1
+        rdb[chunks[1][0]] = 0xC5                # a string encoding that does not exist
+        exit_code, log = _start_on_rdb(bytes(rdb))
+        assert exit_code == 1, f"exit code {exit_code}: {log[-2000:]}"
+
     def test_a_failed_load_leaves_no_graph_half_built(self):
         # A load assembles a graph saved across keys as its keys arrive. When
         # the load fails part-way, what it assembled has to go with it: the
@@ -1619,3 +1632,177 @@ class testRdbLoadDamagedVirtualKey():
             res = g.ro_query("MATCH (n:N) RETURN count(n), sum(n.v)")
             assert res.result_set == [[100, 5050]], cut
             assert self.conn.keys("*") == [MALFORMED_GRAPH]
+
+
+# ──── A graph saved by C outside database 0 ─────────────────────────────────
+
+class testRdbLoadVirtualKeysInDatabase0():
+    """C saves a graph's virtual keys in database 0, whichever database holds the
+    graph; this module saves them next to the graph. The files here hold the
+    slices this module saved, under keys placed where C puts them."""
+
+    NODES = 100
+    KEYS = 10
+
+    @classmethod
+    def setup_class(cls):
+        _skip_unless_local()
+        # 10 entities a key: the graphs are saved across several keys.
+        cls.env, cls.db = Env(moduleArgs="CMD_INFO no VKEY_MAX_ENTITY_COUNT 10",
+                              enableDebugCommand=True)
+        cls.db0 = cls.env.getConnection()
+        cls.db1 = redis.Redis(connection_pool=redis.ConnectionPool(
+            **{**cls.db0.connection_pool.connection_kwargs, "db": 1}))
+
+    def teardown_method(self):
+        self.db0.flushall()
+
+    def create(self, conn, first, last):
+        conn.execute_command(
+            "GRAPH.QUERY", "g", f"UNWIND range({first}, {last}) AS i CREATE (:N {{v: i}})")
+
+    def slices(self, first=1, last=NODES):
+        """The slices of a graph `g` with nodes `first` to `last`, in the order they are
+        saved in. The rest of the file, before and after its keys, is kept for `load`."""
+        self.db0.flushall()
+        self.create(self.db0, first, last)
+        rdb = _save_graph_rdb(self.db0)
+        values = rdb_module_values(rdb)
+        self.head = rdb[:rdb.index(b"\xfe\x00\xfb")]
+        self.tail = rdb[values[-1][3]:-8]
+        # A value starts with its module type id, 9 bytes, which `key` writes.
+        return [rdb[start + 9:end] for _, _, start, end in values]
+
+    @staticmethod
+    def key(name, graph_slice):
+        """The record of key `name` holding `graph_slice`: the graph's own key when
+        it has the graph's name, a virtual key otherwise."""
+        type_id = module_type_id("graphdata" if name == "g" else "graphmeta", 20)
+        return (b"\x07" + rdb_len_bytes(len(name)) + name.encode()
+                + b"\x81" + type_id.to_bytes(8, "big") + graph_slice)
+
+    def virtual(self, slices, prefix="c"):
+        return [self.key(f"{{g}}g_{prefix}{i}", s) for i, s in enumerate(slices)]
+
+    def load(self, *databases):
+        """Load a file holding `databases`: for each its number and its keys."""
+        rdb = self.head
+        for db, keys in databases:
+            rdb += b"\xfe" + bytes([db]) + b"".join(keys)
+        rdb += self.tail
+        with open(_rdb_path(self.db0), "wb") as f:
+            f.write(rdb + crc64(rdb).to_bytes(8, "little"))
+        self.db0.execute_command("DEBUG", "RELOAD", "NOSAVE")
+
+    def nodes(self, conn):
+        # A node whose slice is missing can still be there, without its value.
+        return conn.execute_command(
+            "GRAPH.RO_QUERY", "g",
+            "MATCH (n:N) RETURN count(n), count(DISTINCT n.v), min(n.v), max(n.v)")[1]
+
+    def test_a_graph_in_another_database_loads(self):
+        slices = self.slices()
+        assert len(slices) == self.KEYS
+        self.load((0, self.virtual(slices[:-1])), (1, [self.key("g", slices[-1])]))
+        assert self.nodes(self.db1) == [[100, 100, 1, 100]]
+        assert self.db1.keys("*") == ["g"]
+        assert self.db0.keys("*") == []
+
+        # It takes writes, and is saved whole from there on.
+        self.create(self.db1, 101, 101)
+        self.db0.execute_command("DEBUG", "RELOAD")
+        assert self.nodes(self.db1) == [[101, 101, 1, 101]]
+
+    def test_a_graph_of_the_same_name_in_database_0_keeps_its_own_data(self):
+        # One saved in a single key, then one saved across keys like the graph of
+        # database 1: its own key comes first, and its last slice completes it.
+        for last in (1005, 1030):
+            other = self.slices(1001, last)
+            slices = self.slices()
+            in_db_0 = [self.key("g", other[0])] + self.virtual(other[1:], "other")
+            self.load((0, in_db_0 + self.virtual(slices[:-1])),
+                      (1, [self.key("g", slices[-1])]))
+            assert self.nodes(self.db0) == [[last - 1000, last - 1000, 1001, last]]
+            assert self.nodes(self.db1) == [[100, 100, 1, 100]]
+
+    def test_virtual_keys_c_left_in_the_database_of_the_graph_are_ignored(self):
+        # C loads a file this module saved, and deletes virtual keys in database 0
+        # only. The ones next to the graph are saved again, and take slices after
+        # C's own virtual keys did: the last slice, then the first ones again.
+        slices = self.slices()
+        again = slices[-1:] + slices[:-1]
+        for left_over in (4, self.KEYS - 1):    # C may split the graph differently
+            for own in (0, 2, left_over):       # where the graph's own key comes
+                keys = self.virtual(again[:left_over + 1], "left")
+                keys[own] = self.key("g", again[own])
+                self.load((0, self.virtual(slices[:-1])), (1, keys))
+                assert self.nodes(self.db1) == [[100, 100, 1, 100]], (left_over, own)
+                assert self.db1.keys("*") == ["g"]
+                assert self.db0.keys("*") == []
+
+        # They stay when C deletes the graph.
+        self.load((1, self.virtual(slices[:-1], "left")))
+        assert self.db1.keys("*") == []
+
+    def test_a_graph_with_a_missing_key_fails_the_load(self):
+        slices = self.slices()
+        own = self.key("g", slices[-1])
+        virtual = self.virtual(slices[:-1])
+        for databases in ([(0, virtual[:-1]), (1, [own])],      # as C saves it
+                          [(1, virtual[:-1] + [own])]):         # as this module does
+            offset = _log_size(self.env)
+            with pytest.raises(ResponseError):
+                self.load(*databases)
+            log = _log_since(self.env, offset)
+            assert f"{FAILED} 'g': 1 of its 10 keys are missing (database 1)" in log, log
+
+        # What the refused loads began does not get into the next one.
+        self.load((0, virtual), (1, [own]))
+        assert self.nodes(self.db1) == [[100, 100, 1, 100]]
+
+    def test_a_missing_key_in_database_0_does_not_reach_a_graph_of_the_same_name(self):
+        # Both graphs have 10 keys, so either could be counted whole with a slice
+        # of the other. The one in database 0 lacks its last.
+        other = self.slices(1001, 1100)
+        slices = self.slices()
+        offset = _log_size(self.env)
+        with pytest.raises(ResponseError):
+            self.load((0, [self.key("g", other[0])] + self.virtual(other[1:-1])),
+                      (1, self.virtual(slices[-1:] + slices[1:-1]) + [self.key("g", slices[0])]))
+        log = _log_since(self.env, offset)
+        assert f"{FAILED} 'g': 1 of its 10 keys are missing (database 0)" in log, log
+
+    def _dump_keys(self, conn, first, last):
+        """Dump every key of a graph `g`, then empty the server: (own, virtual)."""
+        self.db0.flushall()
+        self.create(conn, first, last)
+        assert self.db0.execute_command("GRAPH.DEBUG", "AUX", "START") == 1
+        dumps = {k: conn.dump(k) for k in conn.keys("*")}
+        assert self.db0.execute_command("GRAPH.DEBUG", "AUX", "END") == 0
+        self.db0.flushall()
+        return ("g", dumps.pop("g")), list(dumps.items())
+
+    def test_a_key_restored_before_the_load_is_not_part_of_it(self):
+        # A client restored one key of a graph and never the others.
+        slices = self.slices()
+        _, virtual = self._dump_keys(self.db1, 1, 100)
+        name, dump = virtual[0]
+        self.db1.restore(name, 0, dump)
+        self.load((1, [self.key("g", slices[0])] + self.virtual(slices[1:])))
+        assert self.nodes(self.db1) == [[100, 100, 1, 100]]
+
+    def test_keys_restored_by_a_client_stay_in_their_database(self):
+        # A client moves a graph `g` in each of two databases, key by key, and
+        # restores a key of database 1 while the graph of database 0 lacks one.
+        own_0, virtual_0 = self._dump_keys(self.db0, 1, 30)
+        own_1, virtual_1 = self._dump_keys(self.db1, 1001, 1030)
+        # The file loaded before that says nothing about these keys.
+        self.load((0, [self.key("g", s) for s in self.slices(1, 5)]))
+        self.db0.flushall()
+        for conn, keys in ((self.db0, virtual_0), (self.db1, [own_1] + virtual_1),
+                           (self.db0, [own_0])):
+            for name, dump in keys:
+                conn.restore(name, 0, dump)
+        assert self.db0.execute_command("GRAPH.DEBUG", "AUX", "END") == 0
+        assert self.nodes(self.db0) == [[30, 30, 1, 30]]
+        assert self.nodes(self.db1) == [[30, 30, 1001, 1030]]

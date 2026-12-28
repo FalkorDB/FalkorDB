@@ -223,9 +223,11 @@ pub fn rdb_load_graph(
             decode_state.meta_keys.push((db, key_name.clone()));
         }
 
-        // A graph's virtual keys are always in its own database, so the db
-        // tells apart two graphs of one name that the stream interleaves.
+        // This module saves a graph's virtual keys in the graph's own database,
+        // so the db tells apart two graphs of one name that the stream
+        // interleaves. C saves them in database 0.
         let graph_key = (db, hdr.graph_name.clone());
+        decode_state.claim_slices_from_db_0(&graph_key);
         let is_first_key = !decode_state.pending.contains_key(&graph_key);
 
         if is_first_key {

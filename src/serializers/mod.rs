@@ -108,6 +108,8 @@ pub struct DecodeState {
     /// (a `__placeholder` name prefix) deleted user graphs that chose such a
     /// name, since the name is the client's to pick (#2773).
     pub meta_keys: Vec<DbKey>,
+    /// Whether an RDB file is being loaded, as opposed to single keys being restored.
+    pub loading_file: bool,
 }
 
 pub struct PendingGraph {
@@ -136,6 +138,38 @@ impl DecodeState {
             placeholders: HashMap::new(),
             finalized: HashMap::new(),
             meta_keys: Vec::new(),
+            loading_file: false,
+        }
+    }
+
+    /// The start of an RDB file. A client that restored only some of a graph's keys left
+    /// that graph begun here: it is not part of the file.
+    pub fn begin_file(&mut self) {
+        self.clear();
+        self.loading_file = true;
+    }
+
+    /// Gives `graph_key` the slices of its graph that C saved in database 0.
+    ///
+    /// C creates every graph's virtual keys in database 0, whichever database holds the
+    /// graph. A file holds one database after another, so slices still waiting in database 0
+    /// when a key of another database is read are either C's, or of a graph in database 0
+    /// that lacks a key: the placeholder in its own key is then still without its graph.
+    /// Keys restored one by one come in any order, which says nothing about whose slices
+    /// those are.
+    pub fn claim_slices_from_db_0(
+        &mut self,
+        graph_key: &DbKey,
+    ) {
+        if !self.loading_file || self.pending.contains_key(graph_key) {
+            return;
+        }
+        let in_db_0 = (0, graph_key.1.clone());
+        if self.placeholders.contains_key(&in_db_0) && !self.finalized.contains_key(&in_db_0) {
+            return;
+        }
+        if let Some(slices) = self.pending.remove(&in_db_0) {
+            self.pending.insert(graph_key.clone(), slices);
         }
     }
 
@@ -144,6 +178,7 @@ impl DecodeState {
         self.placeholders.clear();
         self.finalized.clear();
         self.meta_keys.clear();
+        self.loading_file = false;
     }
 }
 
