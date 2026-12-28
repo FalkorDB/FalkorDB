@@ -149,13 +149,7 @@ jobs:
         continue-on-error: true
         uses: FalkorDB/auryn-test-impact@70f9d35e79406b8f3190094458ca7eca88e91c2b # v1.13.1
         with:
-          auryn-version: "1.12.1"
-          # A new graph name builds main's graph from scratch. A cached graph is
-          # re-read only where files changed, so an Auryn upgrade that reads code
-          # differently (1.12.1: functions inside cypher_fn!) reaches the other
-          # files only through a new graph (FalkorDB/Auryn#1352). Same name in
-          # rust-push.yml.
-          graph: ${{ github.repository }}-2
+          auryn-version: "1.13.0"
           runners: flow
           run-all-above: "100000"
           comment: "false"

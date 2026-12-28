@@ -372,8 +372,6 @@ jobs:
         env:
           FLOW_LCOV_DIR: ${{ runner.temp }}/flow-lcov
         with:
-          auryn-version: "1.12.1"
-          # the graph select-tests reads; why it has a name of its own: _ci-pipeline.yml
-          graph: ${{ github.repository }}-2
+          auryn-version: "1.13.0"
           runners: flow
           run-all-above: "0"
