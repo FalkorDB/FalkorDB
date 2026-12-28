@@ -120,6 +120,67 @@ def test_an_empty_selection_leaves_every_bucket_empty(tmp_path):
         assert buckets == {"services": [], "spawn": [], "all": []}
 
 
+def a_file_with_classes(count=3):
+    """A flow test file pytest collects at least `count` classes or functions from,
+    and their names in the file's order."""
+    for path in outputs()["test_files"]:
+        units = split.test_units(path)
+        if len(units) >= count:
+            return path, sorted(units, key=lambda name: units[name][0])
+    pytest.fail(f"no flow test file has {count} test classes")
+
+
+def selection(tmp_path, *lines):
+    selected = tmp_path / "selected.txt"
+    selected.write_text("".join(line + "\n" for line in lines))
+    return outputs("--only", str(selected))
+
+
+def test_a_selection_of_classes_runs_those_classes_in_the_files_order(tmp_path):
+    # Two classes the file has in the opposite of their names' order: sorting
+    # by name would swap them.
+    for path in outputs()["test_files"]:
+        units = split.test_units(path)
+        order = sorted(units, key=lambda name: units[name][0])
+        pairs = [(a, b) for i, a in enumerate(order) for b in order[i + 1 :] if a > b]
+        if len(units) >= 3 and pairs:
+            first, last = pairs[0]
+            break
+    else:
+        pytest.fail("no flow test file has its classes out of name order")
+    # Auryn's order is not the file's, and a test's id names its class.
+    out = selection(tmp_path, f"{path}::{last}", f"{path}::{first}::test01[case]")
+    assert out["test_files"] == [f"{path}::{first}", f"{path}::{last}"]
+    for buckets in out["shards"].values():
+        assert files_of(buckets["all"]) == [f"{path}::{first}", f"{path}::{last}"]
+
+
+def test_a_class_the_file_does_not_define_runs_the_whole_file(tmp_path):
+    path, units = a_file_with_classes()
+    out = selection(tmp_path, f"{path}::{units[0]}", f"{path}::testNoSuchClass")
+    assert out["test_files"] == [path]
+
+
+def test_every_class_of_a_file_runs_the_whole_file(tmp_path):
+    path, units = a_file_with_classes()
+    out = selection(tmp_path, *(f"{path}::{unit}" for unit in units))
+    assert out["test_files"] == [path]
+
+
+def test_a_file_named_whole_runs_whole_with_its_classes_named_too(tmp_path):
+    path, units = a_file_with_classes()
+    assert selection(tmp_path, f"{path}::{units[0]}", path)["test_files"] == [path]
+
+
+def test_a_class_costs_its_share_of_its_files_seconds():
+    path, units = a_file_with_classes()
+    tests = {name: split.test_units(path)[name][1] for name in units}
+    seconds = {path: 1000}
+    for name in units:
+        [shard] = split.pack([f"{path}::{name}"], seconds, 10_000)
+        assert shard["seconds"] == max(round(1000 * tests[name] / sum(tests.values())), 1)
+
+
 def test_smaller_shards_make_more_of_them():
     big = outputs("--shard-seconds", "600")["shards"]["release"]["all"]
     small = outputs("--shard-seconds", "60")["shards"]["release"]["all"]
@@ -296,6 +357,65 @@ def run_main(tmp_path, monkeypatch, services, files=("tests/flow/a.py", "tests/f
     with pytest.raises(SystemExit) as exit_:
         shard_runner.main()
     return exit_.value.code, json.loads(results.read_text())
+
+
+def test_the_classes_of_one_file_run_as_one_flow_sh_run(tmp_path, monkeypatch):
+    # The fake flow.sh records what it was asked to run, as flow.sh reads it:
+    # TEST for a whole file, else the node ids in TESTS_FILE.
+    seen = tmp_path / "seen.jsonl"
+    fake_flow_sh(
+        tmp_path,
+        f"""
+import json, os
+tests = open(os.environ["TESTS_FILE"]).read().split() if "TESTS_FILE" in os.environ else None
+with open({str(seen)!r}, "a") as f:
+    f.write(json.dumps([os.environ.get("TEST"), tests]) + "\\n")
+""",
+    )
+    monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(shard_runner, "Services", lambda args: None)
+    monkeypatch.setenv(
+        "SHARD_FILES",
+        json.dumps(
+            [
+                "tests/flow/a.py::testA1",
+                "tests/flow/b.py",
+                "tests/flow/a.py::testA2",
+                "tests/flow/c.py::testC",
+                "tests/flow/c.py",
+            ]
+        ),
+    )
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    results = tmp_path / "results.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_shard.py",
+            "--name",
+            "shard",
+            "--results",
+            str(results),
+            "--logs",
+            str(tmp_path / "logs"),
+        ],
+    )
+    with pytest.raises(SystemExit) as exit_:
+        shard_runner.main()
+    assert exit_.value.code == 0
+    runs = [json.loads(line) for line in seen.read_text().splitlines()]
+    assert runs == [
+        [None, ["tests/flow/a.py::testA1", "tests/flow/a.py::testA2"]],
+        ["tests/flow/b.py", None],
+        ["tests/flow/c.py", None],  # named whole too: it runs whole
+    ]
+    files = json.loads(results.read_text())["files"]
+    assert [(f["file"], f["classes"]) for f in files] == [
+        ("tests/flow/a.py", ["testA1", "testA2"]),
+        ("tests/flow/b.py", None),
+        ("tests/flow/c.py", None),
+    ]
 
 
 def test_a_settings_read_that_fails_restarts_the_servers_and_the_shard_goes_on(

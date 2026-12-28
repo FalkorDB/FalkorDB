@@ -32,28 +32,36 @@ NOT spawn-forcing (the services job handles these directly):
 Otherwise outputs are emitted as `services_files=<json>` and `spawn_files=<json>` lines
 suitable for `>> $GITHUB_OUTPUT`.
 
-`--only FILE` keeps only the entries FILE names, one test file per line as
-Auryn's test selection prints them (`tests/flow/test_xyz.py`, the .py always
-there); the pull-request run passes it (rust-pr.yml, `select-tests`). Either
-bucket may then be empty: its matrix jobs skip on `[]`.
+`--only FILE` keeps only what FILE names, one per line as Auryn's test
+selection prints them: a test file (`tests/flow/test_xyz.py`, the .py always
+there) or a test class in one (`tests/flow/test_xyz.py::testXyz`, or a test
+function outside any class); the pull-request run passes it (_ci-pipeline.yml,
+`select-tests`). A file whose lines name only some of its classes runs those
+classes, as entries `file::Class`, in the file's order; any other file named
+runs whole (see `selected()`). Either bucket may then be empty: its matrix jobs
+skip on `[]`. Without `--only` every entry is a whole file.
 
 `shards=<json>` packs the same files into shards, one CI job each (see
 tests/flow/run_shard.py), so a job's start-up is paid per shard rather than
 per file. For each flavour that runs the flow tests (release, a-sanitizer,
 coverage) it holds three lists of shards: `services` and `spawn` for the image
 vehicle's two buckets, `all` for the artifact vehicle's single matrix. A shard
-is {"index", "count", "seconds", "files"}. Files are packed longest first into
-the shard with the least work so far, by their seconds in
-tests/flow/durations.json; a file the table does not know counts as its
-flavour's median, so a stale table only unbalances the shards. The shard count
-aims at `--shard-seconds` of tests each (default 300)."""
+is {"index", "count", "seconds", "files"}; "files" holds its entries, files or
+classes. Entries are packed longest first into the shard with the least work
+so far, by their seconds in tests/flow/durations.json; a file the table does
+not know counts as its flavour's median, so a stale table only unbalances the
+shards, and a class counts as its share of its file's test functions. The shard
+count aims at `--shard-seconds` of tests each (default 300)."""
 
+import ast
+import functools
 import json
 import math
 import os
 import re
 import statistics
 import sys
+import warnings
 
 # GitHub Actions caps one workflow run's matrix at 256 jobs and drops the rest
 # without failing. _flow-flavour.yml is called once per flavour and, for the
@@ -135,6 +143,78 @@ def flow_files():
     )
 
 
+def split_entry(entry):
+    """`file::Class` -> (file, "Class"); a whole file -> (file, None)."""
+    path, _, unit = entry.partition("::")
+    return path, unit or None
+
+
+@functools.lru_cache(maxsize=None)
+def test_units(path):
+    """What pytest collects at the top of `path` (pytest.ini: `test*` and
+    `Test*` classes, `test*` functions), in the file's order:
+    {name: (position, test functions)}. A class counts its own `test*` methods,
+    at least one."""
+    with open(os.path.join(REPO_ROOT, path), encoding="utf-8") as f:
+        source = f.read()
+    with warnings.catch_warnings():
+        # old test files have string escapes Python warns about
+        warnings.simplefilter("ignore", SyntaxWarning)
+        tree = ast.parse(source, path)
+    units = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name.startswith(("test", "Test")):
+            tests = sum(isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and b.name.startswith("test") for b in node.body)
+            units[node.name] = (len(units), max(tests, 1))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            units[node.name] = (len(units), 1)
+    return units
+
+
+def entry_key(entry):
+    """Files in order, and a file's classes in the order the file has them."""
+    path, unit = split_entry(entry)
+    return (path, -1 if unit is None else test_units(path).get(unit, (math.inf,))[0])
+
+
+def share(entry):
+    """The part of its file's run time an entry takes: a class's test functions
+    over the file's."""
+    path, unit = split_entry(entry)
+    if unit is None:
+        return 1
+    units = test_units(path)
+    return units[unit][1] / sum(tests for _, tests in units.values())
+
+
+def selected(lines):
+    """{file: its entries} for --only's lines. A file runs whole when a line
+    names it, when a line names a class its file here does not define at the top
+    (one it imports, say: pytest runs whatever the id names, but nothing here
+    can check that it still exists), or when its lines name every class it has.
+    A line naming a test (`file::Class::test`) names its class."""
+    picked = {}
+    for line in lines:
+        path, _, rest = line.strip().partition("::")
+        if not path:
+            continue
+        unit = rest.split("::", 1)[0].split("[", 1)[0]
+        if not unit:
+            picked[path] = None
+        elif picked.get(path, ()) is not None:
+            picked.setdefault(path, set()).add(unit)
+    out = {}
+    for path, units in picked.items():
+        if not os.path.exists(os.path.join(REPO_ROOT, path)):
+            continue  # not a test file here: flow_files() drops it anyway
+        if units is None or not units < test_units(path).keys():
+            out[path] = [path]
+        else:
+            out[path] = sorted((f"{path}::{u}" for u in units), key=entry_key)
+    return out
+
+
 def needs_spawn(path):
     with open(path, encoding="utf-8") as f:
         content = f.read()
@@ -174,19 +254,20 @@ def durations():
 
 
 def pack(files, seconds, target):
-    """Pack `files` into shards of about `target` seconds of tests each.
+    """Pack `files`, the entries (whole files or `file::Class`), into shards of
+    about `target` seconds of tests each.
 
     `seconds` maps a file to its run time; a file it lacks counts as the
-    median of the times it has. Longest first, each file goes to the shard
-    with the least work so far. Every file lands in exactly one shard, which
-    is checked here: a file no shard runs is a test that silently stops
-    running."""
+    median of the times it has, and a class as its share() of its file's.
+    Longest first, each entry goes to the shard with the least work so far.
+    Every entry lands in exactly one shard, which is checked here: an entry no
+    shard runs is a test that silently stops running."""
     if not files:
         return []
     known = [s for s in seconds.values() if s is not None]
     default = statistics.median(known) if known else 1
-    # A file under a second still costs its start-up: count it as one.
-    cost = {f: max(seconds.get(f, default), 1) for f in files}
+    # An entry under a second still costs its start-up: count it as one.
+    cost = {f: max(seconds.get(split_entry(f)[0], default) * share(f), 1) for f in files}
     count = max(1, min(len(files), math.ceil(sum(cost.values()) / target)))
     shards = [{"seconds": 0, "files": []} for _ in range(count)]
     for f in sorted(files, key=lambda f: (-cost[f], f)):
@@ -198,7 +279,7 @@ def pack(files, seconds, target):
         raise SystemExit("error: shard packing lost or repeated a file")
     return [
         {"index": i + 1, "count": count, "seconds": round(s["seconds"]),
-         "files": sorted(s["files"])}
+         "files": sorted(s["files"], key=entry_key)}
         for i, s in enumerate(sorted(shards, key=lambda s: -s["seconds"]))
     ]
 
@@ -226,7 +307,7 @@ def main():
     if "--only" in args:
         i = args.index("--only")
         with open(args[i + 1]) as f:
-            only = {line.strip() for line in f if line.strip()}
+            only = selected(f)
         del args[i:i + 2]
     target = SHARD_SECONDS
     if "--shard-seconds" in args:
@@ -239,15 +320,15 @@ def main():
         sys.exit(f"usage: {sys.argv[0]} [--list | [--only FILE] [--shard-seconds N]]")
 
     services, spawn = [], []
-    for entry in flow_files():
-        if only is not None and entry not in only:
+    for path in flow_files():
+        if only is not None and path not in only:
             continue
-        (spawn if needs_spawn(entry) else services).append(entry)
+        (spawn if needs_spawn(path) else services).extend(only[path] if only is not None else [path])
 
     # Sort each bucket so the matrix cells come out in the same order across
     # runs.
-    services.sort()
-    spawn.sort()
+    services.sort(key=entry_key)
+    spawn.sort(key=entry_key)
     print(f"services_files={json.dumps(services)}")
     print(f"spawn_files={json.dumps(spawn)}")
     # `test_files` is the union for callers that don't care about the split
@@ -269,7 +350,8 @@ def main():
     #
     # rust-push.yml still runs one cell per file (`test_files`), so the file
     # count is the worst case; a call of the shard matrices is far below it.
-    worst_case = (len(services) + len(spawn)) * MAX_ARCHS
+    # Files, not entries: the classes of one file are still one file there.
+    worst_case = len({split_entry(e)[0] for e in services + spawn}) * MAX_ARCHS
     if worst_case > GHA_MATRIX_CAP:
         print(
             f"error: the release flow matrix would be {worst_case} cells "

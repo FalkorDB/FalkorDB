@@ -129,9 +129,8 @@ jobs:
       # file the ledger could name. So does any file
       # under tests/flow/ that is not a flow test file (a helper, fixture,
       # data file, or test_matrix_split.py), and a shared helper at the
-      # top of tests/ (conftest.py, record.py...). A changed flow test file is
-      # selected by the action itself, and an added or renamed one by "Pick the
-      # scope" below.
+      # top of tests/ (conftest.py, record.py...). A flow test file the pull
+      # request adds, renames or edits runs whole ("Pick the scope" below).
       - name: Changes that need every flow test
         id: paths
         run: |
@@ -187,23 +186,34 @@ jobs:
             echo "Every flow test file runs." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Only flow files: the matrix split matches them against its own list.
-          # A flow test file this pull request adds or renames has no coverage
-          # recorded, so Auryn cannot select it by the code it reaches: add it
-          # here. It runs, and nothing else has to.
-          { grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" || true
-            git diff --diff-filter=AR --name-only HEAD^1 HEAD | grep -E '^tests/flow/test_[^/]*\.py$' || true
+          # Only flow tests. Auryn knows them as test classes,
+          # `tests/flow/test_x.py::testX` (.auryn/tests.toml), or, for a file
+          # whose coverage job failed on main, as the file alone, which then
+          # runs whole. The matrix split runs the classes picked in a file
+          # (tests/flow/test_matrix_split.py --only).
+          # A flow test file this pull request adds, renames or edits runs
+          # whole: Auryn has no coverage of a new class, nor of a test the
+          # change rewrites.
+          { grep -E '^tests/flow/[^:]*\.py(::|$)' "$TESTS_FILE" || true
+            git diff --diff-filter=AMR --name-only HEAD^1 HEAD | grep -E '^tests/flow/test_[^/]*\.py$' || true
           } | sort -u > "$RUNNER_TEMP/selected.txt"
           tests=$(jq -Rnc '[inputs]' < "$RUNNER_TEMP/selected.txt")
           echo "scope=selected" >> "$GITHUB_OUTPUT"
           echo "tests=${tests:-[]}" >> "$GITHUB_OUTPUT"
-          echo "$(jq length <<< "${tests:-[]}") flow test files run." | tee -a "$GITHUB_STEP_SUMMARY"
+          # What runs, as flow-test-matrix will split it.
+          python3 tests/flow/test_matrix_split.py --only "$RUNNER_TEMP/selected.txt" 2>/dev/null \
+            | sed -n 's/^test_files=//p' > "$RUNNER_TEMP/entries.json"
+          jq -r '([.[] | select(contains("::") | not)] | length) as $whole
+                 | [.[] | select(contains("::"))] as $classes
+                 | "\($whole) flow test files run whole, and \($classes | length) test classes in \($classes | map(split("::")[0]) | unique | length) more."' \
+            "$RUNNER_TEMP/entries.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Flow-test file split, shared by the artifact and image vehicles below. One
   # definition; every flow job reads the same buckets. With select_tests, only
-  # the files select-tests picked; either bucket may be `[]`, and its matrix
-  # jobs then skip. Otherwise, and whenever select-tests did not finish with a
-  # selection, every file.
+  # what select-tests picked: whole files, and the picked test classes of the
+  # others (`file::Class` entries, which run_shard.py runs one flow.sh per
+  # file); either bucket may be `[]`, and its matrix jobs then skip. Otherwise,
+  # and whenever select-tests did not finish with a selection, every file.
   #
   # The files run in shards, one job each: `shards` holds, per flavour, the
   # services and spawn buckets' shards and a shard list of all the files (for

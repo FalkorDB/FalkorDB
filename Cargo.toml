@@ -97,6 +97,9 @@ fuzz = []
 # module crate is where the engine is hosted, and a module built with only `graph/`'s feature
 # can leave the root's part of a gated path out. CI: _ci-pipeline.yml's vector-index jobs.
 vector-index = ["graph/vector-index"]
+# GRAPH.DEBUG COVERAGE_DUMP (src/commands/debug.rs). Only with -C instrument-coverage, which
+# links in the profile runtime it calls: CI's coverage build on main (rust-push.yml).
+coverage-dump = []
 # Drive GraphBLAS at GxB_JIT_ON (full JIT including compile-on-demand) so the
 # JIT cache populates as we exercise the test suite. Consumed by graph's
 # matrix.rs and forwarded by `native-deps prejit`; never enable in shipped builds —

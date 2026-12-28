@@ -1,7 +1,8 @@
 """Pytest wiring for the flow suite.
 
-Two things happen here: reclaiming the servers a test class started, and
-making `from common import *` resolve.
+Three things happen here: reclaiming the servers a test class started,
+making `from common import *` resolve, and, when FLOW_COVERAGE_PER_CLASS is
+set, keeping each test class's coverage apart (tests/infra/class_coverage.py).
 """
 
 import os
@@ -13,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from infra.env import teardown_all  # noqa: E402  (needs the sys.path above)
+from infra.local import coverage_after_test  # noqa: E402
 
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 
@@ -33,3 +35,8 @@ def _reclaim_environments():
 
 def pytest_sessionstart(session):
     os.makedirs(LOG_DIR, exist_ok=True)
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    """After a test's teardown: what the servers ran since the last test is its class's."""
+    coverage_after_test(nodeid)

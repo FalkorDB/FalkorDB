@@ -80,7 +80,9 @@ fi
 #   tests/flow/test_x                    -> tests/flow/test_x.py
 #   tests/flow/test_x:testCls.test_fn    -> tests/flow/test_x.py::testCls::test_fn
 #   test_x                               -> tests/flow/test_x.py
+# A pytest node id (tests/flow/test_x.py::testCls) passes through as it is.
 to_nodeid() {
+  [[ "$1" == *::* ]] && { echo "$1"; return; }
   local entry="$1" file="${1%%:*}" sel=""
   [[ "$entry" == *:* ]] && sel="${entry#*:}"
   [[ "$file" != *.py && "$file" != */ && -d "$file" ]] || file="${file%.py}.py"

@@ -4,7 +4,10 @@
 A shard is a list of flow test files that one CI job runs, so the job's
 start-up (runner, container, checkout) is paid once per shard instead of once
 per file. tests/flow/test_matrix_split.py packs the shards; this script runs
-one of them. The files come as a JSON array in $SHARD_FILES.
+one of them. The files come as a JSON array in $SHARD_FILES. An entry may name
+a test class in a file (`tests/flow/test_x.py::testX`) instead of the whole
+file: the classes a pull request's change can reach. The entries of one file
+run together, as that file's one `./flow.sh` run and one row of the results.
 
 Each file keeps what it had as a job of its own: its own `./flow.sh` run with
 FAIL_FAST, its own exit status and its own timeout (--file-timeout). A failed
@@ -281,13 +284,38 @@ def counts(junit):
     return total - failures - errors - skipped, failures, errors, skipped
 
 
-def run_file(path, timeout, junit, shard):
-    """Run one file with ./flow.sh. Returns (exit code or None on timeout, seconds).
+def runs(entries):
+    """$SHARD_FILES' entries as `./flow.sh` runs, in the order their files first
+    come: [(file, its classes' node ids, or None to run the whole file)]. A
+    file that is also named whole runs whole."""
+    order, classes = [], {}
+    for entry in entries:
+        path, _, unit = entry.partition("::")
+        if path not in classes:
+            order.append(path)
+            classes[path] = []
+        if classes[path] is not None:
+            if unit:
+                classes[path].append(entry)
+            else:
+                classes[path] = None
+    return [(path, classes[path]) for path in order]
+
+
+def run_file(path, timeout, junit, shard, nodeids=None):
+    """Run one file with ./flow.sh, or only `nodeids`, some of its classes.
+    Returns (exit code or None on timeout, seconds).
 
     A timeout is annotated as it happens, before the up to two minutes of
     stopping the file: a job that hits its own deadline meanwhile still names
     the file."""
     env = dict(os.environ, TEST=path, FAIL_FAST="1")
+    if nodeids:
+        # flow.sh reads a list of node ids from TESTS_FILE; TEST would win over it
+        del env["TEST"]
+        env["TESTS_FILE"] = f"{junit}.tests"
+        with open(env["TESTS_FILE"], "w") as f:
+            f.writelines(n + "\n" for n in nodeids)
     env["PYTEST_ADDOPTS"] = f"{env.get('PYTEST_ADDOPTS', '')} --junitxml={junit}".strip()
     start = time.monotonic()
     proc = subprocess.Popen(["./flow.sh"], cwd=REPO_ROOT, env=env, start_new_session=True)
@@ -369,7 +397,8 @@ def summary(name, results, restarts, broken):
              "|---|---|---:|---:|---:|---:|"]
     for r in results:
         failed = (r["failed"] or 0) + (r["errors"] or 0)
-        lines.append(f"| `{r['file']}` | {icon.get(r['result'], '')} {r['result']} | "
+        only = f" ({', '.join(r['classes'])})" if r.get("classes") else ""
+        lines.append(f"| `{r['file']}`{only} | {icon.get(r['result'], '')} {r['result']} | "
                      f"{r['passed'] if r['passed'] is not None else ''} | "
                      f"{failed if r['passed'] is not None else ''} | "
                      f"{r['skipped'] if r['passed'] is not None else ''} | {r['seconds']} |")
@@ -398,7 +427,7 @@ def main():
     p.add_argument("--replica-alias", default="replica")
     args = p.parse_args()
 
-    files = json.loads(os.environ["SHARD_FILES"])
+    files = runs(json.loads(os.environ["SHARD_FILES"]))
     if not files:
         raise SystemExit("error: SHARD_FILES is empty")
     os.makedirs(args.logs, exist_ok=True)
@@ -409,8 +438,9 @@ def main():
         if why:
             broken = f"the servers were not ready before the first file: {why}"
     tmp = tempfile.mkdtemp(prefix="shard-")
-    for i, path in enumerate(files):
-        r = {"file": path, "result": "not run", "exit_code": None, "passed": None,
+    for i, (path, nodeids) in enumerate(files):
+        r = {"file": path, "classes": [n.split("::", 1)[1] for n in nodeids] if nodeids else None,
+             "result": "not run", "exit_code": None, "passed": None,
              "failed": None, "errors": None, "skipped": None, "seconds": 0}
         results.append(r)
         if broken:
@@ -423,7 +453,7 @@ def main():
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         log(f"::group::{path}")
         junit = os.path.join(tmp, f"{i}.xml")
-        code, r["seconds"] = run_file(path, args.file_timeout, junit, args.name)
+        code, r["seconds"] = run_file(path, args.file_timeout, junit, args.name, nodeids)
         log("::endgroup::")
         r["exit_code"] = code
         c = counts(junit)

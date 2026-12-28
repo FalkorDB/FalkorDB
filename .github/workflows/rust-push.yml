@@ -275,8 +275,10 @@ jobs:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
       - name: Build with coverage
+        # coverage-dump: GRAPH.DEBUG COVERAGE_DUMP, which coverage-flow calls
+        # after each test to keep what each test ran.
         run: |
-          RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
+          RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build --features coverage-dump
       - name: Upload coverage binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -310,6 +312,9 @@ jobs:
           CODE_COVERAGE: '1'
         run: |
           . /data/venv/bin/activate
+          # what each test class ran, in a folder of its own (tests/infra/class_coverage.py);
+          # under the workspace, so the merge below still finds every profile
+          export FLOW_COVERAGE_PER_CLASS="$GITHUB_WORKSPACE/target/per-class"
           TEST="$TEST_FILE" FAIL_FAST=1 ./flow.sh
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so > codecov.txt.all
@@ -333,6 +338,9 @@ jobs:
             keep { print }
             /^end_of_record/ { keep = 0 }
           ' codecov.txt > "auryn-lcov/$name.info"
+          # and each test class's, with start-up's (tests/flow/class_lcov.py)
+          python3 tests/flow/class_lcov.py "$GITHUB_WORKSPACE/target/per-class" \
+            target/debug/libfalkordb.so "auryn-lcov/$name"
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Upload the coverage for Auryn
         if: ${{ steps.auryn-lcov.outcome == 'success' }}

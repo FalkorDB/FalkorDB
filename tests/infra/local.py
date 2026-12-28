@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import time
 
+from . import class_coverage
 from .clients import make_client, probe_client
 from .ports import reserve_port
 
@@ -43,6 +44,17 @@ def _child_env():
         env["LLVM_PROFILE_FILE"] = os.path.join(
             REPO_ROOT, "target", "profraw", "falkordb-%p-%m.profraw")
     return env
+
+
+def _profile_dir():
+    """Where the servers write their coverage profiles (LLVM_PROFILE_FILE's folder)."""
+    return os.path.dirname(_child_env().get("LLVM_PROFILE_FILE", ""))
+
+
+def coverage_after_test(nodeid):
+    """Credit a finished test's coverage to its class (FLOW_COVERAGE_PER_CLASS, tests/infra/class_coverage.py)."""
+    class_coverage.after_test(nodeid, list(_LIVE_PROCS), _profile_dir(), make_client)
+
 
 # Module args whose value is a filesystem path. Callers write them relative
 # to the repo root, but the server chdir()s into `--dir` before loading modules
@@ -205,6 +217,7 @@ class ServerProcess:
         if self not in _LIVE_PROCS:
             _LIVE_PROCS.append(self)
         self._wait_ready()
+        class_coverage.after_start(self, _profile_dir(), make_client)
         return self
 
     def _link_fuzz_corpus(self):
