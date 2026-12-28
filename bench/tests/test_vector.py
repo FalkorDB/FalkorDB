@@ -1003,7 +1003,8 @@ def test_a_window_whose_own_blocks_disagree_past_its_margin_is_not_judged():
     }
     run = {"c": [19_572.0, 18_679.2], "b": [19_667.2, 19_209.3]}  # run 52333036541's loads
     assert apart("loads", "load s", [646.9, 542.6], beside=run) == load5 | unwind
-    assert "3 not judged (blocks apart)" in reported.pop("summary")
+    summary = reported.pop("summary")
+    assert "3 not judged (blocks apart)" in summary
     loads = reported["Own blocks' spread, the four loads (reported)"]
     assert loads["baseline"] == pytest.approx(646.9 / 542.6 / (19_667.2 / 19_209.3) - 1, rel=1e-5)
     assert loads["candidate"] is None
