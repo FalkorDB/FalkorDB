@@ -109,6 +109,8 @@ jobs:
       contents: read
       # the action deletes the graph's older cache entries
       actions: write
+      # Auryn telemetry: an OIDC token proves the repository and run
+      id-token: write
     outputs:
       scope: ${{ steps.pick.outputs.scope }}
       tests: ${{ steps.pick.outputs.tests }}
@@ -157,12 +159,18 @@ jobs:
         id: auryn
         if: ${{ steps.paths.outputs.all != 'true' }}
         continue-on-error: true
-        uses: FalkorDB/auryn-test-impact@70f9d35e79406b8f3190094458ca7eca88e91c2b # v1.13.1
+        uses: FalkorDB/auryn-test-impact@73802441b60f94bba402fc6da5930df55cd0af6a # v1.14.1
         with:
           auryn-version: "1.13.0"
           runners: flow
           run-all-above: "100000"
           comment: "false"
+          # opt-in (beta): the selection's numbers, never source or names;
+          # listed on https://tia-telemetry.falkordb.com. Its counts cover the
+          # tests the recording timed (the flow files), not bench/ pytest or
+          # Rust unit tests (v1.14.1+).
+          telemetry: dashboard
+          telemetry-public: "true"
 
       - name: Pick the scope
         id: pick
