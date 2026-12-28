@@ -723,7 +723,7 @@ two images (see "Method"); the recall-only checks run one image after the other.
 is the image's server binary and the module, `THREAD_COUNT` = the server's CPUs,
 `INDEX_WORKER_THREADS 0`, no persistence. The checks are `on_demand` in `checks.yaml`, so
 the night, the release gate and `/perf all` never run them. Run one with
-`/perf vector-sift-l2 baseline 6.4.0`.
+`/perf vector-sift-l2 baseline 6.4.1`.
 
 | check | dataset | metric | measures |
 | --- | --- | --- | --- |
@@ -732,15 +732,16 @@ the night, the release gate and `/perf all` never run them. Run one with
 | `vector-cohere-l2` | Cohere 1M (768 d, VectorDBBench's `cohere_medium_1m`) | euclidean | recall |
 | `vector-cohere-cos` | Cohere 1M | cosine | recall |
 
-Against v6.4.0, known by its digest, the rows are #4030's targets. Against another baseline,
+Against v6.4.1, known by its digest, the rows are #4030's targets (v6.4.0 until
+2026-12-28: the numbers measured before then are labelled v6.4.0). Against another baseline,
 such as `main` built with the feature, the same rows are a regression check, as #4030 asks of
 a build pull request. The one change is that memory per vector must be no more than 2% above the
-baseline's, rather than 2% below it. Today's engine and v6.4.0 both run RediSearch, so a run of
-today's main against v6.4.0 shows three targets that only the native index can meet as
-regressions: memory per vector lower than v6.4.0's, Constraint 17, and Target 3's own cost, a
-write slowing as the graph grows from a fifth of the load to all of it. RediSearch's slows on
-both sides: in run 50342249493, one vector 1.17x and an UNWIND of 1,000 1.46x on today's main,
-1.15x and 1.57x on v6.4.0, against the target's 1.1x.
+baseline's, rather than 2% below it. Today's engine and the 6.4 releases run RediSearch, so a
+run of today's main against the release shows three targets that only the native index can meet
+as regressions: memory per vector lower than the release's, Constraint 17, and Target 3's own
+cost, a write slowing as the graph grows from a fifth of the load to all of it. RediSearch's
+slows on both sides: in run 50342249493, one vector 1.17x and an UNWIND of 1,000 1.46x on
+today's main, 1.15x and 1.57x on v6.4.0, against the target's 1.1x.
 
 **Phases** (`check.py`: `Side` the steps, `alternated` the order). The recall-only checks run
 phases 1 and 3 on each side in turn: the load, recall, one round of deletes.
@@ -832,7 +833,7 @@ against them.
 | Target 3 own cost: no paced write waited; Target 2 load: 3 merges or more, no write waited (`invariant`) | the candidate's counters say otherwise (read at the window's end); "not reported" (info) where there are none |
 | KNN reads in each window (`invariant`) | a reader window held no read, or a read failed |
 | KNN in each window: p99 and p99.9 of the reads alone, the longest read (`max_ms`), reads completed (`count`) | never: info, beside the judged percentiles, which count held reads (method, below) |
-| Target 4 memory per vector, dense ids (`bytes_per_vector`) | against v6.4.0: it is not lower than the baseline's by 2% (holding is `improvement`); against another baseline: it is more than 2% above |
+| Target 4 memory per vector, dense ids (`bytes_per_vector`) | against v6.4.1: it is not lower than the baseline's by 2% (holding is `improvement`); against another baseline: it is more than 2% above |
 | Target 4 memory per vector, sparse ids; peak RSS during the load | never: info |
 | Target 4 RSS peak from the first delete until settled, 2 rounds (`rss_bytes`) | in any round, the peak is past the baseline's peak of the same round by more than 14 MB. The tolerance is fixed from an equal-engine run, today's main against v6.4.0, both RediSearch: twice the spread of their paired round differences. The row shows the round furthest above |
 | Target 5 KNN p99 / p99.9 during the load | worse than the baseline's by more than 0.2 / 0.5 ms or 5% of the baseline's value, whichever is larger; p50 is info |

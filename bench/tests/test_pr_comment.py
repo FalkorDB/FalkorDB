@@ -271,7 +271,7 @@ def test_the_valid_checks_are_micro_hw_and_the_registry():
 
 
 def test_an_on_demand_check_may_be_named_and_all_leaves_it_out():
-    assert pc.parse("vector-sift-l2 baseline 6.4.0", VALID).checks == ("vector-sift-l2",)
+    assert pc.parse("vector-sift-l2 baseline 6.4.1", VALID).checks == ("vector-sift-l2",)
     assert pc.parse("all", VALID).checks == ()  # the nightly's own all: build_plan(…, "")
     plan = merge.build_plan(json.loads(registry_json()), "")
     assert not {row["check"] for row in plan} & set(VECTOR)

@@ -191,7 +191,7 @@ def test_memory_per_vector_holds_only_when_lower_by_its_share():
         (row,) = [f for f in check.judge(p, c, full_side(**base)) if "dense ids" in f["name"]]
         return row["status"]
 
-    assert status(1_100) == "improvement"  # the target: lower than v6.4.0's
+    assert status(1_100) == "improvement"  # the target: lower than the release's
     assert status(1_190) == "regression"  # lower, but by less than 2%: not the target
     assert status(1_300) == "regression"
 
@@ -218,7 +218,7 @@ def test_against_another_baseline_the_rows_are_a_regression_check():
     hits = {"built k10": np.array([9, 9])}
     c = side({"built k10": hits["built k10"] - 1}, **{"rss no index": 0, "rss index": 1_190 * p.n})
     b = side(hits, **{"rss no index": 0, "rss index": 1_200 * p.n})
-    by_name = {f["name"]: f for f in check.judge(p, c, b, v640=False)}
+    by_name = {f["name"]: f for f in check.judge(p, c, b, targets=False)}
     assert by_name["Target 1 recall@10, built, ef 10"]["status"] == "regression"
     assert (
         by_name["Target 4 memory per vector, dense ids (no more than 2% above the baseline's)"][
@@ -227,7 +227,7 @@ def test_against_another_baseline_the_rows_are_a_regression_check():
         == "ok"
     )
     higher = side({}, **{"rss no index": 0, "rss index": 1_300 * p.n})
-    rows = [f for f in check.judge(p, higher, b, v640=False) if "dense ids" in f["name"]]
+    rows = [f for f in check.judge(p, higher, b, targets=False) if "dense ids" in f["name"]]
     assert [f["status"] for f in rows] == ["regression"]
 
 
@@ -714,7 +714,7 @@ def test_a_run_gives_the_controls_sigma_to_the_judge_and_the_summary(monkeypatch
     )
     monkeypatch.setattr(check, "alternated", lambda plan, a, b, blocks: None)
     on, judged = [], []
-    monkeypatch.setattr(check, "judge", lambda plan, c, b, v640, sd: judged.append(sd) or [])
+    monkeypatch.setattr(check, "judge", lambda plan, c, b, targets, sd: judged.append(sd) or [])
     runs = [(150.0, 50.0), (60.0, 40.0), (61.0, 41.0), (59.0, 39.0), (60.0, 40.0), (60.0, 40.0)]
 
     class Control(Controls):
@@ -727,9 +727,9 @@ def test_a_run_gives_the_controls_sigma_to_the_judge_and_the_summary(monkeypatch
 
     monkeypatch.setattr(check, "Control", Control)
     image = "ghcr.io/falkordb/falkordb-server@sha256:" + "a" * 64
-    v640 = "falkordb/falkordb-server@" + check.V640_DIGEST
+    release = "falkordb/falkordb-server@" + check.TARGETS_DIGEST
     args = ["--check", "vector-sift-l2", "--vectors", "1000", "--mode", "nightly"]
-    args += ["--candidate", image, "--baseline", v640, "--out", str(tmp_path)]
+    args += ["--candidate", image, "--baseline", release, "--out", str(tmp_path)]
     assert check.main([*args, "--cache", str(tmp_path / "cache")]) == 0
     result = json.loads((tmp_path / "result.json").read_text())
     assert result["error"] is None and on == [11]
@@ -737,6 +737,46 @@ def test_a_run_gives_the_controls_sigma_to_the_judge_and_the_summary(monkeypatch
     assert "σ 1.41% over 5 after a warm-up, Target 5's flag 2.5%" in result["summary"]
     report = json.loads((tmp_path / "raw" / "measures.json").read_text())["control"]
     assert report["warmups"] == [200.0] and report["pinned"] == [11]
+
+
+def test_the_targets_are_judged_against_v6_4_1_by_its_digest(monkeypatch, tmp_path):
+    """The baseline moved from v6.4.0 to v6.4.1 (2026-12-28): v6.4.1's image index digest makes
+    the rows #4030's targets, and v6.4.0's, like any other image, a regression check."""
+    monkeypatch.setattr(check.kit, "machine", lambda: {"type": "n4-standard-16"})
+    monkeypatch.setattr(check.kit, "pull", lambda image: None)
+    monkeypatch.setattr(check.kit, "remove_labelled", lambda label: None)
+    monkeypatch.setattr(check.data, "load", lambda name, cache: plan().vectors)
+    monkeypatch.setattr(
+        check, "Side", lambda which, image, *rest: SimpleNamespace(image=image, m={}, hits={})
+    )
+    monkeypatch.setattr(check, "alternated", lambda plan, a, b, blocks: None)
+    judged = []
+    monkeypatch.setattr(
+        check, "judge", lambda plan, c, b, targets, sd: judged.append(targets) or []
+    )
+
+    class Control(Controls):
+        def __init__(self, dim, seconds, size, cpu):
+            super().__init__(*[(60.0, 40.0)] * 6)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(check, "Control", Control)
+    assert check.TARGETS_RELEASE == "v6.4.1"
+    v641 = "sha256:cb5d1343400c7f1e1241e62f9c7c77a44ed7e7b5a142fd31cee3adbb648c4f7f"
+    v640 = "sha256:c8284fd40c7168bd248df89ff18ab405630a91ca0db60fe56882cbd18e88a73d"
+    for digest, out in ((v641, tmp_path / "v641"), (v640, tmp_path / "v640")):
+        args = ["--check", "vector-sift-l2", "--vectors", "1000", "--mode", "nightly"]
+        args += ["--candidate", "ghcr.io/falkordb/falkordb-server@sha256:" + "a" * 64]
+        args += ["--baseline", "falkordb/falkordb-server@" + digest, "--out", str(out)]
+        assert check.main([*args, "--cache", str(tmp_path / "cache")]) == 0
+    summaries = [
+        json.loads((tmp_path / d / "result.json").read_text())["summary"] for d in ("v641", "v640")
+    ]
+    assert judged == [True, False]
+    assert summaries[0].endswith("; the targets judged against v6.4.1.")
+    assert summaries[1].endswith("; a regression check: baseline not v6.4.1.")
 
 
 def test_the_control_runs_off_cpu_0s_core():
@@ -918,8 +958,8 @@ def test_the_longest_summary_fits_the_contracts_limit(monkeypatch):
     found = [{"status": "ok", "name": "x", check.BAR: 0.00123}] * 99
     found += [{"status": "info", "name": f"x ({check.DRIFTED})"}] * 99
     loud = {"repeats": [123456.0] * 5, "sigma": 0.1234, "warmups": [1.0]}
-    for v640 in (True, False):
-        text = check.summary(p, sides, found, v640, loud)
+    for targets in (True, False):
+        text = check.summary(p, sides, found, targets, loud)
         assert len(text) <= check.kit.SUMMARY_LIMIT, len(text)
         assert "every 12.5 ms" in text and "Target 5's flag 15.1%" in text
 

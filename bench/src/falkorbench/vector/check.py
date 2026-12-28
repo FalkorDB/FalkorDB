@@ -43,8 +43,11 @@ CHECKS = {
     "vector-cohere-l2": ("cohere", "euclidean", False),
     "vector-cohere-cos": ("cohere", "cosine", False),
 }
-# falkordb/falkordb-server:6.4.0 (amd64 and arm64): the release every target is judged against
-V640_DIGEST = "sha256:c8284fd40c7168bd248df89ff18ab405630a91ca0db60fe56882cbd18e88a73d"
+# The release every target is judged against, by the digest of its image index (amd64 and
+# arm64), the digest perf-nightly.yml pins a tag to: falkordb/falkordb-server:6.4.1. Numbers
+# measured before it moved from v6.4.0 stay labelled v6.4.0.
+TARGETS_RELEASE = "v6.4.1"
+TARGETS_DIGEST = "sha256:cb5d1343400c7f1e1241e62f9c7c77a44ed7e7b5a142fd31cee3adbb648c4f7f"
 IMAGE_MODULE = "/var/lib/falkordb/bin/falkordb.so"
 PORT = 26400  # the server's, on the host network (Linux): never 6379
 GRAPH, LABEL = "vec", "V"
@@ -1158,10 +1161,10 @@ def recall(name: str, c: np.ndarray, b: np.ndarray, margin: float, se: float) ->
 
 
 def judge(
-    plan: Plan, c: Side, b: Side, v640: bool = True, control_sd: float | None = None
+    plan: Plan, c: Side, b: Side, targets: bool = True, control_sd: float | None = None
 ) -> list[dict]:
     """Every target's finding (bench/README.md, "Vector scenario", the rules). Against another
-    baseline than v6.4.0 each is a regression check: memory per vector no higher, not lower.
+    baseline than TARGETS_RELEASE each is a regression check: memory per vector no higher, not lower.
     `control_sd`: the control's own sigma, which can widen Target 5's drift flag."""
     p, cm, bm = plan.params, c.m, b.m
     found = [held("load: every row once, read back bit for bit", cm, bm, loads)]
@@ -1314,7 +1317,7 @@ def judge(
         else None
         for m in (cm, bm)
     ]
-    if None not in per and v640:  # the target: lower than v6.4.0's
+    if None not in per and targets:  # the target: lower than the release's
         status = "improvement" if per[0] < per[1] * (1 - p.lower_by) else "regression"
         name, threshold = (
             "Target 4 memory per vector, dense ids (lower than the baseline's)",
@@ -1589,7 +1592,7 @@ def unfair(row: dict, k: int) -> dict:
 
 
 def summary(
-    plan: Plan | None, sides: dict, found: list[dict], v640: bool, control: dict | None = None
+    plan: Plan | None, sides: dict, found: list[dict], targets: bool, control: dict | None = None
 ) -> str:
     """The method and its limits in one line, within the contract's SUMMARY_LIMIT: scale, the
     alternation, its control's sigma and Target 5's flag, the reader windows' interval, the baseline's
@@ -1629,9 +1632,9 @@ def summary(
     if interval:
         text += f"; a held read counts as reads every {interval:g} ms"
     return text + (
-        "; the targets judged against v6.4.0."
-        if v640
-        else "; a regression check: baseline not v6.4.0."
+        f"; the targets judged against {TARGETS_RELEASE}."
+        if targets
+        else f"; a regression check: baseline not {TARGETS_RELEASE}."
     )
 
 
@@ -1725,7 +1728,7 @@ def main(argv: list[str] | None = None) -> int:
     def build(error):
         if error:
             errors.append(error)
-        v640 = args.baseline.endswith(V640_DIGEST)
+        targets = args.baseline.endswith(TARGETS_DIGEST)
         raw = Path(args.out) / "raw"
         raw.mkdir(parents=True, exist_ok=True)
         artifacts = ["raw/measures.json", "raw/rows.csv"]
@@ -1737,7 +1740,7 @@ def main(argv: list[str] | None = None) -> int:
         report = blocks.report if blocks else None
         if plan and len(sides) == 2:
             sd = (report or {}).get("sigma")
-            found = judge(plan, sides["candidate"], sides["baseline"], v640, sd)
+            found = judge(plan, sides["candidate"], sides["baseline"], targets, sd)
         measures = {w: s.m for w, s in sides.items()}
         (raw / "measures.json").write_text(
             json.dumps(
@@ -1756,7 +1759,7 @@ def main(argv: list[str] | None = None) -> int:
             args,
             started=started,
             findings=[{k: v for k, v in f.items() if k != BAR} for f in rank(found)],
-            summary=summary(plan, sides, found, v640, report),
+            summary=summary(plan, sides, found, targets, report),
             errors=errors,
             artifacts=artifacts,
         )

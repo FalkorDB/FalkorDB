@@ -57,7 +57,7 @@ VECTOR_RULES = (
     "sides, against exact search over the same vectors. A recall regresses when it is lower than "
     "the baseline's by more than 2 standard errors of the per-query gap and by more than 0.001. "
     "At once: a load that does not hold every row once, read back bit for bit. These are "
-    "#4030's targets against v6.4.0; against another baseline, a regression check. On demand: "
+    "#4030's targets against v6.4.1; against another baseline, a regression check. On demand: "
     "never at night or in the release gate."
 )
 VECTOR_LOAD_RULES = (
@@ -74,7 +74,7 @@ VECTOR_LOAD_RULES = (
     "with the full load regresses past 1.1x its cost at a fifth of it and by 0.05 ms or 5 ms, the "
     "candidate alone. At once, where the index counts its merges: a paced write that waited, or "
     "a one-writer window with fewer than 3 merges published or a write that waited. Memory per "
-    "vector (settled RSS with the index minus without) holds against v6.4.0 only when lower "
+    "vector (settled RSS with the index minus without) holds against v6.4.1 only when lower "
     "than its by 2%; against another baseline it regresses more than 2% above. The RSS peak "
     "from the first delete until the server settles (the index one graph again, then quiet), "
     "over 2 rounds a side, regresses where any round is past the baseline's same round by more "

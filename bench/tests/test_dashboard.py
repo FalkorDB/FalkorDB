@@ -531,7 +531,7 @@ def _vector() -> list[str]:
         f"(the first {truth.K} rows of k = ef)",
         f"by more than {p.recall_se:g} standard errors",
         f"by more than {p.recall_margin:g}",
-        "#4030's targets against v6.4.0",  # the issue's number, not a constant
+        "#4030's targets against v6.4.1",  # the issue's number, not a constant
     ]
 
 
