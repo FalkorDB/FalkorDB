@@ -208,6 +208,9 @@ class testGraphMergeFlow():
 
     # Add node that matches pre-existing index
     def test15_merge_indexed_entity(self):
+        # persons that exist before the index does
+        self.start_with(*["(:person {age: 31})"] * 6)
+
         # Create index
         create_node_range_index(self.graph, 'person', 'age', sync=True)
 
