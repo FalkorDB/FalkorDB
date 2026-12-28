@@ -990,6 +990,7 @@ class testIndexCreationFlow():
         knn = "CALL db.idx.vector.queryNodes('L', 'v', 1, vecf32([1, 2])) YIELD node RETURN node"
         # the native index answers no query until #4322
         if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
+            wait_for_indices_to_sync(graph)
             assert len(graph.query(knn).result_set) == 1
         graph.query("DROP VECTOR INDEX FOR (n:L) ON (n.v)")
         assert graph.query(knn).result_set == []

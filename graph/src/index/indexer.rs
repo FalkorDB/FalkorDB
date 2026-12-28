@@ -789,8 +789,9 @@ impl Indexer {
         label: &ArcStr,
         attr: &ArcStr,
     ) -> Option<&VectorIndexOptions> {
-        let fields = self.index.get(label)?.get_fields(attr)?;
-        fields.iter().find_map(|field| field.vector_options())
+        let fields = self.index.get(label)?.get_fields(attr)?.iter();
+        let mut vector = fields.filter(|field| field.ty == IndexType::Vector);
+        vector.find_map(|field| field.vector_options())
     }
 
     /// Look up the configured dimension for the vector field on the

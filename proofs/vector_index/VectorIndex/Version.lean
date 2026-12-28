@@ -238,8 +238,6 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::batch_len` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_read` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_add` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
--- RUST graph/src/index/mod.rs `IndexType::in_redisearch` [NOT COVERED] whether RediSearch holds Vector indexes depends on the build; tested by vector_ddl_takes_the_range_route
--- RUST graph/src/index/indexer.rs `Indexer::vector_options` [NOT COVERED] a map lookup; tested by vector_ddl_takes_the_range_route
 -- RUST graph/src/graph/graph.rs `Graph::vector_index_options` [NOT COVERED] `Indexer::vector_options` of the entity's `Indexer`; tested by vector_ddl_takes_the_range_route
 
 end VectorIndex.Version

@@ -264,6 +264,7 @@ def isAttrIndexed (I : Ixr) (l a : String) : Bool :=
 `vector_query(_edges)` (`indexer.rs`): the per-label index, or the
 empty iterator when the label has none. -/
 def route (I : Ixr) (l : String) : Option Idx := I.map.get l
+/-- `Indexer::vector_options` (`indexer.rs`): the options of this field. -/
 def vectorField (I : Ixr) (l a : String) : Option Field := do
   let x ← I.map.get l
   let fs ← x.getFields a
@@ -665,6 +666,7 @@ theorem isLabelIndexed_imp (I : Ixr) (l a : String) (t : IType) (h : I.isLabelIn
   · next x hx => simp [hx, operational] at h ⊢; exact ⟨h.2, h.1⟩
   · cases h
 
+-- RUST graph/src/index/indexer.rs `Indexer::vector_options` [PROVEN] Meta.Ixr.vectorField (`.vopts` of the field): getVectorDimension_spec
 -- RUST graph/src/index/indexer.rs `Indexer::get_vector_dimension` [PROVEN] Meta.Ixr.getVectorDimension_spec
 theorem getVectorDimension_spec (I : Ixr) (l a : String) (d : Nat) (h : I.getVectorDimension l a = some d) :
     ∃ x fs f, I.map.get l = some x ∧ x.getFields a = some fs ∧ f ∈ fs ∧ f.ty = .vector ∧
@@ -1065,11 +1067,11 @@ theorem fixed_range_after_fulltext :
 `Graph::has_redisearch_indexes` (`graph.rs`): the `has_indices` / `has_index` /
 `has_indexed_attr` questions restricted to Fulltext and Vector fields. -/
 
--- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_indexes` [PROVEN] Meta.Ixr.hasRedisearchIndexes (#4133; with the `vector-index` feature, Vector fields are native and do not count): hasRedisearchIndexes_iff, hasRedisearchIndexes_imp (implies has_indices), hasRedisearchIndexes_range_only
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_indexes` [PROVEN] Meta.Ixr.hasRedisearchIndexes (#4133; for the build without the `vector-index` feature: with it, a Vector field does not count): hasRedisearchIndexes_iff, hasRedisearchIndexes_imp (implies has_indices), hasRedisearchIndexes_range_only
 def hasRedisearchIndexes (I : Ixr) : Bool := I.map.any (·.2.hasRedisearchField)
--- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_index` [PROVEN] Meta.Ixr.hasRedisearchIndex (#4133; with the `vector-index` feature, Vector fields are native and do not count): hasRedisearchIndex_spec, hasRedisearchIndex_imp (implies has_index)
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_index` [PROVEN] Meta.Ixr.hasRedisearchIndex (#4133; for the build without the `vector-index` feature: with it, a Vector field does not count): hasRedisearchIndex_spec, hasRedisearchIndex_imp (implies has_index)
 def hasRedisearchIndex (I : Ixr) (l : String) : Bool := (I.map.get l).any (·.hasRedisearchField)
--- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_attr` [PROVEN] Meta.Ixr.hasRedisearchAttr (#4133; with the `vector-index` feature, Vector fields are native and do not count): hasRedisearchAttr_spec (= has_field_for_label Fulltext || Vector; any_not_range), hasRedisearchAttr_imp (implies has_indexed_attr)
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_attr` [PROVEN] Meta.Ixr.hasRedisearchAttr (#4133): hasRedisearchAttr_spec (= has_field_for_label Fulltext || Vector; any_not_range), hasRedisearchAttr_imp (implies has_indexed_attr); #4544 `in_redisearch`: hasRedisearchAttrIn_default (the default build is this model), hasRedisearchAttrIn_feature (with the `vector-index` feature, = has_field_for_label Fulltext)
 def hasRedisearchAttr (I : Ixr) (l a : String) : Bool :=
   (I.map.get l).any fun x => (x.getFields a).any (·.any (·.ty != .range))
 
@@ -1140,6 +1142,25 @@ theorem hasRedisearchAttr_imp (I : Ixr) (l a : String) (h : I.hasRedisearchAttr 
     simp only [hx, Option.any_some, Idx.getFields] at h
     simp only [Idx.containsField]
     cases hf : x.fields.get a <;> simp_all
+
+/-- `has_redisearch_attr` as written since #4544, `f.ty.in_redisearch()`, in either build (`vi` = the
+`vector-index` feature). -/
+def hasRedisearchAttrIn (vi : Bool) (I : Ixr) (l a : String) : Bool :=
+  (I.map.get l).any fun x => (x.getFields a).any (·.any (·.ty.inRedisearch vi))
+
+/-- The default build is `hasRedisearchAttr`, which the theorems above are about. -/
+theorem hasRedisearchAttrIn_default (I : Ixr) (l a : String) :
+    I.hasRedisearchAttrIn false l a = I.hasRedisearchAttr l a := rfl
+
+/-- With the `vector-index` feature, writing an attribute changes the RediSearch document only if
+the attribute has a Fulltext field: a Vector field is the native index's. -/
+theorem hasRedisearchAttrIn_feature (I : Ixr) (l a : String) :
+    I.hasRedisearchAttrIn true l a = I.hasFieldForLabel l a .fulltext := by
+  simp only [hasRedisearchAttrIn, hasFieldForLabel, IType.inRedisearch_feature]
+  cases I.map.get l with
+  | none => rfl
+  | some x =>
+    simp only [Option.any_some, Idx.hasFieldWithType, Idx.getFields]
 
 theorem graphHasRedisearchIndexes_iff (nodes edges : Ixr) :
     graphHasRedisearchIndexes nodes edges = true ↔
