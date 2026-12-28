@@ -28,6 +28,9 @@ class testOpeningNode():
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+        # an empty graph: GRAPH.DELETE fails on a graph that does not exist
+        cls.graph.query("RETURN 1")
+
     # in a pattern where both ends have only a single label
     # make sure the label with the least number of nodes associated with it
     # is used as the starting point
