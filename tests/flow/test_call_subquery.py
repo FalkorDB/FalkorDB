@@ -397,6 +397,10 @@ updating clause.")
         assert res.result_set[0][0] == Node(labels='N', properties={'name': 'Raz', 'v': 4})
         assert res.result_set[0][1] == 2
 
+        # both updates are stored, not only returned
+        self.get_res_and_assertEquals(
+            "MATCH (n:N) RETURN n.v ORDER BY n.v ASC", [[4], [5]])
+
     # test FOREACH within CALL {} (updating (eager), returning)
     def test10_embedded_foreach(self):
         """Tests that FOREACH works properly when used inside a subquery"""
@@ -488,6 +492,7 @@ updating clause.")
 
         # delete the nodes with label :TEMP
         res = self.graph.query("MATCH (n:TEMP) DELETE n")
+        self.get_res_and_assertEquals("MATCH (n:TEMP) RETURN n", [])
 
     def test11_skip_limit(self):
         """Tests that SKIP and LIMIT work properly when placed inside a
@@ -2425,6 +2430,9 @@ updating clause.")
 
         res = self.graph.query(q).result_set
         assert res[0][0] == 1 # v
+
+        # `v` is stored, not only returned: 1 on each of the three `N` nodes
+        self.get_res_and_assertEquals("MATCH (n:N) RETURN n.v", [[1], [1], [1]])
 
     def test_37_call_inside_optional(self):
         self._start_with_n_nodes_and_r_paths()
