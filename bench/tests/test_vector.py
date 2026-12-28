@@ -674,6 +674,39 @@ def test_a_download_takes_the_cached_name_only_when_it_matches_the_pin(tmp_path)
     assert sorted(p.name for p in cache.iterdir()) == ["x.bin"]
 
 
+def test_a_download_stops_one_byte_past_the_pinned_size(tmp_path, monkeypatch):
+    """A server that sends more than the pinned file, here without end, fails the pin after
+    one byte more, without filling the disk."""
+    sent = []
+
+    class Endless:
+        def read(self, n):
+            assert sum(sent) < 1_000, "read past the pin"
+            sent.append(n)
+            return b"x" * n
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(data.urllib.request, "urlopen", lambda url, timeout: Endless())
+    pin = data.File("https://example.invalid/f.bin", 7, hashlib.sha256(b"vectors").hexdigest())
+    with pytest.raises(data.DataError, match="8 B sha256"):
+        data.fetch(pin, tmp_path / "cache")
+    assert sum(sent) == 8 and list((tmp_path / "cache").iterdir()) == []
+
+
+def test_every_dataset_comes_over_https_and_sift_from_falkordbs_bucket():
+    """SIFT's publisher serves it over plain FTP only; Cohere's copy stays with its publisher."""
+    urls = [f.url for d in data.DATASETS.values() for f in d.files]
+    assert len(urls) == 3 and all(u.startswith("https://") for u in urls)
+    assert data.DATASETS["sift"].files[0].url == data.BUCKET_URL + "sift.tar.gz"
+    assert data.BUCKET_URL.startswith("https://storage.googleapis.com/falkordb-benchmark-")
+    assert all(f.url.startswith(data.COHERE_URL) for f in data.DATASETS["cohere"].files)
+
+
 def test_a_sparse_cell_with_no_vectors_has_no_per_vector_value():
     p = plan()
     empty = {"rss sparse no index": 0, "rss sparse index": 4096, "sparse vectors": 0}

@@ -1,23 +1,26 @@
 """The scenario's datasets: downloaded into a cache directory, pinned by size and sha256.
 
-A file whose size or checksum differs from the pin is an error, never data: a changed
-upstream file must not move the numbers (the images are pinned by digest for the same
-reason).
+A file whose size or checksum differs from the pin is an error, never data: a changed file
+must not move the numbers (the images are pinned by digest for the same reason). A download
+stops one byte past the pinned size, so a longer file fails the pin without filling the disk.
 
-* SIFT1M, 128 d: the texmex corpus' sift.tar.gz. base (1,000,000, in the corpus' order),
-  learn (100,000: the vectors written after the load), query (10,000).
-* Cohere 1M, 768 d: VectorDBBench's cohere_medium_1m. shuffle_train.parquet (1,000,000, the
-  order VectorDBBench loads), test.parquet (1,000 queries). Its checks only measure recall,
-  so it needs no learn set. The checksums are from the downloads behind #4030's measurements;
-  on 2026-12-17 test.parquet's was checked again and shuffle_train's 1,000,000 rows of `emb`
-  were read from its footer.
+* SIFT1M, 128 d: the texmex corpus' sift.tar.gz, from FalkorDB's bucket beside the perf VMs:
+  a copy, byte for byte, of the corpus' own (ftp://ftp.irisa.fr/local/texmex/corpus/), which
+  its publisher serves over plain FTP only. Its authors waived all rights to it (CC0 1.0, on
+  http://corpus-texmex.irisa.fr/). base (1,000,000, in the corpus' order), learn (100,000:
+  the vectors written after the load), query (10,000).
+* Cohere 1M, 768 d: VectorDBBench's cohere_medium_1m, from its publisher's S3 bucket over
+  HTTPS: no license for it was found, so FalkorDB keeps no copy. shuffle_train.parquet
+  (1,000,000, the order VectorDBBench loads), test.parquet (1,000 queries). Its checks only
+  measure recall, so it needs no learn set. The checksums are from the downloads behind
+  #4030's measurements; on 2026-12-17 test.parquet's was checked again and shuffle_train's
+  1,000,000 rows of `emb` were read from its footer.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import tarfile
 import tempfile
 import time
@@ -27,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+BUCKET_URL = "https://storage.googleapis.com/falkordb-benchmark-datasets/vector/"
 COHERE_URL = "https://s3.us-west-2.amazonaws.com/assets.zilliz.com/benchmark/cohere_medium_1m/"
 
 
@@ -58,7 +62,7 @@ DATASETS = {
         128,
         (
             File(
-                "ftp://ftp.irisa.fr/local/texmex/corpus/sift.tar.gz",
+                BUCKET_URL + "sift.tar.gz",
                 168_280_445,
                 "92f1270c5e3a0cb46b89983e72b0511e4df065c31a9fa0276d8c9b1fca5bc81a",
             ),
@@ -101,6 +105,13 @@ def sha256(path: Path) -> str:
 TRIES = 3
 
 
+def copy(src, dst, most: int) -> None:
+    """`src` into `dst`, `most` bytes at most."""
+    while most > 0 and (chunk := src.read(min(1 << 20, most))):
+        dst.write(chunk)
+        most -= len(chunk)
+
+
 def fetch(file: File, cache: Path) -> Path:
     """The pinned file in `cache`, downloaded once; checked every time it is used. A download
     goes to a file of its own and takes the cached name only once it matches the pin; a cached
@@ -115,7 +126,7 @@ def fetch(file: File, cache: Path) -> Path:
         for attempt in range(TRIES):  # a stalled read times out, then tries again from the start
             try:
                 with urllib.request.urlopen(file.url, timeout=60) as src, part.open("wb") as dst:
-                    shutil.copyfileobj(src, dst, 1 << 20)
+                    copy(src, dst, file.size + 1)  # one byte past the pin tells a longer file
                 break
             except OSError as exc:
                 if attempt == TRIES - 1:
