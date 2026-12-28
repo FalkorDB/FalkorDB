@@ -1373,6 +1373,7 @@ mod tests {
     use super::*;
     use crate::entity_type::EntityType::{Node, Relationship};
     use std::iter::once;
+    use std::slice::from_ref;
     use std::sync::Arc;
 
     fn arc(s: &str) -> ArcStr {
@@ -1632,12 +1633,7 @@ mod tests {
         entry.index.main_mut().insert_record(1, &[]);
         let older = idx.clone();
 
-        idx.drop_index(
-            &IndexType::Vector,
-            Node,
-            &key.0,
-            std::slice::from_ref(&key.1),
-        );
+        idx.drop_index(&IndexType::Vector, Node, &key.0, from_ref(&key.1));
         assert_eq!(state(&idx), None);
         create(&mut idx, 8);
         assert_eq!(state(&idx), Some((2, 0, 8)));
@@ -1794,7 +1790,7 @@ mod tests {
         let mut idx = FalkorDbIndex::new();
         assert_eq!(gates(&idx), none);
         let drop = |idx: &mut FalkorDbIndex, entity, ty: IndexType| {
-            idx.drop_index(&ty, entity, &key.0, std::slice::from_ref(&key.1));
+            idx.drop_index(&ty, entity, &key.0, from_ref(&key.1));
         };
         // Whichever of the two indexes on the attribute goes first, the other still counts.
         for (entity, first, last) in [

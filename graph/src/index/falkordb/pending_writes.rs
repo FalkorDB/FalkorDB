@@ -11,7 +11,7 @@
 
 use arcstr::ArcStr;
 use roaring::RoaringTreemap;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use crate::{entity_type::EntityType, runtime::value::Value};
 
@@ -43,29 +43,29 @@ pub struct IndexChanges {
     entity: EntityType,
     changes: Vec<(IndexKey, IndexWrite)>,
     /// Per vector index, the entities whose vector the write changes ([`Self::vector_changed`]).
-    vectors: BTreeMap<IndexKey, RoaringTreemap>,
+    vectors: HashMap<IndexKey, RoaringTreemap>,
 }
 
 impl IndexChanges {
     /// No changes yet, for one entity kind. Allocates nothing.
     #[must_use]
-    pub const fn new(entity: EntityType) -> Self {
+    pub fn new(entity: EntityType) -> Self {
         Self {
             entity,
             changes: Vec::new(),
-            vectors: BTreeMap::new(),
+            vectors: HashMap::new(),
         }
     }
 
     /// Whether the write changes nothing in the index.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.changes.is_empty() && self.vectors.is_empty()
     }
 
     /// The vector that entity `id` has for vector index `key` changes: it gets one, loses it, or
-    /// has another. Only the id is kept, in a set: applying the changes reads what the entity has
-    /// then, so neither their order nor their number matters.
+    /// has another. Only the id is kept, in a set: #4324, which applies the changes, reads what the
+    /// entity has then, so neither their order nor their number matters.
     #[cfg(feature = "vector-index")]
     pub(crate) fn vector_changed(
         &mut self,
@@ -159,6 +159,9 @@ pub struct PendingIndexWrites {
     edges: ColumnWrites,
     /// Per vector index, the entities whose vector changed ([`IndexChanges::vector_changed`]).
     /// Always empty without the `vector-index` feature.
+    ///
+    /// The map's order is random, and no result may depend on it (Constraint 18 of #4030). None
+    /// does while each index takes its own ids alone, in the set's ascending order.
     pub(crate) vectors: HashMap<(EntityType, IndexKey), RoaringTreemap>,
 }
 
