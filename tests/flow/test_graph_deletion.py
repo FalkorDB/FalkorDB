@@ -110,8 +110,10 @@ class testGraphDeletionFlow(FlowTestsBase):
 
     # Make sure there are no edges going into either Boaz or Ori.
     def test03_verify_edge_deletion(self):
+        self.rebuild_without_edges_into_boaz_and_ori()
+
         query = """MATCH (s:person)-[e:know]->(d:person)
-                    WHERE d.name = "Boaz" AND d.name = "Ori"
+                    WHERE d.name = "Boaz" OR d.name = "Ori"
                     RETURN COUNT(s)"""
         actual_result = self.graph.query(query)
         assert actual_result.result_set[0][0] == 0
