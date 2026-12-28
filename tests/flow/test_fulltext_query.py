@@ -471,3 +471,40 @@ class testFulltextIndexQuery():
         if missed:
             self.env.skip(f"{', '.join(missed)}: the index finished building before every query "
                           "in 5 fresh builds, so the under-construction guard was not exercised")
+
+    def test09_query_while_another_index_on_the_label_is_built(self):
+        # The guard of test08 is for a fulltext index that is being built. Another index
+        # being built on the label must not refuse the query: not a Range index when the
+        # label's fulltext index is complete, and not a Vector index when the label has no
+        # fulltext index (no rows, as when the Vector index is ready). Each query runs in one
+        # MULTI/EXEC with the CREATE INDEX, as in test08; the answer is the same if the build
+        # finishes first.
+        key = "fulltext_beside_another_build"
+        n = 20000
+        g = self.db.select_graph(key)
+        g.query(f"""UNWIND range(1, {n}) AS i
+                   CREATE (:Doc {{t: 'hello', i: i}})-[:LINK {{t: 'hello', i: i}}]->(:Other),
+                          (:Vec {{v: vecf32([i, 1])}})-[:VLINK {{v: vecf32([i, 1])}}]->(:Other)""")
+        create_node_fulltext_index(g, 'Doc', 't', sync=True)
+        create_edge_fulltext_index(g, 'LINK', 't', sync=True)
+        conn = self.env.getConnection()
+
+        nodes = "CALL db.idx.fulltext.queryNodes('{}', 'hello') YIELD node RETURN count(node)"
+        edges = "CALL db.idx.fulltext.queryRelationships('{}', 'hello') YIELD relationship RETURN count(relationship)"
+        range_index = "CREATE INDEX FOR {} ON (e.i)"
+        vector_index = "CREATE VECTOR INDEX FOR {} ON (e.v) OPTIONS {{dimension: 2, similarityFunction: 'euclidean'}}"
+        for create, q, expected in (
+                (range_index.format("(e:Doc)"), nodes.format("Doc"), n),
+                (range_index.format("()-[e:LINK]-()"), edges.format("LINK"), n),
+                (vector_index.format("(e:Vec)"), nodes.format("Vec"), 0),
+                (vector_index.format("()-[e:VLINK]-()"), edges.format("VLINK"), 0)):
+            p = conn.pipeline(transaction=True)
+            p.execute_command("GRAPH.QUERY", key, create)
+            p.execute_command("GRAPH.RO_QUERY", key, q)
+            created, answer = p.execute(raise_on_error=False)
+            assert not isinstance(created, Exception), f"{create}: {created}"
+            assert not isinstance(answer, Exception), f"{create}: {answer}"
+            assert answer[1] == [[expected]], f"{create}: {answer[1]}"
+            wait_for_indices_to_sync(g)
+            assert g.ro_query(q).result_set == [[expected]]
+        g.delete()

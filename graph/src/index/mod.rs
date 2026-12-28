@@ -1914,10 +1914,12 @@ impl Index {
 
     /// Whether a fulltext query may be answered from this `Index`: it is operational, or it only
     /// added fields to a spec that already answered queries and its earlier fields stay complete
-    /// while the new ones populate. A first population in flight is neither, and is refused.
+    /// while the new ones populate, or it has no fulltext field, so what is being built (a Range
+    /// or Vector index) holds nothing the query could miss. A first fulltext population in flight
+    /// is none of these, and is refused.
     #[must_use]
     pub fn answers_fulltext(&self) -> bool {
-        self.is_operational() || self.answers_while_building
+        self.is_operational() || self.answers_while_building || !self.has_fulltext_field()
     }
 
     /// Get the current pending changes count.

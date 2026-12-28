@@ -1138,8 +1138,8 @@ class testIndexCreationFlow():
 
     def test25_adding_a_field_keeps_the_existing_field_queryable(self):
         # Adding a field to an indexed label populates it in the background.
-        # Fulltext queries are not gated on the index being operational, so they
-        # answer from whatever the spec holds: the documents the first field
+        # Fulltext queries are refused only while a label's spec is built from empty, so
+        # here they answer from whatever the spec holds: the documents the first field
         # already has must stay in it while the second one populates, not be
         # rebuilt from empty.
         graph = self.db.select_graph("add_field_keeps_old")
