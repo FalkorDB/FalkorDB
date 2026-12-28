@@ -8,11 +8,13 @@ import json
 import os
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 
 CHECKER = Path(__file__).with_name("check_ledger.py")
+HERE = Path(__file__).parent
 # The inner pytest's options are this file's alone, whatever the outer run was given.
 environment = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
 
@@ -44,7 +46,8 @@ FAILING = [
 
 
 def run(
-    root: Path, ledger: list[str], suite: str = SUITE, expect=("flow",), flags=()
+    root: Path, ledger: list[str], suite: str = SUITE, expect=("flow",), flags=(), pytest_args=(),
+    env=None,
 ) -> tuple[int, str]:
     """Run pytest on `suite` as suite `flow`, then the checker with `ledger`'s lines."""
     (root / "tests/flow").mkdir(parents=True, exist_ok=True)
@@ -54,8 +57,9 @@ def run(
     (root / "tests/flow/test_s.py").write_text(suite)
     status = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(root),
-         "--junitxml=results/flow.xml", "tests/flow/test_s.py"],
-        cwd=root, capture_output=True, env=environment | {"PYTHONPATH": str(root / "tests/flow")},
+         "--junitxml=results/flow.xml", *pytest_args, "tests/flow/test_s.py"],
+        cwd=root, capture_output=True,
+        env=environment | {"PYTHONPATH": f"{root / 'tests/flow'}{os.pathsep}{HERE}"} | (env or {}),
     ).returncode
     (root / "results/flow.json").write_text(json.dumps({"suite": "flow", "exit": status}))
     (root / "ledger.txt").write_text("# header\n\n" + "\n".join(ledger) + "\n")
@@ -140,3 +144,46 @@ def test_selection_skips_only_files_it_did_not_run(tmp_path):
                       flags=["--partial"])
     assert status == 1
     assert died in out.split("DID NOT RUN")[1] and "tests/flow/test_died: reported nothing" in out
+
+
+HANGS = """
+import socket, time
+
+class testHang:
+    def test_sleeps(self): time.sleep(60)
+    def test_waits_on_a_server(self):
+        here, there = socket.socketpair()
+        here.recv(1)
+    def test_after(self): pass
+
+class testSetupHangs:
+    @classmethod
+    def setup_class(cls): time.sleep(60)
+    def test_never_starts(self): pass
+"""
+HUNG = [
+    "tests/flow/test_s.py::testHang::test_sleeps",
+    "tests/flow/test_s.py::testHang::test_waits_on_a_server",
+    "tests/flow/test_s.py::testSetupHangs::test_never_starts",
+]
+
+
+@pytest.mark.parametrize("workers", [[], ["-n", "2"]], ids=["serial", "xdist"])
+def test_time_limit_turns_a_hang_into_a_failure(tmp_path, workers):
+    pytest.importorskip("xdist") if workers else None
+    status, out = run(tmp_path, entries(*HUNG), suite=HANGS, pytest_args=["-p", "time_limit", *workers],
+                      env={"TEST_TIME_LIMIT": "1"})
+    assert status == 0, out
+    outcomes = {}
+    for case in ET.parse(tmp_path / "results/flow.xml").getroot().iter("testcase"):
+        bad = case.find("failure") if case.find("failure") is not None else case.find("error")
+        outcomes[case.get("name")] = bad.get("message") if bad is not None else "passed"
+    assert outcomes.pop("test_after") == "passed"
+    assert all("ran past the limit of 1 s per test" in m for m in outcomes.values()), outcomes
+    assert len(outcomes) == 3
+
+
+def test_no_time_limit_without_the_variable(tmp_path):
+    suite = "import time\nclass testS:\n    def test_slow(self): time.sleep(2)\n"
+    status, out = run(tmp_path, [], suite=suite, pytest_args=["-p", "time_limit"], env={"TEST_TIME_LIMIT": ""})
+    assert status == 0, out

@@ -14,11 +14,6 @@ on:
         description: "Toolchain image used as the job container"
         required: true
         type: string
-      ref:
-        description: "Commit to build; empty = the event's (a pull request's merge commit)"
-        required: false
-        type: string
-        default: ""
       profile:
         description: "Cargo profile: release or debug. Also the target directory the module is in"
         required: false
@@ -61,7 +56,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
       - run: rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

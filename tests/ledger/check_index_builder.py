@@ -7,8 +7,9 @@ its own and asks for the two observables:
 
 * the builder's threads (``falkordb-index-build-<n>``, ``falkordb-index-`` once Linux truncates the
   name to 15 bytes) are in the server's process. Read from /proc, so on Linux only;
-* a Range index and a vector index, each created over nodes that already hold their attribute,
-  reach OPERATIONAL. CREATE INDEX returns first; the builder fills the index after.
+* a Range index, created over nodes that already hold its attribute, reaches OPERATIONAL. CREATE
+  INDEX returns first; the builder fills the index after. A Range index because the native index
+  builds it: a vector index is RediSearch's until the feature wires its build (#4321).
 
 Usage::
 
@@ -28,10 +29,7 @@ import redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
-INDEXES = {
-    "L": "CREATE INDEX FOR (n:L) ON (n.v)",
-    "V": "CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS {dimension: 2, similarityFunction: 'euclidean'}",
-}
+INDEXES = {"L": "CREATE INDEX FOR (n:L) ON (n.v)"}
 NODES = 100_000
 TIMEOUT = 120.0
 
@@ -84,7 +82,6 @@ def check(server: subprocess.Popen, db: redis.Redis) -> int:
     ok = threads is None or bool(threads)
 
     db.execute_command("GRAPH.QUERY", "g", f"UNWIND range(1, {NODES}) AS i CREATE (:L {{v: i}})")
-    db.execute_command("GRAPH.QUERY", "g", f"UNWIND range(1, {NODES}) AS i CREATE (:V {{e: vecf32([i, i])}})")
     started = time.monotonic()
     for query in INDEXES.values():
         db.execute_command("GRAPH.QUERY", "g", query)

@@ -403,7 +403,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -664,8 +664,10 @@ jobs:
       image: ghcr.io/falkordb/falkordb-server:rc-${{ needs.check-files.outputs.ci_key }}-valkey
 
   # /perf's image of the feature: ci-pipeline's release `vector-index` module, layered onto this
-  # run's rc-<key>-valkey so the two differ in the module alone, pushed as
-  # rc-<key>-vector-index-valkey (amd64, the perf VMs' arch). For a same-repo pull request, and
+  # run's rc-<key>-valkey, pushed as rc-<key>-vector-index-valkey (amd64, the perf VMs' arch). The
+  # module is built from the merge commit, the base image from the head: for a pull request behind
+  # main they differ by more than the feature, so merge main in before measuring one against the
+  # other. In the merge queue they are one commit. For a same-repo pull request, and
   # for every merge-queue entry: main's is the baseline a pull request under the feature reports
   # against. A `/perf` comment measures rc-pr-<N>-valkey; this one is measured by dispatching
   # perf-nightly.yml with candidate_image and baseline_image. Not one of ci-gate's needs: a

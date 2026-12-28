@@ -119,8 +119,11 @@ def read_suite(meta: Path, root: Path) -> Suite:
             results.append(Result(test, outcome, message.splitlines()[0] if message else ""))
     failed = any(r.outcome == "failed" for r in results)
     # pytest: 0 all passed, 1 some failed; 2 interrupted (a collection error), 3 internal error,
-    # 4 usage error, 5 nothing collected. Only 0 and 1 mean every test reported.
-    if unnamed:
+    # 4 usage error, 5 nothing collected. Only 0 and 1 mean every test reported. 124 and 137 are
+    # the CI step's time limit for a file (`timeout`): it was stopped.
+    if status in (124, 137):
+        problem = f"exit {status}: stopped at the time limit for a file, before every test reported"
+    elif unnamed:
         problem = f"exit {status}; a result that names no test: {unnamed[0]}"
     elif status not in (0, 1):
         problem = f"pytest exit {status}: it stopped before every test reported"

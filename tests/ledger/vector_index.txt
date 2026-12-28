@@ -20,6 +20,14 @@
 # cannot be listed: it is one test that stops at its first failing scenario, so check_ledger.py
 # refuses a tests/tck/ line, and a TCK failure is a regression.
 #
+# A test that hangs fails at the jobs' limit of 300 s per test (tests/ledger/time_limit.py), so a
+# wait that hangs until a later pull request wires its path is listed like any failure. The jobs
+# set FALKORDB_FEATURES=vector-index: a test that holds only under the feature checks for it. To
+# run a suite as the jobs do, against a module built with `--features vector-index`:
+#
+#   FALKORDB_FEATURES=vector-index TEST_TIME_LIMIT=300 PYTHONPATH=tests/ledger \
+#     PYTEST_ADDOPTS="-p time_limit" TEST=tests/flow/test_x.py ./flow.sh
+#
 # Lines starting with `#` and blank lines are ignored. The PR that closes an issue deletes every
 # line naming it. The file goes when the native index becomes the default.
 #

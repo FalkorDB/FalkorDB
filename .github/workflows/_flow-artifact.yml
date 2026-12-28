@@ -88,6 +88,13 @@ on:
         required: false
         type: string
         default: ""
+      features:
+        description: >
+          The cargo features the module was built with, comma-separated, as FALKORDB_FEATURES:
+          a test that holds only under a feature checks for it there.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -165,6 +172,10 @@ jobs:
           # or 137) is neither a pass nor a failure, so the check reports the file as one that
           # cannot be reconciled.
           FILE_TIMEOUT: "900"
+          # And one per test (tests/ledger/time_limit.py): a test that hangs fails, which the ledger
+          # can list, and its file goes on. The slowest test on 12-17 took 40 s.
+          TEST_TIME_LIMIT: "300"
+          FALKORDB_FEATURES: ${{ inputs.features }}
         # bash: the container's `sh` has no ${var//}.
         shell: bash
         run: |
@@ -178,8 +189,8 @@ jobs:
             echo "::group::$file"
             # No FAIL_FAST: a ledgered failure must not hide the results after it. Its stdin is
             # /dev/null, not this loop's list of files.
-            PYTEST_ADDOPTS="--junitxml=ledger-results/$slug.xml" TEST="$file" \
-              timeout -s INT -k 120 "$FILE_TIMEOUT" ./flow.sh < /dev/null || status=$?
+            PYTEST_ADDOPTS="-p time_limit --junitxml=ledger-results/$slug.xml" TEST="$file" \
+              PYTHONPATH="$PWD/tests/ledger${PYTHONPATH:+:$PYTHONPATH}" timeout -s INT -k 120 "$FILE_TIMEOUT" ./flow.sh < /dev/null || status=$?
             echo "::endgroup::"
             printf '{"suite": "%s", "exit": %d}\n' "$file" "$status" > "ledger-results/$slug.json"
             echo "$file" >> "$RUNNER_TEMP/suites.txt"

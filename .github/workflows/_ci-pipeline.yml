@@ -444,16 +444,15 @@ jobs:
   # ledgered test that passes. Artifacts rather than images, so a fork runs them too; amd64 and
   # Valkey only. Its lint is rust-pr.yml's vector-index-lint; /perf's image, vector-index-image.
   #
-  # Both build the commit the image legs do, so that /perf's feature image (rust-pr.yml,
-  # vector-index-image) differs from rc-<key>-valkey in the feature alone. A fork has no image
-  # legs, and builds the merge commit.
+  # Both build the merge commit, as every artifact build does, so the module, the tests and the
+  # ledger come from one commit: a pull request behind main is not held to main's ledger with its
+  # own code.
   build-engine-vector-index:
     uses: ./.github/workflows/_build-engine.yml
     permissions:
       contents: read
     with:
       build_image: ${{ inputs.build_image }}
-      ref: ${{ inputs.use_image && inputs.commit_sha || '' }}
       features: vector-index
       # Not build-engine's key: a cache restored on an exact key is not saved again, and this
       # build compiles no test dependencies.
@@ -466,7 +465,6 @@ jobs:
       contents: read
     with:
       build_image: ${{ inputs.build_image }}
-      ref: ${{ inputs.use_image && inputs.commit_sha || '' }}
       profile: debug
       features: vector-index
       cache_key: vector-index-debug
@@ -490,6 +488,7 @@ jobs:
       build_image: ${{ inputs.build_image }}
       artifact_name: vector-index-release-binary
       ledger: tests/ledger/vector_index.txt
+      features: vector-index
 
   # The `test` job's suites, under the feature, in both builds. First the builder check: the
   # module the root crate's feature built starts the index builder (its threads exist, and an
@@ -509,6 +508,9 @@ jobs:
       # test_mvcc.py finds the module by RELEASE alone.
       RELEASE: ${{ matrix.profile == 'release' && '1' || '0' }}
       PROFILE: ${{ matrix.profile }}
+      FALKORDB_FEATURES: vector-index
+      # tests/ledger/time_limit.py, as in the flow shards.
+      TEST_TIME_LIMIT: "300"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -531,7 +533,8 @@ jobs:
           mkdir -p ledger-results
           suite() {
             local name=$1 status=0; shift
-            PYTEST_ADDOPTS="--junitxml=ledger-results/$PROFILE-$name.xml" "$@" || status=$?
+            PYTEST_ADDOPTS="-p time_limit --junitxml=ledger-results/$PROFILE-$name.xml" \
+              PYTHONPATH="$PWD/tests/ledger${PYTHONPATH:+:$PYTHONPATH}" "$@" || status=$?
             printf '{"suite": "%s", "exit": %d}\n' "$PROFILE:$name" "$status" > "ledger-results/$PROFILE-$name.json"
             echo "$PROFILE:$name" >> "$RUNNER_TEMP/suites.txt"
           }
