@@ -22,6 +22,7 @@
 //! ```
 
 use arcstr::ArcStr;
+use smallvec::SmallVec;
 use std::cell::RefCell;
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
@@ -233,6 +234,12 @@ fn http_config() -> &'static ureq::config::Config {
     })
 }
 
+struct CsvColumn {
+    name: ArcStr,
+    // Keep the common case of one index per name inline.
+    indices: SmallVec<[usize; 1]>,
+}
+
 /// Owning, lazy CSV record iterator: yields one `Value` per record (a `Map`
 /// with headers, a `List` without), parsing from the underlying source on
 /// demand — the file's records are never materialized as a whole; the emitter
@@ -242,14 +249,9 @@ fn http_config() -> &'static ureq::config::Config {
 /// it after every emit and aborts the query) and the iterator fuses.
 struct CsvRecordIter {
     records: csv::StringRecordsIntoIter<Box<dyn std::io::Read>>,
-    /// `Some(columns)` for `WITH HEADERS` (record → `Value::Map`), `None` for
-    /// headerless (record → `Value::List`). Deduplicated once at open time —
-    /// unique keys in first-occurrence order, each paired with the column
-    /// index its value is read from (the last duplicate occurrence — the
-    /// "last wins" replace semantics of building the map per record) — so
-    /// every record builds its map with `OrderMap::from_unique_keys`, no
-    /// per-record dedup hashing.
-    headers: Option<Vec<(ArcStr, usize)>>,
+    /// Unique names in first-occurrence order, or `None` for headerless rows.
+    /// Group the indices once so each row can use `OrderMap::from_unique_keys`.
+    headers: Option<Vec<CsvColumn>>,
     /// Shared error slot, also checked on entry so an already-failed load stops
     /// yielding immediately.
     error: Rc<RefCell<Option<String>>>,
@@ -286,10 +288,16 @@ impl Iterator for CsvRecordIter {
                     // every column index is in bounds and every field is
                     // covered by the plan.
                     Value::Map(Arc::new(OrderMap::from_unique_keys(
-                        columns.iter().filter_map(|(name, i)| {
-                            record.get(*i).filter(|f| !f.is_empty()).map(|field| {
-                                (ArcStr::clone(name), Value::String(ArcStr::from(field)))
-                            })
+                        columns.iter().filter_map(|column| {
+                            let field = column
+                                .indices
+                                .iter()
+                                .rev()
+                                .find_map(|&i| record.get(i).filter(|f| !f.is_empty()))?;
+                            Some((
+                                ArcStr::clone(&column.name),
+                                Value::String(ArcStr::from(field)),
+                            ))
                         }),
                     )))
                 },
@@ -422,19 +430,21 @@ impl<'a> LoadCsvOp<'a> {
 
         // The header row is consumed up front (it configures every record's
         // map keys); errors here surface immediately, before any row is packed.
-        // Duplicate header names are deduplicated here, once per file: the key
-        // keeps its first-occurrence position and reads the last duplicate
-        // column's value (the "last wins" semantics of per-record map inserts).
+        // Empty cells do not overwrite earlier values. Keep every index for
+        // each name so the last non-empty cell can win on each row.
         let header_plan = if headers {
             let header_row = reader
                 .headers()
                 .map_err(|e| format!("Failed to read CSV headers: {e}"))?;
-            let mut columns: Vec<(ArcStr, usize)> = Vec::with_capacity(header_row.len());
+            let mut columns: Vec<CsvColumn> = Vec::with_capacity(header_row.len());
             for (i, name) in header_row.iter().enumerate() {
-                if let Some(slot) = columns.iter_mut().find(|(n, _)| n.as_str() == name) {
-                    slot.1 = i;
+                if let Some(column) = columns.iter_mut().find(|c| c.name.as_str() == name) {
+                    column.indices.push(i);
                 } else {
-                    columns.push((ArcStr::from(name), i));
+                    columns.push(CsvColumn {
+                        name: ArcStr::from(name),
+                        indices: SmallVec::from_buf([i]),
+                    });
                 }
             }
             Some(columns)
