@@ -47,9 +47,9 @@ FAILING = [
 
 def run(
     root: Path, ledger: list[str], suite: str = SUITE, expect=("flow",), flags=(), pytest_args=(),
-    env=None,
+    env=None, target="tests/flow/test_s.py", name="flow",
 ) -> tuple[int, str]:
-    """Run pytest on `suite` as suite `flow`, then the checker with `ledger`'s lines."""
+    """Run pytest on `target` of `suite` as suite `name`, then the checker with `ledger`'s lines."""
     (root / "tests/flow").mkdir(parents=True, exist_ok=True)
     (root / "results").mkdir(exist_ok=True)
     (root / "pytest.ini").write_text("[pytest]\npython_classes = test* Test*\n")
@@ -57,11 +57,11 @@ def run(
     (root / "tests/flow/test_s.py").write_text(suite)
     status = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(root),
-         "--junitxml=results/flow.xml", *pytest_args, "tests/flow/test_s.py"],
+         "--junitxml=results/flow.xml", *pytest_args, target],
         cwd=root, capture_output=True,
         env=environment | {"PYTHONPATH": f"{root / 'tests/flow'}{os.pathsep}{HERE}"} | (env or {}),
     ).returncode
-    (root / "results/flow.json").write_text(json.dumps({"suite": "flow", "exit": status}))
+    (root / "results/flow.json").write_text(json.dumps({"suite": name, "exit": status}))
     (root / "ledger.txt").write_text("# header\n\n" + "\n".join(ledger) + "\n")
     (root / "expect.txt").write_text("\n".join(expect) + "\n")
     checked = subprocess.run(
@@ -144,6 +144,27 @@ def test_selection_skips_only_files_it_did_not_run(tmp_path):
                       flags=["--partial"])
     assert status == 1
     assert died in out.split("DID NOT RUN")[1] and "tests/flow/test_died: reported nothing" in out
+
+
+def test_a_suite_for_part_of_a_file_selects_only_that_part(tmp_path):
+    # A pull request's shard runs a class or a test alone (run_shard.py): the file's other
+    # ledgered tests were not selected, while a skip inside the part still did not run.
+    def part(name, ledger):
+        return run(tmp_path, entries(*ledger), expect=(name,), name=name, target=name,
+                   flags=["--partial"])
+
+    status, out = part("tests/flow/test_s.py::testS::test_fail", FAILING)
+    assert status == 0, out
+    assert "2 ledgered tests are in files this selection did not run" in out
+    status, out = part("tests/flow/test_s.py::testS::test_param", FAILING)
+    assert status == 0, out
+    assert "2 ledgered tests are in files" in out
+    status, out = part("tests/flow/test_s.py::testS", FAILING)
+    assert status == 0, out
+    assert "1 ledgered tests are in files" in out
+    skipped = "tests/flow/test_s.py::testS::test_skip"
+    status, out = part("tests/flow/test_s.py::testS", [*FAILING, skipped])
+    assert status == 1 and skipped in out.split("DID NOT RUN")[1]
 
 
 HANGS = """
