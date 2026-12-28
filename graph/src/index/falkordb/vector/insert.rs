@@ -241,6 +241,10 @@ impl GraphWriter {
         &self.graph
     }
 
+    pub(super) const fn options(&self) -> WriteOptions {
+        self.options
+    }
+
     pub fn into_graph(self) -> VectorSearchGraph {
         self.graph
     }
@@ -291,22 +295,55 @@ impl GraphWriter {
         let newer: Vec<&VectorSearchGraph> = self.newer.iter().map(AsRef::as_ref).collect();
         let candidates = expanded(&self.graph, &newer, attributes, search_options, vector);
         let links = linker.prune(id, candidates);
-        self.graph.insert_record(id, &links);
-        self.in_links.add(id, &links);
-        if !self.graph.entry_point().is_some_and(|e| self.is_live(e)) {
+        self.insert_round(attributes, &[(id, links)]);
+    }
+
+    /// Inserts a round of records whose links were chosen against the graph before it (#4317):
+    /// every record of the round with its links, then each one's reverse links in the round's
+    /// order, then the guard. An id of the round left with no link to it, as one whose search found
+    /// nothing, is linked again.
+    ///
+    /// The round's ids are distinct, and none has a record yet. Each list holds at most R links,
+    /// not its own id, and each link names a live record of the graph or of the round.
+    pub(super) fn insert_round(
+        &mut self,
+        attributes: &AttributeStore,
+        round: &[(u64, Vec<u64>)],
+    ) {
+        let linker = Linker::new(attributes, self.options);
+        for (id, links) in round {
+            self.graph.insert_record(*id, links);
+            self.in_links.add(*id, links);
+        }
+        if !self.graph.entry_point().is_some_and(|e| self.is_live(e))
+            && let Some(&(id, _)) = round.first()
+        {
             self.graph.set_entry_point(id);
         }
         let mut dropped = Vec::new();
-        for host in links {
-            if !self.link_if_room(host, id) {
-                let mut list = self.links(host);
-                list.push(id);
-                self.set_or_prune(&linker, host, &list, &mut dropped);
+        for (id, links) in round {
+            for &host in links {
+                // A host of the round may link to `id` already.
+                let linked = self.graph.links(host).map(Links::iter);
+                if linked.is_some_and(|mut linked| linked.any(|link| link == *id)) {
+                    continue;
+                }
+                if !self.link_if_room(host, *id) {
+                    let mut list = self.links(host);
+                    list.push(*id);
+                    self.set_or_prune(&linker, host, &list, &mut dropped);
+                }
             }
         }
         self.guard(&linker, dropped);
+        for &(id, _) in round {
+            if self.is_stranded(id) {
+                self.relink(&linker, id, &[]);
+            }
+        }
         if self.graph.record_count() >= self.next_medoid {
-            self.next_medoid *= 2;
+            // A round can pass more than one doubling.
+            self.next_medoid = (self.graph.record_count() + 1).next_power_of_two();
             self.choose_entry_point(&linker);
         }
     }

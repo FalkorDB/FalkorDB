@@ -5,7 +5,8 @@
 //! nothing here calls the engine.
 //! [`linker`] holds the rules that choose links, and [`insert`] writes into one graph: inserts,
 //! rewrites and tombstones. [`fold`] folds the oldest frozen graphs into the open P, and holds
-//! the seal rule. [`delete_step`] is the merge's first step.
+//! the seal rule. [`delete_step`] is the merge's first step. [`rounds`] inserts many records into
+//! main at once, on the build pool, through [`fan_out`](super::online_build::fan_out).
 
 pub mod delete_step;
 
@@ -16,6 +17,8 @@ pub mod insert;
 mod link_blocks;
 
 pub mod linker;
+
+pub mod rounds;
 
 pub mod search;
 
