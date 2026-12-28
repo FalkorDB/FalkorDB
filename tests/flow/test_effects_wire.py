@@ -45,6 +45,9 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
     @classmethod
     def setup_class(cls):
         cls._setup()
+        # The data every refused payload must leave alone. No test writes to
+        # it: the ones that need a graph to write to use a key of their own.
+        cls.query_and_sync("CREATE (:U {v: 1}), (:U {v: 2})")
 
     #-------------------------------------------------------------------------
     # helpers
@@ -94,7 +97,6 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
 
     def test01_a_version_this_build_cannot_read_is_refused(self):
         self.set_effects_config()
-        self.query_and_sync("CREATE (:U {v: 1}), (:U {v: 2})")
         full_before = self.master.info()["sync_full"]
 
         # 2 is the interesting one: it is what every shipped C engine writes,
@@ -357,9 +359,9 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
 class testEffects_02_Compression(_EffectsBase):
     """EFFECTS_COMPRESSION only changes the framing, never the outcome.
 
-    The same workload is applied twice, into two graph keys, once with
-    compression off and once on, and the two replicas' views are compared
-    against each other as well as against their primaries.
+    `test01` applies the same workload twice, into two graph keys, once with
+    compression off and once on, and compares the two replicas' views against
+    each other as well as against their primaries.
     """
 
     GRAPH_ID = "effects_compression"
@@ -429,9 +431,8 @@ class testEffects_02_Compression(_EffectsBase):
     def test02_a_compressed_graph_is_whole(self):
         # graph_eq over the compressed run, including its indexes and
         # constraints, rather than only the aggregate probes above.
-        self.set_effects_config(1024)
-        type(self).master_graph  = Graph(self.master,  "effects_comp_on")
-        type(self).replica_graph = Graph(self.replica, "effects_comp_on")
+        _, payloads = self._run_workload("effects_comp_whole", 1024)
+        assert any(p.startswith(self.HEADER_COMPRESSED) for p in payloads)
         create_node_range_index(self.master_graph, 'C', 'v', sync=True)
         create_unique_node_constraint(self.master_graph, 'C', 'v')
         self.wait_for_constraint_settled(self.master_graph, 'C')

@@ -55,6 +55,10 @@ class testEffects_01_RecordCommand(_EffectsBase):
 
     def test02_recorded_updates_and_deletes(self):
         self.set_effects_config()
+        self.start_over()
+        self.record("CREATE (:R {v: 1}), (:R {v: 2})")
+        self.wait_for_replica_offset()
+
         self.record("MATCH (n:R) SET n.v = n.v * 10, n.tag = 'set'")
         self.wait_for_replica_offset()
         self.assert_agree("MATCH (n:R) RETURN sum(n.v), count(n.tag)", [[30, 2]])
@@ -231,6 +235,24 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
     @classmethod
     def setup_class(cls):
         cls._setup()
+        # The graph the tests copy and read. None of them writes to it: each
+        # writes to a copy under a key of its own.
+        cls.query_and_sync(
+            "CREATE (:P {a: 1, b: 'x'})-[:E {w: 2}]->(:Q {c: 3})")
+
+    def _copy(self, src, dst):
+        # COPY forks, and a fork can be refused under memory pressure; the
+        # retry is what test_graph_copy.py does for the same reason.
+        deadline = time.time() + 60
+        while True:
+            try:
+                self.master.execute_command("GRAPH.COPY", src, dst)
+                break
+            except ResponseError as e:
+                if "fork" not in str(e).lower() or time.time() > deadline:
+                    raise
+                time.sleep(1)
+        self.wait_for_replica_offset()
 
     def _nothing_was_refused(self, full_before, diverged_before, failures_before):
         assert self.master.info()["sync_full"] == full_before, "an effect was refused after a verbatim command, forcing a resync"
@@ -257,25 +279,12 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
     def test01_copy_replicates_as_restore_and_effects_follow(self):
         self.set_effects_config()
         src, dst = self.GRAPH_ID, self.GRAPH_ID + "_copy"
-        self.query_and_sync(
-            "CREATE (:P {a: 1, b: 'x'})-[:E {w: 2}]->(:Q {c: 3})")
 
         full_before = self.master.info()["sync_full"]
         diverged_before = self.replica_log_diverged()
         failures_before = self.effect_failures()
 
-        # COPY forks, and a fork can be refused under memory pressure; the
-        # retry is what test_graph_copy.py does for the same reason.
-        deadline = time.time() + 60
-        while True:
-            try:
-                self.master.execute_command("GRAPH.COPY", src, dst)
-                break
-            except ResponseError as e:
-                if "fork" not in str(e).lower() or time.time() > deadline:
-                    raise
-                time.sleep(1)
-        self.wait_for_replica_offset()
+        self._copy(src, dst)
 
         m_dst, r_dst = Graph(self.master, dst), Graph(self.replica, dst)
         for q, expected in (
@@ -307,7 +316,17 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
         # writes that recreate it must land in the *new* graph rather than
         # against the dictionaries of the old one.
         self.set_effects_config()
-        key = self.GRAPH_ID + "_copy"
+        key = self.GRAPH_ID + "_deleted"
+
+        # The old graph: a copy, so the replica built its dictionaries from the
+        # blob, then extended by effects.
+        self._copy(self.GRAPH_ID, key)
+        old = Graph(self.master, key)
+        old.query("MATCH (n:P) SET n.zzz = 9, n.b = 'y'")
+        old.query("CREATE (:NewLabel {brandnew: 1})")
+        self.wait_for_replica_offset()
+        assert self.replica.exists(key) == 1
+
         full_before = self.master.info()["sync_full"]
         diverged_before = self.replica_log_diverged()
         failures_before = self.effect_failures()
