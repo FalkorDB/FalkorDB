@@ -164,6 +164,13 @@ class testWithClause(FlowTestsBase):
         assert actual_result.result_set == expected
 
     def test06_update_expressions(self):
+        # start from the populated graph with the two nodes of test05, created by
+        # its queries: this test is the one that finds the :c_label node by label
+        self.graph.delete()
+        self.populate_graph()
+        self.graph.query("CREATE (c:c_label {c_val: 25}) WITH c AS c RETURN c.c_val AS val")
+        self.graph.query("UNWIND [5] AS a WITH a AS b CREATE (:unwind_label {prop: 'some_constant'})")
+
         query = """MATCH (c:c_label) SET c.c_val = 50 WITH c.c_val AS val RETURN val"""
         actual_result = self.graph.query(query)
         expected = [[50]]

@@ -31,6 +31,12 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
     def test02_verify_cartesian_product_streams_reset(self):
         # See https://github.com/RedisGraph/RedisGraph/issues/249
         # Forevery outgoing edge, we expect len(people) to be matched.
+
+        # start from "Roi" connected to every other person
+        self.graph.delete()
+        self.populate_graph()
+        self.graph.query("""MATCH (r:person {name:"Roi"}), (f:person) WHERE f.name <> r.name CREATE (r)-[:friend]->(f)""")
+
         expected_resultset_size = 6 * len(people)
         queries = ["""MATCH (r:person {name:"Roi"})-[]->(f), (x) RETURN f, x""",
                    """MATCH (x), (r:person {name:"Roi"})-[]->(f) RETURN f, x""",

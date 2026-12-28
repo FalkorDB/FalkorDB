@@ -83,6 +83,11 @@ class testBoundVariables(FlowTestsBase):
         assert actual_result.result_set == expected_result
 
     def test05_unwind_reference_entities(self):
+        # start from (v1)-[:E]->(v2)-[:E]->(v3)-[:E]->(v4)
+        self.graph.delete()
+        self.populate_graph()
+        self.graph.query("MATCH (a:L {val: 'v3'}) CREATE (a)-[:E]->(:L {val: 'v4'})")
+
         query = """MATCH ()-[a]->() UNWIND a as x RETURN id(x)"""
         actual_result = self.graph.query(query)
 

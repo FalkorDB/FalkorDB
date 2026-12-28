@@ -11,6 +11,9 @@ class testAggregations():
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+        # an empty graph: GRAPH.DELETE fails on a graph that does not exist
+        cls.graph.query("RETURN 1")
+
     def get_res_and_assertEquals(self, query, expected_result):
         actual_result = self.graph.query(query)
         assert actual_result.result_set == expected_result
@@ -143,6 +146,11 @@ class testAggregations():
         """
             Collect a bunch of different items
         """
+
+        # the first node takes ID 0, so the two persons get IDs 1 and 2:
+        # the last query picks an element by ID(p) % 2
+        self.graph.delete()
+        self.graph.query("CREATE (:L)")
 
         # Collecting null values
         q = "RETURN collect(NULL) AS collection"
