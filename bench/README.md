@@ -811,6 +811,17 @@ is not steady does not, so a fixed control measures it:
   and 3.2 ms read 3.2 against 2.8 ms pooled, 2.6 against 2.6 block by block). Counts add up
   across blocks and the longest read is the longest of any. Each block's numbers are in
   `raw/measures.json`.
+- **Own blocks**: a side whose own blocks of a window ran apart by more than the bar's whole
+  margin (10% for the 1.1x bars, 20% for the 1.2x ones, twice Target 5's flag), both as
+  measured and against the control beside each, had a block that ran slower or faster than
+  the control saw: in run 52333036541 the baseline's two loads took 647 and 543 s while its
+  controls beside them were 2.4% apart, 16% apart against them. That window's rows are info,
+  "not judged: one side's own blocks disagree past the bar's margin". A block's measure is its
+  median: the reads' own for the reader windows (with the held reads, a longer stall would
+  move it), the load's time for the loads. Both ways, since a steady drift moves the blocks
+  and the control together (the candidate's first and last blocks by three blocks' worth,
+  which A B B A cancels), and the control's own noise moves it alone. Each window's spread,
+  the smaller of the two, per side, is reported.
 - **Steal**: the server CPUs' steal share from `/proc/stat` through each block, reported.
 
 Every block's control, its halves and the steal are in `raw/measures.json`, with the control's
@@ -831,12 +842,12 @@ against them.
 | --- | --- |
 | load invariant (`invariant`) | either of the candidate's loads (built, loaded) misses or doubles a row, or reads back different bits |
 | Target 1 recall@10, per state and ef (`recall`) | the mean of the paired per-query gap is below the baseline's by more than 2 standard errors and 0.001 |
-| Target 2 KNN p50, p99, one graph, k 40 | past 1.1x and 0.05 ms; every KNN row at k 40 (Targets 2 and 5, Constraint 17) is info where the candidate's loaded recall at ef 40 is lower |
+| Target 2 KNN p50, p99, one graph, k 40 | past 1.1x and 0.05 ms; every KNN row at k 40 (Targets 2 and 5, Constraint 17) is info where the candidate's recall at ef 40 is lower in the index state its window reads: the deleted state for the one writer and Constraint 17, the loaded state otherwise |
 | Target 2 KNN p99.9 under one writer (`p999_ms`) | past 1.2x and 0.2 ms; info, "not the target's load", where either side's writer fell more than 5% short of 500 a second or its counters failed the row below. Constraint 17 is then info too where it was the baseline's |
 | Target 3 write p99: UNWIND of 1,000 / one CREATE / one SET | past 1.1x and 5 ms / 0.2 ms / 0.2 ms |
 | Target 3 own cost, one vector / UNWIND of 1,000, full load over a fifth (`growth_ratio`) | the candidate's own p50 grows past 1.1x and 0.05 ms / 5 ms |
-| any timed row above | info, "not judged: drift the interleaving did not cancel", where its window's drift passes half the bar's margin (Method) |
-| control beside the blocks and its scan and gather halves (`control_ms`), CPU steal (`steal_share`), per window | never: info |
+| any timed row above | info, "not judged: drift the interleaving did not cancel", where its window's drift passes half the bar's margin, and "not judged: one side's own blocks disagree past the bar's margin" where a side's own blocks of it run apart past the whole margin, as measured and against the control beside each (Method) |
+| control beside the blocks and its scan and gather halves (`control_ms`), CPU steal (`steal_share`), each side's own blocks' spread (`spread_share`), per window | never: info |
 | Target 3 own cost: no paced write waited; Target 2 load: 3 merges or more, no write waited (`invariant`) | the candidate's counters say otherwise (read at the window's end); "not reported" (info) where there are none |
 | KNN reads in each window (`invariant`) | a reader window held no read, or a read failed |
 | KNN in each window: p99 and p99.9 of the reads alone, the longest read (`max_ms`), reads completed (`count`) | never: info, beside the judged percentiles, which count held reads (method, below) |
@@ -848,10 +859,10 @@ against them.
 
 The floors are noise allowances: #4030 leaves the judgment of what is real to CI's statistics.
 The eight metrics `recall`, `p999_ms`, `bytes_per_vector`, `rss_bytes`, `max_ms`, `count`,
-`control_ms` and `steal_share` came into the contract with this scenario.
+`control_ms`, `steal_share` and `spread_share` came into the contract with this scenario.
 
 **Method and limits.** The summary line gives the scale, the machine, the method, the
-control's length and σ, Target 5's drift flag, how many rows drift set aside, the widest recall bar, the spread of idle p99 over each side's
+control's length and σ, Target 5's drift flag, how many rows drift and own blocks apart set aside, the widest recall bar, the spread of idle p99 over each side's
 blocks and the reader windows' interval.
 
 - One run, no re-run: a check takes 1.5 to 4.5 VM hours, `vector-sift-l2` about 2 h with its alternation and controls (run 50342249493: its Run step 1 h 57 min, the whole workflow run 2 h 1 min). The baseline's 1M runs at 0 workers took 1,014 to 1,079 s per SIFT build or load, and 2,103 to 2,578 s for Cohere's, as #4030 measured. Hence the timeouts: 150 minutes for `vector-sift-cos`, 210 for `vector-sift-l2` with its load phases, 270 for Cohere's.

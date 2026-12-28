@@ -83,8 +83,10 @@ VECTOR_LOAD_RULES = (
     "VM, A B B A with the candidate first, and a fixed control of about 20 s runs before and "
     "after every block; a window whose drift the alternation did not cancel passes half its "
     "bar's margin (5% for the 1.1x bars, 10% for the 1.2x ones, 2.5% for Target 5, or 2 x 0.61 "
-    "of the control's own σ where larger) is info. The control, its scan and gather halves, and "
-    "CPU steal per window are info."
+    "of the control's own σ where larger) is info, and so is one where a side's own blocks run "
+    "apart past the bar's whole margin, both as measured and against the control beside each. "
+    "The control, its scan and gather halves, CPU steal and each side's own blocks' spread per "
+    "window are info."
 )
 RULES = {
     "micro-hw": (

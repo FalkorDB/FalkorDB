@@ -567,6 +567,7 @@ def _vector_load() -> list[str]:
         f"{p.drift_share * (p.writer_ratio - 1):.0%} for the {p.writer_ratio:g}x ones, "
         f"{p.drift_share * p.load_floor_share:.1%} for Target 5, or {p.drift_ses:g} x "
         f"{p.abba_se:g} of the control's own σ where larger)",
+        "own blocks run apart past the bar's whole margin",  # 2 x the drift share, in check.py
     ]
 
 

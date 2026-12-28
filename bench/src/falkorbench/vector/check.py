@@ -246,6 +246,23 @@ def omitted(ms, interval_ms: float) -> np.ndarray:
 WINDOWS = ("reads during load", "reads under one writer", "reads during big write")
 AFTER_DELETES = ("reads under one writer", "reads during big write")  # on the graph they left
 DRIFTED = "drift the interleaving did not cancel"  # a row's note where its window drifted
+UNSETTLED = "one side's own blocks disagree past the bar's margin"  # ... where a block ran apart
+# Each alternated window's measure per block, by its control label: a side whose own blocks of
+# it differ past the bar's whole margin, as measured and against the control beside each, had
+# a block run slower or faster than the control saw (run 52333036541: the baseline's loads
+# took 647 and 543 s, its control 2.4% apart). A steady drift moves a side's blocks and the
+# control together, the candidate's first and last by three blocks' worth, and A B B A cancels
+# it. The reader windows' measure is the reads' own median: with the held reads, a longer stall
+# would move it.
+BLOCK_MEASURES = {
+    "idle": ("idle", "p50"),
+    "loads": ("load s", None),
+    "writer": ("reads under one writer", "raw p50"),
+    "singles": ("single writes", "p50"),
+    "big": ("reads during big write", "raw p50"),
+    "own 200k": ("own 200k", "p50"),
+    "own 1M": ("own 1M", "p50"),
+}
 
 
 def windows(sides: dict, step: float) -> dict:
@@ -290,6 +307,7 @@ def window(reads: dict, interval: float | None) -> dict:
         **stats(np.concatenate([ms, extra])),
         "n": len(ms),
         "omitted": len(extra),
+        "raw p50": own["p50"],
         "raw p99": own["p99"],
         "raw p999": own["p999"],
         "longest": own["max"],
@@ -1464,7 +1482,8 @@ def drifted(
     found: list[dict], cm: dict, bm: dict, p: Params, control_sd: float | None = None
 ) -> list[dict]:
     """The alternation's own rows, and its flags (in place): a window whose drift the alternation
-    did not cancel passes `drift_share` of its bar's margin is not judged (Target 5's: `load_flag`)."""
+    did not cancel passes `drift_share` of its bar's margin is not judged (Target 5's: `load_flag`),
+    nor one where a side's own blocks run apart past the whole margin (`own_spread`)."""
     margin = {r: p.drift_share * (r - 1) for r in (p.knn_ratio, p.writer_ratio, p.growth_ratio)}
     knn, writer, growth = margin[p.knn_ratio], margin[p.writer_ratio], margin[p.growth_ratio]
     # (what the control compares, the first blocks, the second, [(rows it flags, past this)])
@@ -1526,10 +1545,22 @@ def drifted(
             )
         d = drift(first, second)
         flagged = tuple(prefix for prefix, share in flags if d is not None and abs(d) > share)
+        spreads = [own_spread(m1, label1), own_spread(m2, label2)]
+        rows.append(
+            kit.finding(f"Own blocks' spread, {what} (reported)", "spread_share", *spreads, "info")
+        )
+        apart = tuple(
+            prefix
+            for prefix, share in flags
+            if any(x is not None and x > 2 * share for x in spreads)  # past the whole margin
+        )
         for i, f in enumerate(found):
-            if flagged and f["name"].startswith(flagged) and f["status"] != "info":
-                name = f"{f['name']} (not judged: {DRIFTED})"
-                found[i] = {**f, "name": name, "status": "info"}
+            if f["status"] == "info":
+                continue
+            for prefixes, note in ((flagged, DRIFTED), (apart, UNSETTLED)):
+                if prefixes and f["name"].startswith(prefixes):
+                    found[i] = {**f, "name": f"{f['name']} (not judged: {note})", "status": "info"}
+                    break
     for what, labels in (
         ("KNN on one graph", ("idle",)),
         ("the four loads", ("loads",)),
@@ -1548,6 +1579,22 @@ def drifted(
             )
         )
     return rows
+
+
+def own_spread(m: dict, label: str) -> float | None:
+    """How far a side's own blocks of a window ran apart where the control beside them did not
+    follow: the smaller of the blocks' spread (the largest measure over the smallest, less 1;
+    BLOCK_MEASURES) as measured and against the control beside each. None with fewer than two
+    blocks, or without a control beside each."""
+    key, q = BLOCK_MEASURES[label]
+    values = get(m, key) if q is None else [b.get(q) for b in (get(m, key, "blocks") or [])]
+    beside = control(m, label)
+    if not values or len(values) < 2 or None in values or not beside or len(beside) != len(values):
+        return None
+    if min(values) <= 0 or min(beside) <= 0:
+        return None
+    relative = [v / c for v, c in zip(values, beside, strict=True)]
+    return min(max(x) / min(x) - 1 for x in (values, relative))
 
 
 def control(m: dict, *labels: str, key: str = "control") -> list[float] | None:
@@ -1653,7 +1700,10 @@ def summary(
     p, held = plan.params, sum(f["status"] in ("ok", "improvement") for f in found)
     bars = [f[BAR] for f in found if BAR in f]
     aside = sum(DRIFTED in f["name"] for f in found)
-    drifted = f", {aside} not judged (drift)" if aside else ""
+    apart = sum(UNSETTLED in f["name"] for f in found)
+    drifted = (f", {aside} not judged (drift)" if aside else "") + (
+        f", {apart} not judged (blocks apart)" if apart else ""
+    )
     method = (
         "A B B A on one VM, candidate first"
         if plan.full
@@ -1702,8 +1752,8 @@ def loads(m: dict) -> int | None:
 
 def rank(findings: list[dict]) -> list[dict]:
     """Regressions worst first (furthest past their threshold), then the rest as judged. Of the
-    info rows, which result.json keeps only so many of, a row drift set aside comes first and
-    the control and CPU steal beside the blocks last."""
+    info rows, which result.json keeps only so many of, a row drift or its own blocks set aside
+    comes first, and the control, CPU steal and the blocks' spread beside the blocks last."""
 
     def worse(f):
         r, t = f.get("ratio"), f.get("threshold") or 1.0
@@ -1712,9 +1762,9 @@ def rank(findings: list[dict]) -> list[dict]:
         return -(t / r if f["direction"] == "lower_is_worse" and r else r / t)
 
     def tier(f):
-        return (
-            0 if DRIFTED in f["name"] else 2 if f["metric"] in ("control_ms", "steal_share") else 1
-        )
+        if DRIFTED in f["name"] or UNSETTLED in f["name"]:
+            return 0
+        return 2 if f["metric"] in ("control_ms", "steal_share", "spread_share") else 1
 
     return sorted(findings, key=lambda f: (tier(f), worse(f)))
 

@@ -260,10 +260,15 @@ def test_the_windows_after_the_deletes_are_gated_on_the_deleted_states_recall():
     p = plan()
     slow = {
         "idle": {"p99": 9.0},
+        "reads during load": {"p99": 9.0},
         "reads under one writer": {"p999": 9.0},
         "reads during big write": {"p999": 9.0},
     }
-    quick = {"idle": {"p99": 1.0}, "reads under one writer": {"p999": 1.0}}
+    quick = {
+        "idle": {"p99": 1.0},
+        "reads during load": {"p99": 1.0},
+        "reads under one writer": {"p999": 1.0},
+    }
 
     def rows(loaded, deleted):
         c = full_side(**slow)
@@ -271,15 +276,21 @@ def test_the_windows_after_the_deletes_are_gated_on_the_deleted_states_recall():
         b = full_side(**quick)
         b.hits.update({"loaded k40": np.full(8, 9), "deleted k40": np.full(8, 9)})
         found = check.judge(p, c, b)
-        pick = ("Target 2 KNN p99,", "Target 2 KNN p99.9 under one writer", "Constraint 17")
+        pick = (
+            "Target 2 KNN p99,",
+            "Target 5 KNN p99 ",
+            "Target 2 KNN p99.9 under one writer",
+            "Constraint 17",
+        )
         return [next(f for f in found if f["name"].startswith(n)) for n in pick]
 
-    idle, writer, big = rows(loaded=9, deleted=8)
-    assert idle["status"] == "regression"
+    idle, load, writer, big = rows(loaded=9, deleted=8)
+    assert idle["status"] == load["status"] == "regression"
     assert writer["status"] == big["status"] == "info"
     assert "ef 40, deleted, is lower" in writer["name"] and "deleted, is lower" in big["name"]
-    idle, writer, big = rows(loaded=8, deleted=9)
-    assert idle["status"] == "info" and "ef 40, loaded, is lower" in idle["name"]
+    idle, load, writer, big = rows(loaded=8, deleted=9)
+    assert idle["status"] == load["status"] == "info"
+    assert "ef 40, loaded, is lower" in idle["name"] and "loaded, is lower" in load["name"]
     assert writer["status"] == big["status"] == "regression"
 
 
@@ -424,7 +435,7 @@ def test_a_sides_timed_rows_are_the_mean_of_its_blocks(monkeypatch, tmp_path):
         level[0] = at
         side.singles(None, w)
         side.idle(None, 1)
-        side.add("reads under one writer", {"ms": [at] * 100, "errors": w})
+        side.add("reads under one writer", {"ms": [at] * 100, "errors": w + 1})
     for name, mean in (("single writes", 2.6), ("single sets", 5.2), ("idle", 2.6)):
         row = side.m[name]
         assert row["p99"] == pytest.approx(mean) and len(row["blocks"]) == 2, name
@@ -432,7 +443,7 @@ def test_a_sides_timed_rows_are_the_mean_of_its_blocks(monkeypatch, tmp_path):
     reads = check.windows({"candidate": side}, 10.0)  # an interval of 10 ms: no read held
     row = side.m["reads under one writer"]
     assert row["p999"] == pytest.approx(2.6) and row["raw p99"] == pytest.approx(2.6)
-    assert (row["n"], row["errors"], row["omitted"], row["longest"]) == (200, 1, 0, 3.2)
+    assert (row["n"], row["errors"], row["omitted"], row["longest"]) == (200, 3, 0, 3.2)
     assert len(row["blocks"]) == 2 and reads["candidate-reads-under-one-writer-2"][0] == 3.2
 
 
@@ -952,6 +963,76 @@ def test_a_window_whose_drift_passes_half_its_margin_is_not_judged():
     assert (scan["candidate"], gather["candidate"], scan["baseline"]) == (0.6, 0.4, None)
 
 
+def test_a_window_whose_own_blocks_disagree_past_its_margin_is_not_judged():
+    """Run 52333036541: the baseline's two loads took 647 and 543 s, its controls 2.4% apart. A
+    side's own blocks of a window apart by more than the bar's whole margin, as measured and
+    against the control beside each, set its rows aside. A steady drift moves the blocks and the
+    control together, and the control's own noise leaves the blocks together: both stay judged."""
+    p = plan()
+    reported = {}
+
+    def apart(label, key, values, side="b", beside=None, blocks=None):
+        """The rows set aside where this side's blocks of `label` read `values`, beside these
+        controls ({side: [one per block]}, 100 each by default)."""
+        m = {w: {"control": each([100.0, 100.0]), **numbers()} for w in ("c", "b")}
+        m["c"]["reads during big write"] = {"p999": 1.0}
+        m[side]["control"][label] = [100.0] * len(values)
+        for w, controls in (beside or {}).items():
+            m[w]["control"][label] = list(controls)
+        if key == "load s":
+            m[side]["load s"] = values
+        else:
+            q = check.BLOCK_MEASURES[label][1]
+            parts = blocks or [{q: v} for v in values]
+            m[side][key] = {**m[side].get(key, {}), "blocks": parts}
+        found = check.judge(p, full_side(**m["c"]), full_side(**m["b"]))
+        reported.update({f["name"]: f for f in found if f["metric"] == "spread_share"})
+        reported["summary"] = check.summary(p, {}, found, True)
+        assert not [f for f in found if check.DRIFTED in f["name"]]  # each case: no drift
+        return {bare(f["name"]) for f in found if check.UNSETTLED in f["name"]}
+
+    idle = {"Target 2 KNN p50, one graph, k 40", "Target 2 KNN p99, one graph, k 40"}
+    load5 = {"Target 5 KNN p99 during the load, k 40", "Target 5 KNN p99.9 during the load, k 40"}
+    unwind = {"Target 3 write p99, UNWIND of 1,000, during the load"}
+    singles = {"Target 3 write p99, one vector CREATE", "Target 3 write p99, one vector SET"}
+    writer = {"Target 2 KNN p99.9 under one writer, k 40"}
+    c17 = {f"Constraint 17 KNN p99.9 during a {p.big:,}-vector write (bar: Target 2's), k 40"}
+    own = {
+        "Target 3 a write's own cost (p50), one vector, the full load over a fifth of it",
+        "Target 3 a write's own cost (p50), UNWIND of 1,000, the full load over a fifth of it",
+    }
+    run = {"c": [19_572.0, 18_679.2], "b": [19_667.2, 19_209.3]}  # run 52333036541's loads
+    assert apart("loads", "load s", [646.9, 542.6], beside=run) == load5 | unwind
+    assert "3 not judged (blocks apart)" in reported.pop("summary")
+    loads = reported["Own blocks' spread, the four loads (reported)"]
+    assert loads["baseline"] == pytest.approx(646.9 / 542.6 / (19_667.2 / 19_209.3) - 1, rel=1e-5)
+    assert loads["candidate"] is None
+    assert apart("loads", "load s", [547.9, 527.6], "c", beside=run) == set()  # 0.9% beside it
+    assert apart("loads", "load s", [100.0, 106.0]) == load5  # past 5%, not the UNWIND's 10%
+    trend = {"c": [100.0, 106.0], "b": [102.0, 104.0]}  # 2% a load, A B B A: no drift left
+    assert apart("loads", "load s", [100.0, 106.0], "c", beside=trend) == set()
+    noise = {"c": [107.5, 107.5], "b": [100.0, 115.0]}  # the control's own noise alone
+    assert apart("loads", "load s", [100.0, 100.0], beside=noise) == set()
+    assert apart("idle", "idle", [1.0, 1.0, 1.11, 1.0]) == idle  # past a 1.1x bar's 10%
+    assert apart("idle", "idle", [1.0, 1.0, 1.09, 1.0]) == set()
+    steady = [1.0, 1.045, 1.06, 1.105]  # the candidate's blocks 0, 3, 4, 7 at 1.5% a block
+    trend = {"c": [100 * x for x in steady], "b": [101.5, 103.0, 107.5, 109.0]}  # 1, 2, 5, 6
+    assert apart("idle", "idle", steady, "c", beside=trend) == set()
+    assert apart("writer", "reads under one writer", [1.0, 1.19]) == set()  # a 1.2x bar: 20%
+    assert apart("writer", "reads under one writer", [1.0, 1.21]) == writer | c17
+    assert apart("singles", "single writes", [1.11, 1.0]) == singles  # either way
+    assert apart("big", "reads during big write", [1.0, 1.21], "c") == c17
+    stalls = [{"p50": 26_451.0, "raw p50": 1.0}, {"p50": 20_551.0, "raw p50": 1.0}]
+    assert apart("big", "reads during big write", [1.0, 1.0], "c", blocks=stalls) == set()
+    assert apart("own 1M", "own 1M", [1.0, 1.11], "c") == own
+    assert apart("idle", "idle", [1.0]) == set()  # one block: no spread
+    assert apart("idle", "idle", [1.0, 1.2], beside={"b": [100.0]}) == set()  # no control each
+    reported.pop("summary")
+    assert len(reported) == 6 and {f["status"] for f in reported.values()} == {"info"}
+    window = check.window({"ms": [0.55] * 5_900 + [58_800.0], "errors": 0}, 1.0)
+    assert window["p50"] > 20_000 and window["raw p50"] == 0.55  # the reads' own median
+
+
 def test_target_5s_flag_takes_the_controls_own_sigma():
     p = plan()
 
@@ -984,6 +1065,7 @@ def test_rows_set_aside_for_drift_come_first_of_the_info_rows_and_are_counted(mo
     p = plan()
     m = {w: {"control": each([100.0, 100.0]), **numbers()} for w in ("c", "b")}
     m["b"]["control"]["idle"] = [106.0, 106.0]
+    m["b"]["load s"] = [646.9, 542.6]  # the loads' own blocks apart: three more rows set aside
     for x in ("steal", "control"):  # near-zero steal: ratios far from 1
         m["c"].setdefault(x, {})
     m["c"]["steal"] = each([0.003])
@@ -992,10 +1074,11 @@ def test_rows_set_aside_for_drift_come_first_of_the_info_rows_and_are_counted(mo
     kept = check.kit.select(check.rank(found))
     names = [f["name"] for f in kept]
     assert sum(check.DRIFTED in n for n in names) == 2  # both of Target 2's rows survive the cut
+    assert sum(check.UNSETTLED in n for n in names) == 3  # and the loads' three
     info = [f for f in check.rank(found) if f["status"] == "info"]
-    assert check.DRIFTED in info[0]["name"] and check.DRIFTED in info[1]["name"]
-    assert info[-1]["metric"] in ("control_ms", "steal_share")
-    assert "2 not judged (drift)" in check.summary(p, {}, found, True)
+    assert all(check.DRIFTED in f["name"] or check.UNSETTLED in f["name"] for f in info[:5])
+    assert info[-1]["metric"] in ("control_ms", "steal_share", "spread_share")
+    assert "2 not judged (drift), 3 not judged (blocks apart)" in check.summary(p, {}, found, True)
 
 
 def test_counters_count_in_every_window_of_a_side():
