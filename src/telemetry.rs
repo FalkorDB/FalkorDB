@@ -21,7 +21,7 @@ use crate::config::{CONFIGURATION_CMD_INFO, MAX_INFO_QUERIES};
 use crate::graph_core::{GRAPH_REGISTRY, ThreadedGraph, bytes_up_to_nul, graph_id, select_db};
 use crate::graph_registry::{DbKey, KeyName};
 use crate::query_session::{hold_gil, holds_gil};
-use crate::redis_type::key_holds_graph;
+use crate::redis_type::{key_holds_graph, log_text};
 
 /// Maximum stored string length for query/params in telemetry entries.
 const STR_MAX_LEN: usize = 2048;
@@ -239,11 +239,11 @@ impl StreamTemplate {
         graph_name: &str,
     ) {
         if self.failed > 0 {
-            log_warning(format!(
+            log_warning(log_text(&format!(
                 "telemetry: {} entr{} for graph '{graph_name}' could not be appended to its stream",
                 self.failed,
                 if self.failed == 1 { "y" } else { "ies" },
-            ));
+            )));
             self.failed = 0;
         }
     }
@@ -324,9 +324,9 @@ fn stream_entries(
         // growing past MAX_INFO_QUERIES unbounded, which is worth saying out
         // loud rather than discovering as memory growth.
         if deleted < 0 {
-            log_warning(format!(
+            log_warning(log_text(&format!(
                 "telemetry: failed to trim the stream of graph '{graph_name}' to {max_len} entries"
-            ));
+            )));
         }
     }
     unsafe {

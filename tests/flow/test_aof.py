@@ -105,3 +105,26 @@ class testAOFReplay():
         result = graph.query(
             "CALL db.propertyKeys() YIELD propertyKey RETURN collect(propertyKey)")
         assert result.result_set == [[["p", "q"]]]
+
+    def test03_refused_payload_names_the_graph_verbatim(self):
+        # A payload refused while loading stops the server, and the log is all
+        # that is left of it. Its lines name the graph, and the logger reads each
+        # message as a printf format: a `%` in the name is written as a `%`.
+        if os.getenv("FALKORDB_TEST_IMAGE"):
+            pytest.skip("starts a server of its own on a local AOF file")
+
+        name = b"refused_50%d"
+        command = [b"GRAPH.EFFECT", name, b"\x03\x00\xff\xff\xff\xff"]  # no such opcode
+        with tempfile.TemporaryDirectory() as workdir:
+            # A single AOF file, which the server converts to its current layout.
+            with open(os.path.join(workdir, "appendonly.aof"), "wb") as f:
+                for args in ([b"SELECT", b"0"], command):
+                    f.write(b"*%d\r\n" % len(args))
+                    f.writelines(b"$%d\r\n%s\r\n" % (len(arg), arg) for arg in args)
+
+            proc, log = start_local_server(workdir, "--appendonly", "yes", listen=True)
+            assert wait_for_exit(proc, 30) not in (None, 0)
+            log = read_log(log)
+
+        assert "Diverged applying GRAPH.EFFECT on graph 'refused_50%d' while loading from disk" in log
+        assert "Diverged payload on 'refused_50%d': 6 bytes on the wire" in log

@@ -20,6 +20,7 @@
 // `log_warning` is the most severe level Redis offers a module: `ValkeyLogLevel`
 // is Debug | Notice | Verbose | Warning, and the binding maps `log::Level::Error`
 // onto Warning. Redis prints it with `#`, which is what an operator greps for.
+use crate::redis_type::log_text;
 use graph::effects::EffectsPayload;
 use std::time::Duration;
 use valkey_module::logging::log_warning;
@@ -65,20 +66,20 @@ pub fn on_failure(
         return;
     }
     if ctx.get_flags().contains(ContextFlags::LOADING) {
-        log_warning(format!(
+        log_warning(log_text(&format!(
             "Diverged applying {cmd_name} on graph '{graph_name}' while loading from disk: \
              {detail}. A full resync cannot repair already-loaded state, shutting down."
-        ));
+        )));
         // Before the exit, not after the branch: this is the case where the
         // process is about to be gone and the log is the only thing left of it.
         log_payload(graph_name, payload);
         std::process::exit(1);
     }
 
-    log_warning(format!(
+    log_warning(log_text(&format!(
         "Replica diverged from master applying {cmd_name} on graph '{graph_name}': {detail}. \
          Scheduling a forced full resync with master."
-    ));
+    )));
     log_payload(graph_name, payload);
 
     // Deferred rather than done here: this runs inside the command handler,
@@ -106,33 +107,33 @@ fn force_full_resync(
     graph_name: &str,
 ) {
     let Some((host, port)) = master_address(ctx) else {
-        log_warning(format!(
+        log_warning(log_text(&format!(
             "Unable to determine master address for graph '{graph_name}', shutting down \
              instead of forcing a full resync"
-        ));
+        )));
         std::process::exit(1);
     };
 
     if let Err(e) = ctx.call("REPLICAOF", &["NO", "ONE"]) {
-        log_warning(format!(
+        log_warning(log_text(&format!(
             "REPLICAOF NO ONE failed for graph '{graph_name}' ({e}), shutting down instead \
              of forcing a full resync"
-        ));
+        )));
         std::process::exit(1);
     }
 
     if let Err(e) = ctx.call("REPLICAOF", &[host.as_str(), port.as_str()]) {
-        log_warning(format!(
+        log_warning(log_text(&format!(
             "Failed to reattach to master {host}:{port} for graph '{graph_name}' ({e}), \
              shutting down"
-        ));
+        )));
         std::process::exit(1);
     }
 
-    log_warning(format!(
+    log_warning(log_text(&format!(
         "Forced full resync with master {host}:{port} initiated after divergence detected \
          on graph '{graph_name}'"
-    ));
+    )));
 }
 
 /// The master this replica is attached to, from `INFO replication`.
@@ -177,10 +178,10 @@ fn log_payload(
         // formats into a fixed `char msg[LOG_MAX_LEN]`, so a single message
         // carrying a whole payload would be cut off in the middle with nothing
         // to say it had been.
-        log_warning(format!(
+        log_warning(log_text(&format!(
             "Diverged payload on '{graph_name}': {}",
             clip(&line)
-        ));
+        )));
     }
 }
 

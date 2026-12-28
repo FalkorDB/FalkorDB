@@ -239,12 +239,13 @@ fn log_rejected_key(
     }
 }
 
-/// `text` as it may go into a module log line. `RedisModule_Log` takes the
-/// whole message as its printf format, and as a C string: a `%` in a key or
-/// label name would run as a directive (a crash, or a write through `%n`), and a
-/// NUL panics the logger, so `%` is doubled and control characters are written
-/// as escapes (which also keeps a line break from starting a record of its own).
-fn log_text(text: &str) -> String {
+/// `text` as it may go into a module log line: one value of the message, or the
+/// whole message, but not both. `RedisModule_Log` takes the whole message as its
+/// printf format, and as a C string: a `%` in a key or label name would run as a
+/// directive (a crash, or a write through `%n`), and a NUL panics the logger, so
+/// `%` is doubled and control characters are written as escapes (which also keeps
+/// a line break from starting a record of its own).
+pub fn log_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -659,9 +660,9 @@ unsafe fn create_graph_virtual_keys(
 
         vkey_state.graph_vkeys.insert(graph_key.clone(), vkey_names);
 
-        log_notice(format!(
+        log_notice(log_text(&format!(
             "Created {virtual_key_count} virtual keys for graph {graph_name}"
-        ));
+        )));
     }
 }
 
@@ -681,9 +682,9 @@ pub unsafe fn delete_virtual_keys(ctx: *mut RedisModuleCtx) {
                     delete_key(ctx, vkey_name);
                 }
             });
-            log_notice(format!(
+            log_notice(log_text(&format!(
                 "Deleted {count} virtual keys for graph {graph_name}"
-            ));
+            )));
         }
 
         vkey_state.clear();
