@@ -22,6 +22,8 @@ the attribute (`holdsGet_*`): its staged write, else the committed value, `null`
 namespace RuntimeCore.QueryHolds
 open RuntimeCore.Accessors
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::resolve_node_query_attrs` [PROVEN] QueryHolds.resolveAttrs, resolveAttrs_spec (each query attribute name resolved to its id or none)
+-- RUST graph/src/runtime/runtime.rs `Runtime::resolve_relationship_query_attrs` [PROVEN] QueryHolds.resolveAttrs, resolveAttrs_spec (same body over the relationship attribute table)
 /-- `resolve_node_query_attrs` / `resolve_relationship_query_attrs`: `keys` are the attribute names
 (pointers into the memo, `Accessors.attrIdM`); each is resolved once, the memo threaded through. -/
 def resolveAttrs (nameOf : Nat → String) (attrId : String → Option Nat) :
@@ -54,6 +56,8 @@ def holdsGet (w : W) (attrs : List (Nat × Option Nat)) (id key : Nat) : Option 
   | some (_, none) => none
   | some (_, some a) => (pendingGet w id a).or (w.committed id a)
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::node_holds` [PROVEN] QueryHolds.nodeHolds, holdsGet_unknown, holdsGet_unresolved, holdsGet_staged, holdsGet_committed, holdsGet_eq_noDelete
+-- RUST graph/src/runtime/runtime.rs `Runtime::relationship_holds` [PROVEN] QueryHolds.nodeHolds (same shape over relationship attributes), holdsGet_staged, holdsGet_committed
 /-- `Runtime::node_holds` (`relationship_holds` is the same over the relationship stores): the query's
 predicate over `holdsGet`. -/
 def nodeHolds (holds : (Nat → Option Val) → Bool) (w : W) (attrs : List (Nat × Option Nat))
@@ -96,6 +100,8 @@ theorem holdsGet_eq_noDelete (w : W) (attrs : List (Nat × Option Nat)) (id key 
     simp only [holdsGet, noDelete, h, hid]
     cases pendingGet w id i <;> rfl
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::has_staged_node_attrs` [PROVEN] QueryHolds.hasStaged (#4198: Lazy::get started && has_node_attrs): hasStaged_false_committed (nothing staged: the query reads the committed graph the index answers from), hasStaged_unstarted
+-- RUST graph/src/runtime/runtime.rs `Runtime::has_staged_relationship_attrs` [PROVEN] QueryHolds.hasStaged (same over the relationship staging maps): hasStaged_false_committed, hasStaged_unstarted
 /-- `has_staged_node_attrs` / `has_staged_relationship_attrs`: `Lazy::get(&self.pending)` is `started`,
 `has_node_attrs()` is `w.hasAttrs`. Never starts the staging area. -/
 def hasStaged (started : Bool) (w : W) : Bool := started && w.hasAttrs
@@ -118,6 +124,8 @@ def hitStaged (w : W) (attrs : List (Nat × Option Nat)) (id : Nat) : Bool :=
     | some a => (pendingGet w id a).isSome
     | none => false
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::node_hit_confirmed` [PROVEN] QueryHolds.hitConfirmed/hitStaged (#4198: confirms := IndexQuery::confirms_hit, native_index ScanNew.confirmsHit; the getter is node_holds'): hitStaged_of_staged (a staged read attribute flags the hit: confirmsHit_staged re-checks it), hitStaged_false_committed (an unflagged hit reads the committed graph), holdsGet_unknown, holdsGet_unresolved, holdsGet_staged, holdsGet_committed
+-- RUST graph/src/runtime/runtime.rs `Runtime::relationship_hit_confirmed` [PROVEN] QueryHolds.hitConfirmed/hitStaged (same shape over relationship attributes, confirms := IndexQuery::confirms_hit): hitStaged_of_staged, hitStaged_false_committed, holdsGet_staged, holdsGet_committed
 /-- `Runtime::node_hit_confirmed` (`relationship_hit_confirmed` is the same over the relationship
 stores): `confirms_hit(staged, get)` with `get` the getter of `node_holds`. -/
 def hitConfirmed (confirms : Bool → (Nat → Option Val) → Bool) (w : W) (attrs : List (Nat × Option Nat))

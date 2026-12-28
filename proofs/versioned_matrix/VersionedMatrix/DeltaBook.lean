@@ -51,43 +51,62 @@ def RowsOk (d : Delta α) : Prop := Sound d.rows (rowsOf d.layer)
 /-- `count` is exact. -/
 def Exact (d : Delta α) : Prop := d.count = nvals d.layer
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::new` [PROVEN] VMDelta.ofLayer: ofLayer_rowsOk, ofLayer_exact, ofLayer_spec
 /-- `Delta::new` (:347); `into_hyper` changes the format only. -/
 def ofLayer (m : Mat α) : Delta α :=
   ⟨m, nvals m, 0, false, if nvals m = 0 then .empty else .unknown⟩
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::relayer` [PROVEN] VMDelta.relayer: relayer_rowsOk
 def relayer (d : Delta α) (l : Mat α) : Delta α := { d with layer := l }
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `<Delta<T> as Clone>::clone` [PROVEN] VMDelta.clone: clone_eq, clone_rowsOk
 def clone (d : Delta α) : Delta α := relayer d d.layer
 def deref (d : Delta α) : Mat α := d.layer
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::transposed` [PROVEN] VMDelta.transposed: transposed_keys, transposed_bookkeeping, rowsOf_transpose_irrelevant
 def transposed (d : Delta α) : Delta α := { relayer d (transposeM d.layer) with rows := .unknown }
 def newVersion (d : Delta α) (f : Bool) : Delta α := { d with tx := d.count, fold := f }
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::resync` [PROVEN] VMDelta.resync: resync_exact, resync_rowsOk
 def resync (d : Delta α) : Delta α :=
   { d with layer := wait d.layer, count := nvals (wait d.layer) }
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::latch` [PROVEN] VMDelta.latch: latch_fold, latch_monotone, latch_layer
 def latch (d : Delta α) (b : Bool) : Delta α := if b then { d with fold := true } else d
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::fold_decision` [PROVEN] VMDelta.foldDecision: foldDecision_latched, fresh_version_decision
 def foldDecision (d : Delta α) (policy : Nat → Nat → Nat → Bool) (base : Nat) : Bool :=
   d.fold || policy d.count (d.count - d.tx) base
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::folding` [PROVEN] VMDelta.folding: folding_eq
 def folding (d : Delta α) : Bool := d.fold
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::take_fold` [PROVEN] VMDelta.takeFold: takeFold_spec, takeFold_rowsOk
 def takeFold (d : Delta α) : Bool × Delta α :=
   (d.fold && decide (nvals d.layer > 0), { d with fold := false })
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::clear` [PROVEN] VMDelta.clear: clear_spec, clear_rowsOk, clear_exact
 def clear (d : Delta α) (r c : Nat) : Delta α := ⟨empty r c, 0, 0, false, .empty⟩
 def replace (d : Delta α) (l : Mat α) : Delta α := { d with layer := l }
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::layer_mut` [PROVEN] VMDelta.layerMut: layerMut_rowsOk
 def layerMut (d : Delta α) (f : Mat α → Mat α) : Delta α := { d with rows := .unknown, layer := f d.layer }
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::layer_mut_row` [PROVEN] VMDelta.layerMutRow: erase_rowsOk, insertB_rowsOk (via sound_add)
 def layerMutRow (d : Delta α) (i : Nat) (f : Mat α → Mat α) : Delta α :=
   { d with rows := add d.rows (BitVec.ofNat 64 i), layer := f d.layer }
 /-- `resize` (:492): `layer_mut` invalidates, then the saved filter is restored. -/
 def resize (d : Delta α) (r c : Nat) : Delta α :=
   { layerMut d (fun m => resizeM m r c) with rows := d.rows }
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::may_hold_rows` [PROVEN] VMDelta.mayHoldRows: mayHoldRows_sound
 def mayHoldRows (d : Delta α) (lo hi : Nat) : Bool := mayHold d.rows lo hi
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::erase` [PROVEN] VMDelta.erase: erase_layer, erase_rowsOk, erase_exact, erase_absent_drift
 def erase (d : Delta α) (i j : Nat) : Delta α :=
   { layerMutRow d i (fun m => removeE m (i, j)) with count := d.count - 1 }
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta<bool>::insert` [PROVEN] VMDelta.insertB: insertB_layer, insertB_rowsOk, insertB_exact
 def insertB (d : Delta Unit) (i j : Nat) : Delta Unit :=
   { layerMutRow d i (fun m => setE m (i, j) ()) with count := d.count + 1 }
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::insert_product` [PROVEN] VMDelta.insertProduct: insertProduct_keys, insertProduct_rowsOk, insertProduct_count
 def insertProduct (d : Delta Unit) (rs cs : List Nat) : Delta Unit :=
   { d with rows := rs.foldl (fun F i => add F (BitVec.ofNat 64 i)) d.rows,
            layer := assignProd d.layer rs cs, count := d.count + rs.length * cs.length }
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::tombstone_masked` [PROVEN] VMDelta.tombstoneMasked: tombstoneMasked_keys, tombstoneMasked_rowsOk, tombstoneMasked_exact (Descriptor::S structural mask since #3471; model reads the mask as its coordinate set)
 def tombstoneMasked (d : Delta Unit) (mask base : List Pair) : Delta Unit :=
   resync (layerMut d (fun m => maskMult m mask base))
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::remove_all` [PROVEN] VMDelta.removeAll: removeAll_keys, removeAll_rowsOk, removeAll_exact
 def removeAll (d : Delta α) (mask : List Pair) : Delta α :=
   resync (layerMut d (fun m => removeAllM m mask))
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta<u64>::insert` [PROVEN] VMDelta.insertV: insertV_layer, insertV_rowsOk
 def insertV (d : Delta α) (i j : Nat) (v : α) : Delta α :=
   { layerMut d (fun m => setE m (i, j) v) with count := d.count + 1 }
 
@@ -162,6 +181,7 @@ theorem mayHoldRows_sound {d : Delta α} (h : RowsOk d) {p : Pair} {v : α} (hp 
 theorem ofLayer_exact (m : Mat α) : Exact (ofLayer m) := rfl
 theorem resync_exact (d : Delta α) : Exact (resync d) := rfl
 theorem clear_exact (d : Delta α) (r c : Nat) : Exact (clear d r c) := rfl
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::count` [PROVEN] VMDelta count field: resync_count, insertB_exact, erase_exact, erase_absent_drift
 theorem resync_count (d : Delta α) : (resync d).count = nvals d.layer := rfl
 theorem insertB_exact {d : Delta Unit} (h : Exact d) (hn : KeyNodup d.layer) {i j : Nat}
     (ha : (i, j) ∉ keys d.layer) : Exact (insertB d i j) := by

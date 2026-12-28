@@ -50,12 +50,14 @@ structure TI where
 
 namespace TI
 
+-- RUST graph/src/index/falkordb/tag.rs `TagIndex::tree` [PROVEN] TI.treeOf: tree_spec
 /-- `TagIndex::tree`: the tree holding keys of `kind`; any other kind is `unreachable!` (`none`). -/
 def treeOf (ti : TI) : KeyKind → Option StrTree
   | .tag => some ti.tree
   | .tagArray => some ti.arrayTree
   | _ => none
 
+-- RUST graph/src/index/falkordb/tag.rs `TagIndex::tree_mut` [PROVEN] TI.setTree: tree_spec
 /-- `TagIndex::tree_mut`, as a functional update: write `t` to the tree of `kind`. -/
 def setTree (ti : TI) : KeyKind → StrTree → Option TI
   | .tag, t => some { ti with tree := t }
@@ -94,6 +96,7 @@ theorem rowsAt_mem (ti : TI) (kind : KeyKind) (t : StrTree) (s : String) (d : Na
   · intro hx; refine ⟨(s, d), hx, rfl, ?_⟩
     simp [U, inR, Bnd.loOk, Bnd.hiOk]
 
+-- RUST graph/src/index/falkordb/tag.rs `sorted_keys` [PROVEN] sortedKeys: mem_sortedKeys
 /-- `sorted_keys`: `sort_unstable()` then `dedup()`: the batch's distinct tuples (membership is what the tree
     insert and remove read). -/
 def sortedKeys (tuples : List (String × Nat)) : List (String × Nat) :=

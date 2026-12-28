@@ -23,7 +23,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tarpaulin)'] }
 
 [package]
 name = "falkordb-rs"
-version = "6.4.0"
+version = "6.4.1"
 edition = "2024"
 description = "Graph database"
 license = "SSPL-1.0 OR AGPL-3.0-only"
@@ -57,7 +57,6 @@ valkey-module = { version = "0.2.0", features = ["use-redismodule-api"] }
 # in `effects/v3/id_list.rs` is the canary; this pin is the seatbelt.
 roaring = "=0.11.5"
 rustc-hash = "2"
-ryu = "1.0.23"
 thin-vec = "0.2.18"
 orx-tree = "2.2.0"
 

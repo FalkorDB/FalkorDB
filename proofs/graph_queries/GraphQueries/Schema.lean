@@ -79,6 +79,7 @@ theorem growStep_gt (chunk cap : Nat) (hc : 0 < chunk) (h : cap < grbMax) : cap 
     · cases hcs
   · exact h
 
+-- RUST graph/src/graph/graph.rs `grow_cap` [PROVEN] Schema.growCap/growStep: growCap_ge_needed (needed <= GrB_INDEX_MAX), growCap_le_max, growCap_reaches, growCap_ge_cap, growCap_noop, growCap_chunked, growStep_small (#2911 checked/clamped step; total)
 /-- `grow_cap` (:866): `while needed > cap && cap < GrB_INDEX_MAX { cap = step }`.
 `chunk` is `NODE_CREATION_BUFFER`, normalised to a power of two ≥ 128, so `0 < chunk`.
 The model is total (`termination_by grbMax - cap`): the loop always ends. -/
@@ -182,6 +183,8 @@ def resize (chunk : Nat) (hc : 0 < chunk) (g : G V) : G V :=
   if g2.relCount > g2.relCap then
       { g2 with relCap := growCap chunk g2.relCap g2.relCount hc } else g2
 
+-- RUST graph/src/graph/graph.rs `Graph::resize_node_matrices` [PROVEN] Schema.resize_post (resizeNodeMs)
+-- RUST graph/src/graph/graph.rs `Graph::resize` [PROVEN] Schema.resize_post, resize_keeps, resize_keeps_relTypes
 /-- Post-condition of `resize`: every dimension covers what it must hold. -/
 theorem resize_post (chunk : Nat) (hc : 0 < chunk) (g : G V) :
     let r := resize chunk hc g
@@ -241,6 +244,8 @@ def internLabel (g : G V) (s : String) : G V × Nat :=
     ({ g with labels := g.labels ++ [s],
               labelsIndex := fun t => if t = s then some id else g.labelsIndex t }, id)
 
+-- RUST graph/src/graph/graph.rs `Graph::intern_label` [PROVEN] Schema.internLabel_spec; label chain (#3757): SchemaHash.internLabelC_inv, internLabelC_model
+-- RUST graph/src/graph/graph.rs `Graph::get_label_id` [PROVEN] Schema.internLabel_spec, getLabelIdMut_spec
 theorem internLabel_spec (g : G V) (s : String) (h : ∀ t, g.labelsIndex t = idx g.labels t) :
     let r := internLabel g s
     (∀ t, r.1.labelsIndex t = idx r.1.labels t) ∧ r.1.labels[r.2]? = some s ∧
@@ -305,6 +310,7 @@ def vecInsert {α} (l : List α) (i : Nat) (x : α) : List α := l.take i ++ x :
 theorem vecInsert_end {α} (l : List α) (x : α) : vecInsert l l.length x = l ++ [x] := by
   simp [vecInsert]
 
+-- RUST graph/src/graph/graph.rs `Graph::register_relationship_type` [PROVEN] Schema.registerRelType (get_or_insert: a known type returned as is, #3757): registerRelType_known, registerRelType_spec, registerRelType_keeps_relTypes, getTypeIdMut_spec, getRelMatMut_new; Delete.type_cleared_after_registration; type chain (#3757): SchemaHash.registerRelTypeC_inv, registerRelTypeC_model
 /-- `register_relationship_type` (:1366): push the name, insert its tensor, then
 `self.resize()` — every registration path goes through it. It goes through
 `get_or_insert`: a type already registered gets its id back and nothing else
@@ -317,6 +323,7 @@ def registerRelType (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : String) : G V 
     (resize chunk hc { g with types := types, relMs := vecInsert g.relMs (types.length - 1) [] },
      types.length - 1)
 
+-- RUST graph/src/graph/graph.rs `Graph::get_type_id_mut` [PROVEN] Schema.getTypeIdMut (#3277: registers via register_relationship_type): getTypeIdMut_spec, getTypeIdMut_keeps_relTypes; Delete.type_cleared_after_registration (W4-graph-1, confirmed live then; counterexample removed in bbee75955; the last revision that has them is 17ccc5412)
 /-- `get_type_id_mut` (:1346): an existing type's position, else
 `register_relationship_type`. -/
 def getTypeIdMut (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : String) : G V × Nat :=
@@ -337,6 +344,7 @@ def getRelMat (g : G V) (s : String) : Option Ten :=
 
 def TInv (g : G V) : Prop := g.relMs.length = g.types.length
 
+-- RUST graph/src/graph/graph.rs `Graph::get_type_id` [PROVEN] Schema.getTypeIdMut_spec, Accessors.typeById_getTypeId
 theorem getTypeIdMut_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : String) (h : TInv g) :
     let r := getTypeIdMut chunk hc g s
     TInv r.1 ∧ r.1.types[r.2]? = some s ∧ getTypeId r.1 s = some r.2 := by
@@ -356,6 +364,7 @@ theorem idx_some (l : List String) (s : String) (h : s ∈ l) : ∃ i, idx l s =
   | none => exact absurd h ((idx_none l s).1 hh)
   | some i => exact ⟨i, rfl⟩
 
+-- RUST graph/src/graph/graph.rs `Graph::get_relationship_matrix_mut` [PROVEN] Schema.getRelMatMut_spec, getRelMatMut_new (new type = registerRelType), relTypeSlot_getRelMatMut
 /-- A *new* type gets its tensor and the next type index (`types.len()` before, which is
 what `relationship_type_slot` checked); an already-registered one is returned as is. -/
 theorem getRelMatMut_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : String) (h : TInv g) :
@@ -428,6 +437,7 @@ def getLabelMatMut (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : String) : G V �
     (resize chunk hc { g1 with labelMs := vecInsert g1.labelMs id (Mat.empty g1.nodeCap g1.nodeCap) }, id)
   else (g1, id)
 
+-- RUST graph/src/graph/graph.rs `Graph::get_label_matrix_mut` [PROVEN] Schema.getLabelMatMut_spec
 theorem getLabelMatMut_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : String) (h : LInv g) :
     let r := getLabelMatMut chunk hc g s
     LInv r.1 ∧ getLabelId r.1 s = some r.2 := by
@@ -462,13 +472,17 @@ def edgeHasTypeId (g : G V) (e t : Nat) : Bool := g.relTypes e == some t
 def edgeHasType (g : G V) (e : Nat) (s : String) : Bool :=
   match getTypeId g s with | some t => edgeHasTypeId g e t | none => false
 
+-- RUST graph/src/graph/graph.rs `Graph::edge_has_type_id` [PROVEN] Schema.edgeHasTypeId_iff (reads relTypes, the endpoint index type column, #3967); edgeHasType_iff
 theorem edgeHasTypeId_iff (g : G V) (e t : Nat) : edgeHasTypeId g e t = true ↔ g.relTypes e = some t := by
   simp [edgeHasTypeId]
 
+-- RUST graph/src/graph/graph.rs `Graph::node_has_label` [PROVEN] Schema.nodeHasLabel_iff
+-- RUST graph/src/graph/graph.rs `Graph::node_has_label_id` [PROVEN] Schema.nodeHasLabel_iff
 theorem nodeHasLabel_iff (g : G V) (n : Nat) (s : String) :
     nodeHasLabel g n s = true ↔ ∃ l, getLabelId g s = some l ∧ nodeHasLabelId g n l = true := by
   unfold nodeHasLabel nodeHasLabelId; cases getLabelId g s <;> simp
 
+-- RUST graph/src/graph/graph.rs `Graph::edge_has_type` [PROVEN] Schema.edgeHasType_iff
 theorem edgeHasType_iff (g : G V) (e : Nat) (s : String) :
     edgeHasType g e s = true ↔ ∃ t, g.types[t]? = some s ∧ getTypeId g s = some t ∧
       g.relTypes e = some t := by
@@ -483,6 +497,8 @@ def labelNodeCount (g : G V) (s : String) : Nat := ((getLabelMat g s).map Mat.nv
 def labelNodeCountByIdx (g : G V) (i : Nat) : Option Nat := g.labelMs[i]?.map Mat.nvals
 def typeEdgeCount (g : G V) (i : Nat) : Option Nat := g.relMs[i]?.map Ten.edgeCount
 
+-- RUST graph/src/graph/graph.rs `Graph::label_node_count` [PROVEN] Schema.labelNodeCount_eq, labelNodeCount_unknown
+-- RUST graph/src/graph/graph.rs `Graph::get_label_matrix` [PROVEN] Schema.labelNodeCount_eq (getLabelMat)
 theorem labelNodeCount_eq (g : G V) (s : String) (i : Nat) (h : getLabelId g s = some i) :
     labelNodeCount g s = (labelNodeCountByIdx g i).getD 0 := by
   simp [labelNodeCount, labelNodeCountByIdx, getLabelMat, h]
@@ -499,6 +515,7 @@ type's slot before it writes anything. -/
 /-- `MAX_TYPE_ID` (endpoint_index.rs). -/
 def maxTypeId : Nat := 65534
 
+-- RUST graph/src/graph/graph.rs `edge_type_slot` [PROVEN] Schema.edgeTypeSlot, edgeTypeSlot_spec (Some i iff i ≤ maxTypeId = 65534)
 /-- `edge_type_slot` (graph.rs): `u16::try_from(type_idx).ok().filter(|t| t <= MAX_TYPE_ID)`. -/
 def edgeTypeSlot (i : Nat) : Option Nat := if i ≤ maxTypeId then some i else none
 
@@ -506,6 +523,7 @@ theorem edgeTypeSlot_spec (i t : Nat) : edgeTypeSlot i = some t ↔ t = i ∧ i 
   unfold edgeTypeSlot; split <;> simp_all [eq_comm]
   intro h; subst h; assumption
 
+-- RUST graph/src/graph/graph.rs `Graph::relationship_type_slot` [PROVEN] Schema.relTypeSlot: relTypeSlot_getRelMatMut, relTypeSlot_refused; Delete.createRelsBulk_type_refused
 /-- `relationship_type_slot` (graph.rs): the type's id, or `types.len()` (the id it would be
 registered with); `none` = `Err(TooManyRelationshipTypes)`. -/
 def relTypeSlot (g : G V) (s : String) : Option Nat :=
@@ -543,6 +561,7 @@ def relTypesFitAux (g : G V) : List String → Nat → List String → Option St
       if n ∈ new then relTypesFitAux g ns next new
       else if edgeTypeSlot next = none then some n else relTypesFitAux g ns (next + 1) (new ++ [n])
 
+-- RUST graph/src/graph/graph.rs `Graph::relationship_types_fit` [PROVEN] Schema.relTypesFit: relTypesFit_single, relTypesFit_known, relTypesFit_full; pending_commit CancelRust.fit_full, PendingCancel.removeRelsG_type_refused
 def relTypesFit (g : G V) (names : List String) : Option String :=
   relTypesFitAux g names g.types.length []
 

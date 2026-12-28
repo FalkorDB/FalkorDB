@@ -35,6 +35,7 @@ set_option linter.unusedSectionVars false
 
 /-! ## `eval_property` (vector_expr.rs) and `property_values` (:356-383) -/
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::property_values` [PROVEN] CoreBridge.propertyValues (bulk fetch = per-row read: RuntimeReads.matNode_eq/matRel_eq); Dispatch propertyValues: propertyValues_spec, propertyValues_none_iff
 /-- `property_values`: a bound node / relationship column, gathered at `rows`, one bulk fetch. -/
 def propertyValues (rt : RT F) (col : Nat → Column F) (attr : String) : E (V F) → List Nat → Option (List (V F))
   | .var id _, rows =>
@@ -51,6 +52,7 @@ def toEC (len : Nat) : Column F × Bits → EC F
   | (.values d, _) => .values d
   | (other, _) => .values ((List.range len).map fun i => (other.get? i).getD .null)
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_property` [CONDITIONAL] CoreBridge.evalProperty/toEC: toEC_exact (classify_exact_column read back), lawful prop field (= per-row Property arm via RuntimeReads.matNode_eq); Column classifyExact_exact; #3437 node columns read through materialize_node_property_exact, whose integer lane (Tag::Int payloads + null bitmap) equals classify_exact_column of the same values (IntLane.matNodeExact_eq), so toEC (classifyExact (propertyValues ..)) still describes it; CONDITIONAL on hlook: the committed value lookup byIdxN equals unpacking the packed lookup (look id i).map Packed.unpack; no theorem here proves that agreement from a shared store model (matNodeExact_eq, which this row's node-column read relies on, takes hlook)
 /-- `eval_property`. -/
 def evalProperty (rt : RT F) (col : Nat → Column F) (attr : String) (ch : E (V F)) (rows : List Nat) :
     Option (EC F) :=

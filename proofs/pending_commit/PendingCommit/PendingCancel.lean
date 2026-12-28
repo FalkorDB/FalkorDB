@@ -163,6 +163,7 @@ theorem foldl_rmStep_created : ∀ (L : List ((Nat × Nat × Nat) × Nat)) (p : 
   | [], _ => ⟨rfl, rfl⟩
   | _ :: L, p => by simp only [List.foldl_cons]; exact foldl_rmStep_created L _
 
+-- RUST graph/src/runtime/pending.rs `Pending::delete_pending_node` [PROVEN] PS.deletePendingNode_spec, deletePendingNode_refused (CancelSpec hypothesis); Stats.step (cancel branch), Stats.cancel_example || CancelSpec discharged: CancelRust.cancelN_spec/cancelR_spec (deletePendingNode_spec_rust, removeRelsG_spec_rust); remove_labels cleared since #3459: StagedBugs.deletePendingNode_clears_remL, fixed3448_cancelled_node_clears_remL (RemLLive; #3448 fixed, replica side effects_emit_apply fixed3448_replay_applies)
 /-- **`deletePendingNode_spec`**: on success the node is no longer created,
 is recorded as cancelled, its id is free in the graph's node space, every
 cascaded relationship id is free in its relationship space and no longer `taken`

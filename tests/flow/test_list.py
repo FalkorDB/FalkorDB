@@ -1470,6 +1470,68 @@ class testList(FlowTestsBase):
         actual_result = self.graph.query(query)
         assert actual_result.result_set[0] == expected_result
 
+        # duplicates are decided as DISTINCT decides them, for a short list and
+        # for one long enough to be hashed
+        for pair, kept in [
+            ("{a: null, b: 1}, {a: 0, b: 2}", 2),
+            ("9007199254740992.0, 9007199254740993", 2),
+            ("vecf32([0.0]), vecf32([-0.0])", 2),
+            ("0.0 / 0.0, 0.0 / 0.0", 1),
+            ("0, -0.0", 1),
+            ("1, 1.0", 1),
+            ("null, null", 1),
+        ]:
+            query = f"""UNWIND [{pair}] AS x RETURN count(DISTINCT [x])"""
+            assert self.graph.query(query).result_set[0][0] == kept, query
+
+            query = f"""RETURN size(list.dedup([{pair}]))"""
+            assert self.graph.query(query).result_set[0][0] == kept, query
+
+            query = f"""RETURN size(list.dedup([x IN range(1, 20) | 'pad'] + [{pair}]))"""
+            assert self.graph.query(query).result_set[0][0] == kept + 1, query
+
+            # list.insertListElements skips what the list, or the inserted
+            # elements before it, already hold
+            a, b = pair.split(", ") if "{" not in pair else ("{a: null, b: 1}", "{a: 0, b: 2}")
+            query = f"""RETURN size(list.insertListElements([{a}], [{b}], 0, false))"""
+            assert self.graph.query(query).result_set[0][0] == kept, query
+
+            query = f"""RETURN size(list.insertListElements(range(1001, 1020), [{pair}], 0, false))"""
+            assert self.graph.query(query).result_set[0][0] == kept + 20, query
+
+    def test14_insert_without_duplicates(self):
+        # the value is left out only when `=` finds it in the list
+        for held, value, size in [
+            ("1", "1.0", 1),
+            ("9007199254740992.0", "9007199254740993", 1),
+            ("vecf32([0.0])", "vecf32([-0.0])", 1),
+            ("{a: 1}", "{a: 1}", 1),
+            ("[null]", "[null]", 2),
+            ("{a: null}", "{a: null}", 2),
+            ("{a: null}", "{a: 1}", 2),
+            ("{a: null, b: 1}", "{a: 0, b: 2}", 2),
+            ("{a: null}, {a: 1}", "{a: 1}", 2),
+        ]:
+            query = f"""RETURN size(list.insert([{held}], 0, {value}, false))"""
+            assert self.graph.query(query).result_set[0][0] == size, query
+
+    def test15_dedup_shared_and_deep_nesting(self):
+        # `[x, x]` forty times over is forty lists, and 2^40 values to walk
+        query = """WITH reduce(x = [1], i IN range(1, 40) | [x, x]) AS x
+                   RETURN size(list.dedup([i IN range(1, 20) | 'pad'] + [x])),
+                          size(list.insertListElements(range(1, 20), [x], 0, false))"""
+        assert self.graph.query(query).result_set[0] == [2, 21]
+
+        query = """WITH reduce(x = [1], i IN range(1, 40) | [x, x]) AS x
+                   RETURN size(list.dedup([x, x] + range(1, 20))),
+                          size(list.insertListElements([x, x] + range(1, 20), [], 0, false))"""
+        assert self.graph.query(query).result_set[0] == [21, 22]
+
+        # large elements are still told apart
+        query = """WITH [i IN range(1, 20) | range(i % 2, 5000)] AS l
+                   RETURN size(list.dedup(l))"""
+        assert self.graph.query(query).result_set[0][0] == 2
+
 
 IN_LIST_GRAPH_ID = "in_list_filter"
 

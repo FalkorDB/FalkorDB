@@ -349,6 +349,7 @@ theorem pp_spec (p : Nat → Bool) : ∀ (f lo hi : Nat), hi - lo < f → lo ≤
           · exact absurd (hm _ i hmid1 (by omega) hi2 hpi) (by simp [hp])
     · next hlt => refine ⟨Nat.le_refl _, hle, fun i h1 h2 => absurd h2 (by omega), fun i h1 h2 => by omega⟩
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `partition_point` [PROVEN] Leaf.partitionPoint_spec
 /-- **PROVEN**: on a predicate true on a prefix of `[lo, hi)`, `partition_point`
 returns the first index where it fails (`hi` if none). -/
 theorem partitionPoint_spec (p : Nat → Bool) (lo hi : Nat) (hle : lo ≤ hi) (hm : Mono p lo hi) :
@@ -386,6 +387,7 @@ theorem gallopStep_spec (p : Nat → Bool) (start count : Nat) : ∀ f step, 1 �
       · right; rw [Nat.pow_succ, Nat.mul_assoc]; exact h
     · next hc => exact ⟨h1, h2, Or.inl hc⟩
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `gallop_lower_bound` [PROVEN] Leaf.gallop_spec, gallop_bounds, gallop_congr
 /-- **PROVEN**: on a predicate true on a prefix of `[start, count)`, the gallop
 returns the first index `≥ start` where it fails (or `count`). -/
 theorem gallop_spec (p : Nat → Bool) (start count : Nat) (hs : start ≤ count) (hm : Mono p start count) :

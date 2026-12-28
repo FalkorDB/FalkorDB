@@ -75,6 +75,7 @@ def gather (props : List Nat) (attr : Nat → Nat → Option V) (qf : List V →
         | none => gather props attr qf ms (vals :: keys) [] false
       else gather props attr qf ms (vals :: keys) lk false
 
+-- RUST graph/src/runtime/pending.rs `unique_violated` [PROVEN] UQ.uniqueViolated/gather: uniqueViolated_spec (violated iff two members share a full key or a member key is carried by a live candidate outside `affected`, given the lookup contract hIdx on its own `query_for`/`lookup` arguments and hScan), uniqueViolated_declined (#3547: a member `query_for` declines sends the whole set to the scan, no lookup runs: verdict independent of `lookup`), uniqueViolated_indexed (no member declined: the scan is not consulted), gather_none, gather_some (use_index ends true iff no gathered key is declined), uniqueViolated_agrees (= old label-scan spec under the pre-commit invariant), filterMap_nodup_iff
 /-- `unique_violated`. `affected` is the whole affected set, `isCand` the
 `is_candidate` closure, `qf` is `query_for`, `lookup` runs one query,
 `scan` the label matrix / relationship tensor listing. -/

@@ -473,6 +473,34 @@ class testConfig(FlowTestsBase):
         type(self).redis_con = self.env.getConnection()
         assert self.db.config_get(config_name) == 15
 
+    def test16_js_sizes_up_to_the_registered_limit(self):
+        """GRAPH.CONFIG SET takes JS_HEAP_SIZE and JS_STACK_SIZE up to the limit
+        Redis checks their `graph.` config lines against, and no further, so a
+        value CONFIG REWRITE saves loads again on restart (#4046)."""
+        limit = 4294967296
+        for name in ["JS_HEAP_SIZE", "JS_STACK_SIZE"]:
+            default = self.db.config_get(name)
+
+            # both checks take the limit...
+            assert self.db.config_set(name, limit) == "OK"
+            assert self.db.config_get(name) == limit
+            assert self.redis_con.execute_command("CONFIG", "SET", f"graph.{name}", limit) == "OK"
+
+            # ...and both refuse one more, leaving the value as it was
+            try:
+                self.db.config_set(name, limit + 1)
+                assert False, name
+            except redis.ResponseError as e:
+                assert f"{name} must be at most 4GB (4294967296)" in str(e)
+            try:
+                self.redis_con.execute_command("CONFIG", "SET", f"graph.{name}", limit + 1)
+                assert False, name
+            except redis.ResponseError:
+                pass
+            assert self.db.config_get(name) == limit
+
+            assert self.db.config_set(name, default) == "OK"
+
 import stat
 import shutil
 import tempfile

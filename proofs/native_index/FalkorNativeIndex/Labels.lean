@@ -22,6 +22,7 @@ structure LabelIdx where
 
 namespace LabelIdx
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::labels` [PROVEN] LabelIdx.labels: labels_setLabels
 /-- `labels`. -/
 def labels (x : LabelIdx) : EntityType → List (String × Nat)
   | .node => x.nodeLabels
@@ -32,9 +33,11 @@ def setLabels (x : LabelIdx) : EntityType → List (String × Nat) → LabelIdx
   | .node, m => { x with nodeLabels := m }
   | .relationship, m => { x with edgeLabels := m }
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::labels_mut` [PROVEN] LabelIdx.labelsMut: labelsMut_spec
 def labelsMut (x : LabelIdx) (e : EntityType) (f : List (String × Nat) → List (String × Nat)) : LabelIdx :=
   x.setLabels e (f (x.labels e))
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::label_indexed` [PROVEN] LabelIdx.labelIndexed: labelIndexed_spec, labelIndexed_iff (count = membership under Inv)
 /-- `FalkorDbIndex::label_indexed`: `labels(entity).contains_key(label)`. -/
 def labelIndexed (x : LabelIdx) (e : EntityType) (label : String) : Bool := (hmGet (x.labels e) label).isSome
 

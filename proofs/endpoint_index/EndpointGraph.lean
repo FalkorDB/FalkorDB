@@ -253,6 +253,7 @@ theorem restoredFields_zero_chunk (nc nd rc rd labels types : Nat) :
 
 `Graph::restore` returns `Err` (`none` here) unless the payload's counts account for its ids. -/
 
+-- RUST graph/src/graph/graph.rs `Graph::id_bound` [PROVEN] EndpointGraph.idBound (live.checked_add(deleted.len()), refused when the largest deleted id is >= the bound): restoreCheck_sound, restoreCheck_complete, restoreCheck_refuses_examples
 /-- `Graph::id_bound(kind, live, deleted)`: `live.checked_add(deleted.len())`, and the largest
 deleted id below it. `deleted` is the `RoaringTreemap`, listed without repeats. -/
 def idBound (live : Nat) (deleted : List Nat) : Option Nat :=
@@ -263,6 +264,7 @@ def idBound (live : Nat) (deleted : List Nat) : Option Nat :=
 def maxEndpoint (edges : List (Nat × Nat × Nat)) : Nat :=
   edges.foldl (fun m e => max m (max e.2.1 e.2.2)) 0
 
+-- RUST graph/src/graph/graph.rs `Graph::restore` [PROVEN] #3643 (returns Result; refuses ids the counts do not account for): EndpointGraph.restoreCheck: restoreCheck_sound, restoreCheck_complete, restoreCheck_refuses_examples; then EndpointGraph: restoreIndex_get (the index restore builds from the first-pass starts answers exactly the edge set; with FalkorEndpointIndex.restore_agrees, view_prepareTiers), restoreStarts_ordered / restore_clamp_noop (starts monotone and <= len, #2905 clamp a no-op), restore_ids_lt_len, restore_tier1_start (an edge needing rank >= 1 has id >= starts[0]: no promotion), restoreIndex_nil, capOf_spec / restoredFields_spec (u64 release wrapping modelled: nextMultipleOf and boundOf wrap mod 2^64; node_cap/relationship_cap >= bound and >= 64 when bound + chunk <= 2^64, schema_version = labels + types, version 0, empty indexers and constraints), capOf_wraps (the overflow case: bound 2^64-1, chunk 1024 gives capacity 64 < bound in release; debug panics), restoredFields_zero_chunk (next_multiple_of(0) panics); IdSpace::restored and the matrices are handed through (id_space, versioned_matrix); #3967 type column restored per tensor (edge_type_slot): EndpointGraph.restoreT, restoreT_ix, restoreT_getType, restoreT_none, restoreT_some (falkordb_index = FalkorDbIndex::new() is rebuilt by populate_indexes_sync: proofs/graph_queries, native_index)
 /-- The checks of `restore`: both id bounds, then the live-edge count equal to
 `relationship_count`, then (with an edge) `max_edge_id < edge_bound` and
 `max_endpoint < node_bound`. `some (node_bound, edge_bound)` is the `Ok` path, which goes on to
@@ -559,6 +561,7 @@ def deletedEdges (N X : List Nat) (T : List (List Edge)) : List DE :=
   if T.isEmpty then []
   else T.zipIdx.flatMap fun p => (collect N X p.1).map fun e => ⟨e.1, e.2.1, e.2.2, p.2⟩
 
+-- RUST graph/src/graph/graph.rs `Graph::delete_implicit_edges` [PROVEN] EndpointGraph: deletedEdges_mem (the returned edges are exactly those of a type's tensor touching a deleted node and not explicit, with their type), tensorAfter_mem, stagedDocs_mem (edge-index removals staged for indexed types only), clearImplicit_get (the index reads absent for every collected id, as before elsewhere), clearedAdj_mem / adj_kept_when_edge_remains / adj_cleared_when_last_gone (adjacency rule, dead pairs unconditional #2771); per type FalkorEndpointIndex.mem_collect, collect_nodup, detach_delete_index; the fallible `relationship_ids.release(&freed, &freed)?` is modelled in EndpointRelease: implicitOutcome_ok (Ok exactly when id_space's ReleaseOk holds and its checked verify passes, carrying the edges and cleared pairs above), implicitOutcome_err (a refusal returns Err, no adjacency cleared, id space untouched), implicitOutcome_recycled (a collected id already recycled, e.g. an inconsistent graph, is Err); the other theorems here describe the Ok result; IdSpace::release itself is id_space's (release_spec), attribute removal and the GraphBLAS masks are other projects' fns (id_space, attribute_store, versioned_matrix); #3967 type slots cleared with the endpoints: EndpointGraph.clearImplicitT, clearImplicitT_spec, trefRun_clears (the native index's `docs.native` staging beside it, graph_writes::edges_deleted, is proofs/native_index's) || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
 /-- **What is returned**: exactly the edges of some type's tensor that touch a deleted node and are not
 explicit, each with its type. -/
 theorem deletedEdges_mem (N X : List Nat) (T : List (List Edge)) (d : DE) :
@@ -730,3 +733,24 @@ theorem clearImplicitT_spec (x : TIx) (hwf : WF x.ix) (N X : List Nat) (T : List
 #print axioms restoreT_getType
 
 end Falkor.EndpointIndex
+
+/-! ## Rust functions covered without a declaration of their own -/
+
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::w16_page_ids` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::the_widest_id_of_each_tier_is_not_an_empty_slot` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::early_edges_keep_their_narrow_tier` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::reusing_a_low_id_with_wide_endpoints_promotes_and_preserves` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::promotion_preserves_pairs_and_tombstones_at_every_tier` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::prepare_tiers_rebuilds_the_layout_growth_produced` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::gaps_read_as_absent` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::preparing_first_changes_nothing_but_the_cost` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::xorshift` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::random_edits_and_snapshots_agree_with_a_flat_reference` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::promoting_a_tier_larger_than_a_page_preserves_every_slot` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::a_small_tier_does_not_allocate_a_whole_page` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::a_version_that_writes_one_edge_copies_one_page` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `cow_bench::get_cost_of_paging` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `cow_bench::cow_cost_of_a_version` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::prepare_tiers_clamps_unordered_starts` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::types_round_trip_and_clear_with_the_endpoints` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::a_type_written_after_a_snapshot_leaves_the_snapshot_alone` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)

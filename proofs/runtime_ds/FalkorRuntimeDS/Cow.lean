@@ -38,10 +38,12 @@ def upd (f : Nat → V) (k : Nat) (v : V) : Nat → V := fun x => if x = k then 
 
 def alloc (H : Heap V) (v : V) : Heap V × Nat := ({ mem := upd H.mem H.next v, next := H.next + 1 }, H.next)
 
+-- RUST graph/src/graph/cow.rs `Cow::new_version` [PROVEN] newVersion: newVersion_isolated, newVersion_read; dNewVersion: dbg_newVersion_agrees_with_release, dbg_new_version_write_ok (#2905 debug flag)
 def newVersion (c : Cow) : Cow := { h := c.h, dup := true }
 
 def read (H : Heap V) (c : Cow) : V := H.mem c.h
 
+-- RUST graph/src/graph/cow.rs `<Cow<T> as DerefMut>::deref_mut` [PROVEN] derefMut/write: step_frame, siblings_isolated; dDerefMut/dWrite: dbg_agrees_with_release, dbg_write_through_branched_source_panics (#2905 debug assert); release_old_write_leaks (release hazard, documented latent)
 /-- cow.rs -/
 def derefMut (H : Heap V) (c : Cow) : Heap V × Cow :=
   if c.dup then let r := alloc H (H.mem c.h); (r.1, { h := r.2, dup := false }) else (H, c)
@@ -50,6 +52,7 @@ def write (H : Heap V) (c : Cow) (f : V → V) : Heap V × Cow :=
   let r := derefMut H c
   ({ r.1 with mem := upd r.1.mem r.2.h (f (r.1.mem r.2.h)) }, r.2)
 
+-- RUST graph/src/graph/cow.rs `Cow::replace` [PROVEN] replace: step_frame; dReplace: dbg_replace_agrees_with_release, dbg_replace_then_write_ok
 /-- cow.rs — the new inner is a fresh allocation. -/
 def replace (H : Heap V) (_c : Cow) (v : V) : Heap V × Cow :=
   let r := alloc H v; (r.1, { h := r.2, dup := false })
@@ -119,6 +122,7 @@ theorem siblings_isolated (H : Heap V) (v1 : Cow) (hv : v1.h < H.next) (f : V �
   have : v1.h ≠ H.next := by omega
   simp [upd, this]
 
+-- RUST graph/src/graph/cow.rs `<Cow<T> as Clone>::clone` [PROVEN] clone/dClone: clone_eq, clone_read, dbg_write_through_clone_panics (#2905 shared debug flag); release_clone_write_leaks (release hazard, documented latent)
 /-- cow.rs — release: copy the (shallow) inner handle and the `dup` flag. -/
 def clone (c : Cow) : Cow := { h := c.h, dup := c.dup }
 

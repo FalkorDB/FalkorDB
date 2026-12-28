@@ -35,16 +35,34 @@ def fold (op : Op) (acc : RT) (rhs : RT) : RT :=
 
 /-- `IS [NOT] NULL` suffixes. -/
 def nullPred : List Tok → Option (Bool × List Tok)
-  | .kw .is_ :: .kw .not_ :: .kw .null :: r => some (true, r)
-  | .kw .is_ :: .kw .null :: r => some (false, r)
+  | .kw .is_ :: .kw .not_ :: .kw .null :: r
+  | .kw .is_ :: .kw .not_ :: .kwAs .null _ :: r
+  | .kw .is_ :: .kwAs .not_ _ :: .kw .null :: r
+  | .kw .is_ :: .kwAs .not_ _ :: .kwAs .null _ :: r
+  | .kwAs .is_ _ :: .kw .not_ :: .kw .null :: r
+  | .kwAs .is_ _ :: .kw .not_ :: .kwAs .null _ :: r
+  | .kwAs .is_ _ :: .kwAs .not_ _ :: .kw .null :: r
+  | .kwAs .is_ _ :: .kwAs .not_ _ :: .kwAs .null _ :: r => some (true, r)
+  | .kw .is_ :: .kw .null :: r
+  | .kw .is_ :: .kwAs .null _ :: r
+  | .kwAs .is_ _ :: .kw .null :: r
+  | .kwAs .is_ _ :: .kwAs .null _ :: r => some (false, r)
   | _ => none
 
 /-- `oC_StringPredicateExpression` / `oC_ListPredicateExpression` heads. -/
 def binPred : List Tok → Option (Op × List Tok)
-  | .kw .starts :: .kw .with_ :: r => some (.startsWith, r)
-  | .kw .ends :: .kw .with_ :: r => some (.endsWith, r)
-  | .kw .contains :: r => some (.contains, r)
-  | .kw .in_ :: r => some (.in_, r)
+  | .kw .starts :: .kw .with_ :: r
+  | .kw .starts :: .kwAs .with_ _ :: r
+  | .kwAs .starts _ :: .kw .with_ :: r
+  | .kwAs .starts _ :: .kwAs .with_ _ :: r => some (.startsWith, r)
+  | .kw .ends :: .kw .with_ :: r
+  | .kw .ends :: .kwAs .with_ _ :: r
+  | .kwAs .ends _ :: .kw .with_ :: r
+  | .kwAs .ends _ :: .kwAs .with_ _ :: r => some (.endsWith, r)
+  | .kw .contains :: r
+  | .kwAs .contains _ :: r => some (.contains, r)
+  | .kw .in_ :: r
+  | .kwAs .in_ _ :: r => some (.in_, r)
   | .regex :: r => some (.regex, r)      -- `=~` (in Cypher.g4's oC_StringPredicate family in Neo4j; FalkorDB extension)
   | _ => none
 
@@ -93,7 +111,8 @@ def binTail : Nat → Nat → RT → List Tok → Out
 /-- `oC_NotExpression : ( NOT )* oC_ComparisonExpression`. -/
 def notE : Nat → List Tok → Out
   | 0, _ => .fuel
-  | n + 1, .kw .not_ :: r =>
+  | n + 1, .kw .not_ :: r
+  | n + 1, .kwAs .not_ _ :: r =>
     match notE n r with
     | .ok a r' => .ok (.node .not_ [a]) r'
     | o => o
@@ -252,9 +271,12 @@ def atom : Nat → List Tok → Out
   | 0, _ => .fuel
   | n + 1, ts =>
     match ts with
-    | .kw .null :: r => .ok (lf .null) r
-    | .kw .true_ :: r => .ok (lf (.bool true)) r
-    | .kw .false_ :: r => .ok (lf (.bool false)) r
+    | .kw .null :: r
+    | .kwAs .null _ :: r => .ok (lf .null) r
+    | .kw .true_ :: r
+    | .kwAs .true_ _ :: r => .ok (lf (.bool true)) r
+    | .kw .false_ :: r
+    | .kwAs .false_ _ :: r => .ok (lf (.bool false)) r
     | .param p :: r => .ok (lf (.param p)) r
     | .int k :: r => .ok (lf (.int k)) r
     | .str s :: r => .ok (lf (.str s)) r
@@ -265,12 +287,14 @@ def atom : Nat → List Tok → Out
       | .ok _ r' => .err r'
       | o => o
     | .lbrack :: .rbrack :: r => .ok (lf .list) r
-    | .lbrack :: t :: .kw .in_ :: r =>
+    | .lbrack :: t :: .kw .in_ :: r
+    | .lbrack :: t :: .kwAs .in_ _ :: r =>
       match identOf t with
       | some v =>
         -- oC_ListComprehension without `|` : '[' Variable IN Expression Where? ']'
         match expr n r with
-        | .ok l (.kw .where_ :: r') =>
+        | .ok l (.kw .where_ :: r')
+        | .ok l (.kwAs .where_ _ :: r') =>
           match expr n r' with
           | .ok c (.rbrack :: r'') => .ok (.node (.listComp v) [l, c, lf (.var v)]) r''
           | .ok _ r'' => .err r''

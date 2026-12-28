@@ -25,6 +25,7 @@ def keyCol (evalC : Ex Z → Except Unit (List Z)) (active : List Nat) : KeyKind
     | some ids => .ok (props (active.map ids) attr)
   | .computed e => evalC e
 
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::extract_key_columns` [PROVEN] extractKeys/keyCol: extractKeys_spec, extractKeys_err
 def extractKeys (evalC : Ex Z → Except Unit (List Z)) (active : List Nat) (ks : List (KeyKind Z)) :
     Except Unit (List (List Z)) :=
   ks.mapM (keyCol null valueAt nodeIds props evalC active)
@@ -35,6 +36,7 @@ def aggCol (evalC : Ex Z → Except String (List Z)) (active : List Nat) : Optio
   | some (.var v) => .ok (active.map fun r => (valueAt v r).getD null)
   | some (.computed e) => evalC e
 
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::extract_agg_input_columns` [PROVEN] extractAggs/aggCol: extractAggs_spec
 def extractAggs (evalC : Ex Z → Except String (List Z)) (active : List Nat) (as : List (VAgg Z)) :
     Except String (List (List Z)) :=
   as.mapM (fun a => aggCol null valueAt evalC active a.input)
@@ -319,6 +321,7 @@ structure NextSt (E G : Type) where
   errors : List E
   groups : List G
 
+-- RUST graph/src/runtime/ops/aggregate.rs `<AggregateOp as Iterator>::next` [PROVEN] aggNext/finishGroup (since #3579: every item over the old-scope-only evalEnv, row = key row then outputs): aggNext_error_first, aggNext_ok, drain_all, finishGroup_outputs, finishGroup_outputs_eval, finishGroup_err, finishGroup_keys_bound, finishGroup_only_scope; keyed_empty, keyless_one_row; with binder ids (SlotReuse projLayout, finishVals/cell) AggRowSpec holds: aggRowSpec_main, aggRowSpec_layout, outputsOwnAcc_main, keysBound_main, emitsOnlyScope_main; #3375/#3333/#3369/#3368 fixed by #3579: fixed3579_3375_sum_own_acc, fixed3579_3375_avg, fixed3579_3333_next_var_free, fixed3579_3369_merge_slot_free, fixed3579_3368_merge_slot_free; fixed3522_null_key_bound, keysBound_swap_3522
 /-- One call: drain an error first, then emit up to `BATCH_SIZE` groups, `None` when empty. -/
 def aggNext {G R E : Type} (fin : G → Except E R) (s : NextSt E G) :
     Option (Except E (List R)) × NextSt E G :=

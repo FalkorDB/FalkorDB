@@ -10,24 +10,76 @@
 // Dependency version duplicates are from transitive dependencies.
 #![allow(clippy::multiple_crate_versions)]
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, c_void};
 use std::ptr::null_mut;
 use std::slice::from_raw_parts;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use graph::index::redisearch::{
-    REDISEARCH_INIT_LIBRARY, RediSearch_Init,
-    redis::{
-        REDISMODULE_OK, RedisModule_Alloc, RedisModule_Calloc, RedisModule_CreateString,
-        RedisModule_CreateStringFromString, RedisModule_Free, RedisModule_FreeString,
-        RedisModule_FreeThreadSafeContext, RedisModule_GetDetachedThreadSafeContext,
-        RedisModule_HoldString, RedisModule_Log, RedisModule_Realloc, RedisModule_RetainString,
-        RedisModule_Strdup, RedisModule_StringPtrLen, RedisModule_SubscribeToServerEvent,
-        RedisModule_TrimStringAllocation, RedisModuleCtx, RedisModuleEvent,
-        RedisModuleEventCallback, RedisModuleString,
-    },
+    REDISEARCH_INIT_LIBRARY, RediSearch_Init, RedisModuleCtx, RedisModuleString,
 };
 use graph::threadpool::init_thread_pool;
+
+// The declarations from `redismodule.h` that `init_index_support` needs. The engine gets
+// the module API from the `valkey-module` crate, which the harnesses do not link.
+
+const REDISMODULE_OK: c_int = 0;
+
+#[repr(C)]
+struct RedisModuleEvent {
+    id: u64,
+    dataver: u64,
+}
+
+type RedisModuleEventCallback = Option<
+    unsafe extern "C" fn(
+        ctx: *mut RedisModuleCtx,
+        eid: RedisModuleEvent,
+        subevent: u64,
+        data: *mut c_void,
+    ),
+>;
+
+#[allow(non_upper_case_globals, reason = "C symbol names")]
+unsafe extern "C" {
+    static mut RedisModule_Alloc: Option<unsafe extern "C" fn(usize) -> *mut c_void>;
+    static mut RedisModule_Calloc: Option<unsafe extern "C" fn(usize, usize) -> *mut c_void>;
+    static mut RedisModule_Realloc: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void>;
+    static mut RedisModule_Free: Option<unsafe extern "C" fn(*mut c_void)>;
+    static mut RedisModule_Strdup: Option<unsafe extern "C" fn(*const c_char) -> *mut c_char>;
+    static mut RedisModule_GetDetachedThreadSafeContext:
+        Option<unsafe extern "C" fn(*mut RedisModuleCtx) -> *mut RedisModuleCtx>;
+    static mut RedisModule_FreeThreadSafeContext: Option<unsafe extern "C" fn(*mut RedisModuleCtx)>;
+    static mut RedisModule_Log:
+        Option<unsafe extern "C" fn(*mut RedisModuleCtx, *const c_char, *const c_char, ...)>;
+    static mut RedisModule_SubscribeToServerEvent: Option<
+        unsafe extern "C" fn(
+            *mut RedisModuleCtx,
+            RedisModuleEvent,
+            RedisModuleEventCallback,
+        ) -> c_int,
+    >;
+    static mut RedisModule_CreateString: Option<
+        unsafe extern "C" fn(*mut RedisModuleCtx, *const c_char, usize) -> *mut RedisModuleString,
+    >;
+    static mut RedisModule_CreateStringFromString: Option<
+        unsafe extern "C" fn(
+            *mut RedisModuleCtx,
+            *const RedisModuleString,
+        ) -> *mut RedisModuleString,
+    >;
+    static mut RedisModule_RetainString:
+        Option<unsafe extern "C" fn(*mut RedisModuleCtx, *mut RedisModuleString)>;
+    static mut RedisModule_HoldString: Option<
+        unsafe extern "C" fn(*mut RedisModuleCtx, *mut RedisModuleString) -> *mut RedisModuleString,
+    >;
+    static mut RedisModule_TrimStringAllocation:
+        Option<unsafe extern "C" fn(*mut RedisModuleString)>;
+    static mut RedisModule_StringPtrLen:
+        Option<unsafe extern "C" fn(*const RedisModuleString, *mut usize) -> *const c_char>;
+    static mut RedisModule_FreeString:
+        Option<unsafe extern "C" fn(*mut RedisModuleCtx, *mut RedisModuleString)>;
+}
 
 /// A `RedisModuleString` is opaque to RediSearch; the fuzz stand-in owns its bytes and
 /// is reference counted because RediSearch retains and holds strings.
@@ -59,16 +111,12 @@ const unsafe extern "C" fn mock_log(
 ) {
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "REDISMODULE_OK is the bindgen constant 0"
-)]
 const unsafe extern "C" fn mock_subscribe(
     _ctx: *mut RedisModuleCtx,
     _event: RedisModuleEvent,
     _callback: RedisModuleEventCallback,
 ) -> c_int {
-    REDISMODULE_OK as c_int
+    REDISMODULE_OK
 }
 
 unsafe extern "C" fn mock_create_string(
@@ -159,9 +207,8 @@ unsafe extern "C" fn mock_free_string(
 /// # Panics
 /// If RediSearch fails to initialise.
 #[allow(
-    clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    reason = "REDISMODULE_OK and REDISEARCH_INIT_LIBRARY are the bindgen constants 0 and 1"
+    reason = "REDISEARCH_INIT_LIBRARY is the constant 2"
 )]
 pub fn init_index_support() {
     // SAFETY: called once at harness start-up, before any other thread uses
@@ -190,7 +237,7 @@ pub fn init_index_support() {
         RedisModule_FreeString = Some(mock_free_string);
         let result = RediSearch_Init(null_mut(), REDISEARCH_INIT_LIBRARY as c_int);
         assert!(
-            result == REDISMODULE_OK as c_int,
+            result == REDISMODULE_OK,
             "failed to initialise the RediSearch library"
         );
     }

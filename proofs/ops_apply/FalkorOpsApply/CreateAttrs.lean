@@ -11,6 +11,7 @@ variable {K E : Type}
 
 /-! ## `build_attr_template` (create.rs) -/
 
+-- RUST graph/src/runtime/ops/create.rs `build_attr_template` [PROVEN] CreateAttrs.tplSet/tplBuild/rank: tplBuild_nodup, tplSet_ids, tplSet_lookup, tplBuild_lookup, rank_strict, rank_lt
 /-- create.rs: `template.iter_mut().find(|(k,..)| *k == id)` replaces the first entry
 with that id, else pushes. (Shape guard create.rs: a non-`Map` root or a non-string
 key returns `None` — the caller's slow path.) -/
@@ -143,6 +144,7 @@ theorem rank_lt (l : List Nat) (a : Nat) (ha : a ∈ l) : rank l a < l.length :=
 
 /-! ## `resolve_map_attrs` (create.rs) -/
 
+-- RUST graph/src/runtime/ops/create.rs `resolve_map_attrs` [PROVEN] CreateAttrs.resolveMap: resolveMap_spec
 /-- `(resolve(k), v)` per entry, then `sort_unstable_by_key(id)`; ids of a map's distinct keys
 are distinct, so the sorted order is unique and equals the stable merge sort. -/
 def resolveMap (resolve : K → Nat) (m : List (K × E)) : List (Nat × E) :=
@@ -160,6 +162,7 @@ theorem resolveMap_spec (resolve : K → Nat) (m : List (K × E)) :
 
 /-! ## `Runtime::resolve_pattern` (create.rs) -/
 
+-- RUST graph/src/runtime/ops/create.rs `Runtime::resolve_pattern` [PROVEN] CreateAttrs.resolveLabels/resolveNodes: resolveLabels_spec, resolveLabels_length, resolveNodes_shape
 /-- `labels.iter().map(|l| g.get_label_id_mut(l)).collect()`, threading the label table. -/
 def resolveLabels {Tb : Type} (goc : Tb → String → Nat × Tb) : Tb → List String → List Nat × Tb
   | t, [] => ([], t)

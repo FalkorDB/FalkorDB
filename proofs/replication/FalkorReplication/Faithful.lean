@@ -100,6 +100,7 @@ structure Ids where
   live : Nat
   bin  : List Nat
 
+-- RUST graph/src/graph/graph.rs `Graph::node_id_bound` [PROVEN] GState.bound = IdSpace::bound = live + recycled.len(): absIds, createOne_refines, deleteOne_refines (Faithful.Ids.bound)
 /-- `IdSpace::bound` = `Graph::node_id_bound` (`graph.rs`). -/
 def Ids.bound (s : Ids) : Nat := s.live + s.bin.length
 

@@ -14,6 +14,7 @@ out and `ofFull_or` / `ofFull_and` are the exact unrolled equations of the Rust.
 namespace NI
 namespace Tag
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::conjunction` [PROVEN] OfFull.conjunctionWith (Selection::of as a parameter, instantiated by ofFull): conjunctionWith_matches, ofFull_and_matches; old TagSel.conjunctionT is its ofAtomT instance | NOTE: the full copy; the pipeline theorems (queryColumn_*, ScanFilter, combine_*, equalCandidates, *FilteredScan_agrees) do NOT use it, they use the numeric Selection.of (Scope.lean)
 /-- `Selection::conjunction`, with `Selection::of` as `sel`. -/
 def conjunctionWith (sel : IndexQuery → Option SelT) (cs : List IndexQuery) : Option SelT :=
   if !onOneAttribute cs then Option.none
@@ -26,6 +27,7 @@ def conjunctionWith (sel : IndexQuery → Option SelT) (cs : List IndexQuery) : 
       | some [] => Option.none
       | some (s :: ss) => some (ss.foldl SelT.and s)
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::of` [PROVEN] OfFull.ofF/ofFull (fuel = sizeOf+1; unrolls the nested AND/OR recursion): ofFull_or, ofFull_and, ofFull_leaf, ofF_fuel, atoms_sizeOf, ofFull_and_matches; leaves = TagSel.ofLeafT: equalT_numeric, equalT_string_matches, equalToAnyT_matches, rangeT_string_matches | NOTE: the full copy; the pipeline theorems (queryColumn_*, ScanFilter, combine_*, equalCandidates, *FilteredScan_agrees) do NOT use it, they use the numeric Selection.of (Scope.lean)
 /-- `Selection::of`, `n` levels of nesting deep. -/
 def ofF : Nat → IndexQuery → Option SelT
   | 0, _ => Option.none

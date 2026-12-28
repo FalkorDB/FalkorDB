@@ -51,9 +51,11 @@ def Algo.name : Algo → String
   | .betweenness => "LAGr_Betweenness"
   | .cdlp => "LAGraph_cdlp"
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `pin_row_major` [PROVEN] LagContract.pinRowMajor (GrB_STORAGE_ORIENTATION_HINT=GrB_ROWMAJOR → by row; GrB_Matrix_set_INT32 AXIOMATISED), compactBuild_byRow, projection_total
 /-- `pin_row_major`: after the orientation hint the matrix is held by row. -/
 def pinRowMajor (_ : Orient) : Orient := .byRow
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `new_compact_bool_matrix` [PROVEN] LagContract.newCompactBoolMatrix, compactBuild_byRow, lagInfo_zero
 /-- `new_compact_bool_matrix n`: `GrB_Matrix_new(n, n)` then `pin_row_major`. -/
 def newCompactBoolMatrix (n : Nat) : Nat × Nat × Orient := (n, n, pinRowMajor (newOrient n n))
 
@@ -64,6 +66,7 @@ def compactBuild (n : Nat) : Nat × Nat × Orient := newCompactBoolMatrix n
 def cachedAT (a : Nat × Nat × Orient) : Nat × Nat × Orient :=
   (a.2.1, a.1, newOrient a.2.1 a.1)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `cache_transpose` [PROVEN] LagContract.cacheTranspose (LAGraph_Cached_AT AXIOMATISED as cachedAT), lagInfo_zero, at_unpinned_still_fails
 /-- `cache_transpose`: `LAGraph_Cached_AT`, then `pin_row_major(G->AT)`. -/
 def cacheTranspose (a : Nat × Nat × Orient) : Nat × Nat × Orient :=
   let t := cachedAT a

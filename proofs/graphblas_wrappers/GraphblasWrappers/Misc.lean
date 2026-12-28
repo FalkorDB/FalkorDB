@@ -18,6 +18,7 @@ precondition therefore always holds (`resize_clamp_grownOk`). -/
 /-- The `grown` precondition (matrix.rs). -/
 def grownOk (r0 c0 nrows ncols : Nat) : Bool := decide (nrows ≥ r0 ∧ ncols ≥ c0)
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::grown` [PROVEN] Misc.grown_rejects_shrink, Misc.resize_clamp_grownOk
 /-- The assert fires (returns `false`) exactly on a shrink of either dimension —
 so `grown` never silently drops entries. -/
 theorem grown_rejects_shrink (r0 c0 nrows ncols : Nat) :
@@ -83,12 +84,16 @@ runs further than one past it). -/
 def VIter.Inv (es : List α) (s : VIter) : Prop :=
   s.depleted = cExhausted es s.pos ∧ s.pos ≤ es.length
 
+-- RUST graph/src/graph/graphblas/vector.rs `Vector<bool>::iter` [PROVEN] Misc.VIter.new_inv, VIter.drain_new (= Iter::new); Iter carries no borrow (report: UAF)
+-- RUST graph/src/graph/graphblas/vector.rs `Vector<u64>::iter` [PROVEN] Misc.VIter.new_inv, VIter.drain_new (= Iter::new); Iter carries no borrow (report: UAF)
 theorem VIter.new_inv (es : List α) : (VIter.new es).Inv es := by
   simp [VIter.new, VIter.Inv, cExhausted]
 
 theorem VIter.new_depleted_iff (es : List α) : (VIter.new es).depleted = true ↔ es = [] := by
   simp [VIter.new, cExhausted]
 
+-- RUST graph/src/graph/graphblas/vector.rs `<Iter<bool> as Iterator>::next` [PROVEN] Misc.VIter.next_inv, VIter.next_depleted, VIter.drain_new (cursor state machine over the C iterator contract; Iter<bool> yields the index)
+-- RUST graph/src/graph/graphblas/vector.rs `<Iter<u64> as Iterator>::next` [PROVEN] Misc.VIter.next_inv, VIter.next_depleted, VIter.drain_new (as :923; Iter<u64> yields the (index, value) pair)
 theorem VIter.next_inv (es : List α) (s : VIter) (h : s.Inv es) : (s.next es).2.Inv es := by
   unfold VIter.next
   split

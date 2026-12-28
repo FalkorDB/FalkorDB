@@ -26,13 +26,17 @@ structure Th where
   ctx : Bool
   log : List Ev
 
+-- RUST src/query_session.rs `holds_gil` [PROVEN] QuerySession.holdsGil (main thread or GIL_CTX set): gil_main, gil_nested, gate_waiter_holds_nothing
 /-- `holds_gil`: the main thread, or a thread whose own context is in `GIL_CTX`. -/
 def holdsGil (t : Th) : Bool := t.main || t.ctx
 
+-- RUST src/query_session.rs `hold_gil` [PROVEN] QuerySession.gilAcquire (via holdsGil): gil_nested, gil_stack, gil_main, gil_out_of_order
+-- RUST src/query_session.rs `Gil::acquire` [PROVEN] QuerySession.gilAcquire (no-op iff holdsGil): gil_nested, gil_main, gil_stack
 /-- `Gil::acquire`: a no-op guard when this thread already holds it (`holds_gil`). -/
 def gilAcquire (t : Th) : Bool × Th :=
   if holdsGil t then (false, t) else (true, { t with ctx := true, log := t.log ++ [.gilLock] })
 
+-- RUST src/query_session.rs `<Gil as Drop>::drop` [PROVEN] QuerySession.gilDrop: gil_stack, gil_out_of_order
 /-- `Gil::drop`. -/
 def gilDrop (needRelease : Bool) (t : Th) : Th :=
   if !needRelease then t
@@ -72,6 +76,7 @@ structure S where
   mode : Option Mode
   th : Th
 
+-- RUST src/query_session.rs `QuerySession::begin` [PROVEN] QuerySession.begin: escalate_order
 def begin (t : Th) : S := ⟨some .reader, { t with log := t.log ++ [.readLock] }⟩
 
 /-- Dropping the mode: `Mode::Writer { guard, _gil }` drops `guard` (declared first) and
@@ -83,10 +88,14 @@ def dropMode (m : Option Mode) (t : Th) : Th :=
   | some .concWriter => { t with log := t.log ++ [.readUnlock] }
   | some (.writer nr) => gilDrop nr { t with log := t.log ++ [.writeUnlock] }
 
+-- RUST src/query_session.rs `QuerySession::release_locks` [PROVEN] QuerySession.release: release_none, release_order
+-- RUST src/query_session.rs `<QuerySession as Drop>::drop` [PROVEN] QuerySession.release: release_none
 def release (s : S) : S := ⟨none, dropMode s.mode s.th⟩
 
+-- RUST src/query_session.rs `QuerySession::with_graph` [PROVEN] QuerySession.withGraph: withGraph_released, concWriter_graph (#4133)
 /-- `with_graph`: `expect("session holds no lock")`. -/
 def withGraph (s : S) : Option Unit := s.mode.map fun _ => ()
+-- RUST src/query_session.rs `QuerySession::with_graph_mut` [PROVEN] QuerySession.withGraphMut: escalate_writer (after a successful escalation), escalate_refused_reader (refused: None), concWriter_graph (#4133: a concurrent writer gets None)
 /-- `with_graph_mut`: only a writer. -/
 def withGraphMut (s : S) : Bool :=
   match s.mode with
@@ -113,6 +122,7 @@ def writeAbortMsg : WriteAbort → String
 
 theorem writeAbortMsg_invalid (m : String) : writeAbortMsg (.invalid m) = m := rfl
 
+-- RUST src/query_session.rs `QuerySession::facts` [PROVEN] QuerySession.Facts (returns the facts it was begun with): reauth_replay
 structure Facts where
   replicates : Bool
   originatedHere : Bool
@@ -126,6 +136,7 @@ def reauthorize (f : Facts) (ctx : Option (Bool × Bool)) : Option WriteAbort :=
     else if f.originatedHere && readonly then some .notAMaster
     else none
 
+-- RUST src/query_session.rs `authorize_write` [PROVEN] QuerySession.authorize (#4133: the main thread skips the registry check, then reauthorize_write): authorize_main, authorize_unregistered, authorize_registered, upgrade_unregistered, upgrade_refused_rechecks
 /-- `authorize_write`: the registry first, then the role/pause re-check. Since #4133 the
 registry is not checked on the main thread (`main`): the command holds the GIL from the key
 lookup on, so no key changes under it, and a write that creates its graph (MULTI, Lua) runs
@@ -181,6 +192,7 @@ def pollLoop : Nat → Bool → Th → List Att → Option (Except WriteAbort Bo
           pollLoop (missed + 1) true { t2 with log := t2.log ++ [.gateClose] } rest
         else pollLoop (missed + 1) closed t2 rest
 
+-- RUST src/query_session.rs `acquire_write` [PROVEN] QuerySession.acquireWrite/pollLoop (#3816; the world decides per slice whether the lock came and what the check says): pollLoop_spec, acquire_gate_open, acquire_blocking, one_miss_gate_stays_open, escalate_order_slices
 /-- `acquire_write`: with the interval ≤ 0, or on a thread that already holds the GIL, one
 blocking try (GIL, check, `write_arc`); otherwise the sliced loop. `.ok nr`: both locks
 held, `nr` the GIL guard's `need_release`. -/
@@ -195,6 +207,7 @@ def acquireWrite (interval : Int) (t : Th) (atts : List Att) : Option (Except Wr
       | none => some (.ok nr, { t1 with log := t1.log ++ [.writeLock] })
   else pollLoop 0 false t atts
 
+-- RUST src/query_session.rs `QuerySession::escalate` [PROVEN] QuerySession.escalate (#3816: refusal re-takes the read lock): escalate_order, escalate_order_slices, escalate_mode, escalate_writer, escalate_refused_reader, writer_holds_gil; #4133 from a concurrent writer like a reader: escalate_concWriter_order; the writer a read-begun session escalates to (begin_writer gone, #4133): release_order
 /-- `escalate`: a writer stays (`Ok(false)`); otherwise drop the read lock *first*,
 then `acquire_write`. On success a writer; on a refusal the read lock is re-taken directly
 (not through the gate) and the session is a reader again. -/
@@ -216,6 +229,8 @@ structure World where
 
 def World.att (f : Facts) (main : Bool) (w : World) : Att := ⟨authorize main w.registered w.ctx f, w.got⟩
 
+-- RUST src/query_session.rs `QuerySession::upgrade_to_write` [PROVEN] QuerySession.upgrade/upgradeS (#3816: authorize_write per slice before the lock; check_fork last, #3657): upgrade_twice (after success), upgrade_refused_rechecks, upgrade_unregistered, upgrade_state, upgrade_stale, upgradeSt_stale_visible (a Stale report leaves Version::Stale, so is_stale is true for the retry); #4133 `shared`: QuerySession.upgradeC: upgradeC_shared (= upgrade), upgradeC_declined, upgradeC_concurrent, upgradeC_concurrent_twice
+-- RUST src/query_session.rs `<QuerySession as WriteEscalation>::upgrade_to_write` [PROVEN] QuerySession.upgrade: upgrade_twice, upgrade_refused_rechecks, upgrade_unregistered, upgrade_state; #4133 passes `shared`: upgradeC_shared, upgradeC_concurrent
 /-- `upgrade_to_write` up to `check_fork` (which `upgradeS` adds): escalate with
 `authorize_write` as the per-attempt check. -/
 def upgrade (s : S) (interval : Int) (ws : List World) (f : Facts) : Option (Option WriteAbort × S) :=
@@ -295,6 +310,7 @@ theorem acquire_blocking (t : Th) (i : Int) (a : Att) (rest : List Att) (h : i �
     acquireWrite i t (a :: rest) = acquireWrite 0 t [a] := by
   rcases h with h | h <;> simp [acquireWrite, h]
 
+-- RUST src/query_session.rs `WriterGate::close` [AXIOMATISED] parking_lot Mutex<bool> + Condvar; QuerySession.Ev.gateClose/gateOpen (guard drop notifies all), gateBal balanced by pollLoop_spec
 def gateBal (t : Th) : Int := (t.log.count .gateClose : Int) - t.log.count .gateOpen
 
 /-- **The sliced wait**, on a thread that does not hold the GIL: on success it holds the GIL
@@ -370,6 +386,7 @@ theorem release_order (t : Th) (hm : t.main = false) (hc : t.ctx = false) (i : I
     simp [release, escalate, begin, dropMode, acquireWrite, pollLoop, gilAcquire, holdsGil, gilDrop,
       openGate, hm, hc, hi]
 
+-- RUST src/query_session.rs `QuerySession::begin_writer_checked` [PROVEN] QuerySession.beginWriterChecked (#3559, begin_with then escalate): beginWriterChecked_refusal (same refusal as upgrade_to_write), beginWriterChecked_ok, beginWriterChecked_refused_releases, writer_never_stale
 /-- `begin_writer_checked` (#3559): `begin_with` (read lock), then `escalate` — the same
 wait (`acquire_write`, so off the main thread the GIL is given back between slices) and the same
 `authorize_write` check under the GIL hold the lock is taken under that `upgrade_to_write` makes.
@@ -553,9 +570,12 @@ theorem upgrade_refused_rechecks (s s' : S) (i : Int) (c : Option (Bool × Bool)
 
 /-! ## Readers and the writer gate (#3816, `read_past_gate`) -/
 
+-- RUST src/query_session.rs `may_wait_at_gate` [PROVEN] QuerySession.mayWaitAtGate (pool worker without the GIL): gate_waiter_holds_nothing
 /-- `may_wait_at_gate`: a pool worker that does not hold the GIL. -/
 def mayWaitAtGate (pool : Bool) (t : Th) : Bool := pool && !holdsGil t
 
+-- RUST src/query_session.rs `read_past_gate` [PROVEN] QuerySession.readPastGate: readPastGate_ends_reading, beginWith_open, beginWith_nowait
+-- RUST src/query_session.rs `WriterGate::is_closed` [AXIOMATISED] parking_lot Mutex<bool> read; QuerySession.readPastGate input (the gate states it sees)
 /-- `read_past_gate`: take the read lock; if the gate is closed (the list: what each try
 sees) and this thread may wait, let the lock go and wait at the gate holding nothing. `none`:
 still waiting. -/
@@ -566,6 +586,7 @@ def readPastGate (mayWait : Bool) : List Bool → Th → Option Th
     if !closed || !mayWait then some t1
     else readPastGate mayWait rest { t1 with log := t1.log ++ [.readUnlock, .gateWait] }
 
+-- RUST src/query_session.rs `QuerySession::begin_with` [PROVEN] QuerySession.beginWith/readPastGate (#3816: past the WriterGate first; facts parameter): beginWith_open, beginWith_nowait, readPastGate_ends_reading, upgrade_unregistered, reauth_replay
 /-- `begin_with`: `begin` once the reader is past the gate. -/
 def beginWith (mayWait : Bool) (gate : List Bool) (t : Th) : Option S :=
   (readPastGate mayWait gate t).map fun t => ⟨some .reader, t⟩
@@ -607,6 +628,7 @@ theorem reauth_main (f : Facts) : reauthorize f none = none := rfl
 theorem release_none (s : S) : (release s).mode = none := rfl
 theorem withGraph_released (s : S) : withGraph (release s) = none := rfl
 
+-- RUST src/query_session.rs `QuerySession::graph_arc` [PROVEN] QuerySession.graphArc: graphArc_id
 /-- `graph_arc`: the session's graph handle, unchanged. -/
 def graphArc (g : Nat) : Nat := g
 theorem graphArc_id (g : Nat) : graphArc g = g := rfl
@@ -627,15 +649,19 @@ structure SS where
   ver : Nat              -- published `Graph::version`
   deriving DecidableEq, Repr
 
+-- RUST src/query_session.rs `QuerySession::write_version` [PROVEN] QuerySession.writeVersion: writeVersion_takes_nothing (infallible; reader Unchecked(ver+1), writer Current; #3657)
 /-- `write_version`: always a fork (`MvccGraph::fork`, version `ver + 1`); in writer
 mode it is `Current` from the start, in reader mode `Unchecked`. Infallible. -/
 def writeVersion (s : SS) : SS :=
   { s with version := if s.writer then .current else .unchecked (s.ver + 1) }
 
+-- RUST src/query_session.rs `QuerySession::is_stale` [PROVEN] QuerySession.isStale: stale_sticky
 def isStale (s : SS) : Bool := s.version == .stale
+-- RUST src/query_session.rs `QuerySession::version_is_current` [PROVEN] QuerySession.versionIsCurrent: writeVersion_takes_nothing, current_kept (abandonSteps resyncs iff current: GraphCore.failed_no_commit)
 /-- `version_is_current`. -/
 def versionIsCurrent (s : SS) : Bool := s.version == .current
 
+-- RUST src/query_session.rs `QuerySession::check_fork` [PROVEN] QuerySession.checkFork: checkFork_spec, checkFork_noop, current_kept, stale_sticky, upgrade_stale; #3567 rebase_onto_indexer_batches (index progress only; native_index Rebase.V.rebased_keeps_data), unconditional since the `index-falkordb` gate was removed (#3751); since #3683 the rebase returns () so checkFork covers the whole function
 /-- `check_fork`: only an `Unchecked` fork is looked at (`Current`/`Stale`/`None` return at once);
 `MvccGraph::is_stale` (`mvcc_graph.rs`) is `ver + 1 ≠ fork.version`. Stale ⇒ `Version::Stale` and
 `Err(Stale)`. Since #3567 an unchecked fork that is current is also rebased onto the indexer batches
@@ -704,6 +730,7 @@ theorem upgradeSt_stale_visible (s : SS) (registered : Bool) (auth : Option Writ
         | ok t => simp [upgradeSt, hw, hr, hc] at h
         | error u => simp [upgradeSt, hw, hr, hc, isStale, checkForkStale]
 
+-- RUST src/query_session.rs `QuerySession::is_writer` [PROVEN] QuerySession.SS.writer: writeVersion_takes_nothing
 /-- A write version takes nothing, in either mode: an inline writer is never refused because a
 queued write is matching (#3093, #3290), and no version needs releasing (#3657). A
 writer's is `Current` at once. -/
@@ -761,6 +788,7 @@ theorem upgrade_stale (s : SS) (fv : Nat) (hw : s.writer = false) (hf : s.versio
 inductive CommitError | stale | invalid (msg : String)
   deriving DecidableEq, Repr
 
+-- RUST src/query_session.rs `<WriteAbort as From<CommitError>>::from` [PROVEN] QuerySession.WriteAbort.ofCommit: ofCommit_stale, ofCommit_invalid, ofCommit_ne (Stale ↦ retry, Invalid ↦ permanent)
 def WriteAbort.ofCommit : CommitError → WriteAbort
   | .stale => .stale
   | .invalid m => .invalid m
@@ -804,6 +832,7 @@ theorem allowQueryWrite_main (g : Bool) : allowQueryWrite true g false = true :=
 stale publish. -/
 theorem allowRecord_worker (w d : Bool) : allowRecord w false d = false := by cases w <;> rfl
 
+-- RUST src/query_session.rs `QuerySession::become_concurrent_writer` [PROVEN] QuerySession.becomeConcurrent (#4133): becomeConcurrent_spec (no lock taken; only an allowed reader on a graph with no RediSearch index, or a concurrent writer), becomeConcurrent_not_allowed, becomeConcurrent_rs
 /-- `become_concurrent_writer`: `some s'` = `true` with the new state. -/
 def becomeConcurrent (allow noRS : Bool) (s : S) : Option S :=
   match s.mode with
@@ -820,6 +849,7 @@ def upgradeC (shared allow noRS : Bool) (s : S) (i : Int) (ws : List World) (f :
     | none => upgrade s i ws f
   else upgrade s i ws f
 
+-- RUST src/query_session.rs `QuerySession::is_concurrent_writer` [PROVEN] QuerySession.isConcurrentWriter (#4133): upgradeC_concurrent
 /-- `is_concurrent_writer`. -/
 def isConcurrentWriter (s : S) : Bool := s.mode == some .concWriter
 
@@ -828,6 +858,7 @@ documents) the escalation is exactly the old one. -/
 theorem upgradeC_shared (a n : Bool) (s : S) (i : Int) (ws : List World) (f : Facts) :
     upgradeC true a n s i ws f = upgrade s i ws f := rfl
 
+-- RUST src/query_session.rs `QuerySession::allow_concurrent_write` [PROVEN] QuerySession.becomeConcurrent's `allow` (#4133): becomeConcurrent_not_allowed
 /-- A session not allowed to (`allow_concurrent_write` not called: on the GIL, or index DDL)
 never becomes a concurrent writer from a reader. -/
 theorem becomeConcurrent_not_allowed (n : Bool) (s : S) (h : s.mode ≠ some .concWriter) :
@@ -884,6 +915,7 @@ theorem escalate_concWriter_order (t : Th) (hm : t.main = false) (hc : t.ctx = f
   by_cases hi : i ≤ 0 <;>
     simp [escalate, dropMode, acquireWrite, pollLoop, gilAcquire, holdsGil, openGate, hm, hc, hi]
 
+-- RUST src/query_session.rs `QuerySession::publish_concurrent` [PROVEN] QuerySession.publishConcurrent (#4133): publishConcurrent_order (read lock dropped before the GIL, back under it, ends a reader without the GIL), publishConcurrent_refused, publishConcurrent_rs (a Fulltext/Vector index at publish: NeedsWriteLock, publish not run), publishConcurrent_ok, publishConcurrent_panics; SearchConcurrency Locks.concurrent_writer_ordered
 /-- `publish_concurrent`: take the concurrent writer's read guard and drop it, take the GIL,
 take the read lock back, run `authorize_write`; if it passes, refuse the write as
 `NeedsWriteLock` when the graph has a Fulltext or Vector index now (`rs`,

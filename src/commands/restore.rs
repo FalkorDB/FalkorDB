@@ -2,6 +2,7 @@ use crate::{
     config::CONFIGURATION_CACHE_SIZE,
     divergence_guard,
     graph_core::{ThreadedGraph, register_graph, up_to_nul},
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
     serializers,
 };
@@ -73,7 +74,7 @@ pub fn graph_restore(
         .set_value(&GRAPH_TYPE, boxed.clone())
         .map_err(wrong_type_compat)?;
     // Registered under the key it was written to — see `graph_core::register_graph`.
-    register_graph(dest_name.to_string(), boxed);
+    register_graph(ctx, KeyName::new(dest_name.as_bytes()), boxed);
 
     // Replicate verbatim so sub-replicas also receive GRAPH.RESTORE.
     ctx.replicate_verbatim();

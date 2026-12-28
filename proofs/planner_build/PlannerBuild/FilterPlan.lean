@@ -98,6 +98,7 @@ theorem planFilter_scalar_correct (lens : Nat → Nat) (s0 : Nat) (e : Ex) (inp 
   rw [hinl] at hx
   exact hx
 
+-- RUST graph/src/planner/mod.rs `Planner::plan_filter` [PROVEN] E.planFilter_correct (two-valued), planFilter_scalar_correct (3VL, no inline pattern); preceded by extractFilter_clean
 /-- With two-valued atoms, `plan_filter` is exact whatever the shape. -/
 theorem planFilter_correct (lens : Nat → Nat) (s0 : Nat) (e : Ex) (inp : FP) (up : R → List R)
     (r : R) (h : Pre lens s0 e) (hTT : ∀ c y, isTT c = true → atom c y = some true)

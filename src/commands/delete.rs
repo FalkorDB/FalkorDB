@@ -26,7 +26,8 @@
 
 use crate::{
     commands::EMPTY_KEY_ERR,
-    graph_core::{ThreadedGraph, c_graph_name},
+    graph_core::ThreadedGraph,
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, wrong_type_compat},
     telemetry,
 };
@@ -44,9 +45,7 @@ pub fn graph_delete(
 
     let mut args = args.into_iter().skip(1);
     let key = args.next_arg()?;
-    // The stream is named after the graph's C name (`telemetry{%s}` of
-    // `gc->graph_name`), which is the key truncated at its first NUL.
-    let key_name = c_graph_name(&key);
+    let key_name = KeyName::new(key.as_slice());
     let key = ctx.open_key_writable(&key)?;
     if key
         .get_value::<Arc<RwLock<ThreadedGraph>>>(&GRAPH_TYPE)

@@ -30,6 +30,7 @@ def inB (r c : Nat) (p : Pair) : Bool := decide (p.1 < r) && decide (p.2 < c)
 it from every forward layer and from `mt`; `me` is not touched. -/
 def dropFwd (s : PairSt) : PairSt := { s with m := none, dp := none, dm := false, mt := false }
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::resize` [PROVEN] VMTensorOps.resizeT: resizeT_eq, resizeT_edges, resizeT_allInv, resizeT_blkInv, resizeT_hasMultiEdge, resizeT_dims (#3250 never shrinks, no entry dropped)
 /-- `Tensor::resize` on main (:821, release semantics): clamp each dimension
 to `max(target, current)` (:832-833), return if nothing grows (:834), else
 re-emit every layer at the new dims with unchanged contents (:837-872; the
@@ -81,8 +82,10 @@ theorem resizeT_hasMultiEdge (t : TT) (r c : Nat) :
     hasMultiEdge (resizeT t r c) = hasMultiEdge t := by
   rw [resizeT_eq]; rfl
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::nrows` [PROVEN] VMTensorOps.nrowsT: nrowsT_resizeT (#3250)
 /-- `Tensor::nrows` / `ncols` (:808, :813): `m`'s dims. -/
 def nrowsT (t : TT) : Nat := t.nrows
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::ncols` [PROVEN] VMTensorOps.ncolsT: nrowsT_resizeT (#3250)
 def ncolsT (t : TT) : Nat := t.ncols
 
 /-- What main's test `resize_never_shrinks` asserts through them. -/
@@ -98,6 +101,7 @@ theorem effV_dropFwd (s : PairSt) : effV (dropFwd s) = none := rfl
 
 def MSB : Nat := 2 ^ 63
 
+-- RUST graph/src/graph/graphblas/tensor.rs `<Tensor as Encode<19>>::encode` [PROVEN] VMTensorOps.encVal: encVal_roundtrip, msb_or (+ count_correct for the total) for the rebuild branch; #3438 fast path (no dp/dm/multi-edge: write the committed m + two empties): TensorSave.fast_base_eq, encPR_eq_encMain (= the pre-#3438 rebuild under AllInv/BlkInv), encode_one_state (no TOCTOU), decode_same (FFI hypothesis MatrixRT)
 /-- `f_vals` entry (:1508-1514): the id, or `ids.len() | MSB`. -/
 def encVal (s : PairSt) : Option Nat :=
   match effV s with
@@ -137,6 +141,7 @@ def remaining : EdgeIds → Nat
   | .inline o => o.toList.length
   | .multi l => l.length
 
+-- RUST graph/src/graph/graphblas/tensor.rs `<EdgeIds as Iterator>::size_hint` [PROVEN] VMTensorOps.sizeHint: sizeHint_sound
 /-- `Option::IntoIter` is exact; `versioned_matrix::Iter` has the default `(0, None)`. -/
 def sizeHint : EdgeIds → Nat × Option Nat
   | .inline o => (o.toList.length, some o.toList.length)
@@ -161,7 +166,10 @@ structure TIt where
   src : Nat
   dst : Nat
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::iter` [PROVEN] VMTensorOps.newTIt: seek_eq_new; GBW Misc.iterExpand_eq_flatMap
+-- RUST graph/src/graph/graphblas/tensor.rs `Iter::new` [PROVEN] VMTensorOps.newTIt: seek_eq_new, iterBwd_eff_get_isSome
 def newTIt (t : TT) (lo hi : Nat) (tr : Bool) : TIt := ⟨tr, baseStream t tr lo hi, [], 0, 0, 0⟩
+-- RUST graph/src/graph/graphblas/tensor.rs `Iter::seek` [PROVEN] VMTensorOps.seekTIt: seek_eq_new (+ VMIterSeek.seek_abs for the base)
 /-- `seek`: the base iterator re-seeks (`VMIterSeek.seek_abs`: = a fresh one), buffer dropped. -/
 def seekTIt (t : TT) (s : TIt) (lo hi : Nat) : TIt :=
   { s with base := baseStream t s.transpose lo hi, buf := [], pos := 0 }
@@ -178,6 +186,7 @@ theorem seek_eq_new (t : TT) (s : TIt) (lo hi : Nat) :
     outT t (seekTIt t s lo hi) = outT t (newTIt t lo hi s.transpose) := by
   simp [outT, seekTIt, newTIt]
 
+-- RUST graph/src/graph/graphblas/tensor.rs `<Iter as Iterator>::next` [PROVEN] graphblas_wrappers Misc.iterExpand_eq_flatMap / iterExpand_length; iterBwd_eff_get_isSome
 /-- Backward iteration never hits the `unreachable!`: every `mt` pair has a
 forward value (`iterBwd_eff_get_isSome`). -/
 theorem iterBwd_eff_get_isSome {t : TT} (hi : AllInv t) (lo hi' : Nat) :

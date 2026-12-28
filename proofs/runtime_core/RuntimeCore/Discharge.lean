@@ -25,7 +25,7 @@ all-attrs listing is the by-index read of its id), `hName` (`hName_of_reach`) an
 (`materialize_discharged`, `getRelAttribute_discharged`, `materializeRel_discharged`,
 `materializeNodeProp_discharged`, `materializeRelProp_discharged`, `attrs_agree_discharged`).
 What remains is about `Pending`, not the graph: one pending attribute map per entity (`hdisj`) and
-unique keys in each pending list (`huniq`); see `COVERAGE.tsv`.
+unique keys in each pending list (`huniq`); see the coverage rows.
 -/
 namespace RuntimeCore.Discharge
 

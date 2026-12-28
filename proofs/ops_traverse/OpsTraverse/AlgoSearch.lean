@@ -239,6 +239,7 @@ theorem dijR_valid (o : Fl F) (cfg : Cfg F) (a : Attrs F) (rels : Nat → List (
 /-- `BFS_DEGREE_PROBE_CAP` -/
 def probeCap : Nat := 1024
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `degree_capped` [PROVEN] AlgoSearch.bspR (`min BFS_DEGREE_PROBE_CAP (rels u).length`: take(cap).count() of the node's relationships, rels = BfsGraph.relsG): it only feeds the side choice (fwdFirst); every bfs_single_path theorem holds for any degree function
 /-- `bfs_single_path`: weight = the hop count (`edges.len() as f64`), cost = the left fold of
 `costProp` (default `1.0`, or `0.0` without `costProp`, as in `dijkstra_single_path`). `degree_capped`
 counts the node's relationships up to `BFS_DEGREE_PROBE_CAP`. -/

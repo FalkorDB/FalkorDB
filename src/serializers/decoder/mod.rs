@@ -20,6 +20,7 @@ use super::Schema;
 use super::buffered_io::{BufferedReader, StreamReader, is_tagged_restore_payload};
 use super::{DECODE_MIN_VERSION, ENCODING_VERSION};
 use super::{DECODE_STATE, PendingGraph};
+use crate::graph_registry::KeyName;
 
 pub(super) mod validate;
 use validate::{check_assembled, check_directory, check_header, label_matrix_count, tensor_count};
@@ -76,6 +77,49 @@ fn check_type_fits(
             "relationship type #{type_idx} has edges, but at most {} relationship types can have edges",
             MAX_TYPE_ID + 1
         ));
+    }
+    Ok(())
+}
+
+/// Decode a `LabelsMatrices` payload onto `out`.
+///
+/// Matrices are written one per label in id order, each after its label id,
+/// and the engine finds a label's matrix by id: one whose id is not its place
+/// in the list would be another label's.
+fn decode_label_matrices(
+    r: &mut dyn Reader,
+    hdr: &Header,
+    out: &mut Vec<VersionedMatrix<bool>>,
+) -> Result<(), String> {
+    for _ in 0..label_matrix_count(r, hdr)? {
+        let label_id = r.read_unsigned()?;
+        if label_id != out.len() as u64 {
+            return Err(format!(
+                "label matrix out of order: label {label_id} at position {}",
+                out.len()
+            ));
+        }
+        out.push(VersionedMatrix::decode(r)?);
+    }
+    Ok(())
+}
+
+/// Decode a `RelationMatrices` payload onto `out`: one tensor per relationship
+/// type, in id order like the label matrices.
+fn decode_relation_matrices(
+    r: &mut dyn Reader,
+    hdr: &Header,
+    out: &mut Vec<Tensor>,
+) -> Result<(), String> {
+    for _ in 0..tensor_count(r, hdr)? {
+        let relation_id = r.read_unsigned()?;
+        if relation_id != out.len() as u64 {
+            return Err(format!(
+                "relation matrix out of order: relationship type {relation_id} at position {}",
+                out.len()
+            ));
+        }
+        push_tensor(out, Tensor::decode(r)?)?;
     }
     Ok(())
 }
@@ -145,8 +189,9 @@ pub fn check_encoding_version(encver: i32) -> Result<(), String> {
 /// `DECODE_STATE` for multi-key graphs (key_count > 1).
 pub fn rdb_load_graph(
     rdb: *mut RedisModuleIO,
+    db: i32,
     encver: i32,
-    key_name: &str,
+    key_name: &KeyName,
     cache_size: usize,
 ) -> Result<LoadedKey, String> {
     check_encoding_version(encver)?;
@@ -174,11 +219,14 @@ pub fn rdb_load_graph(
         // `hdr.graph_name`, and the finished graph is installed under that
         // name, so any other key holding a slice of it is a virtual key and
         // has to be deleted once the load ends.
-        if key_name != hdr.graph_name {
-            decode_state.meta_keys.push(key_name.to_string());
+        if *key_name != hdr.graph_name {
+            decode_state.meta_keys.push((db, key_name.clone()));
         }
 
-        let is_first_key = !decode_state.pending.contains_key(&hdr.graph_name);
+        // A graph's virtual keys are always in its own database, so the db
+        // tells apart two graphs of one name that the stream interleaves.
+        let graph_key = (db, hdr.graph_name.clone());
+        let is_first_key = !decode_state.pending.contains_key(&graph_key);
 
         if is_first_key {
             // First key: initialize the pending graph.
@@ -195,7 +243,7 @@ pub fn rdb_load_graph(
             }
 
             let pg = PendingGraph {
-                keys_remaining: hdr.key_count - 1, // this key + remaining
+                keys_remaining: hdr.key_count,
                 cache_size,
                 header: Header {
                     graph_name: hdr.graph_name.clone(),
@@ -225,51 +273,47 @@ pub fn rdb_load_graph(
                 adj_matrix: VersionedMatrix::<bool>::new(0, 0),
                 lbls_matrix: VersionedMatrix::<bool>::new(0, 0),
             };
-            decode_state.pending.insert(hdr.graph_name.clone(), pg);
-        } else {
-            // Subsequent key: just decrement keys_remaining.
-            if let Some(pg) = decode_state.pending.get_mut(&hdr.graph_name) {
+            decode_state.pending.insert(graph_key.clone(), pg);
+        }
+
+        // Decode this key's payloads into the pending graph. The key counts
+        // once all of it decoded, as in C. A key refused part-way leaves the
+        // graph without the rest of its data for good, so the graph is
+        // dropped: neither the end of the load nor the keys restored after it,
+        // a retry of the same key included, finish it without that data.
+        let decoded = match decode_state.pending.get_mut(&graph_key) {
+            Some(pg) => decode_payloads_into_pending(&mut r, &payloads, pg, &hdr).map(|()| {
                 pg.keys_remaining -= 1;
-            }
-        }
-
-        // Decode this key's payloads into the pending graph.
-        {
-            let pg = decode_state
-                .pending
-                .get_mut(&hdr.graph_name)
-                .ok_or_else(|| {
-                    format!(
-                        "pending graph {} not found while loading multi-key RDB payload",
-                        hdr.graph_name
-                    )
-                })?;
-            decode_payloads_into_pending(&mut r, &payloads, pg, &hdr)?;
-        }
-
+                pg.keys_remaining == 0
+            }),
+            None => Err(format!(
+                "pending graph {} (db {}) not found while loading multi-key RDB payload",
+                hdr.graph_name, graph_key.0
+            )),
+        };
         // If all keys have been loaded, finalize immediately.
         // This avoids depending on aux_load ordering between module types.
-        let should_finalize = {
-            let pg = decode_state.pending.get(&hdr.graph_name).ok_or_else(|| {
-                format!(
-                    "pending graph {} disappeared during multi-key RDB load",
-                    hdr.graph_name
-                )
-            })?;
-            pg.keys_remaining == 0
+        let should_finalize = match decoded {
+            Ok(last_key) => last_key,
+            Err(e) => {
+                decode_state.pending.remove(&graph_key);
+                return Err(e);
+            }
         };
         if should_finalize {
-            let graph_name = hdr.graph_name.clone();
-            let pg = decode_state.pending.remove(&graph_name).ok_or_else(|| {
-                format!("pending graph {graph_name} not found at multi-key RDB finalization")
+            let pg = decode_state.pending.remove(&graph_key).ok_or_else(|| {
+                format!(
+                    "pending graph {} (db {}) not found at multi-key RDB finalization",
+                    hdr.graph_name, graph_key.0
+                )
             })?;
             let graph = finalize_pending_graph(pg)?;
             // Store the finalized graph in DECODE_STATE for the caller to retrieve.
-            decode_state.finalized.insert(graph_name, graph);
+            decode_state.finalized.insert(graph_key, graph);
         }
 
         return Ok(LoadedKey::Partial {
-            is_virtual: key_name != hdr.graph_name,
+            is_virtual: *key_name != hdr.graph_name,
         });
     }
 
@@ -305,17 +349,10 @@ pub fn rdb_load_graph(
                 deleted_rels.decode_with_count(&mut r, *count, attrs_name.len())?;
             }
             EncodeState::LabelsMatrices => {
-                let count = label_matrix_count(&mut r, &hdr)?;
-                for _ in 0..count {
-                    let _label_id = r.read_unsigned()?;
-                    label_matrices.push(VersionedMatrix::decode(&mut r)?);
-                }
+                decode_label_matrices(&mut r, &hdr, &mut label_matrices)?;
             }
             EncodeState::RelationMatrices => {
-                for _ in 0..tensor_count(&r, &hdr)? {
-                    let _relation_id = r.read_unsigned()?;
-                    push_tensor(&mut relationship_tensors, Tensor::decode(&mut r)?)?;
-                }
+                decode_relation_matrices(&mut r, &hdr, &mut relationship_tensors)?;
             }
             EncodeState::AdjMatrix => {
                 adj_matrix = VersionedMatrix::decode(&mut r)?;
@@ -337,7 +374,7 @@ pub fn rdb_load_graph(
     )?;
 
     let mut graph = Graph::restore(
-        &hdr.graph_name,
+        hdr.graph_name.text(),
         cache_size,
         hdr.node_count,
         hdr.edge_count,
@@ -390,17 +427,10 @@ fn decode_payloads_into_pending(
                     .decode_with_count(r, *count, pg.attrs_name.len())?;
             }
             EncodeState::LabelsMatrices => {
-                let count = label_matrix_count(r, hdr)?;
-                for _ in 0..count {
-                    let _label_id = r.read_unsigned()?;
-                    pg.label_matrices.push(VersionedMatrix::decode(r)?);
-                }
+                decode_label_matrices(r, hdr, &mut pg.label_matrices)?;
             }
             EncodeState::RelationMatrices => {
-                for _ in 0..tensor_count(r, hdr)? {
-                    let _relation_id = r.read_unsigned()?;
-                    push_tensor(&mut pg.relationship_tensors, Tensor::decode(r)?)?;
-                }
+                decode_relation_matrices(r, hdr, &mut pg.relationship_tensors)?;
             }
             EncodeState::AdjMatrix => {
                 pg.adj_matrix = VersionedMatrix::decode(r)?;
@@ -429,7 +459,7 @@ pub fn finalize_pending_graph(pg: PendingGraph) -> Result<Graph, String> {
     let rel_attrs = pg.rel_attrs;
 
     let mut graph = Graph::restore(
-        &pg.header.graph_name,
+        pg.header.graph_name.text(),
         pg.cache_size,
         pg.header.node_count,
         pg.header.edge_count,
@@ -601,17 +631,10 @@ fn load_graph_from_reader(
                 deleted_rels.decode_with_count(r, *count, attrs_name.len())?;
             }
             EncodeState::LabelsMatrices => {
-                let count = label_matrix_count(r, &hdr)?;
-                for _ in 0..count {
-                    let _label_id = r.read_unsigned()?;
-                    label_matrices.push(VersionedMatrix::decode(r)?);
-                }
+                decode_label_matrices(r, &hdr, &mut label_matrices)?;
             }
             EncodeState::RelationMatrices => {
-                for _ in 0..tensor_count(r, &hdr)? {
-                    let _relation_id = r.read_unsigned()?;
-                    push_tensor(&mut relationship_tensors, Tensor::decode(r)?)?;
-                }
+                decode_relation_matrices(r, &hdr, &mut relationship_tensors)?;
             }
             EncodeState::AdjMatrix => {
                 adj_matrix = VersionedMatrix::decode(r)?;
@@ -753,7 +776,7 @@ mod tests {
         let mut w = VecWriter::new();
         Encode::<19>::encode(
             &Header {
-                graph_name: "g".to_string(),
+                graph_name: KeyName::new(b"g"),
                 node_count: 2,
                 edge_count: 1,
                 deleted_node_count: 0,

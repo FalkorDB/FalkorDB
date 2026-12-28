@@ -28,6 +28,7 @@ def rdV (s : List Nat) : Nat × List Nat := (getVarint s).getD (0, [])
 theorem rdV_put (v : Nat) (s : List Nat) : rdV (putVarint v ++ s) = (v, s) := by
   simp [rdV, getVarint_put]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `common_prefix` [PROVEN] commonPrefix: take_commonPrefix, commonPrefix_le_left, commonPrefix_le_right, shared_ok (StrLeafFormat)
 /-- `common_prefix`: how many leading bytes the two strings share. -/
 def commonPrefix : Bytes → Bytes → Nat
   | a :: as, b :: bs => if a = b then 1 + commonPrefix as bs else 0
@@ -197,20 +198,25 @@ deriving Repr, DecidableEq
 
 def Header.SIZE : Nat := 4
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Header::read` [PROVEN] Header.read: encodePage_read (StrLeafFormat), header_valid (StrLeafPage)
 /-- `Header::read`: an empty blob is the empty page. -/
 def Header.read (blob : List Nat) : Header :=
   if blob.isEmpty then ⟨0, 0⟩
   else ⟨blob.getD 0 0 + 256 * blob.getD 1 0, blob.getD 2 0 + 256 * blob.getD 3 0⟩
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Header::write` [PROVEN] Header.write: encodePage_read, new_encodePage (StrLeafFormat)
 /-- `Header::write`: two `u16le`s (Rust `expect`s each to fit a `u16`; the theorems carry that bound). -/
 def Header.write (h : Header) : List Nat := u16le h.tuples ++ u16le h.groups
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Header::restarts` [PROVEN] Header.restarts: encGroups_offs_length use in new_encodePage (StrLeafFormat)
 /-- `Header::restarts`: `groups.div_ceil(RESTART_EVERY)`. -/
 def Header.restarts (h : Header) : Nat := (h.groups + (RESTART_EVERY - 1)) / RESTART_EVERY
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Header::data` [PROVEN] Header.data: new_encodePage, encodePage_read (StrLeafFormat)
 /-- `Header::data`: where the first group starts. -/
 def Header.data (h : Header) : Nat := Header.SIZE + 4 * h.restarts
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Header::restart_offset` [PROVEN] Header.restartOffset: restartOffset_encodePage, offs_getElem?, drop_restart (StrLeafRestart)
 /-- `Header::restart_offset`: `u32le` at `SIZE + 4 r`. -/
 def Header.restartOffset (blob : List Nat) (r : Nat) : Nat :=
   let b := blob.drop (Header.SIZE + 4 * r)
@@ -223,6 +229,7 @@ structure GroupHead where
   suffix : Bytes
   docs : Nat
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `read_group_head` [PROVEN] readGroupHead: readGroupHead_head, nextGroup_rep (StrLeafFormat)
 /-- `read_group_head` on the stream at the group; also the stream left at its first doc. -/
 def readGroupHead (s : List Nat) : GroupHead × List Nat :=
   let (shared, s1) := rdV s
@@ -230,6 +237,7 @@ def readGroupHead (s : List Nat) : GroupHead × List Nat :=
   let (docs, s3) := rdV (s2.drop len)
   (⟨shared, s2.take len, docs⟩, s3)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `restart_key` [PROVEN] restartKey: restartKey_encodePage, restart_rep, stream_restart (StrLeafRestart)
 /-- `restart_key`: the whole string stored at restart `r`. -/
 def restartKey (blob : List Nat) (h : Header) (r : Nat) : Bytes :=
   (readGroupHead (blob.drop (h.data + Header.restartOffset blob r))).1.suffix
@@ -252,11 +260,13 @@ structure PT where
   doc : Nat
   key : Bytes
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageTuples::new` [PROVEN] PT.new: new_encodePage (StrLeafFormat)
 /-- `PageTuples::new`. -/
 def PT.new (blob : List Nat) : PT :=
   let h := Header.read blob
   ⟨blob.drop h.data, h.groups, 0, 0, []⟩
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageTuples::next_group` [PROVEN] PT.nextGroup: nextGroup_rep (StrLeafFormat)
 /-- `PageTuples::next_group`: the next group's doc count (`none` past the last group) and the new
     state; its string is then in `key`. -/
 def PT.nextGroup (p : PT) : Option Nat × PT :=
@@ -266,6 +276,7 @@ def PT.nextGroup (p : PT) : Option Nat × PT :=
     (some hd.docs, { rest := rest, groupsLeft := p.groupsLeft - 1, docsLeft := hd.docs, doc := 0,
                      key := p.key.take hd.shared ++ hd.suffix })
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageTuples::group_doc` [PROVEN] PT.groupDoc: groupDoc_rep (StrLeafFormat)
 /-- `PageTuples::group_doc`: the current group's next doc. -/
 def PT.groupDoc (p : PT) : Option Nat × PT :=
   if p.docsLeft = 0 then (none, p)
@@ -273,6 +284,7 @@ def PT.groupDoc (p : PT) : Option Nat × PT :=
     let (d, rest) := rdV p.rest
     (some (p.doc + d), { p with rest := rest, doc := p.doc + d, docsLeft := p.docsLeft - 1 })
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageTuples::next_doc` [PROVEN] PT.nextDoc: drain_rep, entries_encodePage (StrLeafFormat)
 /-- `PageTuples::next_doc`: the next tuple's doc, its string then in `key`. -/
 def PT.nextDoc (p : PT) : Option Nat × PT :=
   if p.docsLeft = 0 then
@@ -334,6 +346,7 @@ theorem readGroupHead_head (e : Enc) (g : Group) (s : List Nat) :
   rw [this, rdV_put, ← hl]
   simp
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageTuples::key` [PROVEN] PT.key: nextGroup_rep, groupDoc_rep (StrLeafFormat)
 /-- `next_group` on an encoded stream reads back the next group's string and doc count. -/
 theorem nextGroup_rep (p : PT) (e : Enc) (g : Group) (gs : List Group) (base : Nat) (hrep : Rep p base [] e (g :: gs)) :
     (p.nextGroup).1 = some g.docs.length ∧

@@ -28,7 +28,7 @@ inductive CK
 `lbrace`/`rbrace` are `{ }` (Rust `LBracket`/`RBracket`). `op` is any other
 operator token (`+ / % ^ <> <= >= =~`). `float` carries no value. -/
 inductive CT
-  | kw (k : CK) | ident (v : Nat) | param (p : Nat) | int (i : Int) | float | str (s : Nat)
+  | kw (k : CK) | kwAs (k : CK) (v : Nat) | ident (v : Nat) | param (p : Nat) | int (i : Int) | float | str (s : Nat)
   | lbrack | rbrack | lbrace | rbrace | lparen | rparen
   | star | dash | eq | plusEq | lt | gt | comma | colon | dot | dotdot | pipe | semi
   | op (n : Nat) | eof
@@ -62,6 +62,7 @@ inductive Alias
   | anon (k : Nat)
   deriving DecidableEq, Repr
 
+-- RUST graph/src/parser/ast.rs `<Alias as Display>::fmt` [PROVEN] C.Core Alias.fmt (ToString Alias), Alias.fmt_spec
 /-- `impl Display for Alias` (ast.rs) with `write_anon` (ast.rs). -/
 def Alias.fmt : Alias → String
   | .named n => toString n
@@ -69,6 +70,7 @@ def Alias.fmt : Alias → String
 
 instance : ToString Alias := ⟨Alias.fmt⟩
 
+-- RUST graph/src/parser/ast.rs `Alias::name` [PROVEN] C.Core Alias.name, Alias.name_spec
 /-- `Alias::name` (ast.rs): the written name, `None` for an unnamed entity. -/
 def Alias.name : Alias → Option Nat
   | .named n => some n
@@ -76,9 +78,11 @@ def Alias.name : Alias → Option Nat
 
 theorem Alias.name_spec (n k : Nat) :
     (Alias.named n).name = some n ∧ (Alias.anon k).name = none := ⟨rfl, rfl⟩
+-- RUST graph/src/parser/ast.rs `write_anon` [PROVEN] C.Core Alias.fmt_spec (`@anon_<n>`); C.Graph Var.fmt_unnamed
 theorem Alias.fmt_spec (n k : Nat) :
     toString (Alias.named n) = toString n ∧ toString (Alias.anon k) = "@anon_" ++ toString k :=
   ⟨rfl, rfl⟩
+-- RUST graph/src/parser/ast.rs `<Alias as From<ArcStr>>::from` [PROVEN] C.Core Alias.from_spec (= Alias.named), Alias.named_ne_anon
 /-- `impl From<Arc<String>> for Alias` (ast.rs) is `Named`. -/
 theorem Alias.from_spec (n : Nat) : (Alias.named n).name = some n := rfl
 /-- A written name never equals an unnamed entity's alias (the point of #3303). -/
@@ -162,6 +166,7 @@ theorem aggNameL_complete : ∀ cs : List ET, HasAggL cs → (aggNameL cs).isSom
     unfold aggNameL; cases hc : aggName c <;> simp_all
 end
 
+-- RUST graph/src/parser/cypher.rs `Parser::find_aggregate_name` [PROVEN] C.Core find_aggregate_name_spec (aggName ↔ HasAgg)
 /-- **find_aggregate_name** is exactly "the tree contains an aggregate". -/
 theorem find_aggregate_name_spec (t : ET) : (aggName t).isSome ↔ HasAgg t :=
   ⟨aggName_sound t, aggName_complete t⟩
@@ -172,7 +177,25 @@ theorem find_aggregate_name_spec (t : ET) : (aggName t).isSome ↔ HasAgg t :=
 `depth`, `expr_height`, `max_child_height` are the subject of `proofs/lexer`. -/
 abbrev PS := List CT × Nat
 
-def PS.cur (s : PS) : CT := match s.1 with | [] => .eof | t :: _ => t
+/-- A keyword written with a non-canonical case (`ALL`, `All`) is the keyword for the grammar
+(`kwAs k v` ≡ `kw k`: the lexer matches keywords case-insensitively) but its text, `v`, is the
+name it makes when it serves as a variable name (`Token::IdentifierOrKeyword { ident, .. }`). -/
+def CT.norm : CT → CT
+  | .kwAs k _ => .kw k
+  | t => t
+
+theorem CT.norm_eq_self {x t : CT} (h : x.norm = t) (ht : ∀ k, t ≠ .kw k) : x = t := by
+  cases x with
+  | kwAs k v => exact absurd (by simpa [CT.norm] using h.symm) (ht k)
+  | _ => simpa [CT.norm] using h
+
+def PS.raw (s : PS) : CT := match s.1 with | [] => .eof | t :: _ => t
+def PS.cur (s : PS) : CT := s.raw.norm
+
+/-- The name of the current token (`ident` text), spelling kept. -/
+def identAt (s : PS) : Option Nat := match s.raw with
+  | .kwAs _ v => some v
+  | t => identOf t
 def PS.adv (s : PS) : PS := (s.1.tail, s.2)
 
 inductive R (α : Type)
@@ -258,12 +281,12 @@ def next : P Unit := fun s => .ok () s.adv
 
 /-- `parse_ident` (cypher.rs); identifier-length validation
 (`validate_identifier_len`) is not modelled (it can only add errors). -/
-def ident : P Nat := fun s => match identOf s.cur with
+def ident : P Nat := fun s => match identAt s with
   | some v => .ok v s.adv
   | none => .err
 
 /-- `try_parse_ident` (2701-2711): `parse_ident` without the error. -/
-def tryIdent : P (Option Nat) := fun s => match identOf s.cur with
+def tryIdent : P (Option Nat) := fun s => match identAt s with
   | some v => .ok (some v) s.adv
   | none => .ok none s
 
@@ -284,11 +307,11 @@ theorem opt_ok {t s b s'} : opt t s = .ok b s' →
   unfold opt; split
   · intro h; cases h; exact .inl ⟨rfl, ‹_›, rfl⟩
   · intro h; cases h; exact .inr ⟨rfl, ‹_›, rfl⟩
-theorem ident_ok {s v s'} : ident s = .ok v s' → identOf s.cur = some v ∧ s' = s.adv := by
+theorem ident_ok {s v s'} : ident s = .ok v s' → identAt s = some v ∧ s' = s.adv := by
   unfold ident; split <;> simp_all
 theorem tryIdent_ok {s o s'} : tryIdent s = .ok o s' →
-    (∃ v, o = some v ∧ identOf s.cur = some v ∧ s' = s.adv) ∨
-    (o = none ∧ identOf s.cur = none ∧ s' = s) := by
+    (∃ v, o = some v ∧ identAt s = some v ∧ s' = s.adv) ∨
+    (o = none ∧ identAt s = none ∧ s' = s) := by
   unfold tryIdent; split
   · intro h; cases h; exact .inl ⟨_, rfl, ‹_›, rfl⟩
   · intro h; cases h; exact .inr ⟨rfl, ‹_›, rfl⟩
@@ -297,6 +320,8 @@ theorem peek_ok {s c s'} : peek s = .ok c s' → c = s.cur ∧ s' = s := by
 theorem next_ok {s u s'} : next s = .ok u s' → s' = s.adv := by
   simp [next]; intro h; exact h.symm
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_ident` [PROVEN] C.Core ident_tryIdent, ident_ok; Model parseIdent_np; a keyword used as a name keeps its spelling (`CT.kwAs`/`Tok.kwAs`: `identAt`, `identOf`): C.Pattern keyword_spelling_is_the_name, Theorems keyword_spelling
+-- RUST graph/src/parser/cypher.rs `Parser::try_parse_ident` [PROVEN] C.Core ident_tryIdent, tryIdent_ok
 /-- **parse_ident / try_parse_ident / parse_property_name agree**: on an
 identifier token all three consume it and return its name; otherwise
 `parse_ident` fails and `try_parse_ident` consumes nothing. -/

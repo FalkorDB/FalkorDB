@@ -11,6 +11,7 @@ structure E where
 
 inductive Dir | outgoing | incoming | both deriving DecidableEq
 
+-- RUST graph/src/udf/js_classes.rs `collect_edges` [PROVEN] Neighbors.nodeRels (get_node_relationships_by_type, all types), collectEdges_mem, collectEdges_nodup, fixed3084_self_loop_once (self-loop once, fixed by #3084)
 /-- `get_node_relationships_by_type` with no type filter (graph.rs): the outgoing half if
 enumerated, then the incoming half, which drops the self-loop (`src != id`) when the outgoing half
 is also enumerated. -/
@@ -65,6 +66,7 @@ def typeFilters (xs : List (Option String)) : List String := xs.filterMap id
 def applyTypes (fs : List String) (es : List E) : List E :=
   if fs.isEmpty then es else es.filter (fun e => fs.contains e.ty)
 
+-- RUST graph/src/udf/js_classes.rs `js_get_neighbors` [PROVEN] Neighbors.non_string_types_disable_filter, string_types_filter, neighborNodes
 /-- SUSPICION (C crashes on the same input, so no reference): `types: [123]`
 drops the non-string silently and then applies no type filter at all, returning
 every edge, while `types: ['Nope']` returns none. -/

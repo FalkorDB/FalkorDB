@@ -3,7 +3,7 @@ name: Lean proofs
 # The Lean 4 proofs in proofs/ are models of the Rust engine. Two gates keep them
 # true: `proofs/lean_ci.sh` builds every project and rejects sorry, admit,
 # native_decide and unjustified axioms; `proofs/coverage.sh --unmatched` checks
-# every Rust fn is listed in a COVERAGE.tsv and every row still points at a fn.
+# every Rust fn has a coverage row (a `-- RUST` comment in a .lean file) and every row still names a fn.
 #
 # Built to be a REQUIRED check, which drives two deliberate choices:
 #
@@ -125,8 +125,8 @@ jobs:
 
       # coverage.sh prints a report and exits 0 whatever it finds, so read the
       # report: every Rust fn listed (0 unlisted), every row matching a fn
-      # (0 unmatched), no row in an unknown bucket, no project without a
-      # COVERAGE.tsv, no TEST-ONLY row on a fn the scanner sees as production code.
+      # (0 unmatched), no row in an unknown bucket, no TEST-ONLY row on a fn the
+      # scanner sees as production code.
       - name: Coverage gate (coverage.sh --unmatched)
         if: steps.scope.outputs.run == 'true'
         run: |
@@ -135,9 +135,9 @@ jobs:
           unlisted=$(awk '/^TOTAL over all/ { print $(NF-3) }' "$RUNNER_TEMP/coverage.txt")
           unmatched=$(sed -nE 's/.* ([0-9]+) rows unmatched.*/\1/p' "$RUNNER_TEMP/coverage.txt")
           bad=$(sed -nE 's/.* ([0-9]+) bad buckets.*/\1/p' "$RUNNER_TEMP/coverage.txt")
-          untracked=$(grep -cE '^(projects without COVERAGE\.tsv|TEST-ONLY rows on fns the scanner sees as production code)' "$RUNNER_TEMP/coverage.txt" || true)
+          untracked=$(grep -cE '^TEST-ONLY rows on fns the scanner sees as production code' "$RUNNER_TEMP/coverage.txt" || true)
           echo "unlisted=${unlisted:-?} unmatched=${unmatched:-?} bad_buckets=${bad:-?} untracked_report_lines=${untracked}"
           if [[ "${unlisted:-}" != 0 || "${unmatched:-}" != 0 || "${bad:-}" != 0 || "$untracked" != 0 ]]; then
-            echo "::error::coverage gate failed: unlisted=${unlisted:-?} unmatched=${unmatched:-?} bad_buckets=${bad:-?} untracked_report_lines=${untracked}. List new Rust fns in a proofs/*/COVERAGE.tsv and fix stale rows (see .claude/skills/proofs/SKILL.md)."
+            echo "::error::coverage gate failed: unlisted=${unlisted:-?} unmatched=${unmatched:-?} bad_buckets=${bad:-?} untracked_report_lines=${untracked}. Give new Rust fns a \`-- RUST\` comment in their Lean project and fix stale ones (see .claude/skills/proofs/SKILL.md)."
             exit 1
           fi

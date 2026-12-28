@@ -21,6 +21,7 @@ def checkTimeout (deadline : Option Nat) (now : Nat) : Except String Unit :=
   | some d => if now ≥ d then .error "Query timed out" else .ok ()
   | none => .ok ()
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::check_timeout` [PROVEN] Misc.checkTimeout_spec
 theorem checkTimeout_spec (deadline : Option Nat) (now : Nat) :
     (checkTimeout deadline now = .error "Query timed out") ↔ ∃ d, deadline = some d ∧ d ≤ now := by
   cases deadline with
@@ -39,6 +40,7 @@ def checkMem (cap : Int) (usage : Option Nat) : Bool :=
     | some u => decide (asI64 u > cap)
     | none => false
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::check_mem_capacity` [PROVEN] Misc.checkMem_spec, checkMem_disabled, checkMem_wrap
 /-- **PROVEN**: for any realistic usage (`< 2^63` bytes) the cap triggers exactly when the
 usage exceeds a positive capacity; capacity `≤ 0` or no usage function disables it. -/
 theorem checkMem_spec (cap : Int) (u : Nat) (hu : u < 2 ^ 63) :
@@ -107,6 +109,7 @@ def edgeAlreadyUsed (env : Nat → Option Slot) (edge own : Nat) : List Nat → 
       | some (.rel r) => if r = edge then true else edgeAlreadyUsed env edge own ss
       | _ => edgeAlreadyUsed env edge own ss
 
+-- RUST graph/src/runtime/ops/mod.rs `edge_already_used` [PROVEN] Misc.edgeAlreadyUsed_iff
 /-- **PROVEN**: `edge_already_used` is exactly "some *other* sibling relationship variable
 of the same MATCH component is already bound to this edge" (Cypher relationship
 uniqueness). -/

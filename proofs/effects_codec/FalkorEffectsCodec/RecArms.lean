@@ -18,16 +18,24 @@ inductive Entity | node | rel deriving DecidableEq, Repr
 inductive CType | unique | mandatory deriving DecidableEq, Repr
 inductive CStatus | operational | underConstruction | failed deriving DecidableEq, Repr
 
+-- RUST graph/src/effects/v3/mod.rs `schema_tag` [PROVEN] RecArms.schemaTag: tags_roundtrip
 def schemaTag : Entity → Nat | .node => 0 | .rel => 1
+-- RUST graph/src/effects/v3/mod.rs `entity_from_schema_tag` [PROVEN] RecArms.entityFromSchemaTag: tags_roundtrip, entityFromSchemaTag_err
 def entityFromSchemaTag (v : Nat) : Except DErr Entity :=
   if v = 0 then .ok .node else if v = 1 then .ok .rel else .error (.badSchemaType v)
+-- RUST graph/src/effects/v3/mod.rs `entity_tag` [PROVEN] RecArms.entityTag: tags_roundtrip
 def entityTag : Entity → Nat | .node => 1 | .rel => 2
+-- RUST graph/src/effects/v3/mod.rs `entity_from_tag` [PROVEN] RecArms.entityFromTag: tags_roundtrip
 def entityFromTag (v : Nat) : Except DErr Entity :=
   if v = 1 then .ok .node else if v = 2 then .ok .rel else .error (.badEntityType v)
+-- RUST graph/src/effects/v3/mod.rs `constraint_tag` [PROVEN] RecArms.ctypeTag: tags_roundtrip
 def ctypeTag : CType → Nat | .unique => 0 | .mandatory => 1
+-- RUST graph/src/effects/v3/mod.rs `constraint_from_tag` [PROVEN] RecArms.ctypeFromTag: tags_roundtrip
 def ctypeFromTag (v : Nat) : Except DErr CType :=
   if v = 0 then .ok .unique else if v = 1 then .ok .mandatory else .error (.badConstraintType v)
+-- RUST graph/src/effects/v3/mod.rs `constraint_status_tag` [PROVEN] RecArms.statusTag: tags_roundtrip
 def statusTag : CStatus → Nat | .operational => 0 | .underConstruction => 1 | .failed => 2
+-- RUST graph/src/effects/v3/mod.rs `constraint_status_from_tag` [PROVEN] RecArms.statusFromTag: tags_roundtrip, statusFromTag_err
 def statusFromTag (v : Nat) : Except DErr CStatus :=
   if v = 0 then .ok .operational else if v = 1 then .ok .underConstruction
   else if v = 2 then .ok .failed else .error (.badConstraintStatus v)
@@ -48,15 +56,18 @@ theorem statusFromTag_err (v : Nat) : (∃ e, statusFromTag v = .ok e) ↔ v ≤
 
 inductive IdxType | fulltext | range | vector deriving DecidableEq, Repr
 
+-- RUST graph/src/effects/v3/mod.rs `IndexFieldBit::index_type` [PROVEN] RecArms.bitKind: bitKind_spec
 /-- `IndexFieldBit::try_from(bit)?.index_type()`. -/
 def bitKind (b : Nat) : Option IdxType :=
   if b = 1 then some .fulltext else if b = 2 ∨ b = 4 ∨ b = 8 then some .range
   else if b = 16 then some .vector else none
 
+-- RUST graph/src/effects/v3/mod.rs `field_type_bits` [PROVEN] RecArms.setBits: setBits_spec
 /-- `field_type_bits`: the set bits, lowest first. -/
 def setBits (ft : Nat) : List Nat := (List.range 32).filterMap fun i =>
   if ft / 2 ^ i % 2 = 1 then some (2 ^ i) else none
 
+-- RUST graph/src/effects/v3/mod.rs `index_type_of` [PROVEN] RecArms.indexTypeOf: indexTypeOf_mixed, #guards; used by bFieldType.rt
 /-- `index_type_of` (`v3/mod.rs`): the first bit's kind; an unknown bit or a
 second kind is refused; no bits is `Range`. -/
 def indexTypeOf (ft : Nat) : Except EErr IdxType :=
@@ -122,6 +133,8 @@ def bSchemaRef (utf8 : Bytes → Bool) : Blk Ref :=
       simp only [bind_apply, List.append_assoc]; rw [u32_w32 h1]; simp only
       rw [rString_wString utf8 name rest h2 h3]; rfl }
 
+-- RUST graph/src/effects/v3/records.rs `<IndexFields<&[AttrRef<T>]> as EffectEncode<3>>::encode` [PROVEN] RecArms.bFields (u16 count, BlockCountTooLarge): bItems.rt
+-- RUST graph/src/effects/v3/records.rs `<IndexFields<Vec<AttrRef<String>>> as EffectDecode<3>>::decode` [PROVEN] RecArms.bFields (guard_count 11): bItems.rt
 /-- `IndexFields` (`records.rs`): `u16` count (`BlockCountTooLarge`
 past it), `guard_count(n, 11)`, items. -/
 def bFields (utf8 : Bytes → Bool) : Blk (List Ref) :=
@@ -129,6 +142,7 @@ def bFields (utf8 : Bytes → Bool) : Blk (List Ref) :=
     intro r bs e; simp only [bAttrRef, eseq, Except.ok.injEq] at e; subst e
     have := wString_len r.name; simp [w16]; omega)
 
+-- RUST graph/src/effects/v3/records.rs `read_constraint_props` [PROVEN] RecArms.bProps (u8 count, guard 11): bItems.rt
 /-- `read_constraint_props` / `write_constraint_tail`: `u8`
 count — the encoder `expect`s ≤ 255 (`panic`). -/
 def bProps (utf8 : Bytes → Bool) : Blk (List Ref) :=
@@ -158,6 +172,8 @@ theorem readN_length {α} (A : R α) : ∀ (n : Nat) (r : Bytes) (l : List α) (
     simp only [pure_apply, Except.ok.injEq, Prod.mk.injEq] at h
     rw [← h.1]; simp [ih _ _ _ h2]
 
+-- RUST graph/src/effects/v3/records.rs `<IndexSchemas<&[SchemaRef<T>]> as EffectEncode<3>>::encode` [PROVEN] RecArms.bSchemas (sorts by id): bSchemas_enc_sorted, bSchemas.rt
+-- RUST graph/src/effects/v3/records.rs `<IndexSchemas<Vec<SchemaRef<String>>> as EffectDecode<3>>::decode` [PROVEN] RecArms.bSchemas (EmptyIndexSchemaList on 0): bSchemas.rt, readN_length
 /-- `IndexSchemas` (`:396/:429`): the encoder sorts by id; the decoder refuses an
 empty list. -/
 def bSchemas (utf8 : Bytes → Bool) : Blk (List Ref) where

@@ -41,6 +41,9 @@ recovered). -/
 pure-`std` fact). -/
 def roaringRT (ids : List UInt64) : List UInt64 := ids
 
+-- RUST graph/src/graph/graphblas/serialization.rs `<RoaringTreemap as Encode<19>>::encode` [PROVEN] Layout.roaring_roundtrip, encoded_len_mult8
+-- RUST graph/src/graph/graphblas/serialization.rs `<RoaringTreemap as Decode<19>>::decode` [PROVEN] Layout.roaring_roundtrip, encoded_len_mult8 (length check never rejects own output)
+-- RUST graph/src/graph/graphblas/serialization.rs `<RoaringTreemap as Decode<19>>::decode_with_count` [PROVEN] Layout.roaring_roundtrip; count check (#2996: try_from + checked_mul): countCheck_in_bounds (every bytes[i*8..(i+1)*8] in range), countCheck_own; before #2996 a count of 2^61 matched an empty buffer
 theorem roaring_roundtrip (ids : List UInt64) : roaringRT ids = ids := rfl
 
 /-- The decoder rejects a byte buffer whose length is not a multiple of 8

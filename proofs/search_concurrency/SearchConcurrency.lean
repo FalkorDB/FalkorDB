@@ -5,7 +5,7 @@ Models the RediSearch-facing search layer (`Document::set`, `Field::new`, `Index
 tickets, MVCC publish/fork/commit with the GIL, lock order and the `write_loop` hand-off, the
 thread pool and admission, and the query-session glue (`graph_core.rs`, `query_session.rs`,
 `threadpool.rs`, `mvcc_graph.rs`, `graph/src/index/`). Live repros are in `repro/`.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 import SearchConcurrency.Search
 import SearchConcurrency.Tickets
@@ -19,6 +19,7 @@ import SearchConcurrency.Knn
 import SearchConcurrency.Glue
 import SearchConcurrency.Exec
 import SearchConcurrency.Session
+import SearchConcurrency.Pinned
 
 #print axioms SC.Mvcc.snapshots_are_committed
 #print axioms SC.Locks.no_cycle
@@ -46,7 +47,6 @@ import SearchConcurrency.Session
 #print axioms SC.Guarded.h1_fork_vs_populate_race
 #print axioms SC.Guarded.consistent_common_lock
 #print axioms SC.Glue.cGraphName_eq_lossy_key
-#print axioms SC.Glue.renameGraph_moves
 #print axioms SC.Exec.execQuery_write_keeps_slot
 #print axioms SC.Exec.effTimeout_pq
 #print axioms SC.Session.checkFork_verdict

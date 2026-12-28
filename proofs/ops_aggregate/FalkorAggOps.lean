@@ -19,11 +19,12 @@ import FalkorAggOps.MaxScalar
 import FalkorAggOps.TopKKeys
 import FalkorAggOps.IncludePendingReads
 import FalkorAggOps.ImplicitKeys
+import FalkorAggOps.Pinned
 
 /-
 # ops_aggregate
 
 Aggregate, Distinct, Sort, Skip, Limit, Project, Unwind, LOAD CSV, Filter, IncludePending and
 the aggregation kernels (`graph/src/runtime/ops/*.rs`, `functions/aggregation.rs`).
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/

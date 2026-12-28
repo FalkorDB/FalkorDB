@@ -109,14 +109,15 @@ There are no CONDITIONAL rows in this project.
 | `Cleanup.lean` | BFS walkers, `prune_all_node_scan_child`, `add_to_labels_filter`, the fixed-point driver, `IncludePending` handling, `utilizeIndex_sound` |
 | `ScanOrder.lean` | Hop orientation and ordering, filter placement (`place`, `runScoped`), `reorder_labels`, the primary label |
 | `ScanTree.lean` | `select_scan_node` helpers on a path-addressed tree: endpoint scores, `make_scan_subtree`, `filters_of`, `select_var_len_scan_node` |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `repro.py` | Live repros for the index bugs, Rust vs C |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 75 rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs` and four functions of `runtime.rs` (`NodeByIndexScanOp` is covered by `ops_traverse`, `Index::query` by `index_layer`/`native_index`; their behaviour that the rewrites rely on is modelled here as `Plan.idxScan`, `canUtilize` and `qholds`, not as rows).
+The project has 75 coverage rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs` and four functions of `runtime.rs` (`NodeByIndexScanOp` is covered by `ops_traverse`, `Index::query` by `index_layer`/`native_index`; their behaviour that the rewrites rely on is modelled here as `Plan.idxScan`, `canUtilize` and `qholds`, not as rows).
 
 | Bucket | Rows |
 |---|---|
@@ -145,7 +146,7 @@ venv/bin/python proofs/optimizer_scan/repro.py   # live index repros (Rust on 18
 
 **When you change `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs`, `node_by_index_scan.rs`, `evaluate_id_filter` or `first_id_where`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

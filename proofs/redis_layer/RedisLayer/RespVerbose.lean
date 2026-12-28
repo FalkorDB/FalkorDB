@@ -33,10 +33,12 @@ def joinSep : List String → String
   | [s] => s
   | s :: ss => s ++ ", " ++ joinSep ss
 
+-- RUST src/reply.rs `write_f` [PROVEN] Resp.wf (#3043): wf_c (= C %f, NaN as nan), fmtS_floats_c, fmtS_vec_c
 /-- `write_f` (#3043): C's `%f` spelling of NaN, `{:.6}` otherwise. -/
 def wf (x : F) : String := if M.nan x then "nan" else M.f6 x
 
 mutual
+-- RUST src/reply.rs `format_value_to_string` [PROVEN] Resp.fmtS (verbose list/map/path/vec leaf): verbose_emits; floats/vectors print as C (fmtS_floats_c, fmtS_vec_c, #3043)
 /-- `format_value_to_string`. -/
 def fmtS : V F → String
   | .null => "NULL"
@@ -68,6 +70,7 @@ def pointStr (a o : F) : String :=
   "point({latitude:" ++ M.f6 a ++ ", longitude:" ++ M.f6 o ++ "})"
 
 mutual
+-- RUST src/reply.rs `reply_verbose_value` [PROVEN] Resp.encVb: verbose_emits given the entity lookups (node/edge postponed arrays closed with exact counts); lookups RelLookup.verboseRel (deleted -> pending -> graph via Runtime::get_relationship_type since #3462; verboseRelFixed_total, fixed3449_record_abort); postponed_wrong_len; top-level point = C text (pointStr_c, verbose_point_c, #3043)
 /-- `reply_verbose_value`. -/
 def encVb : V F → List (Call F)
   | .null => [.null]
@@ -241,6 +244,7 @@ def statsLen (st : Stats F) : Nat :=
     + c1 st.propertiesSet + c1 st.propertiesRemoved + c1 st.relationshipsCreated
     + c1 st.relationshipsDeleted + c1 st.indexesCreated + c1 st.indexesDropped
 
+-- RUST src/reply.rs `reply_stats` [PROVEN] Resp.statCalls: stats_emits, statsLen_eq (announced length = lines sent)
 def statCalls (st : Stats F) (version : Nat) : List (Call F) :=
   .arr (statsLen st) :: (statLines M st version).map Call.str
 
@@ -281,6 +285,7 @@ def i64OfU64 (h : Nat) : Int := if h < 2 ^ 63 then h else (h : Int) - 2 ^ 64
 
 def strsCalls (ls : List String) : List (Call F) := .arr ls.length :: ls.map Call.str
 
+-- RUST src/reply.rs `reply_schema` [PROVEN] Resp.schemaCalls (#3757): schema_emits (hash alone, or hash + labels/relationshipTypes/propertyKeys as a 2n-element map), i64OfU64_spec (u64 hash sent as its i64 bit pattern)
 /-- `reply_schema`. `reply_with_map(n)` is RESP2's flat `2n`-array (the RESP
 framing this model uses); the lists are `graph.schema()`'s three `NameMap::names()`. -/
 def schemaCalls (sc : Schema) (client : Nat) : List (Call F) :=
@@ -477,6 +482,7 @@ inductive ReplyFormat where
   | verbose
   | compact (schema : Option Nat)
 
+-- RUST src/reply.rs `reply_query` [PROVEN] Resp.queryCalls (ReplyFormat::Verbose = (false, None), Compact{schema} = (true, schema), #3757) over Resp.resultCalls: query_verbose_reply, query_verbose_noreturn (verbose never sends the schema element), query_compact_reply + Compact.decReply_enc, query_compact_schema_reply, query_schema_noreturn; resultCalls: compact_reply, verbose_reply, noreturn_reply, noreturn_schema_reply, compact_schema_reply, verbose_schema_reply; bytes_of_emits (RESP2 bytes)
 /-- `reply_query(ctx, runtime, result, format)`: `Compact { schema }` is
 `(true, schema)`, `Verbose` is `(false, None)`; `sc` is the graph version
 the query ran on, which `reply_schema` reads. -/

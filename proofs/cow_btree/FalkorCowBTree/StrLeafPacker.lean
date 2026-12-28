@@ -29,6 +29,8 @@ theorem pg_entries {b : List Nat} {ts : List Tup} (h : Pg b ts) : entries b = ts
   · subst hne; simp [encodePage, entries, drain, PT.new, Header.read, PT.nextDoc, PT.nextGroup, flat]
   · exact entries_encodePage gs hg hne ht hn
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::count` [PROVEN] Page::count (trait): StrLeaf instance count_valid (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::count` [PROVEN] count: count_valid (StrLeafPage)
 /-- `StrLeaf::count` reads the header: the number of tuples. -/
 def count (blob : List Nat) : Nat := (Header.read blob).tuples
 
@@ -52,6 +54,7 @@ theorem pg_writeAll {ts : List Tup} (hss : SS ts) (hn : ts.length < 65536) : Pg 
 
 /-! ## `encode`, `decode` -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `encode` [PROVEN] encode: pg_encode (StrLeafPacker)
 /-- `encode`: a page written from the groups' tuples in order. -/
 def encode (gs : List Group) : List Nat := (writeAll {} (flat gs)).finish
 
@@ -69,6 +72,7 @@ def push (gs : List Group) (t : Tup) : List Group :=
     group, any other starts one). -/
 def regroup (ts : List Tup) : List Group := ts.foldl push []
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `decode` [PROVEN] decode: entries_decode, gok_decode (StrLeafPacker)
 /-- `decode`. -/
 def decode (blob : List Nat) : List Group := regroup (entries blob)
 
@@ -159,6 +163,7 @@ def pushG (a : List Group) (g : Group) : List Group :=
   | l :: r => if l.key = g.key then r.reverse ++ [⟨l.key, l.docs ++ g.docs⟩] else a ++ [g]
   | [] => [g]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `concat_groups` [PROVEN] concatGroups: flat_concatGroups (StrLeafPacker)
 /-- `concat_groups`: `a` then `b`, joining a string that ends `a` and starts `b`. -/
 def concatGroups (a b : List Group) : List Group := b.foldl pushG a
 
@@ -202,6 +207,7 @@ def splitAux (at_ : Nat) : Nat → List Group → List Group × List Group
       match splitAux at_ at_ gs with
       | (l, r) => (⟨g.key, g.docs.take (at_ - seen)⟩ :: l, ⟨g.key, g.docs.drop (at_ - seen)⟩ :: r)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `split_groups` [PROVEN] splitGroups: splitAux_spec (StrLeafPacker)
 /-- `split_groups`: `groups` split after `at_` tuples. -/
 def splitGroups (gs : List Group) (at_ : Nat) : List Group × List Group := splitAux at_ 0 gs
 
@@ -258,6 +264,7 @@ def LEAF_BYTES : Nat := 4096
 def LEAF_MIN : Nat := LEAF_MAX / 4
 def LEAF_MIN_BYTES : Nat := LEAF_BYTES / 4
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `StrLeaf::fits` [PROVEN] fits: fits_valid (StrLeafPacker, StrLeafPage)
 /-- `StrLeaf::fits`: within both limits. -/
 def fits (blob : List Nat) : Bool := decide (count blob ≤ LEAF_MAX ∧ blob.length ≤ LEAF_BYTES)
 
@@ -284,6 +291,7 @@ def searchSplit (gs : List Group) (total half : Nat) : Nat → Nat → Option (L
       | some x => some x
       | none => searchSplit gs total half rem (d + 1)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `balanced_split` [PROVEN] balancedSplit: balancedSplit_spec (StrLeafPacker)
 /-- `balanced_split`: two non-empty pages that both fit, as near the middle as possible; `none` if
     none does (or a string alone overruns the budget). -/
 def balancedSplit (gs : List Group) : Option (List Group × List Group) :=
@@ -373,6 +381,9 @@ structure PK where
 
 namespace PK
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Sink::tuple` [PROVEN] SinkLaws.tuple: pwSink_laws, pkSink_laws (StrLeafMerge, StrLeafPacker)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<PageWriter as Sink>::tuple` [PROVEN] PW.tuple: tuple_opn, tuple_act (StrLeafWriter)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<Packer as Sink>::tuple` [PROVEN] PK.tuple: pk_tuple (StrLeafPacker)
 /-- `Sink::tuple` for `Packer`: close the page at `LEAF_MAX` tuples or when the tuple would overrun
     `LEAF_BYTES`, then write the tuple. -/
 def tuple (pk : PK) (k : Bytes) (d : Nat) : PK :=
@@ -380,26 +391,38 @@ def tuple (pk : PK) (k : Bytes) (d : Nat) : PK :=
     { pages := pk.pages ++ [pk.page.finish], page := PW.tuple {} k d }
   else { pk with page := pk.page.tuple k d }
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Packer::fits_whole` [PROVEN] PK.fitsWhole: pkSink_laws.group / open_ (StrLeafPacker)
 /-- `Packer::fits_whole`. -/
 def fitsWhole (pk : PK) (k : Bytes) (docs : Nat) (deltas : List Nat) : Bool :=
   decide (pk.page.tuples + docs ≤ LEAF_MAX ∧
     pk.page.size + (pk.page.headCost k + varintLen docs + deltas.length) ≤ LEAF_BYTES)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Packer::tuples_of` [PROVEN] PK.tuplesLoop: tuplesLoop_spec (StrLeafPacker)
 /-- The loop of `tuples_of` / `extend_or_split`: the group's stored docs, one tuple at a time. -/
 def tuplesLoop (k : Bytes) : Nat → List Nat → Nat → PK → PK
   | 0, _, _, pk => pk
   | n + 1, ds, doc, pk => match rdV ds with | (d, r) => tuplesLoop k n r (doc + d) (pk.tuple k (doc + d))
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Sink::group` [PROVEN] SinkLaws.group: pwSink_laws, pkSink_laws (StrLeafMerge, StrLeafPacker)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<PageWriter as Sink>::group` [PROVEN] PW.group: group_act (StrLeafWriter)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<Packer as Sink>::group` [PROVEN] PK.group: pkSink_laws.group (StrLeafPacker)
 /-- `Sink::group` for `Packer`. -/
 def group (pk : PK) (k : Bytes) (docs : Nat) (deltas : List Nat) : PK :=
   if pk.fitsWhole k docs deltas then { pk with page := pk.page.group k docs deltas }
   else tuplesLoop k docs deltas 0 pk
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Sink::open` [PROVEN] SinkLaws.open_: pwSink_laws, pkSink_laws (StrLeafMerge, StrLeafPacker)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<PageWriter as Sink>::open` [PROVEN] PW.open_: open_opened, open_act (StrLeafWriter)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<Packer as Sink>::open` [PROVEN] PK.open_: pkSink_laws.open_ (StrLeafPacker)
 /-- `Sink::open` for `Packer`. -/
 def open_ (pk : PK) (k : Bytes) (docs : Nat) (deltas : List Nat) (last : Nat) : PK :=
   if pk.fitsWhole k docs deltas then { pk with page := pk.page.open_ k docs deltas last }
   else tuplesLoop k docs deltas 0 pk
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Sink::extend` [PROVEN] SinkLaws.extend: pwSink_laws, pkSink_laws (StrLeafMerge, StrLeafPacker)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<PageWriter as Sink>::extend` [PROVEN] PW.extend: extend_act (StrLeafWriter)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<Packer as Sink>::extend` [PROVEN] PK.extend: pkSink_laws.extend (StrLeafPacker)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Packer::extend_or_split` [PROVEN] PK.extend: pkSink_laws.extend, tuplesLoop_spec (StrLeafPacker)
 /-- `Sink::extend` for `Packer` (`extend_or_split`). -/
 def extend (pk : PK) (k : Bytes) (docs : Nat) (deltas : List Nat) (last : Nat) : PK :=
   let open_ := pk.page.openDocs
@@ -619,6 +642,8 @@ def rebalance (ps : List (List Nat)) : List (List Nat) :=
     else ps
   | _ => ps
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageWriter::finish` [PROVEN] PW.finish: finish_act (= encodePage), size_eq_finish (StrLeafWriter)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `Packer::finish` [PROVEN] PK.finish: pk_finish_spec, rebalance_spec (StrLeafPacker)
 /-- `Packer::finish`. -/
 def PK.finish (pk : PK) : List (List Nat) :=
   rebalance (if 0 < pk.page.tuples then pk.pages ++ [pk.page.finish] else pk.pages)

@@ -17,6 +17,7 @@ namespace OpsTraverse.Drive
 
 variable {C R : Type}
 
+-- RUST graph/src/runtime/ops/all_shortest_paths.rs `<AllShortestPathsOp as Iterator>::next` [PROVEN] Drive.drive: uncapped_stream, drive_flatten
 def drive (pack : C → List (List R)) : List (List R) → List C → List (List R)
   | b :: bs, cs => b :: drive pack bs cs
   | [], c :: cs => drive pack (pack c) cs
@@ -35,6 +36,7 @@ theorem drive_flatten (pack : C → List (List R)) :
   | [], [] => by simp [drive]
 termination_by q cs => (cs.length, q.length)
 
+-- RUST graph/src/runtime/ops/expand_into.rs `<ExpandIntoOp as Iterator>::next` [PROVEN] Drive.capDrive: eiNext_stream, capDrive_flatten
 /-- With a cap: each emitted batch is trimmed to the remaining budget, nothing after the cap. -/
 def capDrive (pack : C → List (List R)) (cap : Nat) : Nat → List (List R) → List C → List (List R)
   | produced, b :: bs, cs =>
@@ -84,6 +86,7 @@ theorem capDrive_big (pack : C → List (List R)) (cap : Nat) (q : List (List R)
 
 /-! ## Errors -/
 
+-- RUST graph/src/runtime/ops/cond_var_len_traverse.rs `<CondVarLenTraverseOp as Iterator>::next` [PROVEN] Drive.driveE: vlOpNext_stream, driveE_ok, driveE_child_err
 /-- Child pulls and expansions may fail; the first failure is the last item. -/
 def driveE (pack : C → Except String (List (List R))) : List (List R) → List (Except String C) →
     List (Except String (List R))

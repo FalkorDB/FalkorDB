@@ -30,6 +30,7 @@ def callOf (f : Fn (V F)) (args : List (V F)) : Except String (V F) := do
   let _ ← f.validate args
   f.call args
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_function` [PROVEN] FuncLane.evalFunction (columns then foldCall of validate_args_type+call): evalFunction_sound; Lanes foldCall_agree; fold guard func.is_deterministic() (#2527, Fn.isDeterministic): evalFunction_notDet_per_row, evalFunction_udf_per_row
 /-- `eval_function` (vector_expr.rs); the fold guard is `func.is_deterministic()` (`Fn.isDeterministic`:
 not flagged volatile and not a UDF). -/
 def evalFunction (ev : E (V F) → List Nat → Except String (EC F)) (f : Fn (V F)) (cs : List (E (V F)))
@@ -140,6 +141,7 @@ def strConst : E (V F) → Option String
   | .const (.str s) => some s
   | _ => none
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_has_labels` [PROVEN] FuncLane.hasLabelsLane: hasLabelsLane_sound (under HL; HasLabelsFn.hl_hasLabelsFn: the registry hasLabels satisfies HL); Dispatch hasLabels: hasLabels_sound, hasLabels_typecheck_first
 /-- `eval_has_labels` (vector_expr.rs): `col` is `batch.column`. -/
 def hasLabelsLane (rt : RT F) (col : Nat → Column F) (cs : List (E (V F))) (rows : List Nat) : Option (EC F) :=
   match cs with
@@ -237,7 +239,9 @@ theorem hasLabelsLane_sound (rt : RT F) (c : Compound (V F)) (b : Batch F) (hwf 
             simp [evalNode, FalkorExpr.Eval.resolveVar, hrow i hi]
           have hlist : evalNode (coreOps rt) (ev0 rt) c (some (fun id => viewAt b rows[i] id)) (.list (e :: es)) =
               .ok (.list (names.map .str)) := by
-            simp only [evalNode]; rw [hl]; rfl
+            have hfit : FalkorCore.Nest.fits (names.map (V.str : String → V F)) = .ok () :=
+              FalkorCore.Nest.fits_scalar _ (by intro c hc; simp at hc; obtain ⟨s, _, rfl⟩ := hc; rfl)
+            simp only [evalNode]; rw [hl]; simp only [bind, Except.bind, coreOps, hfit]
           rw [h1]
           simp only [evalList, hvar, hlist, bind, Except.bind]
           generalize ids.getD rows[i] 0 = x at hv hc ⊢

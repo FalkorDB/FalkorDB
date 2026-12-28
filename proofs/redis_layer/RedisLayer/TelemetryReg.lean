@@ -1,4 +1,5 @@
 import RedisLayer.Telemetry
+import RedisLayer.GraphCore
 /-!
 # Telemetry: registry, flusher batching, re-keying and grouping (`src/telemetry.rs`)
 
@@ -11,6 +12,7 @@ namespace RedisLayer.Telemetry
 
 def REGISTRY_SHARDS := 8
 
+-- RUST src/telemetry.rs `shard_for` [PROVEN] Telemetry.shardFor: shardFor_lt
 /-- `shard_for`: `id & (REGISTRY_SHARDS - 1)`. -/
 def shardFor (id : Nat) : Nat := id % REGISTRY_SHARDS
 
@@ -38,15 +40,20 @@ def removeId (id : Nat) : List Q → List Q
   | [] => []
   | q :: qs => if q.id = id then qs else q :: removeId id qs
 
+-- RUST src/telemetry.rs `register_running` [PROVEN] Telemetry.registerRunning: registerRunning_placed
 def registerRunning (r : Reg) (q : Q) : Reg :=
   r.upd (shardFor q.id) fun s => { s with running := s.running ++ [{ q with query := truncateArc q.query }] }
+-- RUST src/telemetry.rs `register_waiting` [PROVEN] Telemetry.registerWaiting: registerWaiting_placed
 def registerWaiting (r : Reg) (q : Q) : Reg :=
   r.upd (shardFor q.id) fun s => { s with waiting := s.waiting ++ [{ q with query := truncateArc q.query }] }
+-- RUST src/telemetry.rs `unregister_running` [PROVEN] Telemetry.unregisterRunning/removeId: removeId_absent, removeId_sub
 def unregisterRunning (r : Reg) (id : Nat) : Reg :=
   r.upd (shardFor id) fun s => { s with running := removeId id s.running }
+-- RUST src/telemetry.rs `unregister_waiting` [PROVEN] Telemetry.unregisterWaiting: removeId_absent
 def unregisterWaiting (r : Reg) (id : Nat) : Reg :=
   r.upd (shardFor id) fun s => { s with waiting := removeId id s.waiting }
 
+-- RUST src/telemetry.rs `transition_waiting_to_running` [PROVEN] Telemetry.transition: transition_moves, transition_absent, transition_placed
 /-- `transition_waiting_to_running`: same id, so same shard, one lock. -/
 def transition (r : Reg) (id : Nat) : Option Nat × Reg :=
   match (r (shardFor id)).waiting.find? (·.id = id) with
@@ -55,9 +62,12 @@ def transition (r : Reg) (id : Nat) : Option Nat × Reg :=
       ⟨s.running ++ [q], removeId id s.waiting⟩)
 
 def shards : List Nat := List.range REGISTRY_SHARDS
+-- RUST src/telemetry.rs `snapshot_running` [PROVEN] Telemetry.snapshotRunning: trySnapshot_unlocked
 def snapshotRunning (r : Reg) : List Q := (shards.map fun k => (r k).running).flatten
+-- RUST src/telemetry.rs `snapshot_waiting` [PROVEN] Telemetry.snapshotWaiting: registerWaiting_placed (shard concatenation)
 def snapshotWaiting (r : Reg) : List Q := (shards.map fun k => (r k).waiting).flatten
 
+-- RUST src/telemetry.rs `try_snapshot_running` [PROVEN] Telemetry.trySnapshotRunning: trySnapshot_sub, trySnapshot_unlocked
 /-- `try_snapshot_running`: shards whose lock is held are skipped (crash report must not
 block). -/
 def trySnapshotRunning (r : Reg) (locked : Nat → Bool) : List Q :=
@@ -141,16 +151,19 @@ theorem removeId_absent (id : Nat) (l : List Q) (h : ∀ q ∈ l, q.id ≠ id) :
 
 /-! ## `WaitingEntry` -/
 
+-- RUST src/telemetry.rs `WaitingEntry::register` [PROVEN] Telemetry.WE: WE.drop_armed
 /-- The guard: `some id` while armed. -/
 structure WE where
   slot : Option Nat
 
+-- RUST src/telemetry.rs `WaitingEntry::promote` [PROVEN] Telemetry.WE.promote: WE.promote_then_drop, WE.promote_twice
 /-- `promote`: take the id and transition it (`self.0.take().and_then(...)`). -/
 def WE.promote (w : WE) (r : Reg) : Option Nat × WE × Reg :=
   match w.slot with
   | none => (none, ⟨none⟩, r)
   | some id => let t := transition r id; (t.1, ⟨none⟩, t.2)
 
+-- RUST src/telemetry.rs `<WaitingEntry as Drop>::drop` [PROVEN] Telemetry.WE.drop: WE.drop_armed, WE.promote_then_drop
 /-- `Drop`: unregister if still armed. -/
 def WE.drop (w : WE) (r : Reg) : Reg :=
   match w.slot with
@@ -174,6 +187,7 @@ theorem WE.promote_twice (w : WE) (r : Reg) :
 
 def QUEUE_MAX := 4 * 256
 
+-- RUST src/telemetry.rs `enqueue_entry` [PROVEN] Telemetry.enqueueOk (no role check since #3844): enqueue_off, enqueue_full, enqueue_iff
 /-- Whether an entry is sent: `CMD_INFO` on, queue below the cap, flusher running. Since
 #3844 there is no role check: telemetry is node-local, and which commands are logged at all
 is decided at dispatch (`GraphCore.logsTelemetry`, `dispatch::logs_telemetry`). -/
@@ -191,6 +205,7 @@ theorem enqueue_iff (c q : Bool) (n : Nat) :
 /-! ## Flusher batching -/
 
 def FLUSH_BATCH_MAX := 256
+-- RUST src/telemetry.rs `drain_queued` [PROVEN] Telemetry.drain: drain_bound, drain_conserves
 /-- `drain_queued`: move queued entries into `batch` until it holds `FLUSH_BATCH_MAX`;
 `true` iff the channel reported `Disconnected` (empty and closed). -/
 def drain {α} (batch queue : List α) (closed : Bool) : List α × List α × Bool :=
@@ -208,63 +223,54 @@ theorem drain_conserves {α} (b q : List α) (c : Bool) :
     (drain b q c).1 ++ (drain b q c).2.1 = b ++ q := by
   simp only [drain]; split <;> simp
 
-/-! ## Re-keying (`resolve_current_names`) -/
+/-! ## Re-keying (`resolve_current_names`)
 
-/-- A graph is identified by its allocation (`data_ptr`). -/
+Each batch graph is looked up by its id (`GraphRegistry::key_of`, #2782/#3424), and resolves to
+its entry's `(db, name)` — exact key bytes, so no captured name is kept to compare. An entry is then
+re-keyed to its graph's `(db, name)`, or dropped if the graph resolved to nothing. -/
+
+/-- A graph is identified by its allocation (`data_ptr`); `db` is set by `resolve`. -/
 structure PE where
   name : List Char
   graph : Nat
+  db : Nat
   deriving DecidableEq, Repr
 
 structure BG where
   graph : Nat
-  captured : List Char
-  current : Option (List Char)
+  current : Option (Nat × List Char)
 
-/-- The registry's view: key → graph. -/
-abbrev Registry := List (List Char × Nat)
+/-- One batch graph: one registry lookup by identity. -/
+def resolveOne (reg : GraphCore.Reg) (b : BG) : BG :=
+  { b with current := (reg.get b.graph).map fun e => (e.db, e.name) }
 
-def lookup (reg : Registry) (k : List Char) : Option Nat := (reg.find? (·.1 = k)).map (·.2)
+def resolveGraphs (reg : GraphCore.Reg) (gs : List BG) : List BG := gs.map (resolveOne reg)
 
-/-- First pass: the captured key still names this graph. -/
-def pass1 (reg : Registry) (b : BG) : BG :=
-  if lookup reg b.captured = some b.graph then { b with current := some b.captured } else b
-
-/-- Second pass, one registry entry at a time: the first unresolved batch graph with this
-allocation takes its name. (The early `break` once all are resolved does not change the
-result.) -/
-def pass2Step (gs : List BG) (e : List Char × Nat) : List BG :=
-  match gs.findIdx? (fun b => b.current.isNone && b.graph == e.2) with
-  | none => gs
-  | some i => gs.modify i fun b => { b with current := some e.1 }
-
-def resolveGraphs (reg : Registry) (gs : List BG) : List BG :=
-  reg.foldl pass2Step (gs.map (pass1 reg))
-
-def nameOf (gs : List BG) (g : Nat) : Option (List Char) :=
+def nameOf (gs : List BG) (g : Nat) : Option (Nat × List Char) :=
   (gs.find? (·.graph = g)).bind (·.current)
 
-/-- `batch.retain_mut`: keep an entry iff its graph resolved, re-keyed to that name. -/
+/-- `batch.retain_mut`: keep an entry iff its graph resolved, re-keyed to that `(db, name)`. -/
 def retain (gs : List BG) : List PE → List PE
   | [] => []
   | pe :: ps => match nameOf gs pe.graph with
-    | some n => ⟨n, pe.graph⟩ :: retain gs ps
+    | some (d, n) => ⟨n, pe.graph, d⟩ :: retain gs ps
     | none => retain gs ps
 
-def resolve (reg : Registry) (gs : List BG) (d : List PE) : List PE :=
+-- RUST src/telemetry.rs `resolve_current_names` [PROVEN] Telemetry.resolve/resolveOne/retain (#3424: one key_of lookup by graph id, (db, exact name)): retain_sound, retain_drops, resolve_unmoved, resolve_sound, resolve_unregistered
+def resolve (reg : GraphCore.Reg) (gs : List BG) (d : List PE) : List PE :=
   retain (resolveGraphs reg gs) d
 
-/-- Every surviving entry is keyed by a name its graph's batch slot resolved to, and no
-entry changes graph. -/
+/-- Every surviving entry is keyed by the `(db, name)` its graph's batch slot resolved to,
+and no entry changes graph. -/
 theorem retain_sound (gs : List BG) (d : List PE) :
-    ∀ pe ∈ retain gs d, nameOf gs pe.graph = some pe.name ∧ ∃ pe0 ∈ d, pe0.graph = pe.graph := by
+    ∀ pe ∈ retain gs d, nameOf gs pe.graph = some (pe.db, pe.name) ∧ ∃ pe0 ∈ d, pe0.graph = pe.graph := by
   induction d with
   | nil => simp [retain]
   | cons p ps ih =>
     intro pe hpe
     simp only [retain] at hpe
     split at hpe
-    · rename_i n hn
+    · rename_i d n hn
       simp at hpe; rcases hpe with rfl | h
       · exact ⟨hn, p, by simp⟩
       · obtain ⟨a, b, c, d⟩ := ih pe h; exact ⟨a, b, by simp [c], d⟩
@@ -277,50 +283,34 @@ theorem retain_drops (gs : List BG) (d : List PE) (g : Nat) (h : nameOf gs g = n
   have := (retain_sound gs d pe hpe).1
   rw [e, h] at this; cases this
 
-/-- Pass 1 resolves an unmoved graph to the key the query addressed. -/
-theorem pass1_unmoved (reg : Registry) (b : BG) (h : lookup reg b.captured = some b.graph) :
-    (pass1 reg b).current = some b.captured := by
-  simp [pass1, h]
+/-- An unmoved graph resolves to the key the query addressed (`captured`), in its database. -/
+theorem resolve_unmoved (reg : GraphCore.Reg) (b : BG) (captured : List Char) (e : GraphCore.Ent)
+    (h : reg.get b.graph = some e)
+    (hn : e.name = captured) : (resolveOne reg b).current = some (e.db, captured) := by
+  simp [resolveOne, h, hn]
 
-/-- Pass 1 never resolves to a key that names a different graph (`FLUSHALL` + rebind). -/
-theorem pass1_rebound (reg : Registry) (b : BG) (g' : Nat) (h : lookup reg b.captured = some g')
-    (hne : g' ≠ b.graph) : (pass1 reg b).current = b.current := by
-  simp [pass1, h, hne]
+/-- A graph resolves to exactly its own registry entry's `(db, name)` — never to a key that
+names a different graph (`FLUSHALL` + rebind, a same-name graph of another database). -/
+theorem resolve_sound (reg : GraphCore.Reg) (b : BG) :
+    (resolveOne reg b).current = (reg.get b.graph).map (fun e => (e.db, e.name)) := by
+  rfl
 
-/-- Pass 2 only ever assigns a registered name of the very same graph. -/
-theorem pass2Step_sound (gs : List BG) (e : List Char × Nat) (i : Nat) (b : BG)
-    (hb : (pass2Step gs e)[i]? = some b) (hn : b.current ≠ gs[i]?.bind (·.current)) :
-    b.current = some e.1 ∧ b.graph = e.2 := by
-  unfold pass2Step at hb
-  split at hb
-  · rename_i h; simp_all
-  · rename_i j hj
-    rw [List.findIdx?_eq_some_iff_getElem] at hj
-    obtain ⟨hjl, hjp, _⟩ := hj
-    simp at hjp
-    by_cases hij : i = j
-    · subst hij
-      simp at hb
-      obtain ⟨b0, hb0, rfl⟩ := hb
-      simp [List.getElem?_eq_getElem hjl] at hb0
-      subst hb0
-      exact ⟨rfl, hjp.2⟩
-    · simp [List.getElem?_modify] at hb
-      obtain ⟨a, ha, hab⟩ := hb
-      rw [ite_eq_right (Ne.symm hij)] at hab; subst hab
-      simp [ha] at hn
+/-- An unregistered graph (deleted, flushed) resolves to nothing, so its entries are dropped. -/
+theorem resolve_unregistered (reg : GraphCore.Reg) (b : BG) (h : reg.get b.graph = none) :
+    (resolveOne reg b).current = none := by
+  simp [resolveOne, h]
 
 /-! ## Grouping by stream (`sort_by` + `chunk_by`) -/
 section Group
 
-variable {α : Type} (key : α → Nat) (le : Nat → Nat → Bool)
+variable {α K : Type} (key : α → K) (le : K → K → Bool)
   (trans : ∀ a b c, le a b → le b c → le a c) (total : ∀ a b, le a b || le b a)
   (refl : ∀ a, le a a)
 include trans total refl
 
 /-- Rust's `sort_by` is stable; `List.mergeSort` is too. Each graph's entries therefore
 reach `stream_entries` in arrival order — the order consumers read. -/
-theorem group_keeps_order (l : List α) (k : Nat) :
+theorem group_keeps_order [DecidableEq K] (l : List α) (k : K) :
     (l.mergeSort (fun a b => le (key a) (key b))).filter (fun a => key a = k)
       = l.filter (fun a => key a = k) := by
   have hpair : (l.filter (fun a => key a = k)).Pairwise (fun a b => le (key a) (key b)) := by
@@ -347,6 +337,7 @@ end Group
 
 /-! ## Stream entry fields (`StreamTemplate::add`) -/
 
+-- RUST src/telemetry.rs `StreamTemplate::add` [PROVEN] Telemetry.fieldValues/argv: argv_len
 /-- The ten values, in `FIELD_NAMES` order; `fmt6` is `{:.6}`, `total` the half-ULP-padded
 sum computed there. -/
 def fieldValues {F : Type} (fmt6 : F → String) (received : Int) (query params : String)
@@ -359,6 +350,7 @@ def FIELD_NAMES : List String :=
   ["Received at", "Query", "Query parameters", "Total duration", "Wait duration",
    "Execution duration", "Report duration", "Utilized cache", "Write", "Timeout"]
 
+-- RUST src/telemetry.rs `StreamTemplate::new` [PROVEN] Telemetry.argv/FIELD_NAMES: argv_len
 /-- The `argv` passed to `RM_StreamAdd` (`[name0, value0, …]`, `FIELD_COUNT` pairs). -/
 def argv (vals : List String) : List String := (FIELD_NAMES.zip vals).flatMap fun (n, v) => [n, v]
 
@@ -366,6 +358,7 @@ theorem argv_len {F : Type} (fmt6 : F → String) (r : Int) (q p : String) (t w 
     (argv (fieldValues fmt6 r q p t w e rp a b c)).length = 20 := by
   simp [argv, fieldValues, FIELD_NAMES]
 
+-- RUST src/telemetry.rs `StreamTemplate::report_failures` [PROVEN] Telemetry.failMsg: failMsg_none
 /-- `report_failures`: one line per batch, singular/plural, and only if something failed. -/
 def failMsg (failed : Nat) (g : String) : Option String :=
   if failed > 0 then

@@ -65,7 +65,7 @@ in a standalone binary:
   search box with a Python expression (e.g. `x == 5`) to jump to a matching
   step.
 - **`GRAPH.EXPLAIN`**: shows the execution plan (the IR tree from
-  `planner.rs`/`optimizer.rs`) without running the query — useful to confirm
+  `graph/src/planner/`) without running the query — useful to confirm
   which operators (`NodeByLabelScan`, `CondTraverse`, `Filter`, ...) a query
   actually compiles to.
   ```
@@ -78,10 +78,8 @@ in a standalone binary:
 gh run list --branch <branch> --limit 5          # find the run
 gh run view <run-id> --log-failed                # pull only failed-step logs
 ```
-- Cross-check failures against known-flaky tests before treating them as a
-  regression: the `-svc` (replica) flow tests are flaky specifically under
-  ASAN/coverage instrumentation due to a pre-existing `atomic_refcell`
-  "already mutably borrowed" race — re-run the job once before digging
-  further if only those fail and only under `asan`/`coverage` variants.
+- Call a failure flaky only when an open issue names that test and that symptom.
+  Otherwise treat it as a regression, also when a re-run passes: a race shows up
+  as a failure that comes and goes.
 - If logs mention a fuzz artifact, see the `fuzz` skill for reproducing it
   locally from `fuzz/artifacts/`.

@@ -114,6 +114,7 @@ def hasArgL : List Plan → Bool
   | c :: cs => hasArg c || hasArgL cs
 end
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `scan_chain` [PROVEN] SeekRewrite.scanChain: scanChain_wrap, scanChain_some (a Filter* chain above a childless NodeByLabelScan/AllNodeScan, exactly)
 /-- `scan_chain`: the `Filter*` chain above a childless scan: the filters (top first), the scan
 and the scanned node. -/
 def scanChain : Plan → Option (List (List Expr) × Op × Nat)
@@ -480,10 +481,12 @@ def seekAt (O : Oracle) (F : List Expr) (kids : List Plan) (bi : Nat) : Option P
       else if fs.any (fun f => f.any (fun c => hasNonDet (shape c))) then none
       else seekFinish O fs scan p feeders part.1 part.2
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `Optimizer::try_seek_rewrite` [CONDITIONAL] SeekRewrite.trySeek/seekAt/seekFinish/seekEnd/splitSeek (every decision, oracle-parametrised): build_sound (rows kept, as a bag, whatever the oracle answers), seekAt_sound, trySeek_sound, trySeek_needs_two, splitSeek_perm, safeKey_noErr; CONDITIONAL on `Cond` (SeekRewrite): (a) the cartesian branches bind pairwise disjoint variables, (b) the branch's own filters read none of the feeders' variables (both planner invariants; the rewrite checks only `has_non_deterministic` on the chain filters), (c) no conjunct raises an evaluation error on the new scan's input rows. The error case is its own theorems seek_error_original/seek_error_rewritten: an AND/OR-nested type error (which `may_fail` omits) is evaluated first by the rewrite and raises, where the original's chain filter drops the row first and returns no rows (live probes did not reproduce it: the rewrite did not fire on those shapes)
 /-- `try_seek_rewrite`: the first branch that yields a rewrite; needs two branches. -/
 def trySeek (O : Oracle) (F : List Expr) (kids : List Plan) : Option Plan :=
   if kids.length < 2 then none else (List.range kids.length).findSome? (seekAt O F kids)
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `Optimizer::try_rewrite_at` [CONDITIONAL] SeekRewrite.tryRewriteAt: tryRewriteAt_sound (fires only on Filter over a CartesianProduct, keeps the rows via seekAt_sound), tryRewriteAt_none_of_arg (an Argument below blocks it); CONDITIONAL on `Cond` (SeekRewrite): (a) the cartesian branches bind pairwise disjoint variables, (b) the branch's own filters read none of the feeders' variables (both planner invariants; the rewrite checks only `has_non_deterministic` on the chain filters), (c) no conjunct raises an evaluation error on the new scan's input rows. The error case is its own theorems seek_error_original/seek_error_rewritten: an AND/OR-nested type error (which `may_fail` omits) is evaluated first by the rewrite and raises, where the original's chain filter drops the row first and returns no rows (live probes did not reproduce it: the rewrite did not fire on those shapes)
 /-- `try_rewrite_at`: a `Filter` over a `CartesianProduct` with no `Argument` below. -/
 def tryRewriteAt (O : Oracle) : Plan → Option Plan
   | .node (.filter F) [.node .cp kids] => if hasArgL kids then none else trySeek O F kids
@@ -674,6 +677,7 @@ theorem seekLoop_sound (rw : Seq.T D → Option (Seq.T D)) (R : Seq.T D → Seq.
 
 end Walk
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `Optimizer::replace_cartesian_with_index_seek` [CONDITIONAL] SeekRewrite.replaceCartesianWithIndexSeek (the restart loop over the post-order walk `replaceFirst`): seekLoop_sound (sound under a congruence and sound local steps), seekLoop_fixed, replaceCartesianWithIndexSeek_sound; Sequence.passes_index_seek_before_hash_join; CONDITIONAL on `Cond` (SeekRewrite): (a) the cartesian branches bind pairwise disjoint variables, (b) the branch's own filters read none of the feeders' variables (both planner invariants; the rewrite checks only `has_non_deterministic` on the chain filters), (c) no conjunct raises an evaluation error on the new scan's input rows. The error case is its own theorems seek_error_original/seek_error_rewritten: an AND/OR-nested type error (which `may_fail` omits) is evaluated first by the rewrite and raises, where the original's chain filter drops the row first and returns no rows (live probes did not reproduce it: the rewrite did not fire on those shapes)
 /-- `Optimizer::replace_cartesian_with_index_seek`: the loop of `try_rewrite_at`. -/
 def replaceCartesianWithIndexSeek (O : Oracle) (fuel : Nat) (plan : Plan) : Plan :=
   seekLoop (tryRewriteAt O) fuel plan
@@ -722,6 +726,7 @@ inductive ENode
   | node (k : Kind) (cs : List ENode)
 
 mutual
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `Optimizer::estimate_rows` [PROVEN] SeekRewrite.estimate/estL: estimate_scan, estimate_unwind, estimate_passthrough, estimate_other (None for an unmodelled operator), estL_none, estL_cons_some (the product; a None child makes it None); the `unwound_len` argument is IndexSeek.rangeEst
 /-- `estimate_rows` (`pp`: the parent is a `Filter` whose scan becomes a point lookup). -/
 def estimate (pp : Bool) : ENode → Option Nat
   | .node k cs =>
@@ -772,6 +777,7 @@ def isEqE : Expr → Bool
   | .eq _ _ => true
   | _ => false
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `Optimizer::is_point_lookup` [PROVEN] SeekRewrite.isPointLookup: isPointLookup_of_id, not_point_of_range
 def isPointLookup (O : Oracle) (p : Nat) (F : List Expr) : Bool :=
   F.any (fun c => (O.idFilter c p).map (·.2) == some true) ||
     (O.canSeek F && F.any (fun c => isEqE c && O.canSeek [c]))

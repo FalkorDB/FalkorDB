@@ -9,6 +9,7 @@ set_option linter.unusedSimpArgs false
   `edge_by_index_scan.rs`): the scan keeps **exactly what the built column would answer**
   (`nodeFilteredScan_agrees`, `edgeFilteredScan_agrees`). The planner removes a predicate it hands
   to an index scan, so this filter is the only check the scanned rows get.
+  Numeric values only, and only what the numeric `Selection.of` serves (`Scope.lean`).
 * `redisearch_fields` (`graph.rs`): the identity without `index-falkordb`; with it, the
   fields that still go to RediSearch, i.e. all but the Range fields (`redisearchFields_mem` and its
   corollaries).
@@ -150,11 +151,13 @@ theorem matches_resolve {A B : Type} (f : ScanFilter A) (r : A → Option B) (vo
 
 /-! ## `node_matches`, `relationship_matches` -/
 
+-- RUST graph/src/graph/graph.rs `Graph::node_matches` [PROVEN] G.nodeMatches: nodeMatches_spec, nodeMatches_none; nodeFilteredScan_agrees (the scan keeps exactly what the built column answers), nodeScan_building_agrees | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `Graph::node_matches` (`graph.rs`): `scan_filter.matches(|&attr| get_node_attribute_by_idx(id, attr))`
     on a filter whose attributes are the graph's ids. -/
 def G.nodeMatches (g : G) (id : Nat) (f : ScanFilter Nat) : Bool :=
   f.matches (fun attr => g.nodeAttr id attr)
 
+-- RUST graph/src/graph/graph.rs `Graph::relationship_matches` [PROVEN] G.relationshipMatches: relationshipMatches_spec; edgeFilteredScan_agrees, edgeScan_building_agrees | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `Graph::relationship_matches` (`graph.rs`). -/
 def G.relationshipMatches (g : G) (id : Nat) (f : ScanFilter Nat) : Bool :=
   f.matches (fun attr => g.relAttr id attr)
@@ -409,6 +412,7 @@ theorem edgeScan_building_agrees (g : G) (ep : Nat → Option (Nat × Nat)) (t :
     kind. -/
 def redisearchFieldsAll (fields : List (String × List Field)) : List (String × List Field) := fields
 
+-- RUST graph/src/graph/graph.rs `redisearch_fields` [PROVEN] redisearchFields (index-falkordb: drop each key's Range fields, drop a key left with none): redisearchFields_mem, redisearchFields_no_range, redisearchFields_keeps_nonrange (Fulltext/Vector kept, also beside a Range field), redisearchFields_nonempty, redisearchFields_drops_range_only, redisearchFields_idem, native_owns_range (the Range attribute is built natively by populate)
 /-- `redisearch_fields` with `index-falkordb` (`graph.rs`): per key, drop the Range fields
     (`!matches!(f.ty, IndexType::Range)`), and drop the key when nothing is left. The `HashMap` is an
     association list with unique keys; the statements are per entry. -/

@@ -10,7 +10,7 @@ This project proves that `IdList` (`graph/src/effects/v3/id_list.rs`) keeps ever
 
 The order matters: the replica pairs the *n*-th id with the *n*-th row of attributes. If ids are reordered, properties land on the wrong entity (the class of #2842). If decoding is not total, a malformed payload can crash the replica.
 
-The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv). This README explains *what* is proven and *why it matters*.
+The Lean↔Rust map is the `-- RUST` comments in the Lean files. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -97,13 +97,13 @@ Suspected, not confirmed: a roaring blob with the same high key twice keeps only
 | `CostProps.lean` | Its theorems: `bucketBody_spec`, `addLoop_eq`, `encodedLen_eq`, `collapse_shrinks`, `no_collapse_below_floor` |
 | `PushT.lean` | `push` with the real collapse decision: `pushT_st`, `pushAllT_ok` |
 | `Misc.lean` | `is_empty`, `count`, `to_roaring`, the `PartialEq`s, the `From`s, `Debug` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile has no path dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 47 rows: 41 in `id_list.rs`, 5 in `effects/reader.rs` and 1 in `narrow_int.rs` (`width_for`).
+The project has 47 coverage rows: 41 in `id_list.rs`, 5 in `effects/reader.rs` and 1 in `narrow_int.rs` (`width_for`).
 
 | Bucket | Rows |
 |---|---|
@@ -133,7 +133,7 @@ bash proofs/coverage.sh            # repo-wide coverage report
 
 **When you change `effects/v3/id_list.rs`, `effects/reader.rs` or `narrow_int.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match. A change to the byte format touches `Wire.lean`; a change to `push` or the collapse touches `Push.lean`, `Cost.lean` and `PushT.lean`.
 3. Re-run the build.
 

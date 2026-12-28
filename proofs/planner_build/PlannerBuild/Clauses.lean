@@ -53,6 +53,7 @@ def wrapOpt (mk : Nat → Op) : Option Nat → Plan → Plan
   | some k, p => .node (mk k) [p]
   | none, p => p
 
+-- RUST graph/src/planner/mod.rs `Planner::plan_project` [PROVEN] planProject (Distinct kept over an Aggregate unless every item is a bare aggregate call, rowsDistinct, #3579); project_correct_rows, project_correct (without pattern comprehensions); carried_verified: RemoveVerified.project_sound
 /-- mod.rs, in the same order: Project/Aggregate [Commit], then
 Distinct (dropped only over an aggregation whose items are all bare aggregate calls,
 `rows_distinct`, mod.rs since #3579), Sort, Skip, Limit, Filter. -/
@@ -428,6 +429,7 @@ theorem merge_path_last_skips_merge (p k : Nat) (m q y : Plan) (r : Rec V) (g : 
 
 /-! ### CREATE with a named path -/
 
+-- RUST graph/src/planner/mod.rs `Planner::plan` [PROVEN] per-clause plans: unwind/create/set/remove/delete/proc/merge/foreach/call/unit_call/optional/optional_apply/match_bound/union/project _correct; planCreate (PathBuilder over Create since #2829): create_loop_correct, create_first_correct, create_path_last_misplaced/_skips_create (bug 8); MATCH arm with its all_visited/any_visited decision: PathBind.planMatchArm (#2981: also wraps when attrs read earlier variables and joins_components), planMatchArm_path_unwrapped (a new path variable blocks the Apply wrap when the components do not join; bugs #2744/#2743/#2727/#2725), planMatchArm_joined_wrapped, planMatchArm_disjoint; REMOVE arm: remove_correct is the row semantics only (graph effect opaque in specWrite) and the arm leaves verified_labels as is: RemoveVerified.bug3450_remove_keeps_verified_label (open #3450); abstractions (re-read 2026-11-22): no expression-comprehension Apply chain, SET split, LOAD CSV, index DDL, fulltext/vector scan leaves (see Clauses.lean header)
 /-- mod.rs: `Create(filtered)`, under a `PathBuilder` of the paths the
 clause itself declares (`filtered.paths()`) when there are any. Before #2829 it was
 `Create` alone and `CREATE p=(…) RETURN p` returned `null`. -/

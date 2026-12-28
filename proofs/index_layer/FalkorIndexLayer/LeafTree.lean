@@ -163,6 +163,7 @@ the old version a reader holds is untouched by any later write to the copy. -/
 def makePrivate {α : Type} (store : List α) (i : Nat) (hi : i < store.length) : List α × Nat :=
   (store ++ [store[i]], store.length)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `make_private` [PROVEN] Leaf.makePrivate_cow
 /-- **PROVEN** (copy-on-write): the private copy starts equal to the shared
 node, and any write through it leaves every existing version unchanged. -/
 theorem makePrivate_cow {α : Type} (store : List α) (i : Nat) (hi : i < store.length) (v : α) :
@@ -240,6 +241,8 @@ def TNode.walkL : List TNode → List LeafV
 end
 
 mutual
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `PageTree::len::count` [PROVEN] Leaf.walk_spec (test-only len(): count = sum of leaf counts)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `CowBTree::leaves::walk` [PROVEN] Leaf.walk_spec (test-only leaves(): concatenation = contents)
 theorem walk_spec : ∀ t : TNode, (t.walk.flatMap LeafV.toPairs = t.contents) ∧ (t.walk.map LeafV.count).sum = t.count
   | .leaf l => by simp [TNode.walk, TNode.contents, TNode.count]
   | .branch _ cs => by

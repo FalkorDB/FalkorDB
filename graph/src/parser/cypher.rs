@@ -124,7 +124,7 @@ use thin_vec::ThinVec;
 use thiserror::Error;
 /// Opening of every rejection [`Parser::too_deep`] produces, and what
 /// [`is_too_deep`] recognises.
-const TOO_DEEP: &str = "Query nesting exceeds the maximum depth of";
+pub(crate) const TOO_DEEP: &str = "Query nesting exceeds the maximum depth of";
 
 /// A place where a pattern comprehension cannot be planned as a sub-plan, so
 /// the parser rejects one found there (#2308).
@@ -386,7 +386,7 @@ impl<'a> Parser<'a> {
             keyword: None,
         }) = self.lexer.current()
         {
-            if id.as_str() == "CYPHER" {
+            if id.eq_ignore_ascii_case("CYPHER") {
                 self.lexer.next();
                 let mut state = self.save_state();
                 while let Some(id) = self.try_parse_ident() {
@@ -3104,9 +3104,17 @@ impl<'a> Parser<'a> {
         let has_details = optional_match_token!(self.lexer, LBrace);
         let (alias, types, attrs, var_len) = if has_details {
             let alias = self.parse_alias_or_unnamed();
-            let mut types = HashSet::new();
+            // Drop a repeated type but keep the written order, so the plan is
+            // the same in every server process. The set only answers whether a
+            // type was seen, so a long list stays linear to parse.
+            let mut types = vec![];
             if optional_match_token!(self.lexer, Colon) {
-                types.extend(self.parse_relationship_types()?);
+                let mut seen = HashSet::new();
+                for t in self.parse_relationship_types()? {
+                    if seen.insert(t.clone()) {
+                        types.push(t);
+                    }
+                }
             }
             let var_len = if optional_match_token!(self.lexer, Star) {
                 let start = if let Token::Integer(i) = self.lexer.current()? {
@@ -3167,7 +3175,7 @@ impl<'a> Parser<'a> {
                 tree!(ExprIR::Map)
             };
             match_token!(self.lexer, RBrace);
-            (alias, types.into_iter().collect(), attrs, var_len)
+            (alias, types, attrs, var_len)
         } else {
             (self.next_unnamed(), vec![], tree!(ExprIR::Map), None)
         };
@@ -4368,6 +4376,68 @@ mod tests {
             "MATCH (a), (b) RETURN shortestPath((a)-[:A|:B*]->(b))",
         ] {
             assert!(Parser::new(query).parse().is_ok(), "rejected {query:?}");
+        }
+    }
+
+    // The `CYPHER` parameter prefix is a keyword, so like every other keyword
+    // it matches in any case, as it does in the C engine.
+    #[test]
+    fn cypher_prefix_is_case_insensitive() {
+        for prefix in ["CYPHER", "cypher", "Cypher", "cYpHeR"] {
+            let query = format!("{prefix} a=1 RETURN $a");
+            let (params, rest) = Parser::new(&query)
+                .parse_parameters()
+                .unwrap_or_else(|e| panic!("{query:?}: {e}"));
+            assert_eq!(params.len(), 1, "{query:?}");
+            assert!(matches!(params.get("a"), Some(Value::Int(1))), "{query:?}");
+            assert_eq!(rest.trim_start(), "RETURN $a", "{query:?}");
+        }
+
+        // A second prefix need not repeat the first one's spelling.
+        let (params, rest) = Parser::new("CYPHER a=1 cypher b=2 RETURN $a + $b")
+            .parse_parameters()
+            .unwrap();
+        assert!(matches!(params.get("a"), Some(Value::Int(1))));
+        assert!(matches!(params.get("b"), Some(Value::Int(2))));
+        assert_eq!(rest.trim_start(), "RETURN $a + $b");
+
+        // Only the whole word is the prefix.
+        for query in ["cypherx a=1 RETURN $a", "CYPHER_ a=1 RETURN $a"] {
+            let (params, rest) = Parser::new(query).parse_parameters().unwrap();
+            assert!(params.is_empty(), "{query:?}");
+            assert_eq!(rest.trim_start(), query);
+        }
+    }
+
+    // Repeated relationship types are dropped in the order they were written,
+    // so every server process plans `[r:R2|R1|R2]` the same way.
+    #[test]
+    fn relationship_types_keep_written_order() {
+        with_functions();
+        for (query, expected) in [
+            (
+                "MATCH (a)-[r:R2|R1|R2|R3|R1]->(b) RETURN r",
+                vec!["R2", "R1", "R3"],
+            ),
+            ("MATCH (a)-[r:R1|R1|R2|R2]->(b) RETURN r", vec!["R1", "R2"]),
+            ("MATCH (a)-[:Z|:A|Z|M]->(b) RETURN a", vec!["Z", "A", "M"]),
+            (
+                "MATCH (a)-[:F|E|D|C|B|A|F]->(b) RETURN a",
+                vec!["F", "E", "D", "C", "B", "A"],
+            ),
+        ] {
+            let QueryIR::Query { clauses, .. } = Parser::new(query).parse().unwrap() else {
+                panic!("{query:?} did not parse into a query");
+            };
+            let Some(QueryIR::Match { pattern, .. }) = clauses.first() else {
+                panic!("{query:?} does not start with a MATCH");
+            };
+            let types = pattern.relationships()[0]
+                .types
+                .iter()
+                .map(ArcStr::as_str)
+                .collect::<Vec<_>>();
+            assert_eq!(types, expected, "{query:?}");
         }
     }
 }

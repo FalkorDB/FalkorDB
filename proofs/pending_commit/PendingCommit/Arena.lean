@@ -162,6 +162,7 @@ theorem mem_set_cases {l : List Slot} {i : Nat} {x s : Slot} (h : s ∈ l.set i 
 
 /-! ## Invariant preservation -/
 
+-- RUST graph/src/graph/attribute_store.rs `Block::grow_slots` [PROVEN] Arena.inv_grow, Content.grow_slotAt
 theorem inv_grow {b : Blk} (h : Inv b) (i : Nat) : Inv (grow b i) ∧ i < (grow b i).slots.length := by
   have hr : ∀ f : Slot → Nat, f Slot.empty = 0 →
       sumBy f (List.replicate (i + 1 - b.slots.length) Slot.empty) = 0 := by
@@ -211,6 +212,7 @@ theorem slot_inb {b : Blk} (h : Inv b) {i : Nat} (hi : i < b.slots.length) :
     (slotAt b i).off + (slotAt b i).cap ≤ b.arena ∨ (slotAt b i).cap = 0 :=
   h.inb _ (getD_mem hi)
 
+-- RUST graph/src/graph/attribute_store.rs `Block::retire_span` [PROVEN] Arena.retire_ok
 theorem retire_ok {b : Blk} (h : Inv b) {i : Nat} (hi : i < b.slots.length) :
     ∃ b', retire b (slotAt b i) = some b' ∧ b'.slots = b.slots ∧ b'.arena = b.arena ∧
       b'.dead = b.dead + (slotAt b i).cap ∧ b'.slack + ((slotAt b i).cap - (slotAt b i).len) = b.slack := by
@@ -238,6 +240,7 @@ theorem freeSpan_ok {b : Blk} (h : Inv b) {i : Nat} (hi : i < b.slots.length) :
     rw [hsl]
     exact inv_setSlot h hi (by arith) (by arith) (.inl ⟨rfl, rfl⟩) (.inr rfl) (by arith)
 
+-- RUST graph/src/graph/attribute_store.rs `Block::resize_span_slack` [PROVEN] Arena.setSpan_ok/mergeSpan_ok; Content.inPlace_ok
 /-- **`setSpan_ok`**: `set_span` never underflows and keeps the block well-formed. -/
 theorem setSpan_ok {b0 : Blk} (h0 : Inv b0) (i n : Nat) :
     ∃ b', setSpan b0 i n = some b' ∧ Inv b' := by

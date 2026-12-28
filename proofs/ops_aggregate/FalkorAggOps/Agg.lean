@@ -54,6 +54,7 @@ theorem skipFold_append {S : Type} (step : S → V → S) (acc : S) (xs ys : Lis
     skipFold step acc (xs ++ ys) = skipFold step (skipFold step acc xs) ys := by
   simp [skipFold, List.foldl_append]
 
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::consume_input_vectorized` [PROVEN] batchDriver_eq_join, vectorized_eq_rowwise, *_hom; fallback gets no implicit keys since analyze refuses them (analyzeOp_implicit, #3579); group id = insertion index (#2977): GroupId.insert_new_id, gid_inj, distinct_by_group_id_exact (fixed by #2977 c652e505e)
 /-- Batch-boundary independence: any batching of the input column gives the
 same accumulator as one big batch. -/
 theorem batchDriver_eq_join {S : Type} (step : S → V → S) (acc : S) (bs : List (List V)) :
@@ -68,6 +69,8 @@ theorem batchDriver_eq_join {S : Type} (step : S → V → S) (acc : S) (bs : Li
 theorem skipFold_cons {S : Type} (step : S → V → S) (acc : S) (x : V) (xs : List V) :
     skipFold step acc (x :: xs) = skipFold step (if x.isNull then acc else step acc x) xs := rfl
 
+-- RUST graph/src/runtime/ops/aggregate.rs `VectorizableAgg::fold` [PROVEN] rowDriver_eq_batch (fold = batch_fn on a 1-slice)
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::run_agg_expr` [PROVEN] rowDriver_eq_batch; DISTINCT branch keyed (node, group id) since #2977: GroupId.distinct_by_group_id_exact, fixed2977_collision_example; distinct_fold_clear_overcounts (BUG #2779, apply.rs:283)
 theorem rowDriver_eq_batch {S : Type} (step : S → V → S) (acc : S) (xs : List V) :
     rowDriver (skipFold step) acc xs = skipFold step acc xs := by
   unfold rowDriver
@@ -90,6 +93,7 @@ def countBatch (acc : Int) (xs : List V) : Int := skipFold countStep acc xs
 /-- `count_batch` with no column (`count(*)`, aggregation.rs): adds `num_rows`. -/
 def countStarBatch (acc : Int) (numRows : Nat) : Int := acc + numRows
 
+-- RUST graph/src/runtime/functions/aggregation.rs `count_batch` [PROVEN] countBatch_spec, countStar_hom, countStar_rowwise, count_hom
 theorem countBatch_spec (acc : Int) (xs : List V) :
     countBatch acc xs = acc + (xs.filter (fun v => !v.isNull)).length := by
   induction xs generalizing acc with
@@ -119,10 +123,21 @@ theorem countStar_rowwise (acc : Int) (n : Nat) :
 def sumStep (t : Float) (v : V) : Float := t + v.num
 def sumBatch (acc : Float) (xs : List V) : Float := skipFold sumStep acc xs
 
-/-- `collect_batch` (aggregation.rs). -/
+/-- `collect_batch` (aggregation.rs): the push loop, after the nesting check (`collectBatchE`). -/
 def collectStep (l : List V) (v : V) : List V := l ++ [v]
 def collectBatch (acc : List V) (xs : List V) : List V := skipFold collectStep acc xs
 
+/-- The error `check_nesting` returns (value.rs). -/
+def valueNestingError : String := "Value nesting exceeds the maximum depth of 4096"
+
+/-- `collect_batch` (aggregation.rs, since #4471): `check_nesting(inputs)?`, then the push loop.
+This file's `V` does not hold lists, so the check is the parameter `fits1 v`, "`check_nesting(&[v])`
+is `Ok`": `check_nesting` accepts a slice iff it accepts each child alone (proofs/core
+`FalkorCore.Nest.fits_ok_iff`), and accepts `Null` (`fits1 .null = true`). -/
+def collectBatchE (fits1 : V → Bool) (acc xs : List V) : Except String (List V) :=
+  if xs.all fits1 then .ok (collectBatch acc xs) else .error valueNestingError
+
+-- RUST graph/src/runtime/functions/aggregation.rs `collect_batch` [PROVEN] collectBatchE/collectBatch (#4471: check_nesting(inputs)? first): collectBatch_spec, collect_hom, collectBatchE_spec, collectE_hom
 theorem collectBatch_spec (acc xs : List V) :
     collectBatch acc xs = acc ++ xs.filter (fun v => !v.isNull) := by
   induction xs generalizing acc with
@@ -153,6 +168,8 @@ def mmStep {α : Type} (c : Cmp α) (want : Ordering) (best : Option α) (v : α
   | none => some v
   | some b => if c.ord v b == want && !c.nullFlag v b && !c.nanFlag v b then some v else some b
 
+-- RUST graph/src/runtime/functions/aggregation.rs `max_batch` [PROVEN] mmBatch (null and NaN comparisons ignored, #2917): minmax_hom
+-- RUST graph/src/runtime/functions/aggregation.rs `min_batch` [PROVEN] mmBatch (null and NaN comparisons ignored, #2917): minmax_hom; proofs/value_order min_nan_ignored
 def mmBatch {α : Type} (c : Cmp α) (want : Ordering) (best : Option α) (xs : List (Option α)) :
     Option α :=
   xs.foldl (fun a v => match v with | none => a | some v => mmStep c want a v) best
@@ -208,6 +225,7 @@ structure AvgS where
   count : Int
   ovf : Bool
 
+-- RUST graph/src/runtime/functions/aggregation.rs `about_to_overflow` [PROVEN] Agg.aboutToOverflow: avgStep_switch_iff (avg_batch switches to incremental averaging exactly when ovf || about_to_overflow, and stays switched); avg_no_overflow_is_sum; #eval vs C (avg of [MAX,MAX,-MAX])
 /-- `about_to_overflow` (aggregation.rs). -/
 def aboutToOverflow (a b : Float) : Bool :=
   (if a < 0 then -1.0 else if a > 0 then 1.0 else if a.isNaN then a else
@@ -247,6 +265,7 @@ def finalizeAvg (s : AvgS) : Option Float :=
 
 def avgInit : AvgS := { sum := 0.0, count := 0, ovf := false }
 
+-- RUST graph/src/runtime/functions/aggregation.rs `avg_batch` [PROVEN] avg_count, avg_no_overflow_is_sum, avg_hom
 theorem avg_count (acc : AvgS) (xs : List V) :
     (avgBatch acc xs).count = acc.count + (xs.filter (fun v => !v.isNull)).length := by
   induction xs generalizing acc with
@@ -263,6 +282,7 @@ theorem avg_count (acc : AvgS) (xs : List V) :
         simp only [avgStep]; split <;> rfl
       rw [this]; simp [List.filter, h]; omega
 
+-- RUST graph/src/runtime/functions/aggregation.rs `finalize_avg` [PROVEN] avg_empty
 /-- Empty (or all-null) input: `avg` is `null` (openCypher, C). -/
 theorem avg_empty (xs : List V) (h : ∀ v ∈ xs, v.isNull = true) :
     finalizeAvg (avgBatch avgInit xs) = none := by
@@ -311,6 +331,7 @@ theorem avg_no_overflow_is_sum (acc : AvgS) (xs : List V)
 def stdevStep (s : Float × List Float) (v : V) : Float × List Float := (s.1 + v.num, s.2 ++ [v.num])
 def stdevBatch (acc : Float × List Float) (xs : List V) := skipFold stdevStep acc xs
 
+-- RUST graph/src/runtime/functions/aggregation.rs `finalize_stdev` [PROVEN] Agg.finalizeStdev: finalizeStdev_small (n<=1 -> 0.0), finalizeStdev_big (divisor n-1), stdev_empty
 /-- `finalize_stdev` (aggregation.rs): `n ≤ 1` → `0.0` (C and openCypher). -/
 def finalizeStdev (s : Float × List Float) : Float :=
   if s.2.length ≤ 1 then 0.0 else
@@ -331,6 +352,7 @@ theorem finalizeStdev_big (s : Float × List Float) (h : ¬ s.2.length ≤ 1) :
         (· + ·) 0.0 / Float.ofNat (s.2.length - 1)) := by
   simp [finalizeStdev, h]
 
+-- RUST graph/src/runtime/functions/aggregation.rs `finalize_stdevp` [PROVEN] Agg.finalizeStdevp: finalizeStdevp_empty, finalizeStdevp_nonempty (divisor n)
 /-- `finalize_stdevp` (aggregation.rs): population variant, `n = 0` → `0.0`, divisor `n`. -/
 def finalizeStdevp (s : Float × List Float) : Float :=
   if s.2.isEmpty then 0.0 else
@@ -354,6 +376,7 @@ row's percentile is the aggregate's, as in C (`agg_percentile.c`). -/
 def pctStep (s : Float × List Float) (vp : V × Float) : Float × List Float :=
   if vp.1.isNull then s else (if s.2.isEmpty then vp.2 else s.1, s.2 ++ [vp.1.num])
 
+-- RUST graph/src/runtime/functions/aggregation.rs `percentile_batch` [PROVEN] pctFold: pct_first_wins, pct_stable, pct_repro_first_row (W2-agg-4 fixed by #3007: first row's percentile, as C)
 def pctFold (acc : Float × List Float) (xs : List (V × Float)) := xs.foldl pctStep acc
 
 /-- Once a value has been collected the stored percentile never changes. -/
@@ -407,15 +430,71 @@ theorem pct_repro_first_row :
 theorem count_hom (a : Int) (bs : List (List V)) :
     batchDriver countBatch a bs = rowDriver countBatch a bs.flatten :=
   vectorized_eq_rowwise countStep a bs
+-- RUST graph/src/runtime/functions/aggregation.rs `sum_batch` [PROVEN] sum_hom (f64 accumulator: #eval of i64::MAX+1)
 theorem sum_hom (a : Float) (bs : List (List V)) :
     batchDriver sumBatch a bs = rowDriver sumBatch a bs.flatten :=
   vectorized_eq_rowwise sumStep a bs
 theorem collect_hom (a : List V) (bs : List (List V)) :
     batchDriver collectBatch a bs = rowDriver collectBatch a bs.flatten :=
   vectorized_eq_rowwise collectStep a bs
+
+/-- `collect_batch` since #4471: the inputs pass `check_nesting`, then the non-null ones are
+appended in order; else the nesting error. -/
+theorem collectBatchE_spec (fits1 : V → Bool) (acc xs : List V) :
+    collectBatchE fits1 acc xs =
+      if xs.all fits1 then .ok (acc ++ xs.filter (fun v => !v.isNull))
+      else .error valueNestingError := by
+  simp only [collectBatchE, collectBatch_spec]
+
+/-- `batchDriver` / `rowDriver` for a kernel that can fail (`?` in aggregate.rs). -/
+def batchDriverE {S : Type} (kernel : S → List V → Except String S) (acc : S) :
+    List (List V) → Except String S
+  | [] => .ok acc
+  | b :: bs => kernel acc b >>= fun a => batchDriverE kernel a bs
+def rowDriverE {S : Type} (kernel : S → List V → Except String S) (acc : S) :
+    List V → Except String S
+  | [] => .ok acc
+  | v :: vs => (if v.isNull then .ok acc else kernel acc [v]) >>= fun a => rowDriverE kernel a vs
+
+theorem rowDriverE_collect (fits1 : V → Bool) (hn : fits1 .null = true) (a xs : List V) :
+    rowDriverE (collectBatchE fits1) a xs =
+      if xs.all fits1 then .ok (rowDriver collectBatch a xs) else .error valueNestingError := by
+  induction xs generalizing a with
+  | nil => rfl
+  | cons x xs ih =>
+    by_cases hnx : x.isNull = true
+    · have : x = .null := by cases x <;> simp_all [V.isNull]
+      subst this
+      simp [rowDriverE, V.isNull, hn, ih, rowDriver, bind, Except.bind]
+    · have hnx' : x.isNull = false := by simpa using hnx
+      by_cases hx : fits1 x = true
+      · simp [rowDriverE, hnx', hx, collectBatchE, ih, rowDriver, bind, Except.bind]
+      · simp [rowDriverE, hnx', hx, collectBatchE, bind, Except.bind]
+
+theorem batchDriverE_collect (fits1 : V → Bool) (a : List V) (bs : List (List V)) :
+    batchDriverE (collectBatchE fits1) a bs =
+      if bs.flatten.all fits1 then .ok (batchDriver collectBatch a bs)
+      else .error valueNestingError := by
+  induction bs generalizing a with
+  | nil => rfl
+  | cons b bs ih =>
+    by_cases hb : b.all fits1 = true
+    · simp only [batchDriverE, collectBatchE, hb, ite_true, bind, Except.bind, ih,
+        List.flatten_cons, List.all_append, Bool.true_and, batchDriver, List.foldl_cons]
+    · have hb' : b.all fits1 = false := by simpa using hb
+      simp only [batchDriverE, collectBatchE, hb', bind, Except.bind, List.flatten_cons,
+        List.all_append, Bool.false_and, Bool.false_eq_true, ite_false]
+
+/-- `collect_hom` for #4471's `collect_batch`: one kernel call per batch and one per non-null
+row give the same list, or both the nesting error. -/
+theorem collectE_hom (fits1 : V → Bool) (hn : fits1 .null = true) (a : List V)
+    (bs : List (List V)) :
+    batchDriverE (collectBatchE fits1) a bs = rowDriverE (collectBatchE fits1) a bs.flatten := by
+  rw [batchDriverE_collect, rowDriverE_collect fits1 hn, collect_hom]
 theorem avg_hom (a : AvgS) (bs : List (List V)) :
     batchDriver avgBatch a bs = rowDriver avgBatch a bs.flatten :=
   vectorized_eq_rowwise avgStep a bs
+-- RUST graph/src/runtime/functions/aggregation.rs `stdev_batch` [PROVEN] stdev_hom
 theorem stdev_hom (a : Float × List Float) (bs : List (List V)) :
     batchDriver stdevBatch a bs = rowDriver stdevBatch a bs.flatten :=
   vectorized_eq_rowwise stdevStep a bs

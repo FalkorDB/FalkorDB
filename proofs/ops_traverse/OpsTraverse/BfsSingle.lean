@@ -44,10 +44,12 @@ structure Side (ε : Type) where
 /-- `BFS_DEGREE_PROBE_MAX` -/
 def probeMax : Nat := 8
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `BfsSide::measure` [PROVEN] BfsSingle.measure (Some(sum of degree_capped) iff the frontier has <= BFS_DEGREE_PROBE_MAX nodes, else None): it only steers which side grows (fwdFirst, the Rust fwd_first match); loop_inv and bfsSingle_sound/min/none hold for any degree function
 /-- `BfsSide::measure`: `deg` is `degree_capped(…, BFS_DEGREE_PROBE_CAP)`. -/
 def measure (deg : Nat → Nat) (fr : List Nat) : Option Nat :=
   if fr.length ≤ probeMax then some (fr.map deg).sum else none
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `BfsSide::new` [PROVEN] BfsSingle.Side.new (root seen at depth 0 with no link, frontier [root], work = degree_capped(root)): SideOK_new (the level invariant of a fresh side), LI_init (disjoint sides for source != target)
 /-- `BfsSide::new` -/
 def Side.new (deg : Nat → Nat) (root : Nat) : Side ε :=
   ⟨fun y => if y = root then some (0, none) else none, [root], some (deg root), 0⟩
@@ -98,6 +100,7 @@ def loop (sf sb : Step ε) (degF degB : Nat → Nat) :
         loop sf sb degF degB n f r.1 r.2
     else some (f, b, best)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `BfsSide::chain` [PROVEN] BfsSingle.chain (the while-let parent walk, fuelled; also returns each edge's near node): chain_ok (k links from a depth-k entry; reversed, a walk root->node along the side's step; distinct nodes, depths strictly decreasing), chain_rev (the backward side's chain read forwards is a walk node->target along the forward step)
 /-- `BfsSide::chain`: `(node, prev, edge)` from `x` back to the root, nearest `x` first. -/
 def chain (m : SMap ε) : Nat → Nat → Option (List (Nat × Nat × ε))
   | 0, _ => none
@@ -106,6 +109,7 @@ def chain (m : SMap ε) : Nat → Nat → Option (List (Nat × Nat × ε))
     | some (_, some (p, e)) => (chain m f p).map ((x, p, e) :: ·)
     | _ => some []
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `bfs_single_path` [PROVEN] BfsSingle.bfsSingle (bidirectional level-synchronised BFS; seen maps as functions; fuelled loop and chain, theorems cover finished runs; check_timeout/check_mem_capacity errors not modelled): bfsSingle_sound (source != target: a non-empty walk source->target along node_successors, distinct nodes), bfsSingle_min (no walk has fewer edges: the level is finished after the first meeting and the shortest join kept), bfsSingle_none (Ok(None) only when no walk exists); at the Rust data AlgoSearch.bspR_valid (also weight = hop count, cost = left fold of costProp as in dijkstra_single_path) and bspR_opt, whose premise that the backward relationship lists are the converse of the forward ones is proved over graph_queries' get_node_relationships_by_type (GQ.nodeRelsByType): BfsGraph.relsG_hg/relsG_hg', bspG_valid, bspG_opt
 /-- `bfs_single_path` up to the edge list: `none` = out of fuel, `some none` = `Ok(None)`, else the
 path `source → target` as `(far node, edge)` in walk order (`fwd.chain(meet)` reversed, then
 `bwd.chain(meet)`). -/

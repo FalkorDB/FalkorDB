@@ -49,6 +49,10 @@ structure Ops (V : Type) where
   relAttrs : Nat → List (String × V)        -- `rt.get_relationship_attrs`
   distinct : List V → V                     -- `Distinct`'s dedup (runtime state; abstract)
   rtWrite : Bool                            -- `Runtime::write`
+  /-- #4471: `check_nesting` over the children of a list or map just built (its elements,
+  or its `values()`); `Value::name`-free, so a parameter. proofs/columnar `coreOps`
+  instantiates it with proofs/core `FalkorCore.Nest.fits`. -/
+  checkChildren : V → Except String Unit
 
 /-- `GraphFn` (functions/mod.rs) as a `FuncInvocation(Arc<GraphFn>)` node holds it, with
 the fields `eval_node` and `VectorEval::eval` read: `call` is `func.func.call(rt, args)` with
@@ -75,7 +79,7 @@ has its own constructor (since 2026-10-21); `compound` is every remaining arm
 `Eq`/`Neq` with other than two children, `CompiledRegex`, `ShortestPath`, aggregate calls,
 `size(<ListComprehension>)` (#3437: `counts_comprehension`, answered by
 `eval_list_comprehension(.., count = true)` ahead of the `FuncInvocation` arm and without its
-runtime check; proofs/functions_str_list `comprehensionCount_eq_size`) and the binders `Quantifier` / `ListComprehension` / `Reduce`, `NestedPlan`, `Pattern`, …),
+runtime check; proofs/functions_str_list `comprehensionCount_eq_size_of_fits`; since #4471 it also skips the built list's `check_nesting`, `comprehensionCount_eq_size_fails`) and the binders `Quantifier` / `ListComprehension` / `Reduce`, `NestedPlan`, `Pattern`, …),
 evaluated by a parameter that receives its children as *thunks* — it may evaluate them
 lazily, in any order, or not at all — on the same row. Shapes: `case` is
 `Case { has_subject }` with children `[subject?] ++ [List(arms)] ++ [else]`; `func` is a
@@ -119,10 +123,13 @@ abbrev Compound (V : Type) := Nat → List (Unit → Except String V) → Except
 structure Ev (V : Type) where
   runtime : Option (String → Option V)
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::from_runtime` [PROVEN] Eval.Ev.fromRuntime: rt_cases
 /-- `from_runtime` (eval.rs) and `constant` (:273). -/
 def Ev.fromRuntime (params : String → Option V) : Ev V := ⟨some params⟩
+-- RUST graph/src/runtime/eval.rs `ExprEval::constant` [PROVEN] Eval.Ev.constant: rt_cases, constant_param, constant_prop_node
 def Ev.constant : Ev V := ⟨none⟩
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::rt` [PROVEN] Eval.Ev.rt: rt_cases
 /-- `rt()` (eval.rs). -/
 def Ev.rt (ev : Ev V) : Except String (String → Option V) :=
   match ev.runtime with
@@ -133,6 +140,7 @@ theorem rt_cases (p : String → Option V) :
     (Ev.fromRuntime p).rt = .ok p ∧ (Ev.constant : Ev V).rt = .error "not a constant expression" :=
   ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::resolve_var` [PROVEN] Eval.resolveVar: resolveVar_spec
 /-- `resolve_var` (eval.rs): the row's value, else "Variable {name} not found". -/
 def resolveVar (env : Option (Nat → Option V)) (id : Nat) (name : String) : Except String V :=
   match env.bind (fun e => e id) with
@@ -161,6 +169,7 @@ def cmpResult (op : CmpOp) (r : Ordering × Flag) : V :=
 /-- The AND/OR/XOR/NOT operand type error (eval.rs). -/
 def boolMismatchMsg (v : V) : String := s!"Type mismatch: expected Boolean or Null but was {O.name v}"
 
+-- RUST graph/src/runtime/eval.rs `logical_xor` [PROVEN] Eval.logicalXor: logicalXor_eq, xor_two; scalarXor: xor_kleene
 /-- `logical_xor` (eval.rs). -/
 def logicalXor (a b : Bool) : Bool := (a && !b) || (!a && b)
 
@@ -173,6 +182,7 @@ def caseHit (sv : Option V) (w : V) : Bool :=
     | some (some false) | some none => false
     | _ => true
 
+-- RUST graph/src/runtime/eval.rs `list_contains` [PROVEN] Eval.listContains (List / Null / type error): in_spec; Contains::contains: contains_is_kleene_any, null_in
 /-- `list_contains` (eval.rs). -/
 def listContains (list value : V) : Except String V :=
   match O.asList list with

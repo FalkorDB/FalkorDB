@@ -44,6 +44,7 @@ mod config;
 mod dispatch;
 mod divergence_guard;
 mod graph_core;
+mod graph_registry;
 mod module_init;
 mod query_session;
 mod redis_type;
@@ -59,11 +60,11 @@ use commands::{
     graph_record, graph_restore, graph_ro_query, graph_slowlog, graph_udf,
 };
 use config::{
-    CONFIGURATION_CACHE_SIZE, CONFIGURATION_CMD_INFO, CONFIGURATION_DELAY_INDEXING,
+    CACHE_SIZE_MAX, CONFIGURATION_CACHE_SIZE, CONFIGURATION_CMD_INFO, CONFIGURATION_DELAY_INDEXING,
     CONFIGURATION_IMPORT_FOLDER, CONFIGURATION_INDEX_BUILD_THREAD_COUNT,
     CONFIGURATION_INDEX_WORKER_THREADS, CONFIGURATION_JS_HEAP_SIZE, CONFIGURATION_JS_STACK_SIZE,
     CONFIGURATION_NODE_CREATION_BUFFER, CONFIGURATION_TEMP_FOLDER, CONFIGURATION_THREAD_COUNT,
-    CONFIGURATION_VKEY_MAX_ENTITY_COUNT,
+    CONFIGURATION_VKEY_MAX_ENTITY_COUNT, JS_SIZE_MAX, NODE_CREATION_BUFFER_MAX, THREAD_COUNT_MAX,
 };
 use module_init::graph_init;
 use redis_type::{GRAPH_TYPE, GRAPHMETA_TYPE};
@@ -97,14 +98,14 @@ valkey_module! {
     ],
     configurations: [
         i64: [
-            ["CACHE_SIZE", &*CONFIGURATION_CACHE_SIZE, 25, 0, 1000, ConfigurationFlags::IMMUTABLE, None],
-            ["THREAD_COUNT", &*CONFIGURATION_THREAD_COUNT, 0, 0, 1024, ConfigurationFlags::IMMUTABLE, None],
-            ["INDEX_WORKER_THREADS", &*CONFIGURATION_INDEX_WORKER_THREADS, 0, 0, 1024, ConfigurationFlags::IMMUTABLE, None],
-            ["INDEX_BUILD_THREAD_COUNT", &*CONFIGURATION_INDEX_BUILD_THREAD_COUNT, 1, 1, 1024, ConfigurationFlags::IMMUTABLE, None],
-            ["NODE_CREATION_BUFFER", &*CONFIGURATION_NODE_CREATION_BUFFER, graph::graph::graph::DEFAULT_NODE_CREATION_BUFFER as i64, 0, 1_073_741_824, ConfigurationFlags::IMMUTABLE, None],
+            ["CACHE_SIZE", &*CONFIGURATION_CACHE_SIZE, 25, 0, CACHE_SIZE_MAX, ConfigurationFlags::IMMUTABLE, None],
+            ["THREAD_COUNT", &*CONFIGURATION_THREAD_COUNT, 0, 0, THREAD_COUNT_MAX, ConfigurationFlags::IMMUTABLE, None],
+            ["INDEX_WORKER_THREADS", &*CONFIGURATION_INDEX_WORKER_THREADS, 0, 0, THREAD_COUNT_MAX, ConfigurationFlags::IMMUTABLE, None],
+            ["INDEX_BUILD_THREAD_COUNT", &*CONFIGURATION_INDEX_BUILD_THREAD_COUNT, 1, 1, THREAD_COUNT_MAX, ConfigurationFlags::IMMUTABLE, None],
+            ["NODE_CREATION_BUFFER", &*CONFIGURATION_NODE_CREATION_BUFFER, graph::graph::graph::DEFAULT_NODE_CREATION_BUFFER as i64, 0, NODE_CREATION_BUFFER_MAX, ConfigurationFlags::IMMUTABLE, None],
             ["VKEY_MAX_ENTITY_COUNT", &*CONFIGURATION_VKEY_MAX_ENTITY_COUNT, 100_000, 0, i64::MAX, ConfigurationFlags::DEFAULT, None],
-            ["JS_HEAP_SIZE", &*CONFIGURATION_JS_HEAP_SIZE, 268_435_456, 0, 4_294_967_296, ConfigurationFlags::DEFAULT, None],
-            ["JS_STACK_SIZE", &*CONFIGURATION_JS_STACK_SIZE, 1_048_576, 0, 4_294_967_296, ConfigurationFlags::DEFAULT, None],
+            ["JS_HEAP_SIZE", &*CONFIGURATION_JS_HEAP_SIZE, 268_435_456, 0, JS_SIZE_MAX, ConfigurationFlags::DEFAULT, None],
+            ["JS_STACK_SIZE", &*CONFIGURATION_JS_STACK_SIZE, 1_048_576, 0, JS_SIZE_MAX, ConfigurationFlags::DEFAULT, None],
         ],
         string: [
             ["IMPORT_FOLDER", &*CONFIGURATION_IMPORT_FOLDER, "/var/lib/FalkorDB/import/", ConfigurationFlags::IMMUTABLE, None],

@@ -126,21 +126,21 @@ inductive GAtom : PS → ET × Bool → PS → Prop
   | false_ {s} : s.cur = .kw .false_ → GAtom s (leaf (.bool false), false) s.adv
   | quant {s t s'} : isQuantKw s.cur = true → s.adv.cur = .lparen → GQuant (o.pe allow) s t s' →
       GAtom s (t, false) s'
-  | quantVar {s v} : isQuantKw s.cur = true → s.adv.cur ≠ .lparen → identOf s.cur = some v →
+  | quantVar {s v} : isQuantKw s.cur = true → s.adv.cur ≠ .lparen → identAt s = some v →
       GAtom s (leaf (.var v), false) s.adv
-  | var {s v name s1} : isQuantKw s.cur = false → identOf s.cur = some v →
+  | var {s v name s1} : isQuantKw s.cur = false → identAt s = some v →
       s.cur ∉ [.kw .case_, .kw .null, .kw .true_, .kw .false_] →
       GDotted s.adv [v] name s1 → s1.cur ≠ .lparen → GAtom s (leaf (.var v), false) s.adv
-  | call {s v name s1 fi t s'} : isQuantKw s.cur = false → identOf s.cur = some v →
+  | call {s v name s1 fi t s'} : isQuantKw s.cur = false → identAt s = some v →
       s.cur ∉ [.kw .case_, .kw .null, .kw .true_, .kw .false_] →
       GDotted s.adv [v] name s1 → s1.cur = .lparen →
       name ≠ [nmReduce] → name ≠ [nmShortest] → name ≠ [nmAllShortest] → fr name = some fi →
       GCallTail (o.pe allow) fi s1.adv t s' → GAtom s (t, false) s'
-  | reduce {s v s1 t s'} : isQuantKw s.cur = false → identOf s.cur = some v →
+  | reduce {s v s1 t s'} : isQuantKw s.cur = false → identAt s = some v →
       s.cur ∉ [.kw .case_, .kw .null, .kw .true_, .kw .false_] →
       GDotted s.adv [v] [nmReduce] s1 → s1.cur = .lparen → GReduce (o.pe allow) s1.adv t s' →
       GAtom s (t, false) s'
-  | shortest {s v s1 t s'} : isQuantKw s.cur = false → identOf s.cur = some v →
+  | shortest {s v s1 t s'} : isQuantKw s.cur = false → identAt s = some v →
       s.cur ∉ [.kw .case_, .kw .null, .kw .true_, .kw .false_] →
       GDotted s.adv [v] [nmShortest] s1 → s1.cur = .lparen → GShortest s1.adv t s' →
       GAtom s (t, false) s'
@@ -202,6 +202,7 @@ theorem identArm_sound (s : PS) r s' (hq : isQuantKw s.cur = false)
             obtain ⟨rfl, rfl⟩ := pure_ok h
             exact .call hq hv hn gd hl hr hs ha hf (callTail_sound _ F fi _ _ _ h5)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_primary_expr` [PROVEN] C.PrimaryG primaryC_sound (GAtom, all tokens), C.Primary primaryC_np; Model primary/bounded_agree; PRIMARY_LEVELS premise: proofs/lexer primary_levels
 /-- **parse_primary_expr is sound** over the whole token set: every accepted
 primary is an `oC_Atom` alternative (literals, parameter, CASE, quantifier,
 function call incl. `count(*)` / DISTINCT, `reduce`, `shortestPath`,

@@ -73,6 +73,7 @@ def runChunks (x : α) : List (List ι) → List (α × List ι) × Option Strin
     | some e => ([(x, c)], some e)
     | none => let r := runChunks x cs; ((x, c) :: r.1, r.2)
 
+-- RUST graph/src/runtime/ops/foreach.rs `ForEachOp::execute_list` [PROVEN] ForEach.execList/runChunks/chunks; chunks_flatten; chunks_size; execList_ok
 /-- `execute_list` (`foreach.rs`). -/
 def execList (x : α) (items : List ι) : List (α × List ι) × Option String :=
   if items.isEmpty then ([], none) else runChunks E x (chunks E.B E.hB items)
@@ -133,6 +134,7 @@ theorem inner_rest_lt (pending : List α) (log : List (α × List ι)) (rows : L
   | nil => simp [inner] at h
   | cons x xs => have := inner_cons_le E pending log x xs; simp; omega
 
+-- RUST graph/src/runtime/ops/mod.rs `drain_pending` [PROVEN] ForEach.drainP (used in go_ok)
 /-- `drain_pending` (`ops/mod.rs`): move rows from the front of `pending`
 into the builder until it holds `B` rows. -/
 def drainP (builder pending : List α) : List α × List α :=
@@ -174,6 +176,7 @@ decreasing_by
     rw [hr] at this
     simp only [hc]; exact Prod.Lex.right _ (by simpa using this)
 
+-- RUST graph/src/runtime/ops/foreach.rs `<ForEachOp as Iterator>::next` [PROVEN] ForEach.next/go/inner/drainP; go_ok; next_ok; run_ok; foreach_correct; calls_items
 /-- `ForEachOp::next` (`foreach.rs`). -/
 def next (st : St α ι) : Option (Except String (List α)) × St α ι :=
   let d := drainP E [] st.pending                                             -- 128

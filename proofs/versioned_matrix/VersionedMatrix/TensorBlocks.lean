@@ -57,25 +57,30 @@ structure TT where
 def emptyP : PairSt := ⟨none, none, false, false, []⟩
 def blkOf (p : Pair) : Blk := (compoundKey p.1 p.2).1
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::new` [PROVEN] VMTensorOps.newT: newT_blkInv, newT_empty
 /-- `Tensor::new` (:338). -/
 def newT (r c : Nat) : TT :=
   ⟨[], fun _ => emptyP, ⟨0, 0, false, true⟩, ⟨0, 0, false, true⟩, true, true, false,
    [⟨(0, 0), ME_NARROW_NCOLS, true⟩], r, c⟩
 
+-- RUST graph/src/graph/graphblas/tensor.rs `<Tensor as Clone>::clone` [PROVEN] VMTensorOps.cloneT: cloneT_eq
 /-- `Clone` (:324): shares every handle — the same value. -/
 def cloneT (t : TT) : TT := { t with }
 theorem cloneT_eq (t : TT) : cloneT t = t := rfl
 
 def names (t : TT) : List Blk := t.me.map (·.blk)
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::me_block` [PROVEN] VMTensorOps.meBlock: meBlock_some, meBlock_none
 /-- `me_block` (:365). -/
 def meBlock (t : TT) (b : Blk) : Option MeB := t.me.find? (·.blk == b)
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::me_block_mut` [PROVEN] VMTensorOps.meBlockMut: meBlockMut_present, meBlockMut_inv
 /-- `me_block_mut` (:378): the block, appended (at `me[0]`'s width) if new. -/
 def meBlockMut (t : TT) (b : Blk) : TT :=
   if b ∈ names t then t
   else { t with me := t.me ++ [⟨b, (t.me.headD ⟨(0,0), 0, true⟩).ncols, true⟩] }
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::widen_me_for_id` [PROVEN] VMTensorOps.widenMe: widenMe_fits, widenMe_inv, widenMe_st
 /-- `widen_me_for_id` (:402). -/
 def widenMe (t : TT) (maxId : Nat) : TT :=
   if maxId < (t.me.headD ⟨(0,0), 0, true⟩).ncols then t
@@ -198,6 +203,7 @@ theorem countRows_groups : ∀ (gs : List (Nat × List Nat)) (last : Option Nat)
       (by intro g hg h; injection h with h; exact hpw.1 g.1 (List.mem_map_of_mem hg) h)]
     simp; omega
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::multi_pairs_in` [PROVEN] VMTensorOps.multiPairsIn: multiPairsIn_eq, countRows_groups
 /-- `multi_pairs_in` (:1379): `0` on an empty block, the hypersparse vector
 count (`GxB_Matrix_Iterator`-free `hyper_vector_count`, = number of non-empty
 rows) when both deltas are empty, the counting loop otherwise. Both paths
@@ -223,6 +229,7 @@ theorem multiPairsIn_eq (gs : List (Nat × List Nat)) (clean : Bool)
     · rw [List.filter_eq_self.2 (fun g hg => by simpa using hne g hg)]
     · rw [countRows_groups gs none 0 hne hpw (by simp)]; simp
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::multi_pairs` [PROVEN] VMTensorOps.multiPairs: multiPairs_eq
 def multiPairs (blocks : List (List (Nat × List Nat) × Bool)) : Nat :=
   (blocks.map (fun b => multiPairsIn b.1 b.2)).sum
 
@@ -236,6 +243,7 @@ theorem multiPairs_eq (blocks : List (List (Nat × List Nat) × Bool))
 /-- The ids a block holds: the `me` rows of its pairs. -/
 def blkIds (t : TT) (b : Blk) : List Nat := (t.ps.filter (blkOf · == b)).flatMap (fun p => (t.st p).me)
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::has_multi_edge` [PROVEN] VMTensorOps.hasMultiEdge: hasMultiEdge_iff, me_nonempty_iff_multi
 /-- `has_multi_edge` (:1408). -/
 def hasMultiEdge (t : TT) : Bool := t.me.any (fun e => (blkIds t e.blk).length != 0)
 
@@ -259,11 +267,17 @@ theorem me_nonempty_iff_multi (s : PairSt) (h : Inv s) : s.me ≠ [] ↔ effV s 
 
 /-! ## Accessors -/
 
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::edge_versioned_block_0` [PROVEN] VMTensorOps.block0: block0_is_block0
 def block0 (t : TT) : Option MeB := t.me.head?
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::edge_versioned_all` [PROVEN] VMTensorOps.blocksAll: blocksAll_names
 def blocksAll (t : TT) : List (Blk × MeB) := t.me.map (fun e => (e.blk, e))
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::fwd_m` [PROVEN] VMTensorOps.fwdM: accessors
 def fwdM (t : TT) (p : Pair) := (t.st p).m
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::fwd_dp` [PROVEN] VMTensorOps.fwdDp: accessors
 def fwdDp (t : TT) (p : Pair) := (t.st p).dp
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::fwd_dm` [PROVEN] VMTensorOps.fwdDm: accessors
 def fwdDm (t : TT) (p : Pair) := (t.st p).dm
+-- RUST graph/src/graph/graphblas/tensor.rs `Tensor::matrix_t` [PROVEN] VMTensorOps.matrixT: accessors
 def matrixT (t : TT) (p : Pair) := (t.st (p.2, p.1)).mt
 
 theorem block0_is_block0 {t : TT} (h : BlkInv t) : ∃ e, block0 t = some e ∧ e.blk = (0, 0) := by

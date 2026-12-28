@@ -33,6 +33,7 @@ structure LIt where
 
 def LIt.new (l : List Pair) (lo hi : Nat) : LIt := ⟨l, l.filter (inR lo hi)⟩
 def LIt.detached (l : List Pair) : LIt := ⟨l, []⟩
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Iter::seek` [PROVEN] VMIterSeek.seek: seek_abs
 def LIt.seek (it : LIt) (lo hi : Nat) : LIt := LIt.new it.ents lo hi
 def LIt.next (it : LIt) : Option Pair × LIt :=
   match it.rest with
@@ -55,12 +56,15 @@ def startDm : Option LIt → Option Pair × Option LIt
   | none => (none, none)
   | some it => (it.next.1, some it.next.2)
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Iter::from_layers_detaching` [PROVEN] VMIterSeek.fromLayersDetaching: detach_harmless, fromLayersDetaching_bound
 def fromLayersDetaching (m dp : List Pair) (ddp : Bool) (dm : List Pair) (ddm : Bool) (lo hi : Nat) : It :=
   let r := startDm (optIt dm ddm lo hi)
   ⟨LIt.new m lo hi, none, optIt dp ddp lo hi, none, r.2, r.1⟩
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Iter::from_layers` [PROVEN] VMIterSeek.fromLayers: fromLayers_abs (+ VMIter.drain_eq)
 def fromLayers (m dp dm : List Pair) (lo hi : Nat) : It := fromLayersDetaching m dp false dm false lo hi
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Iter::new` [PROVEN] VMIterSeek.newIt: newIt_abs (+ VMIter.drain_eq)
 /-- `Iter::new` (:1386). -/
 def newIt (m : Mat Unit) (dp dm : Delta Unit) (lo hi : Nat) : It :=
   fromLayersDetaching (keys m) (keys dp.layer) (!mayHoldRows dp lo hi) (keys dm.layer)

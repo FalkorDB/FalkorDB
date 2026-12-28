@@ -167,6 +167,7 @@ structure SelectValueEqSpec where
 /-- `Matrix::<u64>::count_value_eq` (matrix.rs): select, then `nvals`. -/
 def countValueEq (S : SelectValueEqSpec) (A : MatU) (y : Nat) : Nat := (S.select A y).length
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::count_value_eq` [PROVEN] Decode.countValueEq_spec / countValueEq_markers (#3033; GrB_Matrix_select_UINT64 + GrB_VALUEEQ_UINT64 then nvals = number of entries equal to y, C contract as hypothesis SelectValueEqSpec, not an axiom; Info debugAssert)
 theorem countValueEq_spec (S : SelectValueEqSpec) (A : MatU) (y : Nat) :
     countValueEq S A y = (A.filter (fun e => e.2 == y)).length := by
   simp [countValueEq, S.select_eq]

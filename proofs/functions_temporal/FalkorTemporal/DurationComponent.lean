@@ -26,6 +26,7 @@ def knownDurationComponent (c : String) : Bool :=
   eqIC c "years" || eqIC c "months" || eqIC c "weeks" || eqIC c "days" || eqIC c "hours" ||
     eqIC c "minutes" || eqIC c "seconds"
 
+-- RUST graph/src/runtime/value.rs `Value::get_duration_component` [PROVEN] DurationComponent.getDurationComponent: durComp_weeks, durComp_unknown, durComp_invalid_null, durComp_agrees_decompose (= decompose_duration inside chrono's range); BUG: durComp_null_but_representable, bug_duration_component_null (null beyond +-262143 years, C exact)
 /-- `get_duration_component` (value.rs). The `Float` result is the integer it carries
 (every component is a small integer, exact in `f64`); `none` is `Value::Null`. `month_diff < 0`
 is dead (`dt.month() >= 1`) and omitted. -/

@@ -7,6 +7,7 @@ set_option linter.unusedVariables false
 -/
 namespace NI
 
+-- RUST graph/src/index/falkordb/cch/query.rs `Chain::new` [PROVEN] CchSearch.lean chain (the start, then repeatedly the first entry of the row), chain_head, chain_sorted' (ascending), chain_closed (every upper neighbour of a chain rank is on the chain: the `debug_assert` of relax_from), chain_suffix
 /-- `Chain::new`'s ranks (`query.rs`): the start, then repeatedly the first entry of the row. -/
 def chain {up wt A N} (h : Ctx up wt A N) (r : Nat) : List Nat :=
   match hh : (up r).head? with
@@ -207,6 +208,7 @@ structure DS where
 /-- `Chain::new`'s initial state: distance `0` at the start. -/
 def DS.init (s : Nat) : DS := ⟨fun a => if a = s then some 0 else none, fun _ => none⟩
 
+-- RUST graph/src/index/falkordb/cch/query.rs `Chain::relax_from` [PROVEN] CchSearch.lean relaxFrom, relaxFrom_eq_gstep (an unreached rank offers +inf: the early return changes nothing), dp_step/DPInv (soundness: every distance is an ascending path; exactness below the pruning bound; predecessor invariant), gallop_to (CchSmall.lean gallopTo_spec) finds each upper neighbour's chain position; state keyed by rank (chain ranks are distinct and ascending)
 /-- `Chain::relax_from` (`query.rs`) for the rank `r`: offer every upward arc the distance through `r`;
     take the offer on a strict improvement and record `r` as the predecessor. An unreached `r` (distance `+inf`)
     offers `+inf`, which never wins, so the early return changes nothing. -/

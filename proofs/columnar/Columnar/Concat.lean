@@ -74,6 +74,9 @@ theorem any_or' {α : Type} (l : List α) (p q : α → Bool) :
 def colObs (c : Column F × Bool) (k : Nat) : Option (V F) × Bool :=
   (if c.1.isUnbound then none else c.1.get? k, !c.1.isUnbound && !c.2)
 
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::push_row` [PROVEN] Concat builderCol/perRowRows (concat_obs_eq)
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::push_row_with` [PROVEN] Concat builderCol (extra=[] case); extras not modelled
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::finish` [PROVEN] Concat builderCol (present/anyBound -> classifyStored / value-only / Unbound)
 /-- One slot of `BatchBuilder` after pushing `rows` and `finish` (`vo` = the
 value-only bit). -/
 def builderCol (rows : List (Row F)) (i : Nat) : Column F × Bool :=
@@ -266,6 +269,7 @@ theorem buildTyped_toValues {bs : List (Batch F)} (hw : ∀ b ∈ bs, b.WF) {i k
     rcases k with _ | _ | _ | k <;> simp [buildTyped, Column.toValues, List.map_flatMap, laneOf]
   rw [e, flatMap_congr' (fun b hbm => hb b hbm)]
 
+-- RUST graph/src/runtime/batch.rs `Batch::concat_typed_column` [PROVEN] Concat concatCol_obs_generic, typedScan_spec, laneOf_eq
 /-- **The typed fast path is observationally the fallback**: same values at
 every row, bound. -/
 theorem concatCol_obs_generic {bs : List (Batch F)} (hw : ∀ b ∈ bs, b.WF) (i k : Nat) :
@@ -365,6 +369,7 @@ theorem perRow_present (bs : List (Batch F)) (hw : ∀ b ∈ bs, b.WF) (i : Nat)
     simp only [Function.comp] at this ⊢
     rw [this]; simp [hpos]
 
+-- RUST graph/src/runtime/batch.rs `Batch::concat` [PROVEN] Concat concat_obs_eq (every batch list, #3059), empty_batch_ignored, concat_origins, concat_len
 /-- **`concat` = per-row concat** (every slot, every row: value and bound bit), for any list
 of well-formed batches, empty ones included. -/
 theorem concat_obs_eq {bs : List (Batch F)} (hw : ∀ b ∈ bs, b.WF)
@@ -380,6 +385,7 @@ theorem concat_len (bs : List (Batch F)) :
     (perRowRows bs).length = (bs.map Batch.activeLen).sum := by
   simp [perRowRows, List.length_flatMap]; rfl
 
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::finish_row` [PROVEN] Concat concat_origins
 /-- The origin sidecar concatenates each batch's active origins in order —
 exactly the per-row builder's `origins` (`row.origin_row` of each owned row). -/
 theorem concat_origins (bs : List (Batch F)) :

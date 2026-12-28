@@ -43,6 +43,7 @@ theorem mapM_map_ok {α β γ : Type} (f : α → Except String β) (g : β → 
     rw [List.mapM_cons, List.mapM_cons, mapM_map_ok f g l]
     cases f a <;> cases l.mapM f <;> rfl
 
+-- RUST graph/src/runtime/vector_expr.rs `negate_bools` [PROVEN] Lanes negate_agree; LaneWF negate_wf; CoreOps notRow_eq (= ExprEval Not arm)
 /-- **`NOT` column = per-row `NOT`**, values and first error alike. -/
 theorem negate_agree (child : EC F) (len : Nat) :
     (negate child len).map (fun c => (List.range len).map c.get) =
@@ -219,6 +220,7 @@ def evalVariable (b : Batch F) (i : Nat) (rows : List Nat) : Option (EC F) :=
   | .floats d => (gatherL d rows).map (fun g => .floats g (Bits.none rows.length))
   | c => (mapO (fun r => c.get? r) rows).map .values
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_variable` [PROVEN] Lanes evalVariable_agree, evalVariable_beyond; LaneWF evalVariable_wf; CoreBridge.lawful var field
 /-- **`eval_variable` reads what the per-row view reads**, never panics, for
 every active row and every slot in the batch's column space. Beyond the column
 space the per-row view answers `None` ("Variable not found") while the columnar

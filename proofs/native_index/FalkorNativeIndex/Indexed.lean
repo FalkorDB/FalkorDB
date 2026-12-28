@@ -64,6 +64,7 @@ theorem opChanges_none_indexed (ix : FalkorDbIndex) (ent : EntityType) (op : Sta
   rw [← opChanges_indexedOnly]
   simp [StageOp.indexedOnly, h, opChanges]
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `stage` [PROVEN] Indexed: opsChanges_indexed (filtering labels and skipping ops left with none stages the same changes as Writes models), opChanges_none_indexed; no-columns early return = hasColumns guard of each Writes *_changes theorem
 /-- The hooks' filter over a whole op list: filter each op's labels and drop the ops left empty. -/
 theorem opsChanges_indexed (ix : FalkorDbIndex) (ent : EntityType) (ops : List StageOp) :
     opsChanges ix ent ((ops.map (StageOp.indexedOnly ix ent)).filter (fun op => !op.labels.isEmpty)) =

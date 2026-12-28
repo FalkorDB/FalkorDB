@@ -29,6 +29,8 @@ structure CodecOK (Z : Codec) : Prop where
   roundtrip : ∀ b f, Z.compress b = some f → Z.decompress f b.length = some b
   crc_lt : ∀ b, Z.crc b < 2 ^ 32
 
+-- RUST graph/src/effects/v3/records.rs `<Payload as Deref>::deref` [PROVEN] Payload.openPayload result bytes: openPayload_plain, openPayload_maybeCompress
+-- RUST graph/src/effects/v3/records.rs `open_payload` [PROVEN] Payload.openPayload: openPayload_plain, openPayload_maybeCompress (zstd/crc as CodecOK hypothesis)
 /-- `open_payload` (`records.rs`): the plain record bytes, or why not. -/
 def openPayload (Z : Codec) : R Bytes := do
   let version ← u8
@@ -49,6 +51,7 @@ def openPayload (Z : Codec) : R Bytes := do
       else if Z.crc plain ≠ checksum then .error (.checksumMismatch checksum (Z.crc plain))
       else .ok (plain, [])
 
+-- RUST graph/src/effects/v3/records.rs `frame_prefix` [PROVEN] Payload.framePrefix: framePrefix_some, framePrefix_none (a length >= 2^32 is refused, not truncated), framePrefix_length; used by openPayload_maybeCompress
 /-- `frame_prefix` (`records.rs`): `u32 plain_len · u32 comp_len · u32
 checksum`, or `None` when a length does not fit its `u32`. -/
 def framePrefix (plainLen compLen checksum : Nat) : Option Bytes :=
@@ -71,6 +74,7 @@ theorem framePrefix_length {p c k : Nat} {b : Bytes} (h : framePrefix p c k = so
   · cases h; simp [w32, COMPRESSED_PREFIX]
   · cases h
 
+-- RUST graph/src/effects/v3/records.rs `maybe_compress` [PROVEN] Payload.maybeCompress (#3278: u32::try_from guard, frame_prefix): openPayload_maybeCompress (transparent for records of any length), maybeCompress_shrinks, seal_disabled
 /-- `maybe_compress` (`records.rs`): the new buffer and whether it compressed. -/
 def maybeCompress (Z : Codec) (buf : Bytes) (minBytes : Nat) : Bytes × Bool :=
   if minBytes = 0 ∨ buf.length < 2 ∨ buf.length - 2 < minBytes then (buf, false) else
@@ -85,6 +89,7 @@ def maybeCompress (Z : Codec) (buf : Bytes) (minBytes : Nat) : Bytes × Bool :=
     | none => (buf, false)
     | some pfx => ([buf[0]!, buf[1]! ||| 1] ++ pfx ++ frame, true)
 
+-- RUST graph/src/effects/v3/mod.rs `new_buffer` [PROVEN] Payload.newBuffer: ebNew_eq, openPayload_plain
 /-- `new_buffer` (`v3/mod.rs`): `[EFFECTS_VERSION, 0]`. -/
 def newBuffer : Bytes := [3, 0]
 
@@ -188,6 +193,8 @@ theorem maybeCompress_shrinks (Z : Codec) (buf : Bytes) (m : Nat) (h : (maybeCom
       simp only [List.length_append, List.length_cons, List.length_nil]
       simp [COMPRESSED_PREFIX] at d this; omega
 
+-- RUST graph/src/effects/v3/records.rs `Payload::records` [PROVEN] Payload.readAllRecords from the start: records_concat; IdLink.records_concat_idList: `records_concat` at `idListCodec` (the IdCodec built from proofs/id_list's encodeIds/readIds; roundtrip = readIds_encodeIds, good = readIds_never_panics + readIds_safe; assumes only `RoaringOK`, the roaring crate's serialize/deserialize contract, as in proofs/id_list)
+-- RUST graph/src/effects/v3/records.rs `<Records as Iterator>::next` [PROVEN] Payload.readAllRecords (stop at end, fuse on error): records_concat; IdLink.records_concat_idList: `records_concat` at `idListCodec` (the IdCodec built from proofs/id_list's encodeIds/readIds; roundtrip = readIds_encodeIds, good = readIds_never_panics + readIds_safe; assumes only `RoaringOK`, the roaring crate's serialize/deserialize contract, as in proofs/id_list)
 /-- `Records::next` (`records.rs`): stop at the end, yield one record,
 fuse after the first error. -/
 def readAllRecords (C : IdCodec) (utf8 I : Bytes → Bool) : Nat → R (List (Record C.T))

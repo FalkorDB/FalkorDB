@@ -13,6 +13,7 @@ structure V4 where
   d : Nat
   deriving DecidableEq
 
+-- RUST graph/src/runtime/ops/load_csv.rs `ipv4_is_forbidden` [PROVEN] LoadCsv.v4Forbidden: v4Forbidden_examples
 /-- load_csv.rs (std `is_loopback`/`is_private`/… spelled out on the octets). -/
 def v4Forbidden (ip : V4) : Bool :=
   ip.a == 127 ||                                                   -- loopback
@@ -42,6 +43,7 @@ def ipForbidden : IP → Bool
   | .v4 ip => v4Forbidden ip
   | .v6 f => f
 
+-- RUST graph/src/runtime/ops/load_csv.rs `validate_remote_url` [PROVEN] LoadCsv.validateRemote (DNS = FFI parameter): validateRemote_spec
 /-- load_csv.rs after parsing: https only, a host, a port, a non-empty DNS answer, and
 EVERY resolved address public. `parse` = the host/port split (`none` = malformed). -/
 def validateRemote (parse : String → Except String (String × Nat)) (resolve : String → Nat → Except String (List IP))
@@ -87,8 +89,10 @@ structure ER where
   remaining : Nat   -- `Take` budget: `limit + 1`
   limit : Nat
 
+-- RUST graph/src/runtime/ops/load_csv.rs `EnforcingReader::new` [PROVEN] LoadCsv.erNew: erNew_spec
 def erNew (limit : Nat) : ER := ⟨limit + 1, limit⟩
 
+-- RUST graph/src/runtime/ops/load_csv.rs `<EnforcingReader<R> as std::io::Read>::read` [PROVEN] LoadCsv.erRead/erRun: erRun_le
 /-- One `read` of up to `want` bytes from a source that has `avail`: an error once the budget
 (limit + 1) is exhausted by a non-empty read, i.e. once more than `limit` bytes were seen. -/
 def erRead (r : ER) (want avail : Nat) : Except String (Nat × ER) :=
@@ -142,6 +146,7 @@ theorem erNew_spec (l : Nat) : (erNew l).remaining = l + 1 ∧ (erNew l).limit =
 
 /-! ## Pinned resolver, client config -/
 
+-- RUST graph/src/runtime/ops/load_csv.rs `<PinnedResolver as ureq::unversioned::resolver::Resolver>::resolve` [PROVEN] LoadCsv.pinned: pinned_spec (PROVEN for the address bound only; the URI is ignored, which is sound now that http_config follows no redirects, #3458: LoadCsvRedirect.fixed3443_eachHopValidated)
 /-- load_csv.rs: at most 16 of the validated addresses; none → `HostNotFound`. -/
 def pinned (addrs : List IP) : Except String (List IP) :=
   let out := addrs.take 16
@@ -155,6 +160,7 @@ theorem pinned_spec (addrs : List IP) (out : List IP) (h : pinned addrs = .ok ou
   · cases h
   · cases h; exact ⟨List.length_take_le _ _, fun a ha => List.mem_of_mem_take ha⟩
 
+-- RUST graph/src/runtime/ops/load_csv.rs `http_config` [PROVEN] LoadCsv.httpConfig: httpConfig_spec (OnceLock idempotence); LoadCsvRedirect.httpCfgMain = max_redirects 0, https_only true since #3458 (closes #3443): fixed3443_eachHopValidated, noRedirect_single
 /-- load_csv.rs: `OnceLock::get_or_init` — built once, then shared. -/
 def httpConfig {C : Type} (init : C) : Option C → C × Option C
   | none => (init, some init)
@@ -180,6 +186,7 @@ def headerPlan (hdr : List String) : List (String × Nat) :=
 
 theorem headerPlan_example : headerPlan ["a", "b", "a"] = [("a", 2), ("b", 1)] := by decide
 
+-- RUST graph/src/runtime/ops/load_csv.rs `<CsvRecordIter as Iterator>::next` [PROVEN] LoadCsv.csvNext/headerPlan: csvNext_spec, headerPlan_example
 /-- load_csv.rs: parked error ⇒ stop; a record becomes a list (empty field ⇒ null) or a
 map over the header plan (empty fields omitted); a parse error is parked and ends the stream. -/
 def csvNext (plan : Option (List (String × Nat))) (err : Option String) (rec : Option (Except String (List String))) :
@@ -206,9 +213,11 @@ structure LcSt where
   cap : Option Nat
   err : Option String
 
+-- RUST graph/src/runtime/ops/load_csv.rs `LoadCsvOp::new` [PROVEN] LoadCsv.LcSt.new: lcNew_spec
 def LcSt.new (var : Nat) : LcSt := ⟨var, none, none⟩
 theorem lcNew_spec (v : Nat) : LcSt.new v = ⟨v, none, none⟩ := rfl
 
+-- RUST graph/src/runtime/ops/load_csv.rs `LoadCsvOp::open_csv_records` [PROVEN] LoadCsv.openSource/headerPlan: openSource_remote, headerPlan_example; LoadCsvRedirect.loadRemote (agent without redirects, a 3xx is an error): fixed3443_eachHopValidated, fixed3443_redirect_is_error, noRedirect_single; #3443 fixed by #3458
 /-- load_csv.rs: the byte source — remote via the validated, pinned fetch; else a local
 file, both under the 100 MiB cap. -/
 def openSource (validated : String → Except String (List IP)) (openLocal : String → Except String Unit)
@@ -222,6 +231,7 @@ theorem openSource_remote (v : String → Except String (List IP)) (o : String �
 
 /-! ## Path resolution (`next`, :455-500) -/
 
+-- RUST graph/src/runtime/ops/load_csv.rs `<LoadCsvOp as Iterator>::next` [PROVEN] LoadCsv.resolvePath/lcRowArgs: resolvePath_spec, lcRowArgs_spec
 /-- `file://` paths are joined under the import folder and must stay inside it after
 canonicalisation; `https://` passes to the remote path; anything else is refused. -/
 def resolvePath (canon : String → Except String String) (isWithin : String → String → Bool) (folder : String)

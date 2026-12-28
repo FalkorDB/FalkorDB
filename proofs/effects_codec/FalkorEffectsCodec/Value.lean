@@ -8,7 +8,7 @@ import FalkorEffectsCodec.Prim
 | `T_*`              | `serialization::si_type` (`graph/src/graph/graphblas/serialization.rs`) |
 | `encV` / `encL`    | `impl EffectEncode<3> for Value` (`value.rs`) |
 | `Step`             | `read_one`'s `Option<Value>`: `None` = a frame was pushed (`value.rs`) |
-| `readOne`          | `read_one` (`value.rs`); its `owed` argument is the `&mut usize` |
+| `readOne`          | `read_one` (`value.rs`); `depth` is `stack.len()`, `owed` the `&mut usize` |
 | `Frame`            | `enum Frame::List { items, left }` (`value.rs`) |
 | `deliver`          | the inner `loop` of `decode` (`value.rs`) |
 | `loop`             | the outer `loop` of `decode` (`value.rs`), with fuel; `owed` is `decode`'s `owed` |
@@ -16,7 +16,8 @@ import FalkorEffectsCodec.Prim
 | `decodeV`          | `impl EffectDecode<3> for Value::decode` (`value.rs`) |
 | `propValid`        | `pending::is_valid_property` (`graph/src/runtime/pending.rs`) |
 
-`read_one`'s array arm checks the claimed width against
+`read_one`'s array arm first refuses an array inside `MAX_VALUE_NESTING` open frames
+(`DecodeError::TooDeep`, #4471), before its count is read. It then checks the claimed width against
 the whole stack, `guard_count(n + owed, MIN_VALUE_BYTES)`, where `owed` counts the
 children the open frames still need after this one. So `capTrace_linear`: the
 capacities one decode reserves sum to at most `remaining / 4`.
@@ -103,14 +104,17 @@ deriving Repr, DecidableEq
 def f32s (xs : List (BitVec 32)) : Bytes := xs.flatMap (fun f => w32 f.toNat)
 
 -- `EffectEncode<3> for Value` (`value.rs`). `interned` is
--- `string_pool::global().is_interned` (`value.rs`), which only chooses the tag.
+-- `string_pool::global().is_interned` (`value.rs`), which only chooses the tag. The empty
+-- string is never interned (`string_pool::intern` returns the static empty string unpooled),
+-- so it is always written `T_STRING`, whatever the oracle says.
 mutual
+-- RUST graph/src/effects/v3/value.rs `<Value as EffectEncode<3>>::encode` [PROVEN] encV/encL: decodeV_encV, encV_total, encV_len (Map arm = panic modelled as error)
 def encV (interned : Bytes → Bool) : Val → Except EErr Bytes
   | .null => .ok (w32 T_NULL)
   | .bool b => .ok (w32 T_BOOL ++ w8 (if b then 1 else 0))
   | .int x => .ok (w32 T_INT64 ++ w64 x.toNat)
   | .float f => .ok (w32 T_DOUBLE ++ w64 f.toNat)
-  | .str s => .ok (w32 (if interned s then T_ISTRING else T_STRING) ++ wString s)
+  | .str s => .ok (w32 (if interned s && !s.isEmpty then T_ISTRING else T_STRING) ++ wString s)
   | .list xs =>
     -- `u32::try_from(items.len())` (`value.rs`)
     if xs.length < 2 ^ 32 then
@@ -144,7 +148,9 @@ inductive Step where
   | value (v : Val)
   | opened (n : Nat)
 
+-- RUST graph/src/effects/reader.rs `Reader::f32` [PROVEN] f32 (bit pattern): f32_w32, f32_noPanic
 def f32 : R (BitVec 32) := do let n ← u32; pure (BitVec.ofNat 32 n)
+-- RUST graph/src/effects/reader.rs `Reader::i64` [PROVEN] i64: i64_w64, i64_noPanic
 def i64 : R (BitVec 64) := do let n ← u64; pure (BitVec.ofNat 64 n)
 
 /-- `for _ in 0..n { v.push(r.f32()?) }` (`value.rs`). -/
@@ -155,11 +161,15 @@ def readN : Nat → R α → R (List α)
 /-- The smallest a value can encode to (`value.rs`). -/
 def MIN_VALUE_BYTES : Nat := 4
 
-/-- `read_one` (`value.rs`), arm for arm and in the same order. `owed` is
-read only by the array arm; its update `*owed += n - 1` is done by `loop` on
+/-- `MAX_VALUE_NESTING` (`graph/src/runtime/value.rs`). -/
+def MAX_VALUE_NESTING : Nat := 4096
+
+-- RUST graph/src/effects/v3/value.rs `read_one` [PROVEN] readOne/readBody (#3267: guard_count(n + owed); #4471: TooDeep at stack.len() >= MAX_VALUE_NESTING before n is read): readOne_scalar (any depth), readOne_list (honest bytes pass the whole-stack guard, depth < MAX), readOne_tooDeep, good_readOne, readOne_progress, readOne_opened_bound (4(n+owed) <= remaining), nest_decodes_iff
+/-- `read_one` (`value.rs`), arm for arm and in the same order. `depth`
+(`stack.len()`) and `owed` are read only by the array arm; its update `*owed += n - 1` is done by `loop` on
 `.opened n`. `n + owed` cannot overflow the Rust `u64`: `n < 2^32`, and `owed` only
 grows past a guard that bounds it by `remaining / 4`. -/
-def readOne (utf8 : Bytes → Bool) (owed : Nat) : R Step := do
+def readOne (utf8 : Bytes → Bool) (depth owed : Nat) : R Step := do
   let t ← u32
   if t = T_NULL then pure (.value .null)
   else if t = T_BOOL then do let b ← u8; pure (.value (.bool (b ≠ 0)))
@@ -167,7 +177,9 @@ def readOne (utf8 : Bytes → Bool) (owed : Nat) : R Step := do
   else if t = T_DOUBLE then do let x ← i64; pure (.value (.float x))
   else if t = T_STRING ∨ t = T_ISTRING then do
     let s ← rString utf8; pure (.value (.str s))
-  else if t = T_ARRAY then do
+  else if t = T_ARRAY then
+    -- `if stack.len() >= MAX_VALUE_NESTING { return Err(DecodeError::TooDeep) }`
+    if MAX_VALUE_NESTING ≤ depth then fail .tooDeep else do
     let n ← u32
     -- `r.guard_count(n + *owed as u64, MIN_VALUE_BYTES)?` — the result is dropped
     let _ ← guardCount (n + owed) MIN_VALUE_BYTES
@@ -216,7 +228,7 @@ proves it cannot happen. -/
 def loop (utf8 : Bytes → Bool) : Nat → List Frame → Nat → R Val
   | 0, _, _ => fun _ => .error .outOfFuel
   | fuel + 1, st, owed => fun r =>
-    match readOne utf8 owed r with
+    match readOne utf8 st.length owed r with
     | .error e => .error e
     | .ok (.opened n, r') => loop utf8 fuel (⟨[], n⟩ :: st) (owed + (n - 1)) r'
     | .ok (.value v, r') =>
@@ -225,6 +237,7 @@ def loop (utf8 : Bytes → Bool) : Nat → List Frame → Nat → R Val
       | .more st' => if owed = 0 then .error .panic else loop utf8 fuel st' (owed - 1) r'
       | .panic => .error .panic
 
+-- RUST graph/src/effects/v3/value.rs `<Value as EffectDecode<3>>::decode` [PROVEN] decodeV/loop/deliver (#3267: owed counter, owedOf invariant): decodeV_encV, decodeV_safe (no panic incl. owed -= 1, consumes, fuel enough), capTrace_linear/decode_reserves_linear (reservations <= remaining/4), hostile_refused_second_level, nest_decodes_iff (#4471: depth <= MAX_VALUE_NESTING exactly)
 def decodeV (utf8 : Bytes → Bool) : R Val := fun r => loop utf8 (r.length + 1) [] 0 r
 
 /-- What `owed` is meant to be: the children the open frames still need beyond
@@ -242,18 +255,38 @@ def cntL : List Val → Nat
   | v :: vs => cnt v + cntL vs
 end
 
--- What a roundtrip needs that `encV` does not check: string lengths fit
--- `u64` (they do: they are in memory) and bodies are UTF-8 (they are: they are
--- Rust `String`s).
+-- The structural half of what a roundtrip needs that `encV` does not check:
+-- string lengths fit `u64` (they do: they are in memory) and bodies are UTF-8
+-- (they are: they are Rust `String`s).
 mutual
-def WF (utf8 : Bytes → Bool) : Val → Prop
+def WFs (utf8 : Bytes → Bool) : Val → Prop
   | .str s => s.length + 1 < 2 ^ 64 ∧ utf8 s = true
-  | .list xs => WFL utf8 xs
+  | .list xs => WFsL utf8 xs
   | _ => True
+def WFsL (utf8 : Bytes → Bool) : List Val → Prop
+  | [] => True
+  | v :: vs => WFs utf8 v ∧ WFsL utf8 vs
+end
+
+-- List nesting: how many open frames the decoder needs for `v` (an empty
+-- list still needs one).
+mutual
+def lvl : Val → Nat
+  | .list xs => lvlL xs + 1
+  | _ => 0
+def lvlL : List Val → Nat
+  | [] => 0
+  | v :: vs => max (lvl v) (lvlL vs)
+end
+
+/-- What a roundtrip needs that `encV` does not check: `WFs`, and (#4471) no
+more than `MAX_VALUE_NESTING` lists deep, which `check_nesting` guarantees for
+every value a primary builds, so for every value it can encode. -/
+def WF (utf8 : Bytes → Bool) (v : Val) : Prop := WFs utf8 v ∧ lvl v ≤ MAX_VALUE_NESTING
+
 def WFL (utf8 : Bytes → Bool) : List Val → Prop
   | [] => True
   | v :: vs => WF utf8 v ∧ WFL utf8 vs
-end
 
 theorem f32s_length (xs : List (BitVec 32)) : (f32s xs).length = 4 * xs.length := by
   induction xs with
@@ -336,21 +369,23 @@ def cont (utf8 : Bytes → Bool) : Deliv → Nat → Nat → R Val
   | .more st, fuel, owed => fun r => if owed = 0 then .error .panic else loop utf8 fuel st (owed - 1) r
   | .panic, _, _ => fun _ => .error .panic
 
-theorem loop_value {utf8 fuel st owed r v r'} (h : readOne utf8 owed r = .ok (.value v, r')) :
+theorem loop_value {utf8 fuel st owed r v r'}
+    (h : readOne utf8 st.length owed r = .ok (.value v, r')) :
     loop utf8 (fuel + 1) st owed r = cont utf8 (deliver v st) fuel owed r' := by
   simp only [loop, h]
   cases deliver v st <;> rfl
 
-theorem loop_opened {utf8 fuel st owed r n r'} (h : readOne utf8 owed r = .ok (.opened n, r')) :
+theorem loop_opened {utf8 fuel st owed r n r'}
+    (h : readOne utf8 st.length owed r = .ok (.opened n, r')) :
     loop utf8 (fuel + 1) st owed r = loop utf8 fuel (⟨[], n⟩ :: st) (owed + (n - 1)) r' := by
   simp only [loop, h]
 
 attribute [local simp] u32_w32 u8_w8 i64_w64 f32_w32
 
 /-- Every scalar arm of `readOne` reads back exactly what `encV` wrote. -/
-theorem readOne_scalar (utf8 I : Bytes → Bool) (owed : Nat) (v : Val) (bs rest : Bytes)
-    (h : encV I v = .ok bs) (hw : WF utf8 v) (hl : ∀ xs, v ≠ .list xs) :
-    readOne utf8 owed (bs ++ rest) = .ok (.value v, rest) := by
+theorem readOne_scalar (utf8 I : Bytes → Bool) (depth owed : Nat) (v : Val) (bs rest : Bytes)
+    (h : encV I v = .ok bs) (hw : WFs utf8 v) (hl : ∀ xs, v ≠ .list xs) :
+    readOne utf8 depth owed (bs ++ rest) = .ok (.value v, rest) := by
   cases v with
   | list xs => exact absurd rfl (hl xs)
   | null => simp [encV] at h; subst h; simp [readOne, T_NULL]
@@ -362,7 +397,7 @@ theorem readOne_scalar (utf8 I : Bytes → Bool) (owed : Nat) (v : Val) (bs rest
     simp [encV] at h; subst h; simp [readOne, T_NULL, T_BOOL, T_INT64, T_DOUBLE]
   | str s =>
     simp [encV] at h; subst h
-    simp only [WF] at hw
+    simp only [WFs] at hw
     have hr : rString utf8 (w64 (s.length + 1) ++ (s ++ 0 :: rest)) = .ok (s, rest) := by
       simpa [wString] using rString_wString utf8 s rest hw.1 hw.2
     split <;>
@@ -404,25 +439,34 @@ theorem readOne_scalar (utf8 I : Bytes → Bool) (owed : Nat) (v : Val) (bs rest
 /-- The list arm: an empty list is a value; a non-empty one opens a frame of
 exactly its length and leaves the elements unread. The guard passes because the
 children's bytes (`b`) and the `owed` siblings' bytes (in `rest`) are disjoint. -/
-theorem readOne_list (utf8 : Bytes → Bool) (owed : Nat) (xs : List Val) (b rest : Bytes)
+theorem readOne_list (utf8 : Bytes → Bool) (depth owed : Nat) (xs : List Val) (b rest : Bytes)
+    (hd : depth < MAX_VALUE_NESTING)
     (hlt : xs.length < 2 ^ 32) (hb : 4 * xs.length ≤ b.length) (hr : 4 * owed ≤ rest.length) :
-    readOne utf8 owed (w32 T_ARRAY ++ w32 xs.length ++ b ++ rest) =
+    readOne utf8 depth owed (w32 T_ARRAY ++ w32 xs.length ++ b ++ rest) =
       if xs.length = 0 then .ok (.value (.list []), b ++ rest)
       else .ok (.opened xs.length, b ++ rest) := by
   have hg : guardCount (xs.length + owed) MIN_VALUE_BYTES (b ++ rest) =
       .ok (xs.length + owed, b ++ rest) := by
     simp [guardCount, MIN_VALUE_BYTES]; omega
   simp only [List.append_assoc]
-  simp [readOne, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_ISTRING, T_ARRAY, hlt, hg]
+  simp [readOne, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_ISTRING, T_ARRAY, hlt, hg,
+    Nat.not_le.mpr hd]
   split <;> rfl
 
+/-- **#4471: the depth cap.** An array tag read inside `MAX_VALUE_NESTING` open
+frames is refused with `TooDeep`, before its count is read, whatever follows. -/
+theorem readOne_tooDeep (utf8 : Bytes → Bool) (depth owed : Nat) (rest : Bytes)
+    (hd : MAX_VALUE_NESTING ≤ depth) :
+    readOne utf8 depth owed (w32 T_ARRAY ++ rest) = .error .tooDeep := by
+  simp [readOne, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_ISTRING, T_ARRAY, hd, fail]
+
 theorem scalar_step (utf8 I : Bytes → Bool) (v : Val) (bs : Bytes) (h : encV I v = .ok bs)
-    (hw : WF utf8 v) (hl : ∀ xs, v ≠ .list xs) (fuel : Nat) (st : List Frame) (owed : Nat)
+    (hw : WFs utf8 v) (hl : ∀ xs, v ≠ .list xs) (fuel : Nat) (st : List Frame) (owed : Nat)
     (rest : Bytes) (hf : cnt v ≤ fuel) :
     loop utf8 fuel st owed (bs ++ rest) = cont utf8 (deliver v st) (fuel - cnt v) owed rest := by
   have hc : cnt v = 1 := by cases v <;> simp [cnt] <;> exact absurd rfl (hl _)
   obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
-  rw [loop_value (readOne_scalar utf8 I owed v bs rest h hw hl), hc]
+  rw [loop_value (readOne_scalar utf8 I st.length owed v bs rest h hw hl), hc]
   rfl
 
 theorem encL_nil {I : Bytes → Bool} {b : Bytes} (h : encL I [] = .ok b) : b = [] := by
@@ -455,14 +499,15 @@ middle of.** Decoding `encV v` on top of any stack of open frames, with `owed`
 siblings still to come in `rest`, consumes exactly those bytes and hands exactly
 `v` to the innermost frame. -/
 theorem loop_enc (utf8 I : Bytes → Bool) : ∀ (v : Val) (bs : Bytes), encV I v = .ok bs →
-    WF utf8 v → ∀ (fuel : Nat) (st : List Frame) (owed : Nat) (rest : Bytes), cnt v ≤ fuel →
-    4 * owed ≤ rest.length →
+    WFs utf8 v → ∀ (fuel : Nat) (st : List Frame) (owed : Nat) (rest : Bytes), cnt v ≤ fuel →
+    4 * owed ≤ rest.length → st.length + lvl v ≤ MAX_VALUE_NESTING →
     loop utf8 fuel st owed (bs ++ rest) = cont utf8 (deliver v st) (fuel - cnt v) owed rest
-  | .list xs, bs, h, hw, fuel, st, owed, rest, hf, ho => by
+  | .list xs, bs, h, hw, fuel, st, owed, rest, hf, ho, hd => by
     obtain ⟨hlt, b, hb, rfl⟩ := encV_list h
     have hlen := (encL_len I xs b hb).2
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by simp [cnt] at hf; omega⟩
-    have hr := readOne_list utf8 owed xs b rest hlt hlen ho
+    simp only [lvl] at hd
+    have hr := readOne_list utf8 st.length owed xs b rest (by omega) hlt hlen ho
     cases xs with
     | nil =>
       simp only [List.length_nil, ite_true] at hr ⊢
@@ -472,60 +517,62 @@ theorem loop_enc (utf8 I : Bytes → Bool) : ∀ (v : Val) (bs : Bytes), encV I 
       simp only [List.length_cons, Nat.add_one_ne_zero, ite_false] at hr ⊢
       rw [loop_opened hr]
       have := loopL_enc utf8 I (x :: xs') b hb hw (by simp) [] f st owed rest
-        (by simp only [cnt] at hf; omega) ho
+        (by simp only [cnt] at hf; omega) ho (by omega)
       simp only [List.length_cons] at this
       rw [this]
       simp only [List.nil_append, cnt]
       congr 1
       omega
-  | .null, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .null, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .bool _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .bool _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .int _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .int _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .float _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .float _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .str _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .str _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .map _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .map _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .node _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .node _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .rel _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .rel _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .path _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .path _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .vecf32 _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .vecf32 _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .point _ _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .point _ _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .datetime _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .datetime _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .date _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .date _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .time _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .time _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
-  | .duration _, bs, h, hw, fuel, st, owed, rest, hf, _ =>
+  | .duration _, bs, h, hw, fuel, st, owed, rest, hf, _, _ =>
     scalar_step utf8 I _ bs h hw (by intro _ h; cases h) fuel st owed rest hf
 
 /-- The frame half: the children of a non-empty list, read on top of the frame
 that is waiting for them (which owes `xs.length - 1` beyond the one being read),
 close that frame into exactly the list. -/
 theorem loopL_enc (utf8 I : Bytes → Bool) : ∀ (xs : List Val) (bs : Bytes), encL I xs = .ok bs →
-    WFL utf8 xs → xs ≠ [] → ∀ (items : List Val) (fuel : Nat) (st : List Frame) (owed : Nat)
+    WFsL utf8 xs → xs ≠ [] → ∀ (items : List Val) (fuel : Nat) (st : List Frame) (owed : Nat)
     (rest : Bytes), cntL xs ≤ fuel → 4 * owed ≤ rest.length →
+    st.length + 1 + lvlL xs ≤ MAX_VALUE_NESTING →
     loop utf8 fuel (⟨items, xs.length⟩ :: st) (owed + (xs.length - 1)) (bs ++ rest) =
       cont utf8 (deliver (.list (items ++ xs)) st) (fuel - cntL xs) owed rest
-  | [], _, _, _, hne, _, _, _, _, _, _, _ => absurd rfl hne
-  | x :: xs', bs, h, hw, _, items, fuel, st, owed, rest, hf, ho => by
+  | [], _, _, _, hne, _, _, _, _, _, _, _, _ => absurd rfl hne
+  | x :: xs', bs, h, hw, _, items, fuel, st, owed, rest, hf, ho, hd => by
     obtain ⟨a, b', ha, hb', rfl⟩ := encL_cons h
-    simp only [WFL] at hw
+    simp only [WFsL] at hw
     simp only [cntL] at hf
+    simp only [lvlL] at hd
     have hb'l := (encL_len I xs' b' hb').2
     rw [List.append_assoc, List.length_cons, Nat.add_sub_cancel,
       loop_enc utf8 I x a ha hw.1 fuel _ (owed + xs'.length) (b' ++ rest) (by omega)
-        (by simp only [List.length_append]; omega)]
+        (by simp only [List.length_append]; omega) (by simp only [List.length_cons]; omega)]
     simp only [deliver, Nat.add_one_ne_zero, ite_false, Nat.add_sub_cancel]
     cases xs' with
     | nil =>
@@ -535,7 +582,7 @@ theorem loopL_enc (utf8 I : Bytes → Bool) : ∀ (xs : List Val) (bs : Bytes), 
       simp only [List.length_cons, Nat.zero_lt_succ, ite_true, cont, gt_iff_lt]
       simp only [show ¬(owed + (ys.length + 1) = 0) by omega, ↓reduceIte]
       have := loopL_enc utf8 I (y :: ys) b' hb' hw.2 (by simp) (items ++ [x]) (fuel - cnt x) st
-        owed rest (by simp only [cntL] at hf ⊢; omega) ho
+        owed rest (by simp only [cntL] at hf ⊢; omega) ho (by omega)
       simp only [List.length_cons, Nat.add_sub_cancel] at this
       rw [show owed + (ys.length + 1) - 1 = owed + ys.length by omega, this]
       simp only [List.append_assoc, List.singleton_append, cntL]
@@ -547,13 +594,15 @@ end
 consumes exactly the encoding, returns exactly `v` — bit-for-bit, since every
 float is its bit pattern — and leaves `rest` untouched, so the next field
 parses from the right offset. Still true with the whole-stack guard: an honest
-encoding always has the bytes every open frame owes. -/
+encoding always has the bytes every open frame owes. Since #4471 `WF` includes
+`lvl v ≤ MAX_VALUE_NESTING`: a deeper list is refused (`nest_decodes_iff`), and no
+primary builds one (`check_nesting`, proofs/core `FalkorCore.Nest`). -/
 theorem decodeV_encV (utf8 I : Bytes → Bool) (v : Val) (bs rest : Bytes)
     (h : encV I v = .ok bs) (hw : WF utf8 v) :
     decodeV utf8 (bs ++ rest) = .ok (v, rest) := by
   have hl := encV_len I v bs h
   unfold decodeV
-  rw [loop_enc utf8 I v bs h hw _ [] 0 rest (by simp; omega) (by simp)]
+  rw [loop_enc utf8 I v bs h hw.1 _ [] 0 rest (by simp; omega) (by simp) (by simpa using hw.2)]
   simp [deliver, cont]
 
 /-! ## Hostile input: no panic, no over-read, the fuel never runs out -/
@@ -574,14 +623,15 @@ theorem f32_noPanic : NoPanic f32 := bind_noPanic (rdU_noPanic 4) (fun _ => pure
 theorem i64_noPanic : NoPanic i64 := bind_noPanic (rdU_noPanic 8) (fun _ => pure_noPanic _)
 
 /-- Everything after `read_one`'s tag, as one function of the tag. -/
-def readBody (utf8 : Bytes → Bool) (owed t : Nat) : R Step :=
+def readBody (utf8 : Bytes → Bool) (depth owed t : Nat) : R Step :=
   if t = T_NULL then pure (.value .null)
   else if t = T_BOOL then do let b ← u8; pure (.value (.bool (b ≠ 0)))
   else if t = T_INT64 then do let x ← i64; pure (.value (.int x))
   else if t = T_DOUBLE then do let x ← i64; pure (.value (.float x))
   else if t = T_STRING ∨ t = T_ISTRING then do
     let s ← rString utf8; pure (.value (.str s))
-  else if t = T_ARRAY then do
+  else if t = T_ARRAY then
+    if MAX_VALUE_NESTING ≤ depth then fail .tooDeep else do
     let n ← u32
     let _ ← guardCount (n + owed) MIN_VALUE_BYTES
     if n = 0 then pure (.value (.list []))
@@ -600,7 +650,8 @@ def readBody (utf8 : Bytes → Bool) (owed t : Nat) : R Step :=
   else if t = T_DURATION then do let x ← i64; pure (.value (.duration x))
   else fail (.badValueType t)
 
-theorem readOne_eq (utf8 : Bytes → Bool) (owed : Nat) : readOne utf8 owed = (u32 >>= readBody utf8 owed) := rfl
+theorem readOne_eq (utf8 : Bytes → Bool) (depth owed : Nat) :
+    readOne utf8 depth owed = (u32 >>= readBody utf8 depth owed) := rfl
 
 /-- The three hostile-input properties at once: only consumes a prefix, never
 panics, never reports running out of fuel (the reader has no fuel of its own). -/
@@ -635,7 +686,7 @@ theorem good_readN {m : R α} (hm : Good m) : ∀ n, Good (readN n m)
 theorem good_f32 : Good f32 := good_bind (good_rdU 4) (fun _ => good_pure _)
 theorem good_i64 : Good i64 := good_bind (good_rdU 8) (fun _ => good_pure _)
 
-theorem good_readBody (utf8 : Bytes → Bool) (owed t : Nat) : Good (readBody utf8 owed t) := by
+theorem good_readBody (utf8 : Bytes → Bool) (depth owed t : Nat) : Good (readBody utf8 depth owed t) := by
   have gv : ∀ {α} (m : R α) (k : α → Val), Good m → Good (m >>= fun x => pure (Step.value (k x))) :=
     fun m k hm => good_bind hm (fun _ => good_pure _)
   unfold readBody
@@ -644,24 +695,24 @@ theorem good_readBody (utf8 : Bytes → Bool) (owed t : Nat) : Good (readBody ut
     (good_ite (good_fail (by decide) (by decide)) (good_ite ?_ (good_ite ?_
     (good_ite (gv _ _ good_i64) (good_ite (gv _ _ good_i64) (good_ite (gv _ _ good_i64)
     (good_ite (gv _ _ good_i64) (good_fail (by intro h; cases h) (by intro h; cases h))))))))))))))
-  · exact good_bind (good_rdU 4) (fun _ => good_bind (good_guard _ _)
-      (fun _ => good_ite (good_pure _) (good_pure _)))
+  · exact good_ite (good_fail (by decide) (by decide)) (good_bind (good_rdU 4)
+      (fun _ => good_bind (good_guard _ _) (fun _ => good_ite (good_pure _) (good_pure _))))
   · exact good_bind good_f32 (fun _ => good_bind good_f32 (fun _ => good_pure _))
   · exact good_bind (good_rdU 4) (fun _ => good_bind (good_guard _ _)
       (fun _ => good_bind (good_readN good_f32 _) (fun _ => good_pure _)))
 
-theorem good_readOne (utf8 : Bytes → Bool) (owed : Nat) : Good (readOne utf8 owed) := by
-  rw [readOne_eq]; exact good_bind (good_rdU 4) (good_readBody utf8 owed)
+theorem good_readOne (utf8 : Bytes → Bool) (depth owed : Nat) : Good (readOne utf8 depth owed) := by
+  rw [readOne_eq]; exact good_bind (good_rdU 4) (good_readBody utf8 depth owed)
 
 /-- `read_one` consumes at least its 4-byte tag, and only ever a prefix. -/
-theorem readOne_progress {utf8 : Bytes → Bool} {owed : Nat} {r : Bytes} {s : Step} {r' : Bytes}
-    (h : readOne utf8 owed r = .ok (s, r')) : ∃ pre, r = pre ++ r' ∧ 4 ≤ pre.length := by
+theorem readOne_progress {utf8 : Bytes → Bool} {depth owed : Nat} {r : Bytes} {s : Step} {r' : Bytes}
+    (h : readOne utf8 depth owed r = .ok (s, r')) : ∃ pre, r = pre ++ r' ∧ 4 ≤ pre.length := by
   rw [readOne_eq] at h
   simp only [bind_apply, u32, rdU, take] at h
   by_cases hl : r.length < 4
   · simp [hl] at h
   · simp only [hl, ite_false, pure_apply] at h
-    obtain ⟨p, hp⟩ := (good_readBody utf8 owed _).1 _ _ _ h
+    obtain ⟨p, hp⟩ := (good_readBody utf8 depth owed _).1 _ _ _ h
     refine ⟨r.take 4 ++ p, ?_, ?_⟩
     · rw [List.append_assoc, ← hp, List.take_append_drop]
     · simp; omega
@@ -698,10 +749,11 @@ theorem ends_array (owed : Nat) :
       · cases h; intro n hn; cases hn
       · cases h; intro n hn; cases hn; simp [MIN_VALUE_BYTES] at hb; constructor <;> omega
 
-theorem ends_readBody (utf8 : Bytes → Bool) (owed t : Nat) : Ends owed (readBody utf8 owed t) := by
+theorem ends_readBody (utf8 : Bytes → Bool) (depth owed t : Nat) :
+    Ends owed (readBody utf8 depth owed t) := by
   unfold readBody
   refine ends_ite (ends_pure_value _ _) (ends_ite (ends_value _ _ _) (ends_ite (ends_value _ _ _)
-    (ends_ite (ends_value _ _ _) (ends_ite (ends_value _ _ _) (ends_ite (ends_array _)
+    (ends_ite (ends_value _ _ _) (ends_ite (ends_value _ _ _) (ends_ite (ends_ite (ends_fail _ _) (ends_array _))
     (ends_ite (ends_fail _ _) (ends_ite ?_ (ends_ite ?_
     (ends_ite (ends_value _ _ _) (ends_ite (ends_value _ _ _) (ends_ite (ends_value _ _ _)
     (ends_ite (ends_value _ _ _) (ends_fail _ _)))))))))))))
@@ -725,13 +777,14 @@ theorem ends_readBody (utf8 : Bytes → Bool) (owed t : Nat) : Ends owed (readBo
 /-- A frame is only opened for a count that is non-zero and that the bytes
 still unread could hold at four bytes per child *together with* the `owed`
 siblings: this is the bound on each `ThinVec::with_capacity(n)` (`value.rs`). -/
-theorem readOne_opened_bound {utf8 : Bytes → Bool} {owed : Nat} {r : Bytes} {n : Nat} {r' : Bytes}
-    (h : readOne utf8 owed r = .ok (.opened n, r')) : 1 ≤ n ∧ 4 * (n + owed) ≤ r'.length := by
+theorem readOne_opened_bound {utf8 : Bytes → Bool} {depth owed : Nat} {r : Bytes} {n : Nat}
+    {r' : Bytes} (h : readOne utf8 depth owed r = .ok (.opened n, r')) :
+    1 ≤ n ∧ 4 * (n + owed) ≤ r'.length := by
   rw [readOne_eq] at h
   simp only [bind_apply] at h
   split at h
   · cases h
-  · exact ends_readBody utf8 owed _ _ _ _ h n rfl
+  · exact ends_readBody utf8 depth owed _ _ _ _ h n rfl
 
 /-- Every open frame is waiting on at least one child. -/
 def FramesOk (st : List Frame) : Prop := ∀ f ∈ st, 1 ≤ f.left
@@ -774,7 +827,7 @@ theorem loop_noPanic (utf8 : Bytes → Bool) :
   | fuel + 1, st, owed, r, hst, ho => by
     simp only [loop]
     split
-    · rename_i e he; intro h; cases h; exact (good_readOne utf8 owed).2.1 r he
+    · rename_i e he; intro h; cases h; exact (good_readOne utf8 _ owed).2.1 r he
     · rename_i n r' hr
       have hn := (readOne_opened_bound hr).1
       apply loop_noPanic utf8 fuel _ _ r'
@@ -801,7 +854,7 @@ theorem loop_fuel_enough (utf8 : Bytes → Bool) :
   | fuel + 1, st, owed, r, h => by
     simp only [loop]
     split
-    · rename_i e he; intro hh; cases hh; exact (good_readOne utf8 owed).2.2 r he
+    · rename_i e he; intro hh; cases hh; exact (good_readOne utf8 _ owed).2.2 r he
     · rename_i n r' hr
       obtain ⟨p, rfl, hp⟩ := readOne_progress hr
       exact loop_fuel_enough utf8 fuel _ _ r' (by simp at h; omega)
@@ -923,15 +976,15 @@ theorem encV_nest (I : Bytes → Bool) : ∀ d, encV I (nest d) =
     simp only [nest, encV, List.length_singleton, encL, encV_nest I d]
     simp [List.replicate_succ]
 
-theorem nest_wf (utf8 : Bytes → Bool) : ∀ d, WF utf8 (nest d)
+theorem nest_wfs (utf8 : Bytes → Bool) : ∀ d, WFs utf8 (nest d)
   | 0 => trivial
-  | d + 1 => by simp only [nest, WF, WFL]; exact ⟨nest_wf utf8 d, trivial⟩
+  | d + 1 => by simp only [nest, WFs, WFsL]; exact ⟨nest_wfs utf8 d, trivial⟩
 
-/-- **Depth is unbounded and costs eight bytes a level**: the decoder returns
-a value `d` deep from `8d + 4` bytes, for every `d`. The decode itself is
-iterative (`value.rs`), but `Value` is recursive and its `Drop` is not,
-so this is the input that overflows the stack *after* a successful decode —
-see `README.md`, `hostile_deep_nesting_*`. -/
+theorem lvl_nest : ∀ d, lvl (nest d) = d
+  | 0 => rfl
+  | d + 1 => by simp [nest, lvl, lvlL, lvl_nest d]
+
+/-- `nest d` encodes to `8d + 4` bytes. -/
 theorem nest_bytes_length : ∀ d,
     ((List.replicate d (w32 T_ARRAY ++ w32 1)).flatten ++ w32 T_NULL).length = 8 * d + 4
   | 0 => rfl
@@ -941,11 +994,44 @@ theorem nest_bytes_length : ∀ d,
     simp only [w32, le_length] at this ⊢
     omega
 
-theorem nest_decodes (utf8 : Bytes → Bool) (d : Nat) :
-    ∃ bs, bs.length = 8 * d + 4 ∧ decodeV utf8 bs = .ok (nest d, []) := by
-  refine ⟨_, nest_bytes_length d, ?_⟩
-  have := decodeV_encV utf8 (fun _ => false) (nest d) _ [] (encV_nest _ d) (nest_wf utf8 d)
-  simpa using this
+/-- `nest j`'s encoding read on top of `st`, which already holds `st.length` open
+frames: if the two together pass the cap, the array that crosses it is refused. -/
+theorem loop_nest_deep (utf8 : Bytes → Bool) : ∀ (j fuel : Nat) (st : List Frame),
+    MAX_VALUE_NESTING < st.length + j → st.length ≤ MAX_VALUE_NESTING → j < fuel →
+    loop utf8 fuel st 0 ((List.replicate j (w32 T_ARRAY ++ w32 1)).flatten ++ w32 T_NULL) =
+      .error .tooDeep
+  | 0, _, _, h1, h2, _ => by omega
+  | j + 1, fuel, st, h1, h2, h3 => by
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+    simp only [List.replicate_succ, List.flatten_cons, List.append_assoc]
+    by_cases hs : MAX_VALUE_NESTING ≤ st.length
+    · simp only [loop, readOne_tooDeep utf8 st.length 0 _ hs]
+    · have hl := nest_bytes_length j
+      have hr := readOne_list utf8 st.length 0 [Val.null]
+        ((List.replicate j (w32 T_ARRAY ++ w32 1)).flatten ++ w32 T_NULL) [] (by omega)
+        (by decide) (by simp only [List.length_singleton]; omega) (by simp)
+      simp only [List.length_singleton, List.append_nil, List.append_assoc, Nat.one_ne_zero,
+        ite_false] at hr
+      rw [loop_opened hr]
+      exact loop_nest_deep utf8 j f _ (by simp only [List.length_cons]; omega)
+        (by simp only [List.length_cons]; omega) (by omega)
+
+/-- **The depth cap is exact** (#4471): `nest d`, `d` lists around a NULL, decodes
+from its `8d + 4` bytes exactly when `d ≤ MAX_VALUE_NESTING`, and is refused with
+`TooDeep` otherwise. Before #4471 every depth decoded (and dropping the result
+recursed `d` deep). -/
+theorem nest_decodes_iff (utf8 : Bytes → Bool) (d : Nat) :
+    decodeV utf8 ((List.replicate d (w32 T_ARRAY ++ w32 1)).flatten ++ w32 T_NULL) =
+      if d ≤ MAX_VALUE_NESTING then .ok (nest d, []) else .error .tooDeep := by
+  split
+  · rename_i hd
+    have := decodeV_encV utf8 (fun _ => false) (nest d) _ [] (encV_nest _ d)
+      ⟨nest_wfs utf8 d, by rw [lvl_nest]; exact hd⟩
+    simpa using this
+  · rename_i hd
+    unfold decodeV
+    exact loop_nest_deep utf8 d _ [] (by simp; omega) (by simp)
+      (by rw [nest_bytes_length]; omega)
 
 /-- The capacities `loop` asks for, turn by turn: `n` for every
 `Frame::List` it pushes (`ThinVec::with_capacity(n)`, `value.rs`). A
@@ -953,7 +1039,7 @@ mirror of `loop` that records instead of building. -/
 def capTrace (utf8 : Bytes → Bool) : Nat → List Frame → Nat → Bytes → List Nat
   | 0, _, _, _ => []
   | fuel + 1, st, owed, r =>
-    match readOne utf8 owed r with
+    match readOne utf8 st.length owed r with
     | .error _ => []
     | .ok (.opened n, r') => n :: capTrace utf8 fuel (⟨[], n⟩ :: st) (owed + (n - 1)) r'
     | .ok (.value v, r') =>
@@ -1030,5 +1116,15 @@ def floatBack (bits : Nat) : Option Nat :=
 #guard floatBack 0x7ff4000000000001 = some 0x7ff4000000000001  -- signalling NaN, payload 1
 #guard floatBack 0xfff8000000000000 = some 0xfff8000000000000  -- negative quiet NaN
 #guard floatBack 0x8000000000000000 = some 0x8000000000000000  -- -0.0
+
+/-- The empty string is always written `T_STRING` (2048), even if the pool oracle claims it is
+interned; a non-empty interned string is written `T_INTERN | T_STRING` (526336). -/
+theorem encV_empty_string_plain (interned : Bytes → Bool) :
+    encV interned (.str []) = .ok (w32 T_STRING ++ wString []) := by
+  simp [encV]
+
+theorem encV_interned_nonempty :
+    encV (fun _ => true) (.str [97]) = .ok (w32 T_ISTRING ++ wString [97]) := by
+  simp [encV]
 
 end FalkorCodec

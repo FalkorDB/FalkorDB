@@ -10,6 +10,7 @@ structure FilterSt (C T : Type) where
   child : C
   tree : T
 
+-- RUST graph/src/runtime/ops/filter.rs `FilterOp::new` [PROVEN] StreamOps.FilterSt.new: filterNew_spec
 def FilterSt.new {C T : Type} (c : C) (t : T) : FilterSt C T := ⟨c, t⟩
 theorem filterNew_spec {C T : Type} (c : C) (t : T) : (FilterSt.new c t).child = c ∧ (FilterSt.new c t).tree = t :=
   ⟨rfl, rfl⟩
@@ -22,6 +23,7 @@ inductive Verdict where
   | bools (mask nulls : List Bool)
   | values (vs : List PV)
 
+-- RUST graph/src/runtime/ops/filter.rs `FilterOp::eval` [PROVEN] StreamOps.filterEval: filterEval_bools, filter_mem, filterEval_empty, filterEval_type_error
 /-- filter.rs over the active rows: keep `true` rows, drop `false`/`null`, error on the
 first non-boolean value; `none` = nothing passes (the caller pulls the next batch). -/
 def filterEval (rows : List Nat) (v : Verdict) : Except String (Option (List Nat)) :=
@@ -62,6 +64,7 @@ theorem filterEval_type_error (r : Nat) (n : String) :
     filterEval [r] (.values [.other n]) = .error s!"Type mismatch: expected Boolean but was {n}" := by
   simp [filterEval, List.zipIdx, Except.map, bind, Except.bind]
 
+-- RUST graph/src/runtime/ops/filter.rs `<FilterOp as Iterator>::next` [PROVEN] StreamOps.filterNext: filterNext_skips
 /-- filter.rs: skip batches where nothing passes; errors propagate. -/
 def filterNext {B : Type} (eval : B → Except String (Option B)) : List (Except String B) → Option (Except String B) × List (Except String B)
   | [] => (none, [])
@@ -89,17 +92,20 @@ structure IpSt (N R : Type) where
   cur : Option N
   argIdx : Nat
 
+-- RUST graph/src/runtime/ops/include_pending.rs `IncludePendingOp::new` [PROVEN] StreamOps.IpSt.new: ipNew_spec
 def IpSt.new {N R : Type} (alias : Nat) : IpSt N R := ⟨alias, none, none, none, [], false, [], none, 0⟩
 
 theorem ipNew_spec {N R : Type} (a : Nat) :
     (IpSt.new a : IpSt N R).deleted = none ∧ (IpSt.new a : IpSt N R).argRows = [] ∧
     (IpSt.new a : IpSt N R).childExhausted = false ∧ (IpSt.new a : IpSt N R).cur = none := ⟨rfl, rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/include_pending.rs `IncludePendingOp::capture_argument` [PROVEN] StreamOps.captureArg: captureArg_spec
 /-- include_pending.rs: snapshot the argument batch's active rows. -/
 def captureArg {N R : Type} (s : IpSt N R) (rows : List R) : IpSt N R := { s with argRows := rows }
 
 theorem captureArg_spec {N R : Type} (s : IpSt N R) (rows : List R) : (captureArg s rows).argRows = rows := rfl
 
+-- RUST graph/src/runtime/ops/include_pending.rs `IncludePendingOp::init_pending_state` [PROVEN] StreamOps.initPending: initPending_spec (#3467: the pending nodes go into the skip-set `extra`); #3751: the pending nodes now also include the committed nodes whose watched attribute was updated (`updatedNodes`): IncludePendingExact.initPending_extra_reads, pendingWith_nothing, includePendingMain_exact / includePendingMain_exact_empty / includePendingMain_exact_any (exact for every pattern, empty included: AllNodeScan under MERGE (n); includePendingMain_empty states what main emits unconditionally; with get_pending_nodes_with_labels modelled in IncludePendingExact.pendingFirst; #3453 fixed by #3467)
 /-- include_pending.rs: deleted / label-removed snapshots; the nodes carrying ALL the pattern's
 labels after the pending changes and gaining one (`get_pending_nodes_with_labels`, #3467) go into the
 skip-set `extra_nodes` — none when some label does not exist yet. `pending_extra` is built later
@@ -136,11 +142,13 @@ theorem initPending_spec {N R : Type} [DecidableEq N] (s : IpSt N R) (ls : List 
         · simp only [List.filterMap_cons, hx', List.length_cons]; have := ih hx; omega
   simp [Nat.ne_of_lt this]
 
+-- RUST graph/src/runtime/ops/include_pending.rs `IncludePendingOp::emit_pending_batch` [PROVEN] StreamOps.pendingRows: includePending_spec
 /-- include_pending.rs: each pending node crossed with every argument row (one empty row
 when there is no argument), the node bound at the alias; `BATCH_SIZE` chunks, resuming. -/
 def pendingRows {N R : Type} (bind : R → N → R) (empty : R) (args : List R) (nodes : List N) : List R :=
   nodes.flatMap fun n => (if args.isEmpty then [empty] else args).map fun r => bind r n
 
+-- RUST graph/src/runtime/ops/include_pending.rs `<IncludePendingOp as Iterator>::next` [PROVEN] StreamOps.childRows (skips deleted, label-removed and `extra` nodes) + endChild (skip-set becomes the emission queue) + pendingRows: includePending_spec, endChild_spec; the PROVEN claim is these per-phase theorems; composed Phase1+Phase2: includePendingMain_exact / _exact_empty / _exact_any (every live node whose effective labels contain the pattern, once; any pattern) is additionally conditional on the same undischarged Pending hypotheses (see init_pending_state) and covers an uncorrelated scan only
 /-- include_pending.rs: child rows whose node is deleted, lost the label this query, or is one of the
 nodes Phase 2 emits itself (`extra`, #3467) are dropped; then the pending nodes follow. -/
 def childRows {N R : Type} [DecidableEq N] (nodeOf : R → Option N) (deleted removed extra : List N) (rows : List R) : List R :=
@@ -184,6 +192,7 @@ def srcPosOf (schema : List String) (yields : List (Nat × Option String)) : Lis
 
 def maskOf (pos : List Nat) : Nat := pos.foldl (fun m p => if p < 32 then m ||| (1 <<< p) else m) 0
 
+-- RUST graph/src/runtime/ops/procedure_call.rs `ProcedureCallOp::new` [PROVEN] StreamOps.pcNew: pcNew_spec (RO refusal, outVars, srcPos length), srcPos_named, srcPos_fallback (unnamed yield / name not a column -> yield position, #3303), maskOf_lt (mask fits u32)
 def pcNew (rtWrite fnWrite : Bool) (schema : List String) (yields : List (Nat × Option String)) : Except String PcCfg :=
   if !rtWrite && fnWrite then .error "graph.RO_QUERY is to be executed only on read-only queries"
   else .ok ⟨yields.map (·.1), srcPosOf schema yields, maskOf (srcPosOf schema yields)⟩
@@ -236,9 +245,11 @@ structure PcSt where
   childExhausted : Bool
   hasChildBatch : Bool
 
+-- RUST graph/src/runtime/ops/procedure_call.rs `ProcedureCallOp::reset_state` [PROVEN] StreamOps.pcReset: pcReset_spec
 def pcReset (_ : PcSt) : PcSt := ⟨none, 0, 0, false, false⟩
 theorem pcReset_spec (s : PcSt) : pcReset s = ⟨none, 0, 0, false, false⟩ := rfl
 
+-- RUST graph/src/runtime/ops/procedure_call.rs `ProcedureCallOp::remap_procedure_batch` [PROVEN] StreamOps.remap: remap_spec
 /-- procedure_call.rs: each output var gets the procedure column at its source position
 (a missing/unbound column becomes all-`Null`); the selection is kept. -/
 def remap {V : Type} (cols : List (Option (List V))) (len : Nat) (nul : V) (outVars srcPos : List Nat) :
@@ -251,6 +262,8 @@ theorem remap_spec {V : Type} (cols : List (Option (List V))) (len : Nat) (nul :
       (ov[k], ((cols[sp[k]]?).bind id).getD (List.replicate len nul)) := by
   simp [remap]
 
+-- RUST graph/src/runtime/ops/procedure_call.rs `ProcedureCallOp::emit_pending_rows` [PROVEN] StreamOps.pcRows: pcRows_ok
+-- RUST graph/src/runtime/ops/procedure_call.rs `<ProcedureCallOp as Iterator>::next` [PROVEN] StreamOps.pcRows: pcRows_ok
 /-- procedure_call.rs: every input row (in order) is followed by one output
 row per procedure result row, merged over the input row. -/
 def pcRows {R P O : Type} (call : R → Except String (List P)) (merge : R → P → O) : List R → Except String (List O)
@@ -267,6 +280,7 @@ theorem pcRows_ok {R P O : Type} (call : R → Except String (List P)) (merge : 
   | nil => rfl
   | cons r rs ih => simp [pcRows, hf, ih, bind, Except.bind, pure, Except.pure]
 
+-- RUST graph/src/runtime/ops/procedure_call.rs `ProcedureCallOp::next_input_row` [PROVEN] StreamOps.nextInput: nextInput_ok
 /-- procedure_call.rs: walk the active rows of the current child batch, then pull the
 next child batch; a child error is returned; exhaustion is sticky. -/
 def nextInput {B : Type} (active : B → List Nat) : List (Except String B) → List (Except String Nat)

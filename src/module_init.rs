@@ -31,8 +31,15 @@ use crate::config::{
     apply_module_args, get_thread_count, normalize_node_creation_buffer,
 };
 use crate::graph_core::RedisBuildHost;
-use crate::graph_core::rename_graph;
-use crate::redis_type::on_persistence;
+use crate::graph_core::{
+    GRAPH_REGISTRY, ThreadedGraph, graph_id, name_is_shared, relocate_graph, selected_db,
+    swap_graph_dbs, unregister_flushed_graphs,
+};
+use crate::graph_registry::{DbKey, KeyName};
+use crate::redis_type::{
+    GRAPH_TYPE, delete_stale_virtual_keys, finalize_pending_graphs, on_persistence,
+};
+use crate::serializers::DECODE_STATE;
 use crate::telemetry;
 use arcstr::ArcStr;
 use graph::graph::constraint::ConstraintStatus;
@@ -52,6 +59,7 @@ use valkey_module::{
     Context, ContextFlags, InfoContext, REDISMODULE_OK, RedisModule_Alloc, RedisModule_Calloc,
     RedisModule_Free, RedisModule_Realloc, RedisModule_SubscribeToServerEvent, RedisModuleCtx,
     RedisModuleEvent, Status, ValkeyString, basic_info_command_handler, logging::log_warning, raw,
+    raw::ModuleOptions,
 };
 
 /// Redis event ID for FlushDB event (database flush/clear).
@@ -86,6 +94,11 @@ static RedisModuleEvent_ReplicaChange: RedisModuleEvent = RedisModuleEvent { id:
 ///   allocations are reported as leaks at process exit.
 #[allow(non_upper_case_globals)]
 static RedisModuleEvent_Shutdown: RedisModuleEvent = RedisModuleEvent { id: 5, dataver: 1 };
+
+/// Redis event ID for SWAPDB (REDISMODULE_EVENT_SWAPDB, 11 in redismodule.h; Valkey keeps the
+/// same value). The module bindings do not export the constant.
+#[allow(non_upper_case_globals)]
+static RedisModuleEvent_SwapDB: RedisModuleEvent = RedisModuleEvent { id: 11, dataver: 1 };
 
 /// Subevent: this instance is now a master.
 const REDISMODULE_EVENT_REPLROLECHANGED_NOW_MASTER: u64 = 0;
@@ -128,9 +141,9 @@ unsafe extern "C" fn on_fork_child() {
         return;
     }
 
-    let registry = crate::graph_core::GRAPH_REGISTRY.lock();
-    for graph_arc in registry.values() {
-        let tg: &crate::graph_core::ThreadedGraph = unsafe { &*graph_arc.data_ptr() };
+    let registry = GRAPH_REGISTRY.lock();
+    for (_, graph) in registry.iter() {
+        let tg: &ThreadedGraph = unsafe { &*graph.data_ptr() };
         let graph = tg.graph.read();
         if !graph.is_synced() {
             std::process::abort();
@@ -227,6 +240,12 @@ pub fn graph_init(
         ctx.log_warning(&err);
         return Status::Err;
     }
+    // A graph value that ends early (a cut RESTORE payload or dump.rdb, a
+    // replica sync dropped mid-transfer) reaches the load callback as an IO
+    // error, which refuses the key, instead of panicking the server. C sets
+    // the same option. Redis also needs it from every module type before a
+    // replica configured for diskless load reads the sync from the socket.
+    ctx.set_module_options(ModuleOptions::HANDLE_IO_ERRORS);
     unsafe {
         // Disable OpenMP's pthread_atfork handlers. Without this, the
         // libomp atfork child handler crashes (SIGSEGV in __kmpc_set_lock)
@@ -449,11 +468,25 @@ pub fn graph_init(
     unsafe {
         let res = raw::RedisModule_SubscribeToKeyspaceEvents.unwrap()(
             ctx.ctx,
-            4, // REDISMODULE_NOTIFY_GENERIC (covers RENAME)
+            4, // REDISMODULE_NOTIFY_GENERIC (covers RENAME and MOVE)
             Some(on_keyspace_event),
         );
         if res != REDISMODULE_OK as c_int {
             eprintln!("FalkorDB: failed to subscribe to keyspace events: code {res}");
+            return Status::Err;
+        }
+    }
+
+    // SWAPDB moves every key of two databases at once and fires no keyspace
+    // event; the registry follows it here.
+    unsafe {
+        let res = RedisModule_SubscribeToServerEvent.unwrap()(
+            ctx.ctx,
+            RedisModuleEvent_SwapDB,
+            Some(on_swapdb),
+        );
+        if res != REDISMODULE_OK as c_int {
+            eprintln!("FalkorDB: failed to subscribe to swapdb events: code {res}");
             return Status::Err;
         }
     }
@@ -505,15 +538,20 @@ extern "C" fn info_func(
     }
 }
 
-/// Flush event callback. Tells telemetry a flush is under way, so that a graph freed
-/// by it queues no stream deletion (see `telemetry::queue_streams_of_freed_graph`).
+/// Flush event callback: the graphs of a flushed database leave the registry as its
+/// flush starts, see [`unregister_flushed_graphs`].
 unsafe extern "C" fn on_flush(
     _ctx: *mut RedisModuleCtx,
     _eid: RedisModuleEvent,
     subevent: u64,
-    _data: *mut c_void,
+    data: *mut c_void,
 ) {
-    telemetry::set_flush_in_progress(subevent == raw::REDISMODULE_SUBEVENT_FLUSHDB_START);
+    if subevent != raw::REDISMODULE_SUBEVENT_FLUSHDB_START || data.is_null() {
+        return;
+    }
+    let info = unsafe { &*data.cast::<raw::RedisModuleFlushInfo>() };
+    // -1: every database.
+    unregister_flushed_graphs((info.dbnum != -1).then_some(info.dbnum));
 }
 
 /// Shutdown event handler — runs only under `RS_GLOBAL_DTORS` (sanitizer
@@ -574,10 +612,10 @@ unsafe extern "C" fn on_role_change(
 fn enforce_pending_constraints_after_promotion() {
     // Name and graph both: re-announcing needs the key to replicate under, and
     // the registry is the only place the two are paired.
-    let graphs: Vec<(String, _)> = crate::graph_core::GRAPH_REGISTRY
+    let graphs: Vec<(KeyName, _)> = GRAPH_REGISTRY
         .lock()
         .iter()
-        .map(|(name, g)| (name.clone(), g.clone()))
+        .map(|((_, name), graph)| (name.clone(), graph.clone()))
         .collect();
     if graphs.is_empty() {
         return;
@@ -622,14 +660,8 @@ fn enforce_pending_constraints_after_promotion() {
             //   instead of committing into a graph nobody holds.
             //
             // `was_replicated: false` — this node is the master now, so the
-            // settled status is its to announce.
-            // `GRAPH_REGISTRY` is keyed by the Redis key rendered through
-            // `String::from_utf8_lossy`, so these bytes are exact for every key
-            // that is valid UTF-8 -- which includes a key holding a NUL, since
-            // NUL round-trips. A genuinely non-UTF-8 key is the one case the
-            // registry cannot give back verbatim, and that limitation is the
-            // registry's rather than this path's: telemetry, the RDB save and
-            // the virtual-key builder all read the same lossy index.
+            // settled status is its to announce, into the graph's own database
+            // (`attempt_settle` selects it from the registry).
             settle_constraint(&tg, &pending, key.as_bytes(), false);
         }
     });
@@ -650,6 +682,12 @@ unsafe extern "C" fn on_replica_change(
 /// Loading event callback. After a slave finishes a full RDB resync from
 /// the master, drop any virtual keys that came along in the snapshot —
 /// their content has already been merged into the main graph key.
+///
+/// A load that failed still installs every multi-key graph whose keys all
+/// loaded, as it keeps the graphs saved in one key that loaded before the
+/// failure. It leaves no graph it had only begun in `DECODE_STATE`: left
+/// there, the next load of the same graph, a replica's retried sync, took it
+/// for its own first keys and decoded into the half-built one.
 unsafe extern "C" fn on_loading(
     ctx: *mut RedisModuleCtx,
     _eid: RedisModuleEvent,
@@ -659,13 +697,62 @@ unsafe extern "C" fn on_loading(
     if subevent == REDISMODULE_SUBEVENT_LOADING_ENDED
         || subevent == REDISMODULE_SUBEVENT_LOADING_FAILED
     {
-        crate::redis_type::finalize_pending_graphs();
-        unsafe { crate::redis_type::delete_stale_virtual_keys(ctx) };
+        finalize_pending_graphs();
+        unsafe { delete_stale_virtual_keys(ctx) };
+    }
+    if subevent == REDISMODULE_SUBEVENT_LOADING_FAILED {
+        DECODE_STATE.lock().clear();
     }
 }
 
-/// Tracks the old key name during a two-phase RENAME notification.
-static RENAME_OLD_NAME: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+/// Point the registry entry of the graph now stored at `key`, in the database
+/// `ctx` has selected, at that key. Returns where the graph was registered
+/// before, or `None` when the key holds no registered graph: the value, not the
+/// key's name, says whether a graph moved.
+unsafe fn relocate_graph_at_key(
+    ctx: *mut RedisModuleCtx,
+    key: *mut raw::RedisModuleString,
+) -> Option<DbKey> {
+    unsafe {
+        let k = raw::RedisModule_OpenKey.unwrap()(
+            ctx,
+            key,
+            raw::KeyMode::READ.bits() | raw::REDISMODULE_OPEN_KEY_NOTOUCH as i32,
+        );
+        if k.is_null() {
+            return None;
+        }
+        let mut old = None;
+        if raw::RedisModule_ModuleTypeGetType.unwrap()(k) == *GRAPH_TYPE.raw_type.borrow() {
+            let value = raw::RedisModule_ModuleTypeGetValue.unwrap()(k);
+            if !value.is_null() {
+                let graph = &*value.cast::<Arc<parking_lot::RwLock<ThreadedGraph>>>();
+                let mut len: usize = 0;
+                let ptr = raw::RedisModule_StringPtrLen.unwrap()(key, &raw mut len);
+                let name = KeyName::new(std::slice::from_raw_parts(ptr.cast(), len));
+                old = relocate_graph(graph_id(graph), selected_db(&Context::new(ctx)), name);
+            }
+        }
+        raw::RedisModule_CloseKey.unwrap()(k);
+        old
+    }
+}
+
+/// `SWAPDB`: graphs follow their database.
+unsafe extern "C" fn on_swapdb(
+    _ctx: *mut RedisModuleCtx,
+    _eid: RedisModuleEvent,
+    _subevent: u64,
+    data: *mut c_void,
+) {
+    if data.is_null() {
+        return;
+    }
+    let info = unsafe { &*data.cast::<raw::RedisModuleSwapDbInfo>() };
+    swap_graph_dbs(info.dbnum_first, info.dbnum_second);
+    // Cleanup queued for a graph freed before the swap names the database it left.
+    telemetry::swap_queued_stream_dbs(info.dbnum_first, info.dbnum_second);
+}
 
 /// Keyspace event callback for handling graph key renames.
 /// Redis RENAME fires two sequential events on the same thread:
@@ -681,36 +768,49 @@ unsafe extern "C" fn on_keyspace_event(
         .to_str()
         .unwrap_or("");
 
-    let mut key_len: usize = 0;
-    let key_ptr = unsafe { raw::RedisModule_StringPtrLen.unwrap()(key, &raw mut key_len) };
-    let key_bytes = unsafe { std::slice::from_raw_parts(key_ptr.cast(), key_len) };
-    // Lossy rather than rejected: a Redis key name is arbitrary bytes, and every other
-    // producer of a registry name converts the same lossy way — `register_graph` off
-    // `ValkeyString::to_string`, the virtual-key builder and `graph_rdb_save` off
-    // `String::from_utf8_lossy`. Bailing out here left a renamed non-UTF-8 graph
-    // (`test_binary_key_name_scan_skip` keeps one under `\xc3\x28...`) with a stale
-    // registry entry under the key it no longer occupies.
-    let key_name = String::from_utf8_lossy(key_bytes);
-
     match event_str {
-        "rename_from" => {
-            // Keys, not names: `GRAPH_REGISTRY` is the module's index of the *keyspace*
-            // — `graph_rdb_save`, the virtual-key builder and the telemetry flusher all
-            // open a Redis key by the name they find there — so a rename has to re-key
-            // it to the key bytes Redis itself now holds. Truncating here left the
-            // registry naming `c` for a graph living at `c\0d`, which reads back as no
-            // graph at all: telemetry dropped its entries and an RDB save persisted the
-            // empty virtual-key placeholders as junk keys.
-            *RENAME_OLD_NAME.lock() = Some(key_name.to_string());
+        // Nothing to do on `rename_from`: the old name comes from the registry entry
+        // `rename_to` finds by the renamed value.
+        #[allow(
+            clippy::match_same_arms,
+            reason = "the arm documents why these events are deliberately ignored"
+        )]
+        "rename_from" | "move_from" => {
+            // (`move_from`: the event reaches every key that moves, and whether the key
+            // is a graph is decided by its value, which `move_to` can open.)
         }
         "rename_to" => {
-            let old = RENAME_OLD_NAME.lock().take();
-            if let Some(old_name) = old {
-                rename_graph(&old_name, &key_name);
+            // Keys, not names: the registry entry is the module's record of where
+            // the graph is in the *keyspace* — `graph_rdb_save`, the virtual-key
+            // builder and the telemetry flusher all open a Redis key by the name
+            // they find there — so it has to follow the key bytes Redis itself
+            // now holds. Found through the value now at the new key, which is
+            // exact even when another database holds a graph of the old name.
+            //
+            // The stream, in contrast, is named after the *graph*, and
+            // `telemetry::stream_name` truncates to it. Only a graph has one: the event
+            // reaches every key that is renamed, and `telemetry{k}` of a plain key `k`
+            // is nobody's history.
+            if let Some((db, old_name)) = unsafe { relocate_graph_at_key(ctx, key) }
+                && !name_is_shared(db, &old_name)
+            {
+                telemetry::delete_stream_if_stream(&Context::new(ctx), &old_name);
+            }
+        }
+        "move_to" => {
+            // `ctx` has the destination database selected. A graph that moved
+            // leaves its history behind: the stream is named after the graph and
+            // lives in the graph's database, and a graph created at the old place
+            // under the same name must not append to it. The registry entry, found
+            // by the value now at the destination, says exactly where the graph
+            // was; a plain key, or a graph the registry does not know, has no
+            // entry and nothing is deleted.
+            if let Some((src_db, src_name)) = unsafe { relocate_graph_at_key(ctx, key) } {
                 let context = Context::new(ctx);
-                // The stream, in contrast, is named after the *graph*, and
-                // `telemetry::stream_name` truncates to it.
-                telemetry::delete_stream(&context, &old_name);
+                let dst_db = selected_db(&context);
+                if src_db != dst_db && !name_is_shared(src_db, &src_name) {
+                    unsafe { telemetry::delete_stream_in_db(&context, src_db, &src_name) };
+                }
             }
         }
         _ => {}

@@ -12,7 +12,7 @@ discharges them all: `reach_twf` gives `TWF`, `reach_valid` / `reach_fits` give 
 * `reach_new_spec`, `reach_range_yields`, `reach_PageTree_range_yields`, `reach_PageTree_point_yields`,
   `reach_rs_yields_spec`: the cursor theorems with `TWF` replaced by `4 ≤ B → Reach B t`.
 * `PageOpsOK b`: a leaf page is `Valid` of some tuple list, under 4 GiB, and every page op of
-  `str_leaf.rs` / `page.rs` meets its spec on it (one field per COVERAGE row), with no `Valid` premise.
+  `str_leaf.rs` / `page.rs` meets its spec on it (one field per coverage row), with no `Valid` premise.
   `reach_pageOps`: every leaf page of a reachable tree is `PageOpsOK`.
   The pages the ops emit are again `Valid` (`StrLeafValid`'s `*_valid`), so the closure holds at page level.
 -/
@@ -20,6 +20,7 @@ discharges them all: `reach_twf` gives `TWF`, `reach_valid` / `reach_fits` give 
 namespace StrTree
 open StrLeaf
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `StrRange::new` [PROVEN] reach_new_spec (StrTreeReachCursor): no TWF premise, over every tree reachable by empty/from_sorted/insert/insert_batch/remove/remove_batch (Reach, reach_twf in StrTreeReach: TInvR via insert_R/insertBatch_R/remove_R/removeBatch_R/fromSorted_R/empty_R; Fits = the writer's 4 GiB expect, carried per step). Page-level theorem: Cur.new: new_spec, descend_new, skipLoop_spec, childIndex_eq_count (StrLeafCursor)
 theorem reach_new_spec {B : Nat} (hB : 4 ≤ B) {t : PageTree} (h : Reach B t) (lo hi : Bound) :
     ∃ ts', Good (Cur.new t.h t.root lo hi) ts' ∧
       ts' = (toList t.h t.root).dropWhile (fun x => keyBeforeLo lo x.1) ∧
@@ -32,16 +33,20 @@ theorem reach_range_yields {B : Nat} (hB : 4 ≤ B) {t : PageTree} (h : Reach B 
       (((toList t.h t.root).filter (fun x => loOK lo x.1 && hiOK hi x.1)).map Prod.snd) :=
   range_yields t.h t.root lo hi (reach_twf hB h)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `PageTree::range` [PROVEN] reach_PageTree_range_yields (StrTreeReachCursor): no TWF premise, over every tree reachable by empty/from_sorted/insert/insert_batch/remove/remove_batch (Reach, reach_twf in StrTreeReach: TInvR via insert_R/insertBatch_R/remove_R/removeBatch_R/fromSorted_R/empty_R; Fits = the writer's 4 GiB expect, carried per step). Page-level theorem: PageTree.range: range_eq, range_yields (StrLeafCursor)
 theorem reach_PageTree_range_yields {B : Nat} (hB : 4 ≤ B) {t : PageTree} (h : Reach B t)
     (lo hi : Bound) :
     (t.range lo hi).Yields (((toList t.h t.root).filter (fun x => loOK lo x.1 && hiOK hi x.1)).map Prod.snd) :=
   t.range_yields lo hi (reach_twf hB h)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `PageTree::point` [PROVEN] reach_PageTree_point_yields (StrTreeReachCursor): no TWF premise, over every tree reachable by empty/from_sorted/insert/insert_batch/remove/remove_batch (Reach, reach_twf in StrTreeReach: TInvR via insert_R/insertBatch_R/remove_R/removeBatch_R/fromSorted_R/empty_R; Fits = the writer's 4 GiB expect, carried per step). Page-level theorem: PageTree.point: point_eq, point_yields (StrLeafCursor)
 theorem reach_PageTree_point_yields {B : Nat} (hB : 4 ≤ B) {t : PageTree} (h : Reach B t)
     (key : Bytes) :
     (t.point key).Yields (((toList t.h t.root).filter (fun x => decide (x.1 = key))).map Prod.snd) :=
   t.point_yields key (reach_twf hB h)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `StrRanges::new` [PROVEN] reach_rs_yields_spec (StrTreeReachCursor): no TWF premise, over every tree reachable by empty/from_sorted/insert/insert_batch/remove/remove_batch (Reach, reach_twf in StrTreeReach: TInvR via insert_R/insertBatch_R/remove_R/removeBatch_R/fromSorted_R/empty_R; Fits = the writer's 4 GiB expect, carried per step). Page-level theorem: Rs.new: rs_yields_spec (StrLeafCursor)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `<StrRanges<BRANCH_MAX> as Iterator>::next` [PROVEN] reach_rs_yields_spec (StrTreeReachCursor): no TWF premise, over every tree reachable by empty/from_sorted/insert/insert_batch/remove/remove_batch (Reach, reach_twf in StrTreeReach: TInvR via insert_R/insertBatch_R/remove_R/removeBatch_R/fromSorted_R/empty_R; Fits = the writer's 4 GiB expect, carried per step). Page-level theorem: Rs.next: rs_yields_aux, rs_yields_spec (StrLeafCursor)
 theorem reach_rs_yields_spec {B : Nat} (hB : 4 ≤ B) {t : PageTree} (h : Reach B t)
     (ranges : List (Bound × Bound)) :
     (Rs.new t ranges).Yields (ranges.flatMap (fun p =>
@@ -123,6 +128,18 @@ theorem fits_leaves : ∀ (h : Nat) (n : SNode), Fits h n → ∀ b ∈ leaves h
     obtain ⟨_, ⟨c, hc, rfl⟩, hxc⟩ := hx
     exact fits_leaves h c (hf c hc) x hxc
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::insert` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: Page::insert (trait): StrLeaf instance insert_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::remove` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: Page::remove (trait): StrLeaf instance remove_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::merge_batch` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: Page::merge_batch (trait): StrLeaf instance mergeBatch_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::remove_batch` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: Page::remove_batch (trait): StrLeaf instance removeBatch_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `StrRange::seek_restart` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with seek of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: Cur.seekRestart: seekRestart_spec, bsearch_spec (StrLeafCursor)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `merge` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: merge: merge_spec, mergeGroups_spec, touched_spec, lessOps_spec, tailOps_spec (StrLeafMerge)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `StrLeaf::added` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: added: added_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `StrLeaf::removed` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: removed: removed_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::insert` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: insertP: insert_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::remove` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: removeP: remove_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::merge_batch` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: mergeBatch: mergeBatch_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::remove_batch` [PROVEN] reach_pageOps (StrTreeReachCursor): every leaf page of a reachable tree is PageOpsOK, i.e. Valid with the matching field of PageOps holding with no premise (pages stay Valid: StrLeafValid *_valid, StrTreeReach reach_valid; combine guards an empty side). Page-level theorem: removeBatch: removeBatch_spec (StrLeafPage)
 /-- **Every leaf page of a reachable tree supports every page op** (`PageOpsOK`). -/
 theorem reach_pageOps {B : Nat} (hB : 4 ≤ B) {t : PageTree} (h : Reach B t) :
     ∀ b ∈ leaves t.h t.root, PageOpsOK b := fun b hb => by

@@ -118,6 +118,7 @@ structure Cur where
   hi : Bound
   done : Bool
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `StrRange::enter` [PROVEN] Cur.enter: enter_spec, PRep_new (StrLeafCursor)
 /-- `StrRange::enter`. -/
 def Cur.enter (c : Cur) (page : List Nat) : Cur :=
   let h := Header.read page
@@ -141,6 +142,7 @@ def nextPageAux : List Frame → List Frame × Option (List Nat)
       (r.1, some r.2)
     else nextPageAux path
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `StrRange::next_page` [PROVEN] Cur.nextPage: nextPage_spec, nextPage_rest, nextPageAux_rest (StrLeafCursor)
 /-- `StrRange::next_page`. -/
 def Cur.nextPage (c : Cur) : Bool × Cur :=
   match nextPageAux c.path with
@@ -210,6 +212,7 @@ def Cur.readGroup (c : Cur) : Cur :=
   { c with at_ := { rest := hd.2, groupsLeft := c.at_.groupsLeft - 1, docsLeft := hd.1.docs, doc := 0,
                     key := c.at_.key.take hd.1.shared ++ hd.1.suffix } }
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `StrRange::load_group` [PROVEN] Cur.loadGroup: loadGroup_spec, load_group_spec (StrLeafCursor)
 /-- `StrRange::load_group`: move to the next page while this one has no group left, then read the next
     group; `false` when the tree is spent. -/
 def Cur.loadGroup (c : Cur) : Bool × Cur :=
@@ -221,10 +224,12 @@ def Cur.loadGroup (c : Cur) : Bool × Cur :=
 termination_by stackWeight c.path
 decreasing_by exact nextPage_weight c c' hn
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `StrRange::skip_group` [PROVEN] Cur.skipGroup: skipGroup_spec (StrLeafCursor)
 /-- `StrRange::skip_group`: read past the current group's docs, then load the next group. -/
 def Cur.skipGroup (c : Cur) : Bool × Cur :=
   Cur.loadGroup { c with at_ := { c.at_ with rest := skipN c.at_.docsLeft c.at_.rest, docsLeft := 0 } }
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `StrRange::past_hi` [PROVEN] Cur.pastHi: pastHi_spec, keyPastHi_included (StrLeafCursor)
 /-- `StrRange::past_hi`. -/
 def Cur.pastHi (c : Cur) : Bool := keyPastHi c.hi c.at_.key
 
@@ -267,6 +272,7 @@ def Cur.readDoc (c : Cur) : Option Nat × Cur :=
   let doc := c.at_.doc + r.1
   (some doc, { c with at_ := { c.at_ with rest := r.2, doc := doc, docsLeft := c.at_.docsLeft - 1 } })
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `<StrRange<BRANCH_MAX> as Iterator>::next` [PROVEN] Cur.next: next_spec, range_yields (StrLeafCursor)
 /-- `Iterator::next` of `StrRange`: the next doc, and the cursor after it. -/
 def Cur.next (c : Cur) : Option Nat × Cur :=
   if c.done then (none, c)
