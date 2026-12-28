@@ -8,6 +8,13 @@ class testGraphCreationFlow(FlowTestsBase):
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+    def create_people_graph(self, name):
+        """a graph for one test: two people, A and B, who each know a C"""
+        graph = self.db.select_graph(name)
+        graph.query("""CREATE (:person {name:'A'})-[:knows]->({name:'C'}),
+                              (:person {name:'B'})-[:knows]->({name:'C'})""")
+        return graph
+
     def test01_create_return(self):
         query = """CREATE (a:person {name:'A'}), (b:person {name:'B'})"""
         result = self.graph.query(query)
@@ -22,11 +29,18 @@ class testGraphCreationFlow(FlowTestsBase):
         assert len(result.result_set) == 1
         assert result.result_set[0][0].properties['name'] == 'B'
 
+        # the LIMIT applies to the returned rows, not to what is created
+        query = """MATCH (src:person)-[e]->(dest) RETURN src.name, type(e), dest.name ORDER BY src.name"""
+        result = self.graph.query(query)
+        assert result.result_set == [['A', 'knows', 'C'], ['B', 'knows', 'C']]
+
     def test02_create_from_prop(self):
+        graph = self.create_people_graph("create_from_prop")
+
         query = """MATCH (p:person)-[e:knows]->()
                    CREATE (c:clone {doublename: p.name + toLower(p.name), source_of: TYPE(e)})
                    RETURN c.doublename, c.source_of ORDER BY c.doublename"""
-        result = self.graph.query(query)
+        result = graph.query(query)
         expected_result = [['Aa', 'knows'], ['Bb', 'knows']]
 
         assert result.labels_added == 1
@@ -80,16 +94,18 @@ class testGraphCreationFlow(FlowTestsBase):
             assert "'a' not defined" in str(e)
 
     def test06_create_project_volatile_value(self):
+        graph = self.create_people_graph("create_project_volatile_value")
+
         # The path e is volatile; verify that it can be projected after entity creation.
         query = """MATCH ()-[e*]->() CREATE (:L) WITH e RETURN 5"""
-        result = self.graph.query(query)
+        result = graph.query(query)
         expected_result = [[5], [5]]
 
         assert result.nodes_created == 2
         assert result.result_set == expected_result
 
         query = """UNWIND [1, 2] AS val WITH collect(val) AS arr CREATE (:L) RETURN arr"""
-        result = self.graph.query(query)
+        result = graph.query(query)
         expected_result = [[[1, 2]]]
 
         assert result.nodes_created == 1

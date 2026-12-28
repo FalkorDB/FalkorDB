@@ -32,17 +32,26 @@ class testGraphBulkInsertFlow(FlowTestsBase):
         cls.port = cls.env.port
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
-    # Run bulk loader script and validate terminal output
-    def test01_run_script(self):
+        # the social graph the tests read; none of them changes it
+        res = cls.load_social_graph(GRAPH_ID)
+        assert res.exit_code == 0, repr(res.exception)
+
+    # Run bulk loader script on the social graph's files
+    @classmethod
+    def load_social_graph(cls, graphname):
         runner = CliRunner()
 
         csv_path = os.path.dirname(os.path.abspath(__file__)) + '/social/bulk_formatted/'
-        res = runner.invoke(bulk_insert, ['--server-url', f"redis://{self.env.host}:{self.port}",
-                                          '--nodes', csv_path + 'Person.csv',
-                                          '--nodes', csv_path + 'Country.csv',
-                                          '--relations', csv_path + 'KNOWS.csv',
-                                          '--relations', csv_path + 'VISITED.csv',
-                                          GRAPH_ID])
+        return runner.invoke(bulk_insert, ['--server-url', f"redis://{cls.env.host}:{cls.port}",
+                                           '--nodes', csv_path + 'Person.csv',
+                                           '--nodes', csv_path + 'Country.csv',
+                                           '--relations', csv_path + 'KNOWS.csv',
+                                           '--relations', csv_path + 'VISITED.csv',
+                                           graphname])
+
+    # Run bulk loader script and validate terminal output
+    def test01_run_script(self):
+        res = self.load_social_graph("run_script")
 
         # The script should report 27 node creations and 56 edge creations
         assert res.exit_code == 0
