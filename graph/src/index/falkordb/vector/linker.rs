@@ -1,8 +1,8 @@
 //! The rules that choose a list's links (#4030, Design "Algorithm", "Deletes and updates",
 //! "Identical vectors").
 //!
-//! [`Linker`] reads vectors and changes nothing: the writes of one graph (#4315) and the merge's
-//! delete step (#4316) share it.
+//! [`Linker`] reads vectors and changes nothing but its own buffers: the writes of one graph (#4315)
+//! and the merge's delete step (#4316) share it.
 //!
 //! **The robust prune** takes candidates from the closest out, and passes over one that a closer
 //! link covers: one closer to that link than to the list's owner. It makes a pass at 1, then one at
@@ -19,10 +19,15 @@
 //! prune divides distances, and a negated dot product is no distance. It expects normalized vectors,
 //! which both put in one order.
 
-use super::search::Candidate;
+use std::sync::Arc;
+
+use smallvec::SmallVec;
+
+use super::search::{Buffers, Candidate, Scorer, Scoring, expanded};
+use super::search_graph::VectorSearchGraph;
 use crate::graph::attribute_store::AttributeStore;
 use crate::graph::shared_vector::SharedVector;
-use crate::vector_kernels::{Kernel, Metric};
+use crate::vector_kernels::Metric;
 
 /// The prune's second pass, on squared distances: about 1.05 in the Vamana paper's units.
 const ALPHA: f32 = 1.1;
@@ -51,13 +56,16 @@ pub struct WriteOptions {
     pub l_build: usize,
 }
 
-/// The rules that choose links, over the vectors of one version.
-#[derive(Clone, Copy)]
+/// A list of ids on the stack. A record's fits up to M 43 (at most ⌈1.1R⌉ links, and one more
+/// before a prune): a larger M's lists are allocated.
+pub(super) type List = SmallVec<[u64; 96]>;
+
+/// The rules that choose links, over the vectors of one version, and the buffers they work in.
 pub struct Linker<'version> {
-    attributes: &'version AttributeStore,
+    scorer: Scorer<'version>,
     /// The index's, but for the metric, which is the one links are chosen by.
     pub(super) options: WriteOptions,
-    kernel: Kernel,
+    pub(super) buffers: Buffers<'version>,
 }
 
 /// The order `owner`'s list takes equal distances in: a different one for each owner, the same on
@@ -74,14 +82,23 @@ impl<'version> Linker<'version> {
         attributes: &'version AttributeStore,
         options: WriteOptions,
     ) -> Self {
+        Self::with_buffers(attributes, options, Buffers::default())
+    }
+
+    /// [`Self::new`], in the buffers another linker left ([`Buffers::recycled`]).
+    pub(super) fn with_buffers(
+        attributes: &'version AttributeStore,
+        options: WriteOptions,
+        buffers: Buffers<'version>,
+    ) -> Self {
         let metric = match options.metric {
             Metric::Cosine => Metric::Cosine,
             Metric::Euclidean | Metric::Ip => Metric::Euclidean,
         };
         Self {
-            attributes,
+            scorer: Scorer::new(attributes, metric, options.attribute, options.dimension),
             options: WriteOptions { metric, ..options },
-            kernel: Kernel::new(metric),
+            buffers,
         }
     }
 
@@ -91,81 +108,79 @@ impl<'version> Linker<'version> {
     }
 
     pub(super) fn vector(
-        &self,
+        &mut self,
         id: u64,
     ) -> Option<&'version SharedVector> {
-        let WriteOptions {
-            attribute,
-            dimension,
-            ..
-        } = self.options;
-        let mut vector = Vec::with_capacity(1);
-        self.attributes.get_vector_attrs_by_idx_batch_into(
-            &[id],
-            attribute,
-            dimension,
-            &mut vector,
-        );
-        vector[0]
+        self.scorer.vector(id, &mut self.buffers.scoring)
     }
 
-    /// Each of `ids` with its distance from `from`, in order. One with no vector is left out.
+    /// What a new record at `vector` can link to: what the search of `graph` [`expanded`] at L_build,
+    /// by the metric links are chosen by.
+    pub(super) fn expanded(
+        &mut self,
+        graph: &VectorSearchGraph,
+        newer: &[Arc<VectorSearchGraph>],
+        vector: &[f32],
+    ) -> Vec<Candidate<'version>> {
+        let (width, buffers) = (self.options.l_build, &mut self.buffers);
+        expanded(graph, newer, self.scorer, width, vector, buffers)
+    }
+
+    /// Each of `ids` with its distance from `from`, in order. One with no vector is left out. The
+    /// list is the buffers' own: [`Self::prune`] gives it back, or [`Buffers::keep_candidates`].
+    /// One that is dropped is allocated again.
     pub(super) fn candidates(
-        &self,
+        &mut self,
         from: &[f32],
         ids: &[u64],
     ) -> Vec<Candidate<'version>> {
-        let WriteOptions {
-            attribute,
-            dimension,
-            ..
-        } = self.options;
-        self.attributes.prefetch_vectors(ids, attribute, dimension);
-        let mut vectors = Vec::with_capacity(ids.len());
-        self.attributes
-            .get_vector_attrs_by_idx_batch_into(ids, attribute, dimension, &mut vectors);
-        let (ids, vectors): (Vec<u64>, Vec<&SharedVector>) = ids
-            .iter()
-            .zip(vectors)
-            .filter_map(|(&id, vector)| Some((id, vector?)))
-            .unzip();
-        let floats: Vec<&[f32]> = vectors.iter().map(|v| &v[..dimension]).collect();
-        let norms: Vec<f32> = vectors.iter().map(|v| v.squared_norm()).collect();
-        let mut distances = vec![0.0; ids.len()];
-        self.kernel.many(
-            from,
-            self.kernel.squared_norm(from),
-            &floats,
-            &norms,
-            &mut distances,
-        );
-        ids.into_iter()
-            .zip(vectors)
-            .zip(distances)
-            .map(|((id, vector), distance)| Candidate::new(distance, id, vector))
-            .collect()
+        let mut candidates = self.buffers.take_candidates();
+        self.add_candidates(from, ids, &mut candidates);
+        candidates
+    }
+
+    /// Adds [`Self::candidates`] to a list in use.
+    pub(super) fn add_candidates(
+        &mut self,
+        from: &[f32],
+        ids: &[u64],
+        candidates: &mut Vec<Candidate<'version>>,
+    ) {
+        candidates.reserve(ids.len());
+        let from = (from, self.scorer.kernel.squared_norm(from));
+        let scoring = &mut self.buffers.scoring;
+        self.scorer
+            .score(from, ids, scoring, |candidate| candidates.push(candidate));
     }
 
     /// The robust prune: the links of `owner` among `candidates`, distinct ids other than `owner`,
     /// whose distances are from its vector. At most R.
     pub(super) fn prune(
-        &self,
+        &mut self,
         owner: u64,
         mut candidates: Vec<Candidate<'version>>,
-    ) -> Vec<u64> {
-        let dimension = self.options.dimension;
+    ) -> List {
+        let (dimension, pruned_links) = (self.options.dimension, self.pruned_links());
+        let kernel = self.scorer.kernel;
         candidates.sort_unstable_by(|a, b| a.order_with(b, |id| tie_break(owner, id)));
         candidates.truncate(MAX_CANDIDATES);
+        let Buffers {
+            scoring: Scoring { floats, norms, .. },
+            covers,
+            ..
+        } = &mut self.buffers;
         // How much the links each was compared with cover it: the largest of its distance from the
         // owner over its distance from the link. Infinite once it is taken.
-        let mut covers = vec![0.0_f32; candidates.len()];
-        let mut links = Vec::with_capacity(self.pruned_links().min(candidates.len()));
+        covers.clear();
+        covers.resize(candidates.len(), 0.0);
+        let mut links = List::new();
         for alpha in [1.0, ALPHA] {
             // The links this pass took.
-            let (mut floats, mut norms) = (Vec::new(), Vec::new());
-            for (candidate, cover) in candidates.iter().zip(&mut covers) {
-                if links.len() == self.pruned_links() {
-                    return links;
+            floats.clear();
+            norms.clear();
+            for (candidate, cover) in candidates.iter().zip(&mut *covers) {
+                if links.len() == pruned_links {
+                    break;
                 }
                 let vector = &candidate.vector[..dimension];
                 let norm = candidate.vector.squared_norm();
@@ -176,7 +191,7 @@ impl<'version> Linker<'version> {
                     }
                     let mut distances = [0.0; COMPARED_AT_ONCE];
                     let distances = &mut distances[..floats.len()];
-                    self.kernel.many(vector, norm, floats, norms, distances);
+                    kernel.many(vector, norm, floats, norms, distances);
                     for &mut distance in distances {
                         // A copy is covered, the owner's own copies too, whose ratio is 0 / 0.
                         *cover = cover.max(if distance == 0.0 {
@@ -194,6 +209,7 @@ impl<'version> Linker<'version> {
                 }
             }
         }
+        self.buffers.keep_candidates(candidates);
         links
     }
 
@@ -204,35 +220,38 @@ impl<'version> Linker<'version> {
     ///
     /// The owner's list then loses the deleted id and gains these. It is pruned only past its room.
     pub fn repair_links(
-        &self,
+        &mut self,
         linkers: &[u64],
         links: &[u64],
     ) -> Vec<(u64, u64)> {
-        let into_linkers = linkers.iter().flat_map(|&linker| {
+        let mut added = Vec::with_capacity(REPAIR_LINKS * (linkers.len() + links.len()));
+        for &linker in linkers {
             let near = self.closest(linker, links);
-            near.into_iter().map(move |link| (linker, link))
-        });
-        let from_links = links.iter().flat_map(|&link| {
+            added.extend(near.into_iter().map(|link| (linker, link)));
+        }
+        for &link in links {
             let near = self.closest(link, linkers);
-            near.into_iter().map(move |linker| (linker, link))
-        });
-        into_linkers.chain(from_links).collect()
+            added.extend(near.into_iter().map(|linker| (linker, link)));
+        }
+        added
     }
 
     /// One side of [`Self::repair_links`] for one id: the [`REPAIR_LINKS`] of `among` closest to
     /// `to`, closest first, `to` left out. None if `to` has no vector; one with none is left out.
     pub(super) fn closest(
-        &self,
+        &mut self,
         to: u64,
         among: &[u64],
-    ) -> Vec<u64> {
+    ) -> SmallVec<[u64; REPAIR_LINKS]> {
         let Some(vector) = self.vector(to) else {
-            return Vec::new();
+            return SmallVec::new();
         };
         let mut near = self.candidates(vector, among);
         near.retain(|candidate| candidate.id != to);
         near.sort_unstable_by(|a, b| a.order_with(b, |id| tie_break(to, id)));
-        near.iter().take(REPAIR_LINKS).map(|c| c.id).collect()
+        let closest = near.iter().take(REPAIR_LINKS).map(|c| c.id).collect();
+        self.buffers.keep_candidates(near);
+        closest
     }
 }
 
@@ -279,9 +298,10 @@ mod tests {
         owner: u64,
     ) -> Vec<u64> {
         let store = plane(vectors);
-        let linker = Linker::new(&store, options(Metric::Euclidean, 2, m));
+        let mut linker = Linker::new(&store, options(Metric::Euclidean, 2, m));
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
-        linker.prune(owner, linker.candidates(&[0.0, 0.0], &ids))
+        let candidates = linker.candidates(&[0.0, 0.0], &ids);
+        linker.prune(owner, candidates).into_vec()
     }
 
     /// 1 covers 2 by 1.09 and 3 by 1.11, on either side of alpha. No link covers 4 or 5, and 4
@@ -349,7 +369,7 @@ mod tests {
     fn a_repair_links_each_side_to_its_3_closest_on_the_other() {
         let ids = [0, 1, 2, 3, 4, 10, 11, 12, 13, 14];
         let store = plane(&ids.map(|id| (id, [id as f32, 0.0])));
-        let linker = Linker::new(&store, options(Metric::Euclidean, 2, 8));
+        let mut linker = Linker::new(&store, options(Metric::Euclidean, 2, 8));
         let added = linker.repair_links(&[0, 1, 2, 3, 4], &[4, 10, 11, 12, 13, 14]);
         let into_linkers = [0, 1, 2, 3].map(|linker| [4, 10, 11].map(|link| (linker, link)));
         let from_links = [10, 11, 12, 13, 14].map(|link| [4, 3, 2].map(|linker| (linker, link)));
@@ -372,7 +392,7 @@ mod tests {
         let (linkers, links): (Vec<u64>, Vec<u64>) = ((1..=8).collect(), (11..=18).collect());
         let at = |ids: &[u64], x: f32| ids.iter().map(|&id| (id, [x, 0.0])).collect::<Vec<_>>();
         let store = plane(&[at(&linkers, 1.0), at(&links, 2.0)].concat());
-        let linker = Linker::new(&store, options(Metric::Euclidean, 2, 8));
+        let mut linker = Linker::new(&store, options(Metric::Euclidean, 2, 8));
         let added = linker.repair_links(&linkers, &links);
         let (into_linkers, from_links) = added.split_at(8 * REPAIR_LINKS);
         let given: BTreeSet<u64> = into_linkers.iter().map(|pair| pair.1).collect();
@@ -386,8 +406,9 @@ mod tests {
     fn ip_links_are_euclidean() {
         let store = plane(&[(1, [1.0, 0.5]), (2, [2.0, 0.0]), (3, [4.0, 4.0])]);
         let nearest = |metric: Metric| -> u64 {
-            let linker = Linker::new(&store, options(metric, 2, 4));
-            linker.prune(0, linker.candidates(&[1.0, 0.0], &[1, 2, 3]))[0]
+            let mut linker = Linker::new(&store, options(metric, 2, 4));
+            let candidates = linker.candidates(&[1.0, 0.0], &[1, 2, 3]);
+            linker.prune(0, candidates)[0]
         };
         assert_eq!(nearest(Metric::Euclidean), 1);
         assert_eq!(nearest(Metric::Ip), 1);
