@@ -804,6 +804,13 @@ is not steady does not, so a fixed control measures it:
   Constraint 17 compares the candidate's big writes with the baseline's one-writer windows, so
   its drift does too; Target 3's own cost compares the candidate's 1M blocks with its 200k
   blocks.
+- **Each block's own percentiles**: a side's timed row is the mean of its blocks' own p50,
+  p99 or p99.9, not the percentile of its blocks pooled. A steady drift cancels in that mean as
+  it does in the control's; pooled, a side's tail would come from its slowest block, and in
+  A B B A the outer blocks are the candidate's (equal engines whose blocks take 2.0, 2.4, 2.8
+  and 3.2 ms read 3.2 against 2.8 ms pooled, 2.6 against 2.6 block by block). Counts add up
+  across blocks and the longest read is the longest of any. Each block's numbers are in
+  `raw/measures.json`.
 - **Steal**: the server CPUs' steal share from `/proc/stat` through each block, reported.
 
 Every block's control, its halves and the steal are in `raw/measures.json`, with the control's
@@ -848,7 +855,7 @@ control's length and σ, Target 5's drift flag, how many rows drift set aside, t
 blocks and the reader windows' interval.
 
 - One run, no re-run: a check takes 1.5 to 4.5 VM hours, `vector-sift-l2` about 2 h with its alternation and controls (run 50342249493: its Run step 1 h 57 min, the whole workflow run 2 h 1 min). The baseline's 1M runs at 0 workers took 1,014 to 1,079 s per SIFT build or load, and 2,103 to 2,578 s for Cohere's, as #4030 measured. Hence the timeouts: 150 minutes for `vector-sift-cos`, 210 for `vector-sift-l2` with its load phases, 270 for Cohere's.
-- A reader waits for each answer before it asks again, so a read the server holds for 60 s is one sample where a client asking at a steady rate would have waited 60,000 times. Each reader window adds the reads that client would have made while a read was held, at T minus one interval, minus two, and so on (HdrHistogram's `recordValueWithExpectedInterval`). The interval is the larger of the two sides' idle KNN p99 in the run, rounded up to 0.5 ms, the same for both sides; the summary line names it. The window's reads, as measured, are in `raw/reads.npz`.
+- A reader waits for each answer before it asks again, so a read the server holds for 60 s is one sample where a client asking at a steady rate would have waited 60,000 times. Each reader window adds the reads that client would have made while a read was held, at T minus one interval, minus two, and so on (HdrHistogram's `recordValueWithExpectedInterval`). The interval is the larger of the two sides' idle KNN p99 in the run, rounded up to 0.5 ms, the same for both sides; the summary line names it. Each block's reads, as measured, are in `raw/reads.npz`, one array per side, window and block, and the held reads are added block by block.
 - Latency is compared at the same parameters (k 40), which #4030 counts as equal recall where the candidate's recall at that ef is not lower. Where it is lower, the rows say so instead of judging. The recall is the one of the index state the window reads: the loaded state's for the idle reads and the loads, the deleted state's for the one writer and the big write, which run on the graph the deletes left.
 - The client is pinned to `PERF_CLIENT_CPUS` and the servers to `PERF_SERVER_CPUS`, which every server shares, one active at a time (`THREAD_COUNT` unchanged), so the settle between blocks keeps the idle one quiet. The control runs on the last server CPU. The exact search, the reader process and the writer share the client's CPUs.
 - Not split across VMs. A `vector-sift-l2` run alone takes about 2 h; should that matter, its windows can be split by window, each VM alternating both images under its own control (one the four loads and the read-only blocks, one the writes and the deletes: about 80 min). Splitting by side cannot: a constant difference between two machines would go unseen.

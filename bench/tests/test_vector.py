@@ -398,6 +398,44 @@ def test_a_held_read_stands_for_the_reads_a_client_would_have_made():
     assert check.omitted(ms, 1e9).tolist() == []
 
 
+def test_a_steady_drift_cancels_in_each_blocks_percentile_not_in_a_pooled_one():
+    """Equal engines, A B B A blocks at 2.0, 2.4, 2.8 and 3.2 ms as the machine slows (#4344's
+    review). Pooled, the candidate's outer blocks hold the tail, 3.2 against 2.8 ms; each block's
+    percentile, then their mean, reads 2.6 on both sides, as the mean does."""
+    a, b = [[2.0] * 100, [3.2] * 100], [[2.4] * 100, [2.8] * 100]
+    assert [check.stats(x + y)["p99"] for x, y in (a, b)] == [3.2, 2.8]
+    for q in ("p50", "p99", "p999"):
+        assert check.blocked(a)[q] == pytest.approx(2.6) == check.blocked(b)[q]
+    assert check.blocked(a)["n"] == 200 and check.blocked(a)["max"] == 3.2
+    assert [x["p99"] for x in check.blocked(a)["blocks"]] == [2.0, 3.2]
+    assert check.blocked([[1.0], []])["p99"] is None  # a block with no samples: no number
+
+
+def test_a_sides_timed_rows_are_the_mean_of_its_blocks(monkeypatch, tmp_path):
+    """Single writes and sets, idle reads and the reader windows, two blocks each at 2.0 and 3.2
+    ms: every row reads 2.6, each block kept, the counts summed and the longest the longest."""
+    side = check.Side("candidate", "image", plan(), tmp_path, None, 0)
+    level = [2.0]
+    monkeypatch.setattr(side, "write_one", lambda s, row: level[0])
+    monkeypatch.setattr(side, "write_set", lambda s, node, row: 2 * level[0])
+    monkeypatch.setattr(side, "knn_pass", lambda s, k: (None, [level[0]] * 50))
+    monkeypatch.setattr(side, "settle", lambda s: None)
+    for w, at in enumerate((2.0, 3.2)):
+        level[0] = at
+        side.singles(None, w)
+        side.idle(None, 1)
+        side.add("reads under one writer", {"ms": [at] * 100, "errors": w})
+    for name, mean in (("single writes", 2.6), ("single sets", 5.2), ("idle", 2.6)):
+        row = side.m[name]
+        assert row["p99"] == pytest.approx(mean) and len(row["blocks"]) == 2, name
+    assert side.m["idle"]["n"] == 100
+    reads = check.windows({"candidate": side}, 10.0)  # an interval of 10 ms: no read held
+    row = side.m["reads under one writer"]
+    assert row["p999"] == pytest.approx(2.6) and row["raw p99"] == pytest.approx(2.6)
+    assert (row["n"], row["errors"], row["omitted"], row["longest"]) == (200, 1, 0, 3.2)
+    assert len(row["blocks"]) == 2 and reads["candidate-reads-under-one-writer-2"][0] == 3.2
+
+
 def test_a_window_with_one_stall_reads_as_the_stall():
     """Constraint 17 at 1M on today's engine: about 5,900 quick reads and one held for 58.8 s.
     Read as one sample in 5,900 its p99.9 is the quick reads'; with the omitted reads it is the
@@ -409,13 +447,17 @@ def test_a_window_with_one_stall_reads_as_the_stall():
 
 
 def test_both_sides_count_omitted_reads_at_one_interval_from_their_idle_p99():
-    c = side({}, idle={"p99": 0.61}, **{"reads during load": {"ms": [0.5, 3.0], "errors": 0}})
-    b = side({}, idle={"p99": 0.48}, **{"reads during load": {"ms": [0.5, 3.0], "errors": 1}})
+    def load(errors):
+        return {"reads during load": {"blocks": [{"ms": [0.5, 3.0], "errors": errors}]}}
+
+    c = side({}, idle={"p99": 0.61}, **load(0))
+    b = side({}, idle={"p99": 0.48}, **load(1))
     reads = check.windows({"candidate": c, "baseline": b}, 0.5)
     assert c.m["read interval ms"] == b.m["read interval ms"] == 1.0  # 0.61 rounded up to 0.5s
     assert c.m["reads during load"]["omitted"] == b.m["reads during load"]["omitted"] == 2
-    assert b.m["reads during load"]["errors"] == 1 and "ms" not in c.m["reads during load"]
-    assert reads["candidate-reads-during-load"].tolist() == [0.5, 3.0]
+    assert b.m["reads during load"]["errors"] == 1
+    assert all("ms" not in x for x in c.m["reads during load"]["blocks"])
+    assert reads["candidate-reads-during-load-1"].tolist() == [0.5, 3.0]
     assert check.read_interval({"idle": {"p99": 1.01}}, {}, 0.5) == 1.5
     assert check.read_interval({}, {}, 0.5) is None
 
@@ -981,7 +1023,7 @@ def test_the_longest_summary_fits_the_contracts_limit(monkeypatch):
     p.n, p.vectors.queries = 1_000_000, np.zeros((10_000, 4), dtype=np.float32)
     idle = [{"p99": 123.45}, {"p99": 1234.56}]
     sides = {
-        w: SimpleNamespace(m={"idle blocks": idle, "read interval ms": 12.5})
+        w: SimpleNamespace(m={"idle": {"blocks": idle}, "read interval ms": 12.5})
         for w in check.kit.SIDES
     }
     found = [{"status": "ok", "name": "x", check.BAR: 0.00123}] * 99
@@ -991,6 +1033,7 @@ def test_the_longest_summary_fits_the_contracts_limit(monkeypatch):
         text = check.summary(p, sides, found, targets, loud)
         assert len(text) <= check.kit.SUMMARY_LIMIT, len(text)
         assert "every 12.5 ms" in text and "Target 5's flag 15.1%" in text
+        assert "idle KNN p99 per block: candidate 123.45-1234.56 ms" in text
 
 
 class Conn:

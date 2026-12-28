@@ -255,9 +255,19 @@ def windows(sides: dict, step: float) -> dict:
     interval, reads = read_interval(cm, bm, step), {}
     for which, side in sides.items():
         for name in WINDOWS:
-            if isinstance(side.m.get(name), dict) and "ms" in side.m[name]:
-                reads[f"{which}-{name.replace(' ', '-')}"] = np.asarray(side.m[name]["ms"])
-                side.m[name] = window(side.m[name], interval)
+            blocks = (
+                side.m.get(name, {}).get("blocks") if isinstance(side.m.get(name), dict) else None
+            )
+            if blocks and "ms" in blocks[0]:
+                for i, part in enumerate(blocks, 1):
+                    reads[f"{which}-{name.replace(' ', '-')}-{i}"] = np.asarray(part["ms"])
+                each = [window(part, interval) for part in blocks]
+                side.m[name] = {
+                    **mean_of(each, ("p50", "p99", "p999", "raw p99", "raw p999")),
+                    **{key: sum(e[key] for e in each) for key in ("n", "omitted", "errors")},
+                    "longest": max_of(each, "longest"),
+                    "blocks": each,
+                }
                 side.m["read interval ms"] = interval
     return reads
 
@@ -285,6 +295,35 @@ def window(reads: dict, interval: float | None) -> dict:
         "longest": own["max"],
         "errors": reads["errors"],
     }
+
+
+def blocked(blocks: list) -> dict:
+    """A side's blocks of one window: each block's own percentiles, then their mean. A B B A gives
+    the candidate the first block and the last, so a steady drift cancels in each block's
+    percentile as in the mean, while a pooled set's tails would come from its outer blocks
+    (README, "Method"). Its longest is the longest of any; `blocks` keeps each block's."""
+    each = [stats(b) for b in blocks]
+    return {
+        **mean_of(each, ("p50", "p99", "p999")),
+        "n": sum(e["n"] for e in each),
+        "max": max_of(each, "max"),
+        "blocks": each,
+    }
+
+
+def mean_of(parts: list[dict], keys: tuple[str, ...]) -> dict:
+    """Each key's mean over the parts; None where any part has none."""
+    return {
+        k: None
+        if not parts or any(x[k] is None for x in parts)
+        else float(np.mean([x[k] for x in parts]))
+        for k in keys
+    }
+
+
+def max_of(parts: list[dict], key: str) -> float | None:
+    values = [x[key] for x in parts if x[key] is not None]
+    return max(values) if values else None
 
 
 def stats(ms) -> dict:
@@ -712,7 +751,7 @@ class Side:
         self.memory, self.slot = memory, slot
         self.m: dict = {"phases": []}
         self.hits: dict[str, np.ndarray] = {}  # "<state> k<k>" -> per-query hits
-        self.ms: defaultdict[str, list[float]] = defaultdict(list)  # a side's blocks, pooled
+        self.ms: defaultdict[str, list[list[float]]] = defaultdict(list)  # a side's blocks, each
         self.threads = len(cpus(os.environ.get("PERF_SERVER_CPUS"))) or os.cpu_count() or 1
         self.raw = raw
 
@@ -787,11 +826,16 @@ class Side:
 
     # --- vector-sift-l2's blocks (alternated) ---
 
+    def block(self, name: str, ms: list[float]) -> None:
+        """One block of a timed window, kept beside this side's other blocks of it; the window's
+        numbers are the mean of each block's (`blocked`)."""
+        self.ms[name].append(ms)
+        self.m[name] = blocked(self.ms[name])
+
     def add(self, name: str, part: dict) -> None:
-        """A reader window's reads, pooled with this side's other blocks of the same window."""
-        pooled = self.m.setdefault(name, {"ms": [], "errors": 0})
-        pooled["ms"] += part["ms"]
-        pooled["errors"] += part["errors"]
+        """A reader window's reads, one block of it, kept beside this side's other blocks of the
+        same window (`windows` turns each into its numbers, then takes their mean)."""
+        self.m.setdefault(name, {"blocks": []})["blocks"].append(part)
 
     def load_window(self, kept: dict | None, second: bool = False) -> None:
         """One whole 1M load through writes beside one reader, on a fresh server with the index:
@@ -805,9 +849,8 @@ class Side:
             reader = Reader(s.port, self.knn_texts(p.k_latency))
             with PeakRss(s.port) as load:
                 t0 = time.monotonic()
-                self.ms["writes of 1000"] += self.load(s, plan.n)
+                self.block("writes of 1000", self.load(s, plan.n))
                 end = time.monotonic()
-                self.m["writes of 1000"] = stats(self.ms["writes of 1000"])
             self.m.setdefault("load s", []).append(end - t0)
             self.m.setdefault("load peaks", []).append(load.peak)
             self.m["load peak"] = max(self.m["load peaks"])
@@ -833,9 +876,7 @@ class Side:
     def idle(self, s: Server, passes: int) -> None:
         """One read-only block: whole passes over the queries at k 40 (Target 2's p50 and p99)."""
         ms = [x for _ in range(passes) for x in self.knn_pass(s, self.p.k_latency)[1]]
-        self.m.setdefault("idle blocks", []).append(stats(ms))
-        self.ms["idle"] += ms
-        self.m["idle"] = stats(self.ms["idle"])
+        self.block("idle", ms)
 
     def small(self) -> Server:
         """Target 3's 200k graph: a fifth of the load on a settled index, up for its blocks."""
@@ -856,8 +897,7 @@ class Side:
         plan, p = self.plan, self.p
         index_stats(s.r, reset=True)
         singles = np.array_split(np.arange(plan.n, plan.n + plan.paced), 2)[half]
-        self.ms[f"own {at}"] += self.paced(s, singles)
-        self.m[f"own {at}"] = stats(self.ms[f"own {at}"])
+        self.block(f"own {at}", self.paced(s, singles))
         chunks = np.split(np.arange(plan.n + plan.paced, plan.n + plan.own), plan.unwinds)
         mine = chunks[half * plan.unwinds // 2 : (half + 1) * plan.unwinds // 2]
         ms, t0 = [], time.monotonic()
@@ -867,8 +907,7 @@ class Side:
             t1 = time.monotonic()
             s.query(text)
             ms.append((time.monotonic() - t1) * 1e3)
-        self.ms[f"own unwind {at}"] += ms
-        self.m[f"own unwind {at}"] = stats(self.ms[f"own unwind {at}"])
+        self.block(f"own unwind {at}", ms)
         self.m.setdefault(f"own stats {at}", []).append(merged(s.r, p.settle_timeout_s))
         self.settle(s)
 
@@ -894,12 +933,11 @@ class Side:
     def singles(self, s: Server, w: int) -> None:
         """One single-write window, round w: CREATEs back to back, then SETs (Target 3's p99)."""
         creates, sets, targets = self.plan.singles(w)
-        self.ms["single writes"] += [self.write_one(s, int(row)) for row in creates]
-        self.ms["single sets"] += [
-            self.write_set(s, int(t), int(row)) for t, row in zip(targets, sets, strict=True)
-        ]
-        self.m["single writes"] = stats(self.ms["single writes"])
-        self.m["single sets"] = stats(self.ms["single sets"])
+        self.block("single writes", [self.write_one(s, int(row)) for row in creates])
+        self.block(
+            "single sets",
+            [self.write_set(s, int(t), int(row)) for t, row in zip(targets, sets, strict=True)],
+        )
         self.settle(s)
 
     def big_write(self, s: Server, text: str) -> None:
@@ -1636,7 +1674,11 @@ def summary(
             )
     if bars:
         text += f"; recall gaps count past {max(bars):.4f} (2 SE or {p.recall_margin:g})"
-    idle = [[x["p99"] for x in sides[w].m.get("idle blocks", [])] for w in kit.SIDES if w in sides]
+    idle = [
+        [x["p99"] for x in (sides[w].m.get("idle") or {}).get("blocks", [])]
+        for w in kit.SIDES
+        if w in sides
+    ]
     if all(idle) and len(idle) == 2:
         text += f"; idle KNN p99 per block: candidate {min(idle[0]):.2f}-{max(idle[0]):.2f} ms, baseline {min(idle[1]):.2f}-{max(idle[1]):.2f}"
     interval = next(
