@@ -42,6 +42,29 @@ class testGraphDeletionFlow(FlowTestsBase):
         edges_str = [str(e) for e in edges]
         cls.graph.query(f"CREATE {','.join(nodes_str + edges_str)}")
 
+    # The next three rebuild the graph as test02, test04 and test06 leave it, for
+    # the tests that check those deletions.
+    def rebuild_without_edges_into_boaz_and_ori(self):
+        self.conn.delete(GRAPH_ID)
+        self.populate_graph()
+        res = self.graph.query("""MATCH (s:person)-[e:know]->(d:person)
+                                  WHERE d.name = "Boaz" OR d.name = "Ori"
+                                  DELETE e""")
+        assert res.relationships_deleted == 12
+
+    def rebuild_without_roi_knows_alon(self):
+        self.rebuild_without_edges_into_boaz_and_ori()
+        res = self.graph.query("""MATCH (s:person {name: "Roi"})-[e:know]->(d:person {name: "Alon"})
+                                  DELETE e""")
+        assert res.relationships_deleted == 1
+
+    def rebuild_without_alon_and_boaz(self):
+        self.rebuild_without_roi_knows_alon()
+        res = self.graph.query("""MATCH (s:person)
+                                  WHERE s.name = "Boaz" OR s.name = "Alon"
+                                  DELETE s""")
+        assert res.nodes_deleted == 2
+
     # Count how many nodes contains the `name` attribute
     # remove the `name` attribute from some nodes
     # make sure the count updates accordingly,
@@ -113,6 +136,8 @@ class testGraphDeletionFlow(FlowTestsBase):
     # Make sure Roi is still connected to Alon
     # via the "SameBirthday" type edge.
     def test05_verify_delete_typed_edge(self):
+        self.rebuild_without_roi_knows_alon()
+
         query = """MATCH (s:person {name: "Roi"})-[e:SameBirthday]->(d:person {name: "Alon"})
                    RETURN COUNT(s)"""
         actual_result = self.graph.query(query)
@@ -143,6 +168,8 @@ class testGraphDeletionFlow(FlowTestsBase):
 
     # Make sure Alon and Boaz are not in the graph.
     def test07_get_deleted_nodes(self):
+        self.rebuild_without_alon_and_boaz()
+
         query = """MATCH (s:person)
                     WHERE s.name = "Boaz" OR s.name = "Alon"
                     RETURN s"""
@@ -151,6 +178,8 @@ class testGraphDeletionFlow(FlowTestsBase):
 
     # Make sure Alon and Boaz are the only removed nodes.
     def test08_verify_node_deletion(self):
+        self.rebuild_without_alon_and_boaz()
+
         query = """MATCH (s:person)
                    RETURN COUNT(s)"""
         actual_result = self.graph.query(query)
@@ -213,6 +242,8 @@ class testGraphDeletionFlow(FlowTestsBase):
         assert actual_result.relationships_deleted == 0
 
     def test13_delete_path_elements(self):
+        self.graph.delete()
+
         self.graph.query("CREATE ()-[:R]->()")
 
         # Delete projected
@@ -274,7 +305,16 @@ class testGraphDeletionFlow(FlowTestsBase):
         expected_result = []
         assert actual_result.result_set == expected_result
 
+        # Two new nodes take the ids of the deleted ones, so an edge left behind
+        # would show up between them.
+        res = self.graph.query("CREATE (a), (b) RETURN ID(a), ID(b)")
+        assert res.result_set == [[0, 1]]
+        res = self.graph.query("MATCH ()-[e]-() RETURN e")
+        assert res.result_set == []
+
     def test16_repeated_entity_deletion(self):
+        self.graph.delete()
+
         # create 2 nodes cyclically connected by 2 edges
         actual_result = self.graph.query("CREATE (x1:A)-[r:R]->(n2:B)-[t:T]->(x1)")
         assert actual_result.nodes_created == 2
@@ -1204,6 +1244,15 @@ class testGraphBulkDeletion(FlowTestsBase):
 
         cls.graph = cls.db.select_graph("bulk-delete")
 
+    def leave_only_the_schema(self):
+        # the labels A and B and the relationship types R and X stay known with
+        # no entity, so db.meta.stats reports them as 0. The graph is not reset:
+        # the counts also check that the test before this one deleted everything
+        self.graph.query("CREATE (:A)-[:R]->(), (:B)-[:X]->()")
+        res = self.graph.query("MATCH (n) DELETE n")
+        assert res.nodes_deleted == 4
+        assert res.relationships_deleted == 2
+
     def test01_bulk_delete_tensors(self):
         """ delete a large number of nodes > .5M
             implicitly deleted edges include tensors
@@ -1323,6 +1372,8 @@ class testGraphBulkDeletion(FlowTestsBase):
         where the explicit overlap the implicit
         """
 
+        self.leave_only_the_schema()
+
         #-----------------------------------------------------------------------
         # populate the graph
         #-----------------------------------------------------------------------
@@ -1368,6 +1419,8 @@ class testGraphBulkDeletion(FlowTestsBase):
         """
         introduce duplicated nodes to the DELETE op
         """
+
+        self.leave_only_the_schema()
 
         #-----------------------------------------------------------------------
         # populate the graph
@@ -1415,6 +1468,8 @@ class testGraphBulkDeletion(FlowTestsBase):
         combine the deletion of both explicit and implicitly edges
         where the explicit edges are duplicated
         """
+
+        self.leave_only_the_schema()
 
         #-----------------------------------------------------------------------
         # populate the graph

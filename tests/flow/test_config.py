@@ -347,7 +347,9 @@ class testConfig(FlowTestsBase):
 
     def test11_set_get_node_creation_buffer(self):
         # flush and stop is needed for memcheck for clean shutdown
-        self.graph.delete()
+        # the graph exists only if an earlier test queried it
+        if GRAPH_ID in self.db.list_graphs():
+            self.graph.delete()
         self.env.stop()
 
         type(self).env, type(self).db = Env(moduleArgs='NODE_CREATION_BUFFER 0')
