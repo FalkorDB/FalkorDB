@@ -15,7 +15,9 @@ $FLOW_LCOV_DIR/<file>/ holds `<class folder>.info` per class and `ids.txt`.
 
 A file whose job failed keeps no per-class coverage. It is listed as one test,
 its path; its copy of `$FLOW_LCOV_DIR/<file>.info` fails, so Auryn records it
-as failed and pull requests run the whole file.
+as failed and pull requests run the whole file. A class whose servers wrote
+no coverage is listed with no .info, and fails the same way: pull requests
+run it.
 """
 
 import os

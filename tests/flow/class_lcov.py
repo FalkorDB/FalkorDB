@@ -6,10 +6,15 @@ Usage: class_lcov.py PER_CLASS_DIR MODULE OUT_DIR
 PER_CLASS_DIR is what a run with FLOW_COVERAGE_PER_CLASS left: a folder per
 test class (tests/infra/class_coverage.py). Each class's folder becomes
 OUT_DIR/<folder>.info, its source paths relative to the repository
-(`SF:graph/src/...`), as .auryn/tests.toml reads them. OUT_DIR/ids.txt lists the classes' ids in the order they ran. Run it
-only after a run that passed: a file whose run failed keeps no per-class
-coverage, and Auryn then records the whole file as one failed test
-(tests/flow/auryn_runner.py), which pull requests run.
+(`SF:graph/src/...`), as .auryn/tests.toml reads them. OUT_DIR/ids.txt lists
+the classes' ids in the order they ran. Run it only after a run that passed:
+a file whose run failed keeps no per-class coverage, and Auryn then records
+the whole file as one failed test (tests/flow/auryn_runner.py), which pull
+requests run.
+
+A class whose servers wrote no profile (one that shuts its server down, say)
+is listed too, after the others, but gets no .info: Auryn records it as
+failed, so every pull request runs it, rather than none.
 
 LLVM_PROFDATA and LLVM_COV name the tools (default: llvm-profdata-23,
 llvm-cov-23, as CI's build image has them).
@@ -63,29 +68,35 @@ def export(folder, module, out_path):
         f.write(repository_lines(lcov))
 
 
+def class_id(folder):
+    with open(os.path.join(folder, "id")) as f:
+        return f.read().strip()
+
+
+def listed(per_class_dir):
+    """(every class's id, the class folders with profiles): those in the order they ran,
+    then the classes without coverage, by id."""
+    folders = [entry.path for entry in os.scandir(per_class_dir) if entry.is_dir()]
+    covered = sorted((f for f in folders if profiles(f)), key=first_profile)
+    uncovered = sorted(class_id(f) for f in folders if not profiles(f))
+    return [class_id(f) for f in covered] + uncovered, covered
+
+
 def main():
     if len(sys.argv) != 4:
         sys.exit(__doc__)
     per_class_dir, module, out_dir = sys.argv[1:4]
     os.makedirs(out_dir, exist_ok=True)
-    # A class that ran no server has no coverage to record: Auryn would find
-    # no test to give it, so it is left out of ids.txt as well.
-    classes = [entry for entry in os.scandir(per_class_dir)
-               if entry.is_dir() and profiles(entry.path)]
-    classes.sort(key=lambda entry: first_profile(entry.path))
-    ids = []
+    ids, covered = listed(per_class_dir)
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
-        jobs = []
-        for entry in classes:
-            with open(os.path.join(entry.path, "id")) as f:
-                ids.append(f.read().strip())
-            jobs.append(pool.submit(export, entry.path, module,
-                                    os.path.join(out_dir, entry.name + ".info")))
+        jobs = [pool.submit(export, folder, module,
+                            os.path.join(out_dir, os.path.basename(folder) + ".info"))
+                for folder in covered]
         for job in jobs:
             job.result()
     with open(os.path.join(out_dir, "ids.txt"), "w") as f:
         f.writelines(i + "\n" for i in ids)
-    print(f"{len(ids)} test classes exported")
+    print(f"{len(covered)} test classes exported, {len(ids) - len(covered)} without coverage")
 
 
 if __name__ == "__main__":

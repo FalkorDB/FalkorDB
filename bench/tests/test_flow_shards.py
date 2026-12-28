@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SPLIT = ROOT / "tests" / "flow" / "test_matrix_split.py"
 WORKFLOWS = ROOT / ".github" / "workflows"
 RUN_SHARD = ROOT / "tests" / "flow" / "run_shard.py"
+CLASS_LCOV = ROOT / "tests" / "flow" / "class_lcov.py"
 
 
 def load(path, name):
@@ -32,6 +33,7 @@ def load(path, name):
 
 split = load(SPLIT, "flow_matrix_split")
 shard_runner = load(RUN_SHARD, "flow_run_shard")
+class_lcov = load(CLASS_LCOV, "flow_class_lcov")
 
 
 def outputs(*args):
@@ -416,6 +418,41 @@ with open({str(seen)!r}, "a") as f:
         ("tests/flow/b.py", None),
         ("tests/flow/c.py", None),
     ]
+
+
+def test_a_class_without_coverage_is_listed_without_a_report_so_pull_requests_run_it(
+    tmp_path, monkeypatch
+):
+    # Folders as tests/infra/class_coverage.py leaves them: profiles named by
+    # the order they were filed, and the class's id. testB shut its server down
+    # and wrote no profile.
+    per_class = tmp_path / "per-class"
+    for folder, profile in (
+        ("a--testA", "3-x.profraw"),
+        ("a--testB", None),
+        ("b--testC", "1-y.profraw"),
+    ):
+        (per_class / folder).mkdir(parents=True)
+        (per_class / folder / "id").write_text(folder.replace("--", ".py::") + "\n")
+        if profile:
+            (per_class / folder / profile).write_bytes(b"")
+    # Stand-ins for llvm-profdata (writes its -o file) and llvm-cov (one record).
+    profdata, cov = tmp_path / "profdata", tmp_path / "cov"
+    profdata.write_text('#!/bin/sh\nfor a; do last="$a"; done; : > "$last"\n')
+    cov.write_text(f"#!/bin/sh\nprintf 'SF:{class_lcov.ROOT}/graph/src/x.rs\\nend_of_record\\n'\n")
+    profdata.chmod(0o755)
+    cov.chmod(0o755)
+    monkeypatch.setattr(class_lcov, "PROFDATA", str(profdata))
+    monkeypatch.setattr(class_lcov, "COV", str(cov))
+    out = tmp_path / "out"
+    monkeypatch.setattr(sys, "argv", ["class_lcov.py", str(per_class), "module.so", str(out)])
+    class_lcov.main()
+    # The covered classes in the order they ran, then the uncovered one, which
+    # has no report: tests/flow/auryn_runner.py fails it, and Auryn records it
+    # as failed, which pull requests run.
+    assert (out / "ids.txt").read_text().split() == ["b.py::testC", "a.py::testA", "a.py::testB"]
+    assert sorted(p.name for p in out.glob("*.info")) == ["a--testA.info", "b--testC.info"]
+    assert (out / "a--testA.info").read_text() == "SF:graph/src/x.rs\nend_of_record\n"
 
 
 def test_a_settings_read_that_fails_restarts_the_servers_and_the_shard_goes_on(
