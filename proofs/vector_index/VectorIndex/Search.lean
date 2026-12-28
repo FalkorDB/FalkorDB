@@ -96,7 +96,7 @@ def best (prefer : EntityId → EntityId → Bool) : List EntityId → Option En
     | some m => if prefer y m then some y else some m
 
 -- RUST graph/src/index/falkordb/vector/search.rs `Beam::insert` [MODELLED] Search.insertBeam: insertBeam_mem, insertBeam_nodup, insertBeam_length, insertBeam_keeps, addBatch_spec; the Rust's `kept` heap: below w it keeps every candidate, at w a candidate replaces the farthest if before it, else it is skipped; that the heap's top is `best` by `before` turned round rests on `Ord` for `Ordered` being `row_order`'s total order, which Lean's Float cannot state; tested by the_heaps_expand_as_a_sorted_list_does
--- RUST graph/src/index/falkordb/vector/search.rs `Beam::new` [MODELLED] Search.searchGraph: the empty list each graph's search starts from; the heaps' reserve is not modelled; tested by any_ef_runtime_and_k_are_searched
+-- RUST graph/src/index/falkordb/vector/search.rs `Beam::restart` [MODELLED] Search.searchGraph: the empty list each graph's search starts from; the heaps' reserve is not modelled; tested by any_ef_runtime_and_k_are_searched
 -- RUST graph/src/index/falkordb/vector/search.rs `Beam::expand_next` [MODELLED] Search.nextOf: nextOf_spec, nextOf_none (the nearest candidate kept and not expanded yet, returned whole; the model returns its id); the Rust pops `unexpanded`'s nearest and stops once it is after the farthest kept: nextOf's candidate when `row_order` is a total order, which Lean's Float cannot state; tested by the_heaps_expand_as_a_sorted_list_does (heaps against a list in row_order, expansion by expansion)
 def insertBeam (w : Nat) (before : EntityId → EntityId → Bool) (beam : List EntityId) (x : EntityId) :
     List EntityId :=
@@ -645,7 +645,15 @@ theorem search_complete (ef : Nat) (score rescore : Array Float → EntityId →
 
 /-! ## Rows with no model of their own -/
 
--- RUST graph/src/index/falkordb/vector/search.rs `Searcher::new` [NOT COVERED] the query, its norm and empty buffers; tested by any_ef_runtime_and_k_are_searched
+-- RUST graph/src/index/falkordb/vector/search.rs `Searcher::new` [NOT COVERED] the query, its norm and the buffers; tested by any_ef_runtime_and_k_are_searched
+-- RUST graph/src/index/falkordb/vector/search.rs `Scorer::new` [NOT COVERED] the store, the kernel and what to read; tested by the_expanded_ids_hold_the_closest_found
+-- RUST graph/src/index/falkordb/vector/search.rs `Scorer::vector` [NOT COVERED] a read of the attribute store; tested by a_repair_links_each_side_to_its_3_closest_on_the_other
+-- RUST graph/src/index/falkordb/vector/search.rs `Scorer::read` [NOT COVERED] a read of the attribute store; tested by the_expanded_ids_hold_the_closest_found
+-- RUST graph/src/index/falkordb/vector/search.rs `Scorer::score` [NOT COVERED] the kernels' f32 distances of the ids that have a vector, in order; what a search does with them is `Searcher::score_batch`'s row; tested by the_expanded_ids_hold_the_closest_found and a_record_without_a_vector_is_skipped
+-- RUST graph/src/index/falkordb/vector/search.rs `Buffers::take_candidates` [NOT COVERED] an empty list; tested by an_insert_allocates_only_for_what_is_kept and the_expanded_ids_hold_the_closest_found
+-- RUST graph/src/index/falkordb/vector/search.rs `Buffers::keep_candidates` [NOT COVERED] a field write; tested by an_insert_allocates_only_for_what_is_kept
+-- RUST graph/src/index/falkordb/vector/search.rs `Buffers::recycled` [NOT COVERED] the same buffers, empty; tested by an_insert_allocates_only_for_what_is_kept and the_lists_are_the_same_in_every_version
+-- RUST graph/src/index/falkordb/vector/search.rs `recycle` [NOT COVERED] an empty buffer of another lifetime; tested as Buffers::recycled
 -- RUST graph/src/index/falkordb/vector/search.rs `expanded` [NOT COVERED] the ids one graph's search expands, its newer graphs' entries hiding its own as in `met`, for an insert to pick links from; #4315's claim holds whatever it picks; tested by the_expanded_ids_hold_the_closest_found
 -- RUST graph/src/index/falkordb/vector/search.rs `metric_name` [NOT COVERED] the kernel's metric to `vec_distance`'s name; every test checks each row's score against `vec_distance::distance` bit for bit
 

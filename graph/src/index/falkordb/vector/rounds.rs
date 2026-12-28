@@ -28,8 +28,7 @@ use std::sync::Arc;
 use roaring::RoaringTreemap;
 
 use super::insert::GraphWriter;
-use super::linker::{Linker, WriteOptions};
-use super::search::{SearchOptions, expanded};
+use super::linker::{Linker, List, WriteOptions};
 use super::search_graph::{Links, VectorSearchGraph};
 use crate::graph::attribute_store::AttributeStore;
 use crate::index::falkordb::online_build::{Spawn, fan_out};
@@ -238,10 +237,8 @@ fn run_round(
     let (task_run, task_round) = (Arc::clone(&run), round.clone());
     // A task returns the links of its ids, in their order.
     let choose = move |range: Range<usize>| {
-        let linker = Linker::new(&task_run.attributes, task_run.main.options());
-        let newer: Vec<&VectorSearchGraph> =
-            task_run.main.newer().iter().map(AsRef::as_ref).collect();
-        let links = |at| task_run.choose_links(&newer, &linker, task_round.start + at, &task_round);
+        let mut linker = Linker::new(&task_run.attributes, task_run.main.options());
+        let links = |at| task_run.choose_links(&mut linker, task_round.start + at, &task_round);
         range.map(links).collect::<Vec<Vec<u64>>>()
     };
     fan_out(&spawn, size, choose, move |links_per_task| {
@@ -262,8 +259,7 @@ impl Run {
     /// search meets those it decides in main' dead, as the writer does.
     fn choose_links(
         &self,
-        newer: &[&VectorSearchGraph],
-        linker: &Linker,
+        linker: &mut Linker,
         position: usize,
         round: &Range<usize>,
     ) -> Vec<u64> {
@@ -271,25 +267,18 @@ impl Run {
         let vector = linker
             .vector(id)
             .expect("the build keeps ids with a vector; L1 gives P's");
-        // The metric links are chosen by: euclidean for an ip index.
-        let search = SearchOptions {
-            metric: linker.options.metric,
-            dimension: linker.options.dimension,
-            attribute: linker.options.attribute,
-            ef_runtime: linker.options.l_build,
-        };
-        let mut candidates = expanded(self.main.graph(), newer, &self.attributes, search, vector);
+        let mut candidates = linker.expanded(self.main.graph(), self.main.newer(), vector);
         if let Some(pending) = &self.pending {
             let goes_in_by_round_end =
                 |seed| position_in_order(&self.insert_order, seed).is_some_and(|at| at < round.end);
             let links = pending.links(id).into_iter().flat_map(Links::iter);
-            let seeds: Vec<u64> = links
+            let seeds: List = links
                 .filter(|&seed| seed != id && goes_in_by_round_end(seed))
                 .filter(|&seed| !candidates.iter().any(|c| c.id == seed))
                 .collect();
-            candidates.extend(linker.candidates(vector, &seeds));
+            linker.add_candidates(vector, &seeds, &mut candidates);
         }
-        linker.prune(id, candidates)
+        linker.prune(id, candidates).into_vec()
     }
 }
 
@@ -305,7 +294,7 @@ mod tests {
     use rand::{RngExt, SeedableRng};
     use rustc_hash::FxHashMap;
 
-    use super::super::search::search;
+    use super::super::search::{SearchOptions, search};
     use super::super::search_graph::Entry;
     use super::*;
     use crate::graph::shared_vector::SharedVector;
@@ -631,6 +620,40 @@ mod tests {
         }
     }
 
+    /// [`insert_pending`] with every task on this thread, whose allocations a count sees.
+    fn merge_here(
+        main: GraphWriter,
+        pending: VectorSearchGraph,
+        attributes: AttributeStore,
+        done: Done,
+    ) {
+        let queue: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::default();
+        let queued = Arc::clone(&queue);
+        let spawn: Spawn = Arc::new(move |task| queued.lock().push(task));
+        insert_pending(main, pending, attributes, spawn, done);
+        loop {
+            let task = queue.lock().pop();
+            let Some(task) = task else { break };
+            task();
+        }
+    }
+
+    /// A task's ids share its buffers: 1,000 ids make 5,271 allocations, for their links, their
+    /// tasks and what main' keeps. The bound leaves no room for one more an id.
+    #[test]
+    fn a_rounds_ids_share_their_tasks_buffers() {
+        let vectors = subspace(&mut StdRng::seed_from_u64(11), 0, 3_000, 8, 0.0);
+        let attributes = store(&vectors);
+        let options = options(Euclidean, 8, 8, 40);
+        let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
+        let main = build_on(test_spawn(2), options, &ids[..2_000], &attributes);
+        let pending = pending(options, &ids[2_000..], &attributes);
+        let count = counting_allocator::start();
+        merge_here(main, pending, attributes, Box::new(drop));
+        let allocations = count.allocations();
+        assert!(allocations < 5_650, "1,000 ids: {allocations} allocations");
+    }
+
     /// The order and P are freed before `done` runs: what follows the merge (#4318's walk) runs
     /// beside main' alone. P holds 3,000 records, all but 10 deleted, so main' gains little.
     #[test]
@@ -644,22 +667,13 @@ mod tests {
         let mut pending = pending(options, &ids[1_000..], &attributes);
         (1_010..4_000).for_each(|id| pending.insert_tombstone(id));
         let pending_bytes = isize::try_from(pending.memory_usage()).unwrap();
-        // Every task runs on this thread, whose allocations the count sees.
-        let queue: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::default();
-        let queued = Arc::clone(&queue);
-        let spawn: Spawn = Arc::new(move |task| queued.lock().push(task));
         let done: Done = Box::new(|main| {
             // What the rounds still hold is live beside this.
             black_box(vec![1_u8; PROBE.unsigned_abs()]);
             drop(main);
         });
         let count = counting_allocator::start();
-        insert_pending(main, pending, attributes, spawn, done);
-        loop {
-            let task = queue.lock().pop();
-            let Some(task) = task else { break };
-            task();
-        }
+        merge_here(main, pending, attributes, done);
         let held = count.peak_bytes() - PROBE;
         assert!(held < -pending_bytes / 2, "{held} held, P {pending_bytes}");
     }

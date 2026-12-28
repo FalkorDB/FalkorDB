@@ -49,8 +49,8 @@ use roaring::RoaringTreemap;
 
 use super::insert::GraphWriter;
 use super::linker::Linker;
-use super::search::{Candidate, SearchOptions, expanded};
-use super::search_graph::{VectorSearchGraph, for_each_id};
+use super::search::Candidate;
+use super::search_graph::for_each_id;
 use crate::graph::attribute_store::AttributeStore;
 
 /// Settles the entry point of main', then adds links until a search from it can reach every live
@@ -65,13 +65,13 @@ pub fn connect(
     attributes: &AttributeStore,
     entry_point_deleted: bool,
 ) {
-    let linker = Linker::new(attributes, writer.options());
+    let mut linker = Linker::new(attributes, writer.options());
     let live = |writer: &GraphWriter| {
         let entry_point = writer.graph().entry_point();
         entry_point.filter(|&id| writer.is_live(id))
     };
     if entry_point_deleted || live(writer).is_none() {
-        writer.choose_entry_point(&linker);
+        writer.choose_entry_point(&mut linker);
     }
     let Some(entry_point) = live(writer) else {
         // No live record: nothing to enter by, nothing to link.
@@ -84,7 +84,7 @@ pub fn connect(
     for only_stranded in [true, false] {
         for id in &unmarked {
             if !walk.marked.contains(id) && (!only_stranded || writer.is_stranded(id)) {
-                let met = near(writer, attributes, &linker, id);
+                let met = near(writer, &mut linker, id);
                 walk.link(writer, id, &met);
             }
         }
@@ -94,19 +94,11 @@ pub fn connect(
 /// The live records a search of main' for `id`'s vector expands, the closest first.
 fn near(
     writer: &GraphWriter,
-    attributes: &AttributeStore,
-    linker: &Linker,
+    linker: &mut Linker,
     id: u64,
 ) -> Vec<u64> {
-    let options = SearchOptions {
-        metric: linker.options.metric,
-        dimension: linker.options.dimension,
-        attribute: linker.options.attribute,
-        ef_runtime: linker.options.l_build,
-    };
-    let newer: Vec<&VectorSearchGraph> = writer.newer().iter().map(AsRef::as_ref).collect();
     let vector = linker.vector(id).expect("a live record has a vector");
-    let mut near = expanded(writer.graph(), &newer, attributes, options, vector);
+    let mut near = linker.expanded(writer.graph(), writer.newer(), vector);
     near.sort_unstable_by(Candidate::order);
     near.iter().map(|candidate| candidate.id).collect()
 }
@@ -262,7 +254,8 @@ mod tests {
     use super::super::delete_step::{CHUNK, DeleteStep};
     use super::super::linker::WriteOptions;
     use super::super::rounds::insert_pending;
-    use super::super::search::search;
+    use super::super::search::{SearchOptions, search};
+    use super::super::search_graph::VectorSearchGraph;
     use super::*;
     use crate::graph::shared_vector::{SharedVector, counting_allocator};
     use crate::index::falkordb::online_build::test_spawn;
@@ -652,7 +645,7 @@ mod tests {
         assert!(count.peak_bytes() < 80_000, "{}", count.peak_bytes());
         drop((walk, count));
         let count = counting_allocator::start();
-        writer.choose_entry_point(&Linker::new(&attributes, writer.options()));
+        writer.choose_entry_point(&mut Linker::new(&attributes, writer.options()));
         assert!(count.peak_bytes() < 160_000, "{}", count.peak_bytes());
         // The mean is 19,999.5. 19,999 and 20,000 are as close, and the lower id is chosen.
         assert_eq!(writer.graph().entry_point(), Some(19_999));

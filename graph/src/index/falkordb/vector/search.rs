@@ -17,8 +17,10 @@
 //! read only through the attribute store's borrowing batch read, at the index's dimension. A
 //! row's score is `vec_distance::distance`, recomputed: never the kernel's.
 
+use std::borrow::Borrow;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
+use std::mem;
 
 use rustc_hash::FxHashSet;
 
@@ -58,10 +60,14 @@ pub fn search(
     if k == 0 {
         return Vec::new();
     }
-    let mut searcher = Searcher::new(attributes, options, query, options.ef_runtime.max(k));
+    let (metric, dimension) = (options.metric, options.dimension);
+    let scorer = Scorer::new(attributes, metric, options.attribute, dimension);
+    let mut buffers = Buffers::default();
+    let mut searcher = Searcher::new(scorer, query, options.ef_runtime.max(k), &mut buffers);
     let mut found = Vec::new();
     for (newer, graph) in graphs.iter().enumerate() {
-        found.extend(searcher.search_graph(graph, &graphs[..newer], None));
+        searcher.search_graph(graph, &graphs[..newer], None);
+        found.extend(searcher.buffers.beam.kept.drain().map(|kept| kept.0));
     }
     // Ids are distinct across graphs (one live entry each), so the order is total.
     found.sort_unstable_by(Candidate::order);
@@ -79,27 +85,25 @@ pub fn search(
     rows
 }
 
-/// Every live id the search of `graph` for `query` expands, at L = `options.ef_runtime`: the L
-/// closest it finds, and those expanded on the way and evicted since. `newer` are the graphs newer
+/// Every live id the search of `graph` for `query` expands, at L = `width`: the L closest it finds, and those expanded on the way and evicted since. `newer` are the graphs newer
 /// than `graph`, whose entries hide its own. An insert picks its links among them
-/// ([`super::linker`]).
+/// ([`super::linker`]). The list is the buffers' own, to give back with
+/// [`Buffers::keep_candidates`].
 ///
 /// # Panics
-/// If `query` is not `options.dimension` floats long.
+/// If `query` is not of the index's dimension.
 pub(super) fn expanded<'version>(
     graph: &VectorSearchGraph,
-    newer: &[&VectorSearchGraph],
-    attributes: &'version AttributeStore,
-    options: SearchOptions,
+    newer: &[impl Borrow<VectorSearchGraph>],
+    scorer: Scorer<'version>,
+    width: usize,
     query: &[f32],
+    buffers: &mut Buffers<'version>,
 ) -> Vec<Candidate<'version>> {
-    assert_eq!(query.len(), options.dimension, "the query's dimension");
-    let mut expanded = Vec::new();
-    Searcher::new(attributes, options, query, options.ef_runtime).search_graph(
-        graph,
-        newer,
-        Some(&mut expanded),
-    );
+    assert_eq!(query.len(), scorer.dimension, "the query's dimension");
+    let mut expanded = buffers.take_candidates();
+    let mut searcher = Searcher::new(scorer, query, width, buffers);
+    searcher.search_graph(graph, newer, Some(&mut expanded));
     expanded
 }
 
@@ -222,6 +226,7 @@ impl Ord for Ordered<'_> {
 
 /// One graph's search list: the closest `width` candidates met, and those not expanded yet. A step
 /// costs O(log width) on `kept`, O(log n) on `unexpanded`, n the candidates admitted, evicted too.
+#[derive(Default)]
 struct Beam<'version> {
     width: usize,
     /// The closest `width` candidates met, the farthest on top.
@@ -231,14 +236,18 @@ struct Beam<'version> {
 }
 
 impl<'version> Beam<'version> {
-    fn new(width: usize) -> Self {
+    /// Empties the list, for a search that keeps `width` candidates.
+    fn restart(
+        &mut self,
+        width: usize,
+    ) {
+        self.width = width;
+        self.kept.clear();
+        self.unexpanded.clear();
         // efRuntime and k come from the query: the heaps grow with what is found, past a reserve.
         let reserve = width.min(1_024);
-        Self {
-            width,
-            kept: BinaryHeap::with_capacity(reserve),
-            unexpanded: BinaryHeap::with_capacity(reserve),
-        }
+        self.kept.reserve(reserve);
+        self.unexpanded.reserve(reserve);
     }
 
     /// Kept if fewer than `width` are, or if closer than the farthest kept, which then leaves.
@@ -290,95 +299,73 @@ enum Met {
 /// What `id` is in `graph`, whose newer graphs are `newer`: two lookups per newer graph.
 fn met(
     graph: &VectorSearchGraph,
-    newer: &[&VectorSearchGraph],
+    newer: &[impl Borrow<VectorSearchGraph>],
     id: u64,
 ) -> Met {
     match graph.entry(id) {
         None => Met::Absent,
         Some(Entry::Tombstone) => Met::Dead,
-        Some(Entry::Record) if newer.iter().any(|g| g.entry(id).is_some()) => Met::Dead,
+        Some(Entry::Record) if newer.iter().any(|g| g.borrow().entry(id).is_some()) => Met::Dead,
         Some(Entry::Record) => Met::Live,
     }
 }
 
-/// One query's search: its query, and buffers every graph's search reuses.
-struct Searcher<'version, 'query> {
-    attributes: &'version AttributeStore,
-    options: SearchOptions,
-    kernel: Kernel,
+/// One query's search, in buffers every graph's search reuses.
+struct Searcher<'version, 'query, 'buffers> {
+    scorer: Scorer<'version>,
     query: &'query [f32],
     /// The query's squared norm, by the kernels' own function: cosine reads it.
     query_norm: f32,
     /// L = max(efRuntime, k).
     width: usize,
-    /// The ids met in the graph being searched, emptied at each graph. Read only for membership:
-    /// no hasher's order reaches a row.
-    visited: FxHashSet<u64>,
-    /// The live ids met by one expansion, to score.
-    batch: Vec<u64>,
-    vectors: Vec<Option<&'version SharedVector>>,
-    /// The batch's ids that have a vector, with it, its floats and its squared norm.
-    scored: Vec<(u64, &'version SharedVector)>,
-    floats: Vec<&'version [f32]>,
-    norms: Vec<f32>,
-    distances: Vec<f32>,
+    buffers: &'buffers mut Buffers<'version>,
 }
 
-impl<'version, 'query> Searcher<'version, 'query> {
+impl<'version, 'query, 'buffers> Searcher<'version, 'query, 'buffers> {
     fn new(
-        attributes: &'version AttributeStore,
-        options: SearchOptions,
+        scorer: Scorer<'version>,
         query: &'query [f32],
         width: usize,
+        buffers: &'buffers mut Buffers<'version>,
     ) -> Self {
-        let kernel = Kernel::new(options.metric);
         Self {
-            attributes,
-            options,
-            kernel,
+            scorer,
             query,
-            query_norm: kernel.squared_norm(query),
+            query_norm: scorer.kernel.squared_norm(query),
             width,
-            visited: FxHashSet::default(),
-            batch: Vec::new(),
-            vectors: Vec::new(),
-            scored: Vec::new(),
-            floats: Vec::new(),
-            norms: Vec::new(),
-            distances: Vec::new(),
+            buffers,
         }
     }
 
-    /// The closest live candidates of `graph` the greedy search finds, at most L. `expanded` takes
-    /// each candidate as it is expanded.
+    /// The greedy search of `graph`: the closest live candidates it finds, at most L, are left in
+    /// the beam, empty before. `expanded` takes each candidate as it is expanded.
     fn search_graph(
         &mut self,
         graph: &VectorSearchGraph,
-        newer: &[&VectorSearchGraph],
+        newer: &[impl Borrow<VectorSearchGraph>],
         mut expanded: Option<&mut Vec<Candidate<'version>>>,
-    ) -> Vec<Candidate<'version>> {
+    ) {
         let Some(entry_point) = graph.entry_point() else {
-            return Vec::new();
+            return;
         };
-        self.visited.clear();
-        let mut beam = Beam::new(self.width);
-        self.batch.clear();
-        self.visited.insert(entry_point);
+        self.buffers.beam.restart(self.width);
+        self.buffers.visited.clear();
+        self.buffers.batch.clear();
+        self.buffers.visited.insert(entry_point);
         self.meet(graph, newer, entry_point);
-        self.score_batch(&mut beam);
-        while let Some(candidate) = beam.expand_next() {
+        self.score_batch();
+        while let Some(candidate) = self.buffers.beam.expand_next() {
             if let Some(expanded) = &mut expanded {
                 expanded.push(candidate);
             }
-            self.batch.clear();
+            self.buffers.batch.clear();
             for link in graph.links(candidate.id).into_iter().flat_map(Links::iter) {
-                if self.visited.insert(link) {
+                if self.buffers.visited.insert(link) {
                     self.meet(graph, newer, link);
                 }
             }
-            self.score_batch(&mut beam);
+            self.score_batch();
         }
-        beam.kept.into_iter().map(|kept| kept.0).collect()
     }
 
     /// `id`, met for the first time: a live one goes in the batch; a dead one's live links not met
@@ -386,16 +373,17 @@ impl<'version, 'query> Searcher<'version, 'query> {
     fn meet(
         &mut self,
         graph: &VectorSearchGraph,
-        newer: &[&VectorSearchGraph],
+        newer: &[impl Borrow<VectorSearchGraph>],
         id: u64,
     ) {
+        let Buffers { visited, batch, .. } = &mut *self.buffers;
         match met(graph, newer, id) {
-            Met::Live => self.batch.push(id),
+            Met::Live => batch.push(id),
             Met::Dead => {
                 for link in graph.links(id).into_iter().flat_map(Links::iter) {
-                    if !self.visited.contains(&link) && met(graph, newer, link) == Met::Live {
-                        self.visited.insert(link);
-                        self.batch.push(link);
+                    if !visited.contains(&link) && met(graph, newer, link) == Met::Live {
+                        visited.insert(link);
+                        batch.push(link);
                     }
                 }
             }
@@ -403,56 +391,189 @@ impl<'version, 'query> Searcher<'version, 'query> {
         }
     }
 
-    /// Scores the batch and offers each id to `beam`. An id with no vector of the index's
+    /// Scores the batch and offers each id to the beam. An id with no vector of the index's
     /// dimension at this version is skipped: the index holds none (#4030's L1).
     ///
-    /// The batch's vectors are prefetched, then read. The guessed next expansion's are not
-    /// prefetched early, while this batch scores: on an Apple M5 that made the median query 5–10%
-    /// slower, at d128 and d768, ef 10 and 100.
-    fn score_batch(
-        &mut self,
-        beam: &mut Beam<'version>,
-    ) {
-        if self.batch.is_empty() {
+    /// The guessed next expansion's vectors are not prefetched early, while this batch scores: on
+    /// an Apple M5 that made the median query 5–10% slower, at d128 and d768, ef 10 and 100.
+    fn score_batch(&mut self) {
+        let Buffers {
+            scoring,
+            batch,
+            beam,
+            ..
+        } = &mut *self.buffers;
+        if batch.is_empty() {
             return;
         }
-        let SearchOptions {
+        let from = (self.query, self.query_norm);
+        self.scorer
+            .score(from, batch, scoring, |candidate| beam.insert(candidate));
+    }
+}
+
+/// Reads the vectors of one version and scores them, at the index's metric and dimension.
+#[derive(Clone, Copy)]
+pub(super) struct Scorer<'version> {
+    attributes: &'version AttributeStore,
+    attribute: u16,
+    dimension: usize,
+    pub(super) kernel: Kernel,
+}
+
+impl<'version> Scorer<'version> {
+    pub(super) fn new(
+        attributes: &'version AttributeStore,
+        metric: Metric,
+        attribute: u16,
+        dimension: usize,
+    ) -> Self {
+        Self {
+            attributes,
             attribute,
             dimension,
-            ..
-        } = self.options;
-        self.attributes
-            .prefetch_vectors(&self.batch, attribute, dimension);
-        self.vectors.clear();
-        self.attributes.get_vector_attrs_by_idx_batch_into(
-            &self.batch,
-            attribute,
-            dimension,
-            &mut self.vectors,
-        );
-        self.scored.clear();
-        self.floats.clear();
-        self.norms.clear();
-        for (&id, &vector) in self.batch.iter().zip(&self.vectors) {
-            if let Some(vector) = vector {
-                self.scored.push((id, vector));
-                self.floats.push(&vector[..dimension]);
-                self.norms.push(vector.squared_norm());
-            }
-        }
-        self.distances.clear();
-        self.distances.resize(self.scored.len(), 0.0);
-        self.kernel.many(
-            self.query,
-            self.query_norm,
-            &self.floats,
-            &self.norms,
-            &mut self.distances,
-        );
-        for (&(id, vector), &distance) in self.scored.iter().zip(&self.distances) {
-            beam.insert(Candidate::new(distance, id, vector));
+            kernel: Kernel::new(metric),
         }
     }
+
+    /// `id`'s vector, if it has one of the index's dimension.
+    pub(super) fn vector(
+        self,
+        id: u64,
+        scoring: &mut Scoring<'version>,
+    ) -> Option<&'version SharedVector> {
+        self.read(&[id], scoring);
+        scoring.vectors[0]
+    }
+
+    /// The vectors of `ids`, in order, into `scoring`.
+    fn read(
+        self,
+        ids: &[u64],
+        scoring: &mut Scoring<'version>,
+    ) {
+        scoring.vectors.clear();
+        self.attributes.get_vector_attrs_by_idx_batch_into(
+            ids,
+            self.attribute,
+            self.dimension,
+            &mut scoring.vectors,
+        );
+    }
+
+    /// Gives `take` each of `ids`, in order, with its distance from `from`, whose squared norm is
+    /// `norm`. One with no vector of the index's dimension is left out. The vectors are prefetched,
+    /// then read.
+    pub(super) fn score(
+        self,
+        (from, norm): (&[f32], f32),
+        ids: &[u64],
+        scoring: &mut Scoring<'version>,
+        mut take: impl FnMut(Candidate<'version>),
+    ) {
+        self.attributes
+            .prefetch_vectors(ids, self.attribute, self.dimension);
+        self.read(ids, scoring);
+        let Scoring {
+            vectors,
+            scored,
+            floats,
+            norms,
+            distances,
+        } = scoring;
+        scored.clear();
+        floats.clear();
+        norms.clear();
+        for (&id, &vector) in ids.iter().zip(&*vectors) {
+            if let Some(vector) = vector {
+                scored.push((id, vector));
+                floats.push(&vector[..self.dimension]);
+                norms.push(vector.squared_norm());
+            }
+        }
+        distances.clear();
+        distances.resize(scored.len(), 0.0);
+        self.kernel.many(from, norm, floats, norms, distances);
+        for (&(id, vector), &distance) in scored.iter().zip(&*distances) {
+            take(Candidate::new(distance, id, vector));
+        }
+    }
+}
+
+/// What reading and scoring a batch of vectors fills.
+#[derive(Default)]
+pub(super) struct Scoring<'version> {
+    vectors: Vec<Option<&'version SharedVector>>,
+    /// The ids that have a vector, with it, its floats and its squared norm.
+    scored: Vec<(u64, &'version SharedVector)>,
+    pub(super) floats: Vec<&'version [f32]>,
+    pub(super) norms: Vec<f32>,
+    distances: Vec<f32>,
+}
+
+/// What a search and the link rules ([`super::linker`]) fill and empty. Whoever keeps them from
+/// one use to the next allocates only when a use needs more room than any before it. One thread's:
+/// each task that searches or links makes its own.
+#[derive(Default)]
+pub(super) struct Buffers<'version> {
+    pub(super) scoring: Scoring<'version>,
+    /// The ids met in the graph being searched, emptied at each graph. Read only for membership:
+    /// no hasher's order reaches a row.
+    visited: FxHashSet<u64>,
+    /// The live ids met by one expansion, to score.
+    batch: Vec<u64>,
+    beam: Beam<'version>,
+    /// The candidates a prune or a repair chooses among, taken out while in use.
+    candidates: Vec<Candidate<'version>>,
+    /// How much a prune's candidates are covered.
+    pub(super) covers: Vec<f32>,
+}
+
+impl<'version> Buffers<'version> {
+    /// An empty list of candidates, to give back with [`Self::keep_candidates`].
+    pub(super) fn take_candidates(&mut self) -> Vec<Candidate<'version>> {
+        let mut candidates = mem::take(&mut self.candidates);
+        candidates.clear();
+        candidates
+    }
+
+    pub(super) fn keep_candidates(
+        &mut self,
+        candidates: Vec<Candidate<'version>>,
+    ) {
+        self.candidates = candidates;
+    }
+
+    /// The same buffers, emptied, for the vectors of another version.
+    pub(super) fn recycled<'other>(self) -> Buffers<'other> {
+        let Self { scoring, beam, .. } = self;
+        Buffers {
+            scoring: Scoring {
+                vectors: recycle(scoring.vectors),
+                scored: recycle(scoring.scored),
+                floats: recycle(scoring.floats),
+                norms: scoring.norms,
+                distances: scoring.distances,
+            },
+            visited: self.visited,
+            batch: self.batch,
+            beam: Beam {
+                width: 0,
+                kept: recycle(beam.kept.into_vec()).into(),
+                unexpanded: recycle(beam.unexpanded.into_vec()).into(),
+            },
+            candidates: recycle(self.candidates),
+            covers: self.covers,
+        }
+    }
+}
+
+/// `buffer`, emptied, for items with another lifetime. Collecting from a `Vec`'s own iterator
+/// reuses its allocation when the two items are as large, and one type with two lifetimes is.
+fn recycle<T, U>(mut buffer: Vec<T>) -> Vec<U> {
+    buffer.clear();
+    let none = buffer.into_iter().map(|_| unreachable!("it is empty"));
+    none.collect()
 }
 
 #[cfg(test)]
@@ -913,9 +1034,10 @@ mod tests {
         let distances = [&distances[..], &[f32::from_bits(1), -f32::from_bits(1)]].concat();
         let vector = SharedVector::new(&[0.0]);
         let mut rng = StdRng::seed_from_u64(5);
+        let mut beam = Beam::default();
         for _ in 0..4_000 {
             let width = rng.random_range(1..8);
-            let mut beam = Beam::new(width);
+            beam.restart(width);
             // (distance, id, expanded), in row_order.
             let mut list: Vec<(f32, u64, bool)> = Vec::new();
             // 40 distinct ids, not in the order they come.
@@ -939,7 +1061,7 @@ mod tests {
                     break;
                 }
             }
-            let mut kept: Vec<Candidate> = beam.kept.into_iter().map(|kept| kept.0).collect();
+            let mut kept: Vec<Candidate> = beam.kept.iter().map(|kept| kept.0).collect();
             kept.sort_by(Candidate::order);
             let kept: Vec<u64> = kept.iter().map(|c| c.id).collect();
             assert_eq!(kept, list.iter().map(|c| c.1).collect::<Vec<_>>());
@@ -954,6 +1076,7 @@ mod tests {
         let main = version.graphs.last().unwrap();
         let mut rng = StdRng::seed_from_u64(10);
         let mut evicted = 0;
+        let mut buffers = Buffers::default();
         for ef_runtime in [1, 10, 64] {
             for _ in 0..30 {
                 let query = integer_vector(&mut rng, 8);
@@ -963,7 +1086,9 @@ mod tests {
                     attribute: ATTRIBUTE,
                     ef_runtime,
                 };
-                let expanded = expanded(main, &[], &version.store, options, &query);
+                let scorer = Scorer::new(&version.store, Metric::Euclidean, ATTRIBUTE, 8);
+                let newer: [&VectorSearchGraph; 0] = [];
+                let expanded = expanded(main, &newer, scorer, ef_runtime, &query, &mut buffers);
                 let ids: BTreeSet<u64> = expanded.iter().map(|c| c.id).collect();
                 assert_eq!(ids.len(), expanded.len(), "an id expanded twice");
                 let kernel = Kernel::new(Metric::Euclidean);
@@ -1043,7 +1168,7 @@ mod tests {
     }
 
     /// The ids met start empty in each graph: 1, met dead in the newer graph, is met again in
-    /// main and passed to 3.
+    /// main and passed to 3. A graph with no entry point after them adds no row again.
     #[test]
     fn ids_are_met_afresh_in_each_graph() {
         let vectors = (0..4).map(|i| (i, vec![i as f32, 0.0])).collect();
@@ -1056,7 +1181,7 @@ mod tests {
         main.insert_record(1, &[3]);
         main.insert_record(3, &[]);
         main.set_entry_point(2);
-        let version = Version::new(vec![newer, main], vectors);
+        let version = Version::new(vec![newer, main, VectorSearchGraph::new(16)], vectors);
         let rows = version.search(Metric::Euclidean, 10, &[0.0, 0.0], 10);
         version.check_sound(&rows, Metric::Euclidean, &[0.0, 0.0], 10);
         assert_eq!(ids_of(&rows), [0, 2, 3]);

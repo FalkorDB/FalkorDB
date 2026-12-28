@@ -162,7 +162,7 @@ impl DeleteStep {
         attributes: &AttributeStore,
         range: Range<usize>,
     ) -> Vec<Joins> {
-        let linker = Linker::new(attributes, self.options);
+        let mut linker = Linker::new(attributes, self.options);
         let choose = |dead_index: usize| {
             let (start, end) = (linkers.starts[dead_index], linkers.starts[dead_index + 1]);
             let its_linkers = &linkers.ids[start..end];
@@ -189,10 +189,10 @@ impl DeleteStep {
         attributes: &AttributeStore,
         owners: &[u64],
     ) -> Vec<Vec<u64>> {
-        let linker = Linker::new(attributes, self.options);
+        let mut linker = Linker::new(attributes, self.options);
         owners
             .iter()
-            .map(|&id| self.list(&linker, joins, main, id))
+            .map(|&id| self.list(&mut linker, joins, main, id))
             .collect()
     }
 
@@ -200,7 +200,7 @@ impl DeleteStep {
     /// links, then what each dead link brings, pruned if it overflows.
     fn list(
         &self,
-        linker: &Linker,
+        linker: &mut Linker,
         joins: &[Joins],
         main: &VectorSearchGraph,
         owner: u64,
@@ -243,7 +243,8 @@ impl DeleteStep {
         let vector = linker
             .vector(owner)
             .expect("an owner that gains links has a vector");
-        let mut links = linker.prune(owner, linker.candidates(vector, &scored));
+        let candidates = linker.candidates(vector, &scored);
+        let mut links = linker.prune(owner, candidates).into_vec();
         // The newer links follow, while there is room, lowest id first; the rest are dropped.
         unscored.sort_unstable();
         let room = main.max_links() - links.len();
@@ -483,7 +484,7 @@ mod tests {
         deleted: &RoaringTreemap,
         newer: &RoaringTreemap,
     ) -> VectorSearchGraph {
-        let linker = Linker::new(attributes, options);
+        let mut linker = Linker::new(attributes, options);
         let scored = |id: u64| !deleted.contains(id) && !newer.contains(id);
         let (dead, kept): (Vec<u64>, Vec<u64>) =
             main.record_ids().partition(|&id| deleted.contains(id));
@@ -520,7 +521,8 @@ mod tests {
             if new.len() > main.max_links() {
                 let vector = linker.vector(owner).unwrap();
                 let candidates: Vec<u64> = new.iter().copied().filter(|&id| scored(id)).collect();
-                let mut links = linker.prune(owner, linker.candidates(vector, &candidates));
+                let candidates = linker.candidates(vector, &candidates);
+                let mut links = linker.prune(owner, candidates).into_vec();
                 let mut unscored: Vec<u64> =
                     new.into_iter().filter(|&id| newer.contains(id)).collect();
                 unscored.sort_unstable();
@@ -714,12 +716,12 @@ mod tests {
             .collect()
     }
 
-    /// Constraint 18: on 1 and 4 threads, in chunks of 1, 7, 40 (three tasks each), 20,000 and all
+    /// Constraint 18: on 1, 2 and 4 threads, in chunks of 1, 7, 40 (three tasks each), 20,000 and all
     /// at once, the step makes the reference's main'. A fifth of a 3,000-record main is deleted and
     /// 3% of the rest is newer; in both, even ids get new vectors and odd ones lose theirs.
     #[test]
     fn chunks_and_threads_change_nothing() {
-        let pools = [test_spawn(1), test_spawn(4)];
+        let pools = [1, 2, 4].map(test_spawn);
         for (m, metric) in [(4, Euclidean), (8, Cosine)] {
             let mut rng = StdRng::seed_from_u64(m as u64);
             let options = options(metric, 8, m);
