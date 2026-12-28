@@ -1,32 +1,47 @@
-//! The merge's reachability walk and entry point (#4030, Design "The merge" steps 3 and 4; #4318).
+//! The end of a merge: the entry point and the reachability walk (#4318; #4030, "The merge", steps
+//! 3 and 4).
 //!
-//! [`connect`] takes main' once its inserts are done, and leaves every live record where a search
-//! finds it. An insert's guard sees only that a record has no incoming link. A group of copies that
-//! link only to each other passes it, and no search gets in.
+//! A search starts at the entry point and follows links, so it can only find records that links
+//! lead to. After a merge's inserts, some records may have no such path. For example, records with
+//! identical vectors can end up linked only to each other: each has an incoming link, but no link
+//! enters the group from outside. [`connect`] settles the entry point, then adds the missing links.
 //!
-//! **The entry point comes first,** and the walk starts from it. It is main's: inserts link to it
-//! more than to others, so a search gets far from it. If the merge deleted it, it is the live record
-//! closest to the mean of the live vectors, whatever the links are, and not the link a writer moved
-//! it to. If the merge kept it, an insert that takes main' to a doubling of its size still chooses
-//! again, as in any graph, and that choice stays.
+//! Terms used in this file:
+//! - **main'**: the new main the merge builds.
+//! - **live**: a record of main' that no newer graph has an entry for.
+//! - **dead**: any other id that a list links to. A search does not return it, but goes on to the
+//!   live records it links to. It does not go through two dead ids in a row.
+//! - **marked**: a live record the walk has found a path to from the entry point.
+//! - **used link**: a link the walk marked a record through, either the record it links to or, if
+//!   that is dead, one behind it. Removing it could cut that record off.
+//! - **spare link**: any other link of a marked record. Removing it cuts no marked record off.
 //!
-//! **The walk** marks what a search with no bound on its list would meet: the live links of a live
-//! record, and those of a dead one, one hop. Then each live record left unmarked gets a link from
-//! one that is marked, and all it leads to is marked in turn, so a group that link to each other
-//! costs one link. Those with no incoming link go first: each needs a link whatever happens, and may
-//! lead to others.
+//! **The entry point.** Main's stays if it can: inserts link to it more than to other records,
+//! which makes it a good place to start a search. If the merge deleted it, the live record closest
+//! to the mean of the live vectors takes its place. (Until then, some other live record stands in
+//! for it.) If the merge kept it but the inserts doubled main', the insert that did so has chosen a
+//! new one, as in any graph, and that choice stays.
 //!
-//! **Which record links to it.** Of those its search of main' meets, the closest with room, or else
-//! the closest with a link to spare: one the walk marked nothing through, so giving it up cuts
-//! nothing off. If none met can take the link, the last one marked can: it led to no other, so all
-//! its links are to spare.
+//! **The walk** first marks every record that has a path from the entry point. Then it takes the
+//! live records still unmarked, one at a time. It links to each from a marked record, and marks it
+//! and all it leads to. So a group that link to each other needs one new link, not one for each
+//! member. The records that no live record links to go first: each needs a new link in any case,
+//! and that link may give others a path too.
 //!
-//! So a marked record stays marked, each step marks one more at least, and the walk ends with every
-//! live record marked. An id a newer graph decides is dead here: it is passed, never linked to, and
-//! its list is never edited.
+//! **Which marked record gets the new link.** The walk searches main' for the unmarked record's
+//! vector, and takes the first of these there is:
+//! 1. the closest record the search met whose list has room;
+//! 2. the closest one it met that has a spare link, which the new link replaces;
+//! 3. the last record marked. Nothing was marked after it, so all its links are spare, and one is
+//!    replaced if its list is full.
 //!
-//! **Memory.** The walk holds two sets, no list of ids: the records marked, a bit each, and the links
-//! it went through, one for each record. Those lie far apart from M 8 on, and take some 2 bytes each.
+//! The third always works, and no step removes a used link. So a marked record keeps its path, each
+//! step marks at least one more, and the walk ends with every live record marked. It never links to
+//! a dead id, and never edits a dead record's list.
+//!
+//! **Memory.** The walk keeps two bitmaps and no list of ids: the marked records, and the used
+//! links, at most one for each marked record. A used link takes about 2 bytes from M 8 on, where
+//! their bits are too far apart to share more.
 
 use std::mem::take;
 
@@ -38,12 +53,13 @@ use super::search::{Candidate, SearchOptions, expanded};
 use super::search_graph::{Links, VectorSearchGraph, for_each_id};
 use crate::graph::attribute_store::AttributeStore;
 
-/// Leaves main' an entry point, and links to every live record a search from it could not reach.
-/// `attributes` are the vectors of the version the merge reads. No id's entry changes.
+/// Settles the entry point of main', then adds links until a search from it can reach every live
+/// record. It adds and removes no record. `writer` holds main' once the merge's inserts are done,
+/// and `attributes` holds the vectors of the version the merge reads.
 ///
-/// `entry_point_deleted`: the merge's P, or a graph newer than it, has an entry for main's entry
-/// point. Only the merge knows: P may have written the id again, and a writer has moved the entry
-/// point on.
+/// `entry_point_deleted` says whether P, or a graph newer than P, has an entry for main's entry
+/// point. The caller must say, as main' does not show it: its entry point has moved on by now, and
+/// if P wrote the id again, it is live here.
 pub fn connect(
     writer: &mut GraphWriter,
     attributes: &AttributeStore,
@@ -95,18 +111,19 @@ fn near(
     near.iter().map(|candidate| candidate.id).collect()
 }
 
-/// What the walk has marked so far.
+/// The walk's state. The file's comment defines marked, used and spare.
 struct Walk {
-    /// The live records a search can reach.
+    /// The marked records.
     marked: RoaringTreemap,
-    /// The links it marked a record through, straight or through a dead one: each a [`link_bit`].
+    /// The used links, each as its [`link_bit`].
     through: RoaringTreemap,
-    /// The last one marked. It led to no other: what it leads to is marked after it.
+    /// The last record marked. None of its links is used: a record marked through one would have
+    /// been marked later.
     last: u64,
 }
 
 impl Walk {
-    /// Marks what `entry_point`, a live record, leads to.
+    /// Marks `entry_point`, a live record, and every live record it has a path to.
     fn new(
         writer: &GraphWriter,
         entry_point: u64,
@@ -120,7 +137,8 @@ impl Walk {
         walk
     }
 
-    /// Marks all that `id`, just marked, leads to: what one link leads to, then two, and so on.
+    /// Marks every unmarked live record that `id`, just marked, has a path to: first those one link
+    /// away, then those two away, and so on.
     fn mark_from(
         &mut self,
         writer: &GraphWriter,
@@ -149,6 +167,7 @@ impl Walk {
         }
     }
 
+    /// Marks `id`, which the link whose bit is `link` leads to.
     fn mark(
         &mut self,
         id: u64,
@@ -159,8 +178,9 @@ impl Walk {
         self.last = id;
     }
 
-    /// Links to the unmarked live `id` from a marked record, of `near` if one can take it, and marks
-    /// what `id` leads to.
+    /// Links to `id`, an unmarked live record, from a marked one, then marks `id` and what it leads
+    /// to. `near` holds the records a search for `id` met, closest first. The file's comment says
+    /// which record gets the link.
     fn link(
         &mut self,
         writer: &mut GraphWriter,
@@ -186,7 +206,7 @@ impl Walk {
         self.mark_from(writer, id);
     }
 
-    /// The place of `host`'s last link that the walk marked nothing through.
+    /// The place in `host`'s list of its last spare link, if it has one.
     fn spare(
         &self,
         writer: &GraphWriter,
@@ -199,10 +219,12 @@ impl Walk {
     }
 }
 
-/// The bit of the link at `place` in `host`'s list. A link given up is replaced where it stood, so
-/// the others keep their places.
+/// The number that stands for the link at `place` in `host`'s list, as a bit of [`Walk::through`].
+/// Each host has `max_links` numbers, one for each place. The walk only appends a link or replaces
+/// one where it stands, so a link keeps its number.
 ///
-/// It wraps for an M near 2^63. Only a full list's bits are read, and no list is full then.
+/// For an M near 2^63 the product wraps, and two links may share a number. That does no harm: the
+/// walk looks a link up only in a full list, and no list is ever that long.
 const fn link_bit(
     writer: &GraphWriter,
     host: u64,
@@ -271,7 +293,7 @@ mod tests {
         ids.map(|id| (id, writer.links(id))).collect()
     }
 
-    /// How many links of `before` are gone from `after`: those evicted.
+    /// How many links of `before` are gone from `after`.
     fn evicted(
         before: &Lists,
         after: &Lists,
@@ -282,7 +304,7 @@ mod tests {
         gone.sum()
     }
 
-    /// The live ids no query finds, whatever its list's size.
+    /// The live ids a query does not find, even when it asks for as many as there are.
     fn missed(
         writer: &GraphWriter,
         attributes: &AttributeStore,
@@ -304,8 +326,8 @@ mod tests {
         writer.live_ids().filter(|id| !found.contains(id)).collect()
     }
 
-    /// A graph of ids on a line, `M` 1, so a list holds 3 links. A newer graph decides `dead`, which
-    /// have no vector.
+    /// A graph where each id is its own vector, a point on a line. M is 1, so a list has room for 3
+    /// links. The ids of `dead` have a tombstone in a newer graph, and no vector.
     fn line(
         lists: &[(u64, &[u64])],
         dead: &[u64],
@@ -331,7 +353,7 @@ mod tests {
         (writer, attributes)
     }
 
-    /// The live record closest to the mean of the live vectors, the lowest id first.
+    /// The live record closest to the mean of the live vectors, the lowest id of those as close.
     fn middle(
         writer: &GraphWriter,
         vectors: &BTreeMap<u64, Vec<f32>>,
@@ -351,8 +373,10 @@ mod tests {
             .min_by(|a, b| distance(a).total_cmp(&distance(b)).then(a.cmp(b)))
     }
 
-    /// L3 (Lean's `WalkConnects`) and Constraint 18, on any graph at all: random lists, with room or
-    /// full, links to dead ids, groups that link only to each other.
+    /// On 600 random graphs, `connect` leaves every live record findable (L3, Lean's
+    /// `WalkConnects`), and a second run on the same graph gives the same lists (Constraint 18).
+    /// The graphs have full lists and lists with room, links to dead ids, and groups that link only
+    /// to each other.
     #[test]
     fn every_live_record_is_found_after_the_walk() {
         let (mut stranded, mut gave_up) = (0, 0);
@@ -425,8 +449,8 @@ mod tests {
         assert!(stranded > 1_000 && gave_up > 1_000, "{stranded}, {gave_up}");
     }
 
-    /// Constraint 15: what inserts leave unreachable, copies at M 8 and 16 and unique vectors at M 2
-    /// to 4, the walk makes findable.
+    /// Inserts alone leave some records unreachable: here with 100 copies of each vector at M 8 and
+    /// 16, and with unique vectors at M 2 to 4. The walk makes them all findable (Constraint 15).
     #[test]
     fn what_inserts_leave_unreachable_is_found_after_the_walk() {
         let shapes = [
@@ -458,9 +482,9 @@ mod tests {
         assert!(stranded.iter().all(|&count| count > 0), "{stranded:?}");
     }
 
-    /// The merge's steps in order: the delete step takes 0, 5, 10 and on, and main's entry point, out
-    /// of main; the insert rounds put P's records in; the walk ends it. A graph newer than P decides
-    /// 2, 52, 102 and on, whose vectors are gone.
+    /// A whole merge, step by step. The delete step takes out what P deleted (0, 5, 10 and so on,
+    /// and main's entry point) or rewrote, the insert rounds put P's records in, and `connect` ends
+    /// it. A graph newer than P has deleted 2, 52, 102 and so on, whose vectors are gone.
     #[test]
     fn the_walk_ends_a_merge_after_the_delete_step_and_the_rounds() {
         let mut stranded = 0;
@@ -482,7 +506,7 @@ mod tests {
             connect(&mut main, &all, false);
             let main = main.graph().clone();
             let entry_point = main.entry_point().unwrap();
-            // P rewrote 1, 11, 21 and on, and wrote 3,000 and on.
+            // P rewrote 1, 11, 21 and so on up to 591, and added 3,000 to 3,199.
             let pending = write(&mut (1..600).step_by(10).chain(3_000..3_200));
             let pending = pending.graph().clone();
             let mut deleted = RoaringTreemap::from_iter((0..3_000).step_by(5));
@@ -490,7 +514,7 @@ mod tests {
             let newer_ids = RoaringTreemap::from_iter((2..3_000).step_by(50));
             let mut newer = VectorSearchGraph::new(m as u64);
             newer.insert_tombstones(&newer_ids);
-            // P's records have their vectors, main's entry point too if P rewrote it.
+            // Every record of P keeps its vector, also main's entry point if P rewrote it.
             let gone = (&deleted | &newer_ids) - pending.record_set();
             vectors.retain(|&id, _| !gone.contains(id));
             let attributes = store(&vectors);
@@ -519,7 +543,8 @@ mod tests {
         assert!(stranded > 0);
     }
 
-    /// 9 is linked from the closest marked record with room, and an unmarked one never takes it.
+    /// The search met 8, 1, 2 and 3, in that order. 8 is not marked and 1 is full, so 2 gets the
+    /// link to 9.
     #[test]
     fn a_link_goes_to_the_closest_marked_record_with_room() {
         let graph: [(u64, &[u64]); 7] = [
@@ -539,7 +564,8 @@ mod tests {
         assert_eq!(writer.links(2), [0, 9]);
     }
 
-    /// Every list is full. 0 led to 1, 2 and 3, so it has nothing to spare, however close it is.
+    /// Every list is full but 9's. The walk marked 1, 2 and 3 through 0's links, so 0 has no spare
+    /// link and never gets the link to 9, even when it is the closest.
     #[test]
     fn a_record_that_led_to_all_its_links_gives_none_up() {
         let graph: [(u64, &[u64]); 5] = [
@@ -549,14 +575,15 @@ mod tests {
             (3, &[1, 2, 0]),
             (9, &[]),
         ];
-        // The next host gives up its last link.
+        // 2 is the next closest: its last link is replaced.
         let (mut writer, attributes) = line(&graph, &[], Some(0));
         let mut walk = Walk::new(&writer, 0);
         walk.link(&mut writer, 9, &[0, 2, 1]);
         assert_eq!(writer.links(0), [1, 2, 3]);
         assert_eq!(writer.links(2), [1, 3, 9]);
         assert_eq!(missed(&writer, &attributes), []);
-        // The last one marked, 3, has room. The one met gives up a link all the same: it is closer.
+        // 3, the last record marked, now has room. The search met 1, so 1 still gets the link, in
+        // place of a spare one.
         let mut roomy = graph;
         roomy[3].1 = &[0];
         let (mut writer, attributes) = line(&roomy, &[], Some(0));
@@ -565,7 +592,7 @@ mod tests {
         walk.link(&mut writer, 9, &[1]);
         assert_eq!([writer.links(1), writer.links(3)], [vec![2, 3, 9], vec![0]]);
         assert_eq!(missed(&writer, &attributes), []);
-        // With no other host met, or none at all, it is the last one marked.
+        // If the search met only 0, or nothing, the last record marked gets the link.
         for near in [&[0][..], &[]] {
             let (mut writer, attributes) = line(&graph, &[], Some(0));
             let mut walk = Walk::new(&writer, 0);
@@ -576,14 +603,14 @@ mod tests {
         }
     }
 
-    /// 0 leads to 4 through the dead 7 alone, so its link to 7 is not to spare. Its link to the dead
-    /// 8, which leads to what is marked already, is.
+    /// 7 and 8 are dead. The only path to 4 is through 7, so 0's link to 7 is used and must stay. 8
+    /// leads only to 0, which is marked already, so 0's link to 8 is spare.
     #[test]
     fn a_dead_link_the_walk_went_through_is_not_given_up() {
         let graph = |of_0: &'static [u64]| -> [(u64, &'static [u64]); 5] {
             [(0, of_0), (4, &[0]), (7, &[4]), (8, &[0]), (9, &[])]
         };
-        // An id with no record, 20 or 21, leads nowhere: a list keeps no such link, but fills up.
+        // 20 has no record. It only fills 0's list, and the link to it is spare.
         for (of_0, after) in [(&[20, 8, 7][..], [20, 9, 7]), (&[8, 7, 20], [8, 7, 9])] {
             let (mut writer, attributes) = line(&graph(of_0), &[7, 8], Some(0));
             assert_eq!(missed(&writer, &attributes), [9]);
@@ -594,9 +621,9 @@ mod tests {
         }
     }
 
-    /// The walk holds bits, never an id of each record (at M 1 here; `through` is larger from M 8
-    /// on). Nor does the choice of the entry point: at 40,000 records a list of ids alone would
-    /// take 320,000 bytes.
+    /// Neither the walk nor the choice of the entry point lists every id: for the 40,000 records
+    /// here, that list alone would take 320,000 bytes. (M is 1, where the used links take less than
+    /// from M 8 on.)
     #[test]
     fn the_walk_and_the_entry_point_keep_no_list_of_ids() {
         let ids = 0..40_000;
@@ -614,11 +641,12 @@ mod tests {
         let count = counting_allocator::start();
         writer.choose_entry_point(&Linker::new(&attributes, writer.options()));
         assert!(count.peak_bytes() < 160_000, "{}", count.peak_bytes());
-        // The mean is 19,999.5: the lower of the two closest.
+        // The mean is 19,999.5. 19,999 and 20,000 are as close, and the lower id is chosen.
         assert_eq!(writer.graph().entry_point(), Some(19_999));
     }
 
-    /// 5 leads to 4, 4 to 3: one link to 5, which nothing links to, is all they need.
+    /// 5 links to 4, and 4 to 3, but nothing links to 5. If 5 goes first, one new link gives all
+    /// three a path. If 3 went first, they would need three.
     #[test]
     fn a_record_with_no_incoming_link_goes_first() {
         let graph: [(u64, &[u64]); 6] = [
@@ -633,14 +661,14 @@ mod tests {
         let before: usize = lists(&writer).values().map(Vec::len).sum();
         connect(&mut writer, &attributes, false);
         assert_eq!(missed(&writer, &attributes), []);
-        // One link to 5, and one to 0, each from the closest marked by then.
+        // Nothing links to 0 either. Each of the two gets one link, from the closest marked record.
         assert_eq!(writer.graph().entry_point(), Some(2));
         assert_eq!([writer.links(2), writer.links(1)], [[1, 5], [2, 0]]);
         let after: usize = lists(&writer).values().map(Vec::len).sum();
         assert_eq!(after, before + 2);
     }
 
-    /// The middle of 0 to 8 is 4. Main enters by 0.
+    /// Main's entry point is 0. The record closest to the mean is 4.
     #[test]
     fn mains_entry_point_stays_unless_the_merge_deleted_it() {
         let links: Vec<Vec<u64>> = (0..9).map(|id| vec![(id + 1) % 9, (id + 8) % 9]).collect();
@@ -649,7 +677,8 @@ mod tests {
         connect(&mut writer, &attributes, false);
         assert_eq!(writer.graph().entry_point(), Some(0));
 
-        // Deleted: the writer moves it to 0's first link, and the merge to the middle of 1 to 8.
+        // Deleting 0 moves the entry point to 0's first link, 1. Then `connect` chooses 4, the
+        // lower of the two closest to the mean of 1 to 8.
         let (mut writer, attributes) = line(&graph, &[], Some(0));
         writer.insert_tombstone(0);
         assert_eq!(writer.graph().entry_point(), Some(1));
@@ -657,7 +686,7 @@ mod tests {
         assert_eq!(writer.graph().entry_point(), Some(4));
         assert_eq!(missed(&writer, &attributes), []);
 
-        // Deleted and written again: 0 is live, and still the merge chooses.
+        // Deleted, then written again: 0 is live, but `connect` still chooses.
         let (mut writer, attributes) = line(&graph, &[], Some(0));
         writer.insert_tombstone(0);
         writer.insert(&attributes, 0);
@@ -665,13 +694,14 @@ mod tests {
         assert_eq!(writer.graph().entry_point(), Some(4));
         assert_eq!(missed(&writer, &attributes), []);
 
-        // Main has none.
+        // Main has no entry point: `connect` chooses one.
         let (mut writer, attributes) = line(&graph, &[], None);
         connect(&mut writer, &attributes, false);
         assert_eq!(writer.graph().entry_point(), Some(4));
     }
 
-    /// The largest M a CREATE takes: no list is ever full, and the bits of the links wrap.
+    /// At the largest M a CREATE takes, `link_bit` wraps. No list is ever full, so the walk still
+    /// works.
     #[test]
     fn the_walk_takes_the_largest_m() {
         let vectors: BTreeMap<u64, Vec<f32>> = (0..9).map(|id| (id, vec![id as f32])).collect();
@@ -691,7 +721,7 @@ mod tests {
         assert_eq!(missed(&writer, &attributes), []);
     }
 
-    /// With no live record there is nothing to enter by, and nothing changes.
+    /// With no live record there is no entry point to choose, and `connect` changes nothing.
     #[test]
     fn a_graph_with_no_live_record_stays_as_it_is() {
         for (graph, dead) in [(&[][..], &[][..]), (&[(1, &[2][..]), (2, &[])], &[1, 2])] {
