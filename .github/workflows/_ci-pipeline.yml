@@ -62,6 +62,16 @@ on:
         required: false
         type: boolean
         default: false
+      all_images:
+        description: >
+          Build all four RC images per server leg (x64 and arm64, `server` and
+          `full`) and run Valkey's flow cells on both architectures. False on a
+          pull request unless labelled `ci-all-images` (read from the event, so
+          push after adding the label): the x64 `server` image only, tested on
+          amd64. The merge queue always builds and tests all of them.
+        required: false
+        type: boolean
+        default: true
       browser_tag:
         description: "falkordb-browser tag the `full` images bundle (_image-leg.yml)"
         required: false
@@ -317,7 +327,8 @@ jobs:
   # The image vehicle, one leg per server: build the RC images, then run
   # test-image, the release flow matrix and Trivy against them. Valkey's flow
   # cells run on amd64 and arm64. Redis's run on amd64; its arm64 images are
-  # built (and scanned) but not tested. Each leg builds its own images, so it
+  # built (and scanned) but not tested. A pull request without all_images
+  # builds only the x64 `server` image per leg and runs amd64 only. Each leg builds its own images, so it
   # starts once flow-test-matrix has its file lists: the leg's inputs are fixed
   # when it starts, the build included. On a pull request that is after
   # select-tests; in the merge queue select-tests is skipped and the split
@@ -336,7 +347,8 @@ jobs:
       build_image: ${{ inputs.build_image }}
       services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.services) }}
       spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.spawn) }}
-      flow_archs: '["amd64", "arm64"]'
+      flow_archs: ${{ inputs.all_images && '["amd64", "arm64"]' || '["amd64"]' }}
+      all_images: ${{ inputs.all_images }}
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
     secrets: inherit
@@ -356,6 +368,7 @@ jobs:
       services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.services) }}
       spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.spawn) }}
       flow_archs: '["amd64"]'
+      all_images: ${{ inputs.all_images }}
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
     secrets: inherit
