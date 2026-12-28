@@ -70,7 +70,7 @@ use parking_lot::Mutex;
 
 use crate::{
     mvcc_stats::{self, Event},
-    runtime::value::Value,
+    runtime::value::{SharedVector, Value},
 };
 
 use redisearch::{
@@ -87,7 +87,7 @@ use redisearch::{
     RediSearch_IndexRelease, RediSearch_IterateQuery, RediSearch_MemUsage,
     RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
     RediSearch_ResultsIteratorNext, RediSearch_TagFieldSetCaseSensitive,
-    RediSearch_TagFieldSetSeparator, RediSearch_TextFieldSetWeight,
+    RediSearch_TagFieldSetSeparator, RediSearch_TextFieldSetWeight, RediSearch_ValidateLanguage,
     RediSearch_VecSimTieredParams_Init, RediSearch_VectorFieldSetParams, SPEC_MAX_FIELD_ID,
     SPEC_WIDEFIELD_THRESHOLD, VecSimAlgo, VecSimMetric, VecSimParams, VecSimType,
 };
@@ -558,23 +558,23 @@ impl Drop for ScoredEdgeTripleIter {
     }
 }
 
-/// `ScoredIdIter` wrapped with the `Arc<ThinVec<f32>>` whose data was
+/// `ScoredIdIter` wrapped with the [`SharedVector`] whose data was
 /// passed to `RediSearch_CreateVecSimNode`.
 ///
 /// The C API stores the vector pointer *without copying*, so the underlying
 /// `f32` slice must outlive the iterator: HNSW iteration is lazy and may
-/// dereference that pointer on every `next()`. Holding the `Arc` here ties
-/// the data's lifetime to the iterator.
+/// dereference that pointer on every `next()`. Holding a count of the vector
+/// here ties the data's lifetime to the iterator.
 pub struct VectorScoredIdIter {
     inner: ScoredIdIter,
-    _vector_owner: Arc<thin_vec::ThinVec<f32>>,
+    _vector_owner: SharedVector,
 }
 
 impl VectorScoredIdIter {
-    /// Empty iterator that still pins the vector arc — used when the
+    /// Empty iterator that still pins the vector — used when the
     /// label has no index.
     #[must_use]
-    pub fn empty(vector: Arc<thin_vec::ThinVec<f32>>) -> Self {
+    pub fn empty(vector: SharedVector) -> Self {
         Self {
             inner: IndexResultsIter::empty_scored(),
             _vector_owner: vector,
@@ -595,12 +595,12 @@ impl Iterator for VectorScoredIdIter {
 /// vector buffer.
 pub struct VectorScoredEdgeTripleIter {
     inner: ScoredEdgeTripleIter,
-    _vector_owner: Arc<thin_vec::ThinVec<f32>>,
+    _vector_owner: SharedVector,
 }
 
 impl VectorScoredEdgeTripleIter {
     #[must_use]
-    pub const fn empty(vector: Arc<thin_vec::ThinVec<f32>>) -> Self {
+    pub const fn empty(vector: SharedVector) -> Self {
         Self {
             inner: ScoredEdgeTripleIter::empty(),
             _vector_owner: vector,
@@ -637,6 +637,15 @@ pub const RADIUS_SLACK_REL: f64 = 1e-6;
 #[must_use]
 pub fn search_radius(radius_m: f64) -> f64 {
     radius_m.mul_add(1.0 + RADIUS_SLACK_REL, RADIUS_SLACK_M)
+}
+
+/// Whether RediSearch has a stemmer for `language`, compared without case: the
+/// languages an index can be created with.
+#[must_use]
+pub fn is_supported_language(language: &str) -> bool {
+    // A lookup in RediSearch's static language table: it needs no GIL and
+    // keeps nothing.
+    CString::new(language).is_ok_and(|c| unsafe { RediSearch_ValidateLanguage(c.as_ptr()) } == 0)
 }
 
 // ---- Document-key hex encoding ----
@@ -1494,7 +1503,7 @@ impl Index {
     ///
     /// `vector` must be a dense `f32` slice whose length matches the
     /// indexed dimension; `field` is the property name used at index
-    /// creation. The iterator returned holds onto the `Arc` so the
+    /// creation. The iterator returned holds onto the `SharedVector`, so the
     /// underlying buffer outlives lazy HNSW iteration — RediSearch
     /// stores the pointer without copying. Caller is responsible for
     /// using this only on indexes that actually have a vector field
@@ -1502,7 +1511,7 @@ impl Index {
     pub fn vector_query(
         &self,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: SharedVector,
         k: usize,
     ) -> Result<VectorScoredIdIter, String> {
         // The field name in the underlying RediSearch index is prefixed
@@ -1511,9 +1520,9 @@ impl Index {
         let cstr = CString::new(format!("vector:{field}")).map_err(|e| e.to_string())?;
         // SAFETY: `f32` is `repr(C)` and 4-byte aligned; we expose it as a
         // bag of bytes for RediSearch's KNN API which expects raw float32
-        // memory. The `Arc<ThinVec<f32>>` is moved into the returned
-        // iterator so the buffer stays valid for the iterator's lifetime.
-        let nbytes = std::mem::size_of_val(vector.as_slice());
+        // memory. The `SharedVector` is moved into the returned iterator so
+        // the buffer stays valid for the iterator's lifetime.
+        let nbytes = size_of_val::<[f32]>(&vector);
         let Some(index) = self.spec.as_ref().and_then(|h| h.try_clone_ref()) else {
             return Ok(VectorScoredIdIter {
                 inner: IndexResultsIter::empty_scored(),
@@ -1564,12 +1573,12 @@ impl Index {
     pub fn vector_query_edges(
         &self,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: SharedVector,
         k: usize,
     ) -> Result<VectorScoredEdgeTripleIter, String> {
         // See [`vector_query`] — RediSearch field name is `vector:<attr>`.
         let cstr = CString::new(format!("vector:{field}")).map_err(|e| e.to_string())?;
-        let nbytes = std::mem::size_of_val(vector.as_slice());
+        let nbytes = size_of_val::<[f32]>(&vector);
         let Some(index) = self.spec.as_ref().and_then(|h| h.try_clone_ref()) else {
             return Ok(VectorScoredEdgeTripleIter {
                 inner: ScoredEdgeTripleIter::empty(),

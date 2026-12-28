@@ -6,7 +6,7 @@
 # _ci-pipeline.yml calls it once per server, so the two
 # servers' legs are separate jobs: one leg failing does not stop the other from
 # running. The flow cells run in one _flow-flavour.yml call per architecture,
-# so each call gets its own 256-cell matrix budget.
+# each a few shards of files (tests/flow/test_matrix_split.py packs them).
 #
 # Tags: rc-<ci_key>-<server> (multi-arch manifest) and rc-<ci_key>-<server>-<arch>,
 # in both falkordb (with the browser) and falkordb-server.
@@ -32,20 +32,31 @@ on:
         description: "Toolchain image used as the job container and the chef stage base"
         required: true
         type: string
-      services_files:
-        description: "JSON array of services-bucket flow test files"
+      services_shards:
+        description: "JSON array of the release flavour's services-bucket shards"
         required: true
         type: string
-      spawn_files:
-        description: "JSON array of spawn-bucket flow test files"
+      spawn_shards:
+        description: "JSON array of the release flavour's spawn-bucket shards"
         required: true
         type: string
       flow_archs:
         description: >
-          JSON array of the architectures the flow cells run on. Both are always
-          built; an architecture left out here is built and not tested.
+          JSON array of the architectures the flow cells run on. Every built
+          architecture may be listed; one left out here is built and not
+          tested. Without all_images only amd64 is built, so only amd64 may
+          be listed.
         required: true
         type: string
+      all_images:
+        description: >
+          Build all four images: x64 and arm64, `server` and `full`. False on a
+          pull request (unless labelled `ci-all-images`): only the x64 `server`
+          image, which is the one the suites run on. The merge queue, whose
+          images ship, always builds all four.
+        required: false
+        type: boolean
+        default: true
       browser_tag:
         description: >
           falkordb-browser tag the `full` images bundle: `latest` (the released
@@ -78,15 +89,15 @@ jobs:
       server: ${{ inputs.server }}
       tag: rc-${{ inputs.ci_key }}-${{ inputs.server }}
       commit_sha: ${{ inputs.commit_sha }}
-      cells: '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"full","repo":"falkordb"},{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"full","repo":"falkordb"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"server","repo":"falkordb-server"}]'
+      # All four images, or on a pull request only the x64 `server` one (all_images).
+      cells: ${{ inputs.all_images && '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"full","repo":"falkordb"},{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"full","repo":"falkordb"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"server","repo":"falkordb-server"}]' || '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"}]' }}
       browser_tag: ${{ inputs.browser_tag }}
       build_image: ${{ inputs.build_image }}
       # push_to_dockerhub left at default false — PR RC builds stay on GHCR.
       # create_manifest defaults true (release is multi-arch).
 
-  # One call per architecture: GitHub caps a call's matrix at 256 cells, and
-  # every flow file times two architectures is over it
-  # (tests/flow/test_matrix_split.py checks the one-architecture count).
+  # One call per architecture, each running the same shards: the shards' jobs
+  # of one architecture are grouped under its call.
   flow-release-image:
     needs: [build-rc-image]
     if: ${{ !cancelled() && needs.build-rc-image.result == 'success' }}
@@ -103,8 +114,8 @@ jobs:
       server: ${{ inputs.server }}
       image: ghcr.io/falkordb/falkordb-server:rc-${{ inputs.ci_key }}-${{ inputs.server }}
       archs: ${{ format('["{0}"]', matrix.arch) }}
-      services_files: ${{ inputs.services_files }}
-      spawn_files: ${{ inputs.spawn_files }}
+      services_shards: ${{ inputs.services_shards }}
+      spawn_shards: ${{ inputs.spawn_shards }}
       build_image: ${{ inputs.build_image }}
     secrets: inherit
 
@@ -122,6 +133,9 @@ jobs:
   # both repos. The per-arch tags are single-platform manifests, so one amd64
   # runner fetches the arm64 image from the registry with no emulation.
   #
+  # Without all_images (a pull request) only the x64 `server` image exists, so
+  # that is the one scanned; the merge queue scans all of them.
+  #
   # What Trivy sees here is the base OS's packages and the browser's
   # node_modules. It cannot see the Rust crates linked into libfalkordb.so or
   # the server built from source: neither carries package metadata.
@@ -136,9 +150,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, arm64v8]
+        arch: ${{ fromJson(inputs.all_images && '["x64", "arm64v8"]' || '["x64"]') }}
     env:
-      IMAGE: ghcr.io/falkordb/falkordb:rc-${{ inputs.ci_key }}-${{ inputs.server }}-${{ matrix.arch }}
+      IMAGE: ghcr.io/falkordb/${{ inputs.all_images && 'falkordb' || 'falkordb-server' }}:rc-${{ inputs.ci_key }}-${{ inputs.server }}-${{ matrix.arch }}
     steps:
       - name: Login to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

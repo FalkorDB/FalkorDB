@@ -143,13 +143,12 @@ def Val.encode : Val → Stream
   | .vduration t  => [.u siType.T_DURATION, .s t]
 
 /-- Decoder over a token stream, returning the value and the remaining stream.
-Mirrors `decode_value` (value.rs): `dp` is the number of enclosing arrays, a value inside
-more than `MAX_VALUE_NESTING` of them is refused before its tag is read; otherwise read a tag,
+Mirrors `decode_value` (value.rs): `dp` is the number of enclosing arrays, an array inside
+`MAX_VALUE_NESTING` of them is refused before its length is read (#4471, empty or not); read a tag,
 branch on it, consume exactly what the encoder wrote. An intern-tagged empty string decodes to
 a non-interned one (`intern` leaves `""` unpooled). -/
 partial def Val.decodeD (dp : Nat) : Stream → Option (Val × Stream)
   | .u tag :: rest =>
-      if dp > MAX_VALUE_NESTING then none else
       if tag == siType.T_NULL then some (.vnull, rest)
       else if tag == siType.T_BOOL then
         match rest with | .s v :: r => some (.vbool (v != 0), r) | _ => none
@@ -164,6 +163,7 @@ partial def Val.decodeD (dp : Nat) : Stream → Option (Val × Stream)
               (stripNul b), r)
         | _ => none
       else if tag == siType.T_ARRAY then
+        if dp ≥ MAX_VALUE_NESTING then none else
         match rest with
         | .u n :: r =>
             let rec go : Nat → Stream → Option (List Val × Stream)

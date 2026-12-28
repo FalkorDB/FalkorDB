@@ -36,7 +36,10 @@ use crate::graph_core::{
     swap_graph_dbs, unregister_flushed_graphs,
 };
 use crate::graph_registry::{DbKey, KeyName};
-use crate::redis_type::{GRAPH_TYPE, on_persistence};
+use crate::redis_type::{
+    GRAPH_TYPE, delete_stale_virtual_keys, finalize_pending_graphs, on_persistence,
+};
+use crate::serializers::DECODE_STATE;
 use crate::telemetry;
 use arcstr::ArcStr;
 use graph::graph::constraint::ConstraintStatus;
@@ -56,6 +59,7 @@ use valkey_module::{
     Context, ContextFlags, InfoContext, REDISMODULE_OK, RedisModule_Alloc, RedisModule_Calloc,
     RedisModule_Free, RedisModule_Realloc, RedisModule_SubscribeToServerEvent, RedisModuleCtx,
     RedisModuleEvent, Status, ValkeyString, basic_info_command_handler, logging::log_warning, raw,
+    raw::ModuleOptions,
 };
 
 /// Redis event ID for FlushDB event (database flush/clear).
@@ -236,6 +240,12 @@ pub fn graph_init(
         ctx.log_warning(&err);
         return Status::Err;
     }
+    // A graph value that ends early (a cut RESTORE payload or dump.rdb, a
+    // replica sync dropped mid-transfer) reaches the load callback as an IO
+    // error, which refuses the key, instead of panicking the server. C sets
+    // the same option. Redis also needs it from every module type before a
+    // replica configured for diskless load reads the sync from the socket.
+    ctx.set_module_options(ModuleOptions::HANDLE_IO_ERRORS);
     unsafe {
         // Disable OpenMP's pthread_atfork handlers. Without this, the
         // libomp atfork child handler crashes (SIGSEGV in __kmpc_set_lock)
@@ -672,6 +682,12 @@ unsafe extern "C" fn on_replica_change(
 /// Loading event callback. After a slave finishes a full RDB resync from
 /// the master, drop any virtual keys that came along in the snapshot —
 /// their content has already been merged into the main graph key.
+///
+/// A load that failed still installs every multi-key graph whose keys all
+/// loaded, as it keeps the graphs saved in one key that loaded before the
+/// failure. It leaves no graph it had only begun in `DECODE_STATE`: left
+/// there, the next load of the same graph, a replica's retried sync, took it
+/// for its own first keys and decoded into the half-built one.
 unsafe extern "C" fn on_loading(
     ctx: *mut RedisModuleCtx,
     _eid: RedisModuleEvent,
@@ -681,8 +697,11 @@ unsafe extern "C" fn on_loading(
     if subevent == REDISMODULE_SUBEVENT_LOADING_ENDED
         || subevent == REDISMODULE_SUBEVENT_LOADING_FAILED
     {
-        crate::redis_type::finalize_pending_graphs();
-        unsafe { crate::redis_type::delete_stale_virtual_keys(ctx) };
+        finalize_pending_graphs();
+        unsafe { delete_stale_virtual_keys(ctx) };
+    }
+    if subevent == REDISMODULE_SUBEVENT_LOADING_FAILED {
+        DECODE_STATE.lock().clear();
     }
 }
 

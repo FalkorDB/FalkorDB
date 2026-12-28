@@ -4,6 +4,7 @@ import FalkorValueOrder.Model
 import FalkorValueOrder.SortCmp
 import FalkorValueOrder.Main
 import FalkorValueOrder.Dedup
+import FalkorValueOrder.Pinned
 /-
 # Value order: what `compare_value` promises, and where it breaks
 

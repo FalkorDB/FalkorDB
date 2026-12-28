@@ -117,7 +117,11 @@ use crate::{
     },
     parser::cypher::Parser,
     planner::{IR, Planner, binder::Binder, optimizer::optimize},
-    runtime::{orderset::OrderSet, value::Value, vec_distance},
+    runtime::{
+        orderset::OrderSet,
+        value::{SharedVector, Value},
+        vec_distance,
+    },
     threadpool::spawn,
 };
 
@@ -4379,7 +4383,7 @@ impl Graph {
         &self,
         label: &ArcStr,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: SharedVector,
         k: usize,
     ) -> Result<impl Iterator<Item = (NodeId, f64)> + use<>, String> {
         // Like C, refuse to answer from a half-built index (#3382). C reports
@@ -4399,7 +4403,7 @@ impl Graph {
             ));
         }
         let metric = self.node_indexer.get_vector_metric(label, &attr);
-        let query_vec = Arc::clone(&vector);
+        let query_vec = vector.clone();
         // `k` is user input. The index cannot hold more documents than there are
         // nodes, and a `k` far beyond that makes the KNN query return nothing.
         let k = k.min(self.node_count().max(1) as usize);
@@ -4446,7 +4450,7 @@ impl Graph {
         &self,
         label: &ArcStr,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: SharedVector,
         k: usize,
     ) -> Result<impl Iterator<Item = (NodeId, NodeId, RelationshipId, f64)> + use<>, String> {
         // Like C, refuse to answer from a half-built index (#3382). C reports
@@ -4466,7 +4470,7 @@ impl Graph {
             ));
         }
         let metric = self.edge_indexer.get_vector_metric(label, &attr);
-        let query_vec = Arc::clone(&vector);
+        let query_vec = vector.clone();
         // Clamp the user-supplied `k` to the index's capacity (see `vector_query_nodes`).
         let k = k.min(self.relationship_count().max(1) as usize);
         let raw_iter = self

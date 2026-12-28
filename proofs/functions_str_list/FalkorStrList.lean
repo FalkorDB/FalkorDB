@@ -2,6 +2,7 @@ import FalkorStrList.Misc
 import FalkorStrList.Entity
 import FalkorCore.Int64
 import FalkorCore.Range
+import FalkorCore.Nesting
 /-
 # functions_str_list
 
@@ -885,29 +886,41 @@ theorem comprehension_nonbool_raises :
   simp only [comprehensionLoop, whereKeep]
   rfl
 
--- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound/ListComprehension` [PROVEN] comprehensionFull (source dispatch comprehensionRust/CSrc, #2954; per-element WHERE and projection comprehensionLoop, eval_node results as Except parameters): comprehension_eq_spec, comprehension_null, comprehension_scalar_err, comprehensionFull_noWhere, comprehensionLoop_skip/keep/nonbool/pred_error/true_id; #3270 (3643a301c) non-boolean WHERE is an error (comprehension_nonbool_raises); Entity.comprehensionSourceCheck_err (arm at eval.rs:1236, ExprEval::eval_list_comprehension :1433); #3437 size(<comprehension>) counted (eval_node :593, eval_compound :1103): countLoop_eq_length, comprehensionCount_eq_size
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound/ListComprehension` [PROVEN] comprehensionFull (source dispatch comprehensionRust/CSrc, #2954; per-element WHERE and projection comprehensionLoop, eval_node results as Except parameters): comprehension_eq_spec, comprehension_null, comprehension_scalar_err, comprehensionFull_noWhere, comprehensionLoop_skip/keep/nonbool/pred_error/true_id; #3270 (3643a301c) non-boolean WHERE is an error (comprehension_nonbool_raises); Entity.comprehensionSourceCheck_err (arm at eval.rs:1236, ExprEval::eval_list_comprehension :1433); #3437 size(<comprehension>) counted (eval_node :593, eval_compound :1103): countLoop_eq_length, comprehensionCount_eq_size_of_fits; #4471 check_nesting(&acc) on the collecting path only (checkThen chk; comprehensionCount_eq_size_fails: COUNTEREXAMPLE to #3437's CountEqSize)
+/-- #4471: `check_nesting(&acc)?` on the built list, then `Value::List(acc)`. `chk` is
+`check_nesting` over the element type (`FalkorCore.Nest.fits` on engine values). -/
+def checkThen {β : Type} (chk : List β → Except String Unit) (l : List β) :
+    Except String (Option (List β)) :=
+  (chk l).map (fun _ => some l)
+
 /-- The whole `ListComprehension` arm: the source dispatch of `comprehensionRust`
-(`none` = the arm pushes `Value::Null`) then the element loop. -/
-def comprehensionFull {β : Type} (pred : Int → Except String PV) (proj : Int → Except String β) :
+(`none` = the arm pushes `Value::Null`) then the element loop, then (#4471) the nesting
+check on the built list. -/
+def comprehensionFull {β : Type} (chk : List β → Except String Unit)
+    (pred : Int → Except String PV) (proj : Int → Except String β) :
     CSrc → Except String (Option (List β))
-  | .literal l | .range l => (comprehensionLoop pred proj l).map some
+  | .literal l | .range l => (comprehensionLoop pred proj l).bind (checkThen chk)
   | .other .null => .ok none
   | .other (.scalar _) => .error "Type mismatch: expected List or Null but was Integer"
-  | .other (.list l) => (comprehensionLoop pred proj l).map some
+  | .other (.list l) => (comprehensionLoop pred proj l).bind (checkThen chk)
 
-/-- With no WHERE and an identity projection the full arm is `comprehensionRust`. -/
+/-- With no WHERE and an identity projection the full arm is `comprehensionRust` (integer
+elements always pass `check_nesting`: `FalkorCore.Nest.fits_scalar`). -/
 theorem comprehensionFull_noWhere (s : CSrc) :
-    comprehensionFull (fun _ => (.ok .t : Except String PV))
+    comprehensionFull (fun _ => .ok ()) (fun _ => (.ok .t : Except String PV))
       (fun x => (.ok x : Except String Int)) s =
     match comprehensionRust s with
     | .list l => .ok (some l)
     | .null => .ok none
     | .err => .error "Type mismatch: expected List or Null but was Integer" := by
   cases s with
-  | literal l => simp [comprehensionFull, comprehensionLoop_true_id, comprehensionRust, Except.map]
-  | range l => simp [comprehensionFull, comprehensionLoop_true_id, comprehensionRust, Except.map]
+  | literal l => simp [comprehensionFull, comprehensionLoop_true_id, comprehensionRust, Except.map,
+      checkThen, Except.bind]
+  | range l => simp [comprehensionFull, comprehensionLoop_true_id, comprehensionRust, Except.map,
+      checkThen, Except.bind]
   | other v =>
-    cases v <;> simp [comprehensionFull, comprehensionLoop_true_id, comprehensionRust, Except.map]
+    cases v <;> simp [comprehensionFull, comprehensionLoop_true_id, comprehensionRust, Except.map,
+      checkThen, Except.bind]
 
 /-! ### `size(<list comprehension>)` (#3437): counted, never built
 
@@ -965,21 +978,47 @@ def comprehensionCount {β : Type} (pred : Int → Except String PV) (proj : Int
   | .other (.scalar _) => .error "Type mismatch: expected List or Null but was Integer"
   | .other (.list l) => (countLoop pred proj l).map some
 
-/-- #3437: the counting arm is `size` of the built list — same count, same `null`, same
-error — on every source, predicate and projection. -/
-theorem comprehensionCount_eq_size {β : Type} (pred : Int → Except String PV)
-    (proj : Int → Except String β) (s : CSrc) :
-    comprehensionCount pred proj s = (comprehensionFull pred proj s).map (Option.map List.length) := by
+/-- #3437's property: the counting arm is `size` of the built list — same count, same
+`null`, same error — on every source, predicate and projection; `chk` is the nesting check
+the built list goes through (#4471), here the engine's, `FalkorCore.Nest.fits`. Kept as
+stated; `comprehensionCount_eq_size_fails` refutes it on #4471's model. -/
+def CountEqSize (F : Type) : Prop :=
+  ∀ (pred : Int → Except String PV) (proj : Int → Except String (FalkorCore.V F)) (s : CSrc),
+    comprehensionCount pred proj s =
+      (comprehensionFull FalkorCore.Nest.fits pred proj s).map (Option.map List.length)
+
+/-- **Counterexample (#4471).** `check_nesting(&acc)` runs only on the collecting path, so
+`size([x IN [1] | v])` counts 1 while `[x IN [1] | v]` itself is refused, for `v` a list
+`MAX_VALUE_NESTING` (4096) deep. Cypher: `RETURN size([x IN [1] | reduce(acc = [], i IN
+range(1, 4095) | [acc])])` returns 1; the comprehension it counts fails with
+"Value nesting exceeds the maximum depth of 4096". -/
+theorem comprehensionCount_eq_size_fails (F : Type) : ¬ CountEqSize F := by
+  intro h
+  obtain ⟨v, hf⟩ : ∃ v : FalkorCore.V F, FalkorCore.Nest.fits [v] ≠ .ok () :=
+    ⟨FalkorCore.Nest.nest .null 4096, by rw [Ne, FalkorCore.Nest.fits_nest]; decide⟩
+  have := h (fun _ => .ok .t) (fun _ => .ok v) (.literal [1])
+  revert this hf
+  simp only [comprehensionCount, comprehensionFull, countLoop, comprehensionLoop, whereKeep,
+    checkThen, Except.map, Except.bind]
+  cases FalkorCore.Nest.fits [v] <;> simp
+
+/-- What still holds: whenever the built list passes the nesting check (or the loop
+fails first), counting is `size` of it — same count, same `null`, same error. -/
+theorem comprehensionCount_eq_size_of_fits {β : Type} (chk : List β → Except String Unit)
+    (pred : Int → Except String PV) (proj : Int → Except String β) (s : CSrc)
+    (hc : ∀ l, chk l = .ok ()) :
+    comprehensionCount pred proj s =
+      (comprehensionFull chk pred proj s).map (Option.map List.length) := by
   cases s with
   | literal l | range l =>
     simp only [comprehensionCount, comprehensionFull, countLoop_eq_length]
-    cases comprehensionLoop pred proj l <;> rfl
+    cases comprehensionLoop pred proj l <;> simp [Except.map, Except.bind, checkThen, hc]
   | other v =>
     cases v with
     | null | scalar _ => rfl
     | list l =>
       simp only [comprehensionCount, comprehensionFull, countLoop_eq_length]
-      cases comprehensionLoop pred proj l <;> rfl
+      cases comprehensionLoop pred proj l <;> simp [Except.map, Except.bind, checkThen, hc]
 
 /-! ### `ListLoop::new` (#3437): the dropped body parts
 

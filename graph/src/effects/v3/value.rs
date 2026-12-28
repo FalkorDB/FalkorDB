@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use thin_vec::ThinVec;
 
-use crate::runtime::value::{Point, Value};
+use crate::runtime::value::{MAX_VALUE_NESTING, Point, SharedVector, Value};
 
 use crate::graph::graphblas::serialization::si_type;
 
@@ -146,19 +146,18 @@ impl EffectDecode<3> for Value {
     /// legitimate input to bound a hostile one.
     ///
     /// With an explicit stack, depth costs heap instead — one `Frame` per open
-    /// container — so the decoder itself has no depth limit and needs none.
+    /// container — so the decoder itself recurses nowhere.
     ///
-    /// There is deliberately no cap. A depth ceiling here refused values the
-    /// primary had already built, stored and read back: at 256 a legitimate
-    /// `CREATE (:Deep {v: reduce(acc = [], x IN range(1, 300) | [acc])})`
-    /// reached the replica, failed to decode, and started a forced-resync loop
-    /// that failed again identically. The primary surviving construction *is*
-    /// the validation — a value it cannot hold never gets encoded, because it
-    /// takes the process down first.
+    /// The value it hands back still does: `Value` is dropped, compared and
+    /// formatted recursively, and `GRAPH.EFFECT` runs on the main thread, so a
+    /// list nested past [`MAX_VALUE_NESTING`] is refused here as it is by the
+    /// RDB decoder and `GRAPH.BULK`. That refuses nothing a primary sends: the
+    /// primary refuses to build, and so to store, anything deeper.
     ///
-    /// `Value` is still recursive and still overflows the stack when dropped
-    /// deep enough, on either side. That bound belongs where the value is built,
-    /// not where it is read; see the issue on unbounded nesting.
+    /// The cap is that bound and no tighter. One at 256, before the primary had
+    /// a bound of its own, refused a legitimate
+    /// `CREATE (:Deep {v: reduce(acc = [], x IN range(1, 300) | [acc])})`, and
+    /// the replica looped on forced resyncs that failed again identically.
     ///
     /// Width is bounded against the whole stack, not one level. A container's
     /// children share the remaining bytes with every sibling its ancestors
@@ -235,6 +234,10 @@ fn read_one(
             }
         }
         si_type::T_ARRAY => {
+            // This list sits inside every frame still open.
+            if stack.len() >= MAX_VALUE_NESTING {
+                return Err(DecodeError::TooDeep);
+            }
             let n = u64::from(r.u32()?);
             // Its children and the siblings already owed are disjoint bytes.
             r.guard_count(n + *owed as u64, MIN_VALUE_BYTES)?;
@@ -267,11 +270,7 @@ fn read_one(
             let n = r.u32()?;
             // Exact, not a lower bound: every element is one `f32`.
             let n = r.guard_count(u64::from(n), size_of::<f32>())?;
-            let mut v = ThinVec::with_capacity(n);
-            for _ in 0..n {
-                v.push(r.f32()?);
-            }
-            Value::VecF32(Arc::new(v))
+            Value::VecF32(SharedVector::try_from_fn(n, |_| r.f32())?)
         }
         si_type::T_DATETIME => Value::Datetime(r.i64()?),
         si_type::T_DATE => Value::Date(r.i64()?),
@@ -287,6 +286,7 @@ fn read_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::shared_vector::counting_allocator;
 
     // ── SIValue ──
 
@@ -351,7 +351,7 @@ mod tests {
                 latitude: 32.07,
                 longitude: 34.79,
             }),
-            Value::VecF32(Arc::new([1.5_f32, -2.5].into_iter().collect())),
+            Value::VecF32(SharedVector::new(&[1.5, -2.5])),
             Value::Datetime(1_700_000_000),
             Value::Date(19_000),
             Value::Time(3_600),
@@ -364,6 +364,54 @@ mod tests {
             assert_eq!(Value::decode(&mut r).unwrap(), case);
             assert!(r.is_empty(), "{case:?} left {} bytes", r.remaining());
         }
+    }
+
+    /// Constraint 21: a vector's effects bytes are main's (the tag, the count,
+    /// then each float's bits, little-endian), and decode back bit for bit.
+    #[test]
+    fn a_vector_encodes_to_mains_effects_bytes_and_back() {
+        let value = Value::VecF32(SharedVector::new(&[
+            1.5,
+            -2.5,
+            -0.0,
+            f32::INFINITY,
+            f32::from_bits(0x7fc0_0001),
+            f32::from_bits(1),
+        ]));
+        let mut buf = Vec::new();
+        value.encode(&mut buf).unwrap();
+        #[rustfmt::skip]
+        let expected = [
+            0x00, 0x00, 0x04, 0x00, // T_VECTOR_F32 = 1 << 18
+            6, 0, 0, 0,
+            0x00, 0x00, 0xc0, 0x3f, // 1.5
+            0x00, 0x00, 0x20, 0xc0, // -2.5
+            0x00, 0x00, 0x00, 0x80, // -0.0
+            0x00, 0x00, 0x80, 0x7f, // inf
+            0x01, 0x00, 0xc0, 0x7f, // NaN, payload 1
+            0x01, 0x00, 0x00, 0x00, // the smallest subnormal
+        ];
+        assert_eq!(buf, expected);
+        let mut r = Reader::new(&buf);
+        let count = counting_allocator::start();
+        let Ok(Value::VecF32(decoded)) = Value::decode(&mut r) else {
+            panic!("not a vector");
+        };
+        assert_eq!(
+            count.allocations(),
+            1,
+            "the floats go straight into the vector"
+        );
+        assert!(r.is_empty());
+        let Value::VecF32(original) = &value else {
+            unreachable!()
+        };
+        assert!(
+            decoded
+                .iter()
+                .map(|f| f.to_bits())
+                .eq(original.iter().map(|f| f.to_bits()))
+        );
     }
 
     #[test]
@@ -391,27 +439,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn deep_nesting_decodes_because_the_primary_already_survived_it() {
-        // No depth ceiling. One at 256 refused a value the primary builds,
-        // stores and reads back — `reduce(acc = [], x IN range(1, 300) | [acc])`
-        // — so the replica could not apply it and looped on forced resyncs.
-        //
-        // 5,000 levels here rather than 50,000: the decoder handles either, but
-        // *dropping* the result recurses once per level, and that is a property
-        // of `Value` on both sides rather than of this codec. The primary dies
-        // on its own somewhere past 10,000, which is what bounds this in
-        // practice.
-        let levels = 5_000_usize;
+    /// `levels` lists, each holding the next, around a NULL.
+    fn nested_lists(levels: usize) -> Vec<u8> {
         let mut buf = Vec::new();
         for _ in 0..levels {
-            buf.bytes(&(si_type::T_ARRAY as u32).to_le_bytes());
-            buf.bytes(&1_u32.to_le_bytes());
+            buf.u32(si_type::T_ARRAY as u32);
+            buf.u32(1);
         }
-        buf.bytes(&(si_type::T_NULL as u32).to_le_bytes());
+        buf.u32(si_type::T_NULL as u32);
+        buf
+    }
 
+    #[test]
+    fn nesting_up_to_the_cap_decodes() {
+        // Exactly as deep as the primary will store: a cap any tighter refused
+        // `reduce(acc = [], x IN range(1, 300) | [acc])` at 256, and the replica
+        // looped on forced resyncs.
+        let buf = nested_lists(MAX_VALUE_NESTING);
         let mut r = Reader::new(&buf);
-        let v = Value::decode(&mut r).expect("depth is not the decoder's business");
+        let v = Value::decode(&mut r).expect("the primary stores values this deep");
         assert!(r.is_empty());
 
         let mut depth = 0_usize;
@@ -421,15 +467,44 @@ mod tests {
             cur = &items[0];
             depth += 1;
         }
-        assert_eq!(depth, levels);
+        assert_eq!(depth, MAX_VALUE_NESTING);
         assert_eq!(*cur, Value::Null);
     }
 
     #[test]
+    fn nesting_past_the_cap_is_refused() {
+        // `GRAPH.EFFECT` takes a client's bytes on the main thread, and the
+        // value it decodes is dropped recursively. One level past the cap is
+        // refused, and so is a payload of hundreds of thousands, before any of
+        // it is built.
+        for levels in [MAX_VALUE_NESTING + 1, 200_000] {
+            let buf = nested_lists(levels);
+            let mut r = Reader::new(&buf);
+            assert!(
+                matches!(Value::decode(&mut r), Err(DecodeError::TooDeep)),
+                "{levels} levels"
+            );
+            // Refused at the list one past the cap, with the rest unread.
+            assert_eq!(r.remaining(), buf.len() - 8 * MAX_VALUE_NESTING - 4);
+        }
+
+        // An empty list is a level too.
+        let mut buf = Vec::new();
+        for count in std::iter::repeat_n(1, MAX_VALUE_NESTING).chain([0]) {
+            buf.u32(si_type::T_ARRAY as u32);
+            buf.u32(count);
+        }
+        assert!(matches!(
+            Value::decode(&mut Reader::new(&buf)),
+            Err(DecodeError::TooDeep)
+        ));
+    }
+
+    #[test]
     fn a_nested_container_that_runs_out_of_bytes_is_an_error() {
-        // Depth is no longer bounded, so the guard that has to hold is the
-        // ordinary one: a payload promising children it does not carry fails on
-        // the read rather than producing a partial value.
+        // Within the depth cap, the guard that has to hold is the ordinary one:
+        // a payload promising children it does not carry fails on the read
+        // rather than producing a partial value.
         let mut buf = Vec::new();
         for _ in 0..1_000 {
             buf.bytes(&(si_type::T_ARRAY as u32).to_le_bytes());

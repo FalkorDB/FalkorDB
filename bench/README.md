@@ -381,7 +381,10 @@ green.
   of each regressed check (the first five, in the check's order), and on a red
   night the commits since `previous_green_commit` with their PR numbers (from
   `git log` in this checkout; each PR number is the last `(#N)` of the commit
-  title) and the same pre-filled issue link.
+  title) and the same pre-filled issue link. A check whose regression findings are all
+  pass/fail checks the baseline breaks too, and that left nothing `incomplete`, reads
+  "broken (baseline too)" instead of "regression" here, on the dashboard and in the `/perf`
+  answer; it still makes the night red.
 * **Exit code:** 0 whenever it reported the night, whatever its status: the merge
   step owns the status and alone decides the run's colour. 1 only when it could not
   report: a file it cannot read, an unknown status, or its own crash (whose ERROR
@@ -495,9 +498,14 @@ X >= 5 (`falkordb/falkordb-server:X.Y.Z`), or a C engine release `4.Y.Z`
 `bench nightly pr-comment resolve` decides whether it runs, and replies when it does
 not: only people with write, maintain or admin access (bots are ignored), only a
 pull request from this repository that is open, one `/perf` run per pull request at
-a time, and the candidate only when `rust-pr.yml`'s Valkey `build-rc-image` succeeded
-for the head commit, pinned by digest, with the head re-read after pinning (a head
-that moved is refused). A request that runs gets a 🚀 reaction. When it ends,
+a time (a request that is waiting for its image counts as running), and the candidate
+only when `rust-pr.yml`'s Valkey `build-rc-image` succeeded for the head commit, pinned
+by digest, with the head re-read after pinning (a head that moved is refused). An image
+that is not built yet (no `rust-pr.yml` run, or its build still going) is waited for,
+polled every minute for up to 30 minutes (the builds took 7 to 14 minutes): the
+request gets a 👀 reaction while it waits, a push meanwhile moves the wait to the new
+head, a build that failed or a wait past the limit is a reply. A request that runs gets
+a 🚀 reaction. When it ends,
 `bench nightly pr-comment answer` posts one comment: each check's verdict, both
 images and commits, the run, and the run's own dashboard (`bench nightly store` +
 `bench nightly dashboard`, uploaded as the run's `perf-dashboard` artifact: open its

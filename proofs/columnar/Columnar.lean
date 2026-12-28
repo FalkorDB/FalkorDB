@@ -21,6 +21,7 @@ import Columnar.CoreBridge
 import Columnar.RuntimeReads
 import Columnar.IntLane
 import Columnar.EvalBatch
+import Columnar.Pinned
 
 /-
 # Columnar batch layer: every columnar operation = its row-at-a-time definition

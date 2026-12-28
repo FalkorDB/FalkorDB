@@ -61,19 +61,19 @@ theorem decField_encFieldC (attr ph : Bytes) (ha : U.valid attr) (hp : U.valid p
     decField U (encFieldC attr r ft v w ns ph vw ++ ts)
       = some ((attr, cFields r ft v w ns ph vw), ts) := by
   cases r <;> cases ft <;> cases v <;> simp at hne <;>
-  simp [decField, encFieldC, cFields, maskOf, Dec.bind, rdB, rdU, rdD, pure',
-    strip_nullTerm U attr ha, strip_nullTerm U ph hp, ANYW, RANGEW, NUMERIC, STR, GEO,
+  simp [decField, encFieldC, cFields, maskOf, Dec.bind, rdU, rdD, pure',
+    rdCS_valid U attr ha, rdCS_valid U ph hp, ANYW, RANGEW, NUMERIC, STR, GEO,
     VECTOR, FULLTEXT, vw.sc.isLt]
 
 /-- A word with no type is refused, as C's `_RdbLoadIndex` does. -/
 theorem decField_empty_refused (attr ph : Bytes) (w ns : Nat) (vw : VWords) (ts : List W) :
     decField U (encFieldC attr false false false w ns ph vw ++ ts) = none := by
-  simp [decField, encFieldC, maskOf, Dec.bind, rdB, rdU, rdD, failD]
+  simp [decField, encFieldC, maskOf, Dec.bind, rdU, rdD, failD]
 
 /-- An unknown bit (here `0x20`) is refused too. -/
 theorem decField_unknown_bit_refused (attr ph : Bytes) (w ns : Nat) (ts : List W) :
     decField U ([.buf (nullTerm attr), .u 0x20, .d w, .u ns, .buf (nullTerm ph)] ++ ts) = none := by
-  simp [decField, Dec.bind, rdB, rdU, rdD, failD, ANYW, RANGEW, NUMERIC, STR, GEO, VECTOR,
+  simp [decField, Dec.bind, rdU, rdD, failD, ANYW, RANGEW, NUMERIC, STR, GEO, VECTOR,
     FULLTEXT]
 
 /-- C's phonetic `"no"` (its default on every field it did not enable) decodes to the explicit

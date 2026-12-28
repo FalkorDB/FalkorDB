@@ -1,0 +1,1566 @@
+//! Writing into one graph (#4030, Design "Algorithm", "Deletes and updates", "Identical vectors").
+//!
+//! [`GraphWriter`] edits one graph no reader searches yet: a write's W, or the pending graph a fold
+//! builds. [`Linker`] chooses the links.
+//!
+//! **An insert** searches the graph for the new vector, prunes what the search expanded to at most
+//! R = 2M links, and adds a reverse link to each. A list has room for ⌈1.1R⌉ links; one more prunes
+//! it to R.
+//!
+//! **The guard.** An id that a prune leaves with no link from a live record is linked again
+//! ([`GraphWriter::relink`]). Closed groups, whose only links come from each other, are left to the
+//! merge's walk (#4318), and so is an id no host near takes and none of the last resort's.
+//!
+//! **A tombstone** repairs nothing: a search passes the dead record in one hop. **A rewrite**, an
+//! insert of an id that has a record here, first removes that record and repairs the lists that
+//! linked to it.
+//!
+//! **Ids a newer graph decides.** A fold or a merge writes a graph that newer graphs of the version
+//! may hide entries of: an id one of them has an entry for is dead here, as a reader finds it, and
+//! its vector may be gone. The writer never scores it, passes it in one hop, never relinks it and
+//! never edits its list. [`GraphWriter::insert_as_is`] writes such an id's record.
+
+use std::sync::Arc;
+
+use roaring::RoaringTreemap;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+
+use super::linker::{Linker, WriteOptions};
+use super::search::{Candidate, SearchOptions, expanded};
+use super::search_graph::{Entry, Links, VectorSearchGraph, for_each_id};
+use crate::graph::attribute_store::AttributeStore;
+
+/// The entry point is chosen again when the graph reaches this many records, then at each doubling.
+const FIRST_MEDOID: u64 = 64;
+
+/// How many live records the guard's last resort looks at. Without a cap it would read every
+/// vector for one id; this many distances is about an insert's own search.
+const LAST_RESORT: usize = 1024;
+
+/// Whether `graph` has a live record of `id`: a record, and no entry in a graph of `newer`.
+fn is_live_in(
+    graph: &VectorSearchGraph,
+    newer: &[Arc<VectorSearchGraph>],
+    id: u64,
+) -> bool {
+    graph.entry(id) == Some(Entry::Record) && !newer.iter().any(|graph| graph.entry(id).is_some())
+}
+
+/// The ids `graph` has a live record of, ascending.
+fn live_ids_in<'a>(
+    graph: &'a VectorSearchGraph,
+    newer: &'a [Arc<VectorSearchGraph>],
+) -> impl Iterator<Item = u64> + 'a {
+    graph
+        .record_ids()
+        .filter(move |&id| is_live_in(graph, newer, id))
+}
+
+/// The live records that link to each id.
+enum InLinks {
+    /// Which ones, in no order that matters.
+    Lists(FxHashMap<u64, Vec<u64>>),
+    /// How many, and which ones for the ids of the second map alone.
+    Counts(FxHashMap<u64, u32>, FxHashMap<u64, Vec<u64>>),
+}
+
+impl InLinks {
+    fn count(
+        &self,
+        id: u64,
+    ) -> usize {
+        match self {
+            Self::Lists(lists) => lists.get(&id).map_or(0, Vec::len),
+            Self::Counts(counts, _) => counts.get(&id).map_or(0, |&count| count as usize),
+        }
+    }
+
+    /// The live `id` links to each of `links` from now on.
+    fn add(
+        &mut self,
+        id: u64,
+        links: &[u64],
+    ) {
+        for &link in links {
+            let list = match self {
+                Self::Lists(lists) => Some(lists.entry(link).or_default()),
+                Self::Counts(counts, lists) => {
+                    *counts.entry(link).or_default() += 1;
+                    lists.get_mut(&link)
+                }
+            };
+            if let Some(list) = list {
+                list.push(id);
+            }
+        }
+    }
+
+    /// The live `id` links to none of `links` any more.
+    fn remove(
+        &mut self,
+        id: u64,
+        links: &[u64],
+    ) {
+        for link in links {
+            let list = match self {
+                Self::Lists(lists) => Some(lists.get_mut(link).expect("a link has linkers")),
+                Self::Counts(counts, lists) => {
+                    *counts.get_mut(link).expect("a link has linkers") -= 1;
+                    lists.get_mut(link)
+                }
+            };
+            if let Some(list) = list {
+                let at = list.iter().position(|&linker| linker == id);
+                list.swap_remove(at.expect("the linker is listed"));
+            }
+        }
+    }
+}
+
+/// One graph being written, and what the guard needs of it.
+///
+/// Its caller keeps one thing true: a live record's vector is in the attribute store each call is
+/// given. So a write that takes the vectors of several ids writes their tombstones first.
+pub struct GraphWriter {
+    graph: VectorSearchGraph,
+    /// The version's graphs newer than this one, whose entries hide its own.
+    newer: Vec<Arc<VectorSearchGraph>>,
+    options: WriteOptions,
+    in_links: InLinks,
+    /// The record count at which the entry point is next chosen again.
+    next_medoid: u64,
+}
+
+impl GraphWriter {
+    /// Goes on writing `graph`, a small one: a write's W. `options.m` is the graph's, and `newer`
+    /// are the version's graphs newer than it, in any order. Reads every list, and keeps the
+    /// linkers of each id. An entry point a newer graph decides moves to a live record.
+    pub fn new(
+        graph: VectorSearchGraph,
+        options: WriteOptions,
+        newer: &[Arc<VectorSearchGraph>],
+    ) -> Self {
+        Self::with(graph, options, newer, InLinks::Lists(FxHashMap::default()))
+    }
+
+    /// Goes on writing main. It keeps only how many link to each id, so a rewrite reads every list
+    /// to find them: a merge has none, as its delete step comes first. It writes the graph
+    /// [`Self::new`] would.
+    pub fn over_main(
+        graph: VectorSearchGraph,
+        options: WriteOptions,
+        newer: &[Arc<VectorSearchGraph>],
+    ) -> Self {
+        let none = RoaringTreemap::new();
+        Self::rewriting(graph, options, newer, &none, &none)
+    }
+
+    /// Goes on writing a large graph that first takes `tombstones`, and then replaces the records of
+    /// `rewritten` alone: a fold's P. The tombstones go in at once, before any list is read, so a
+    /// record they delete is never read; a deleted entry point hands over as one a newer graph
+    /// decides does. It keeps how many link to each id, and which ones for `rewritten`, so a
+    /// rewrite of one of them reads no other list. It writes the graph [`Self::new`] would over
+    /// `graph` with `tombstones`.
+    pub fn rewriting(
+        mut graph: VectorSearchGraph,
+        options: WriteOptions,
+        newer: &[Arc<VectorSearchGraph>],
+        tombstones: &RoaringTreemap,
+        rewritten: &RoaringTreemap,
+    ) -> Self {
+        graph.insert_tombstones(tombstones);
+        let mut lists = FxHashMap::default();
+        for_each_id(rewritten, |id| {
+            lists.insert(id, Vec::new());
+        });
+        let records = usize::try_from(graph.record_count()).unwrap_or_default();
+        let counts = FxHashMap::with_capacity_and_hasher(records, FxBuildHasher);
+        Self::with(graph, options, newer, InLinks::Counts(counts, lists))
+    }
+
+    fn with(
+        graph: VectorSearchGraph,
+        options: WriteOptions,
+        newer: &[Arc<VectorSearchGraph>],
+        in_links: InLinks,
+    ) -> Self {
+        let mut writer = Self {
+            next_medoid: FIRST_MEDOID.max((graph.record_count() + 1).next_power_of_two()),
+            graph,
+            newer: newer.to_vec(),
+            options,
+            in_links,
+        };
+        // The records are read where they are: the in-links borrow apart from the graph.
+        let Self {
+            graph,
+            newer,
+            in_links,
+            ..
+        } = &mut writer;
+        let mut links = Vec::new();
+        for id in live_ids_in(graph, newer) {
+            links.clear();
+            links.extend(graph.links(id).into_iter().flat_map(Links::iter));
+            in_links.add(id, &links);
+        }
+        // A newer graph may decide the entry point. No list takes it, as a newer id is never
+        // added: the new one links instead to what the old one led to, through one more dead
+        // record as a search passes one. First to what no live record links to, in its room or
+        // in place of a spare link, as a deleted entry point's hand-over does; then to the rest
+        // while it has room, as a live linker may itself be reached only through the old one.
+        // What is left is the merge's walk's.
+        if let Some(old) = writer.graph.entry_point()
+            && !writer.is_live(old)
+        {
+            let links = writer.led_to(old);
+            if let Some(entry_point) = writer.move_entry_point(&links) {
+                let live: Vec<u64> = links
+                    .into_iter()
+                    .filter(|&id| id != entry_point && writer.is_live(id))
+                    .collect();
+                for &id in &live {
+                    if writer.in_links.count(id) == 0 && !writer.link_if_room(entry_point, id) {
+                        writer.replace_spare(entry_point, id);
+                    }
+                }
+                for id in live {
+                    if !writer.links(entry_point).contains(&id)
+                        && !writer.link_if_room(entry_point, id)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        writer
+    }
+
+    /// The graph as written so far, for a query in the same write.
+    pub const fn graph(&self) -> &VectorSearchGraph {
+        &self.graph
+    }
+
+    pub(super) const fn options(&self) -> WriteOptions {
+        self.options
+    }
+
+    pub fn into_graph(self) -> VectorSearchGraph {
+        self.graph
+    }
+
+    /// Makes `id`'s entry a tombstone. A record it has keeps its links. Nothing is repaired.
+    pub fn insert_tombstone(
+        &mut self,
+        id: u64,
+    ) {
+        let links = self.links(id);
+        if self.is_live(id) {
+            self.in_links.remove(id, &links);
+        }
+        self.graph.insert_tombstone(id);
+        if self.graph.entry_point() == Some(id)
+            && let Some(entry_point) = self.move_entry_point(&links)
+            && !self.links(entry_point).contains(&id)
+            && !self.link_if_room(entry_point, id)
+        {
+            // What only the old entry point led to stays one hop away, through it.
+            self.replace_spare(entry_point, id);
+        }
+    }
+
+    /// Makes `id`'s entry a record, linked by its vector in `attributes`. A tombstone of it goes. A
+    /// record it had is removed first, and the lists that linked to it are repaired.
+    ///
+    /// # Panics
+    /// If a newer graph has an entry for `id` ([`Self::insert_as_is`] writes it), or `attributes`
+    /// holds no vector of the index's dimension for it.
+    pub fn insert(
+        &mut self,
+        attributes: &AttributeStore,
+        id: u64,
+    ) {
+        assert!(!self.newer_has(id), "a newer graph decides {id}");
+        let linker = Linker::new(attributes, self.options);
+        let vector = linker.vector(id).expect("an inserted id has a vector");
+        if self.graph.links(id).is_some() {
+            self.remove(&linker, id);
+        }
+        let search_options = SearchOptions {
+            metric: linker.options.metric,
+            dimension: self.options.dimension,
+            attribute: self.options.attribute,
+            ef_runtime: self.options.l_build,
+        };
+        let newer: Vec<&VectorSearchGraph> = self.newer.iter().map(AsRef::as_ref).collect();
+        let candidates = expanded(&self.graph, &newer, attributes, search_options, vector);
+        let links = linker.prune(id, candidates);
+        self.insert_round(attributes, &[(id, links)]);
+    }
+
+    /// Inserts a round of records whose links were chosen against the graph before it (#4317):
+    /// every record of the round with its links, then each one's reverse links in the round's
+    /// order, then the guard. An id of the round left with no link to it, as one whose search found
+    /// nothing, is linked again.
+    ///
+    /// The round's ids are distinct, and none has a record yet. Each list holds at most R links,
+    /// not its own id, and each link names a live record of the graph or of the round.
+    pub(super) fn insert_round(
+        &mut self,
+        attributes: &AttributeStore,
+        round: &[(u64, Vec<u64>)],
+    ) {
+        let linker = Linker::new(attributes, self.options);
+        for (id, links) in round {
+            self.graph.insert_record(*id, links);
+            self.in_links.add(*id, links);
+        }
+        if !self.graph.entry_point().is_some_and(|e| self.is_live(e))
+            && let Some(&(id, _)) = round.first()
+        {
+            self.graph.set_entry_point(id);
+        }
+        let mut dropped = Vec::new();
+        for (id, links) in round {
+            for &host in links {
+                // A host of the round may link to `id` already.
+                let linked = self.graph.links(host).map(Links::iter);
+                if linked.is_some_and(|mut linked| linked.any(|link| link == *id)) {
+                    continue;
+                }
+                if !self.link_if_room(host, *id) {
+                    let mut list = self.links(host);
+                    list.push(*id);
+                    self.set_or_prune(&linker, host, &list, &mut dropped);
+                }
+            }
+        }
+        self.guard(&linker, dropped);
+        for &(id, _) in round {
+            if self.is_stranded(id) {
+                self.relink(&linker, id, &[]);
+            }
+        }
+        if self.graph.record_count() >= self.next_medoid {
+            // A round can pass more than one doubling.
+            self.next_medoid = (self.graph.record_count() + 1).next_power_of_two();
+            self.choose_entry_point(&linker);
+        }
+    }
+
+    /// Makes `id`'s entry a record with these links, as they are: no search, no reverse link, no
+    /// repair. A newer graph decides `id`, so no search here scores it and nothing need link to it.
+    /// A link may name an id with no record yet: until it has one, the writer passes it by.
+    ///
+    /// # Panics
+    /// If no newer graph has an entry for `id`, or a list is past its room.
+    pub fn insert_as_is(
+        &mut self,
+        id: u64,
+        links: &[u64],
+    ) {
+        assert!(self.newer_has(id), "no newer graph decides {id}");
+        self.graph.insert_record(id, links);
+    }
+
+    /// The version's graphs newer than this one, as the writer was opened with.
+    pub fn newer(&self) -> &[Arc<VectorSearchGraph>] {
+        &self.newer
+    }
+
+    /// Whether a newer graph has an entry for `id`: then its entry here is dead.
+    pub fn newer_has(
+        &self,
+        id: u64,
+    ) -> bool {
+        self.newer.iter().any(|graph| graph.entry(id).is_some())
+    }
+
+    fn is_live(
+        &self,
+        id: u64,
+    ) -> bool {
+        is_live_in(&self.graph, &self.newer, id)
+    }
+
+    fn live_ids(&self) -> impl Iterator<Item = u64> {
+        live_ids_in(&self.graph, &self.newer)
+    }
+
+    /// The links of `id`'s record, a deleted one's included.
+    fn links(
+        &self,
+        id: u64,
+    ) -> Vec<u64> {
+        self.graph
+            .links(id)
+            .map_or_default(|links| links.iter().collect())
+    }
+
+    /// The live records that link to `id`, ascending.
+    fn linkers(
+        &self,
+        id: u64,
+    ) -> Vec<u64> {
+        let (InLinks::Lists(lists) | InLinks::Counts(_, lists)) = &self.in_links;
+        if let Some(linkers) = lists.get(&id) {
+            let mut linkers = linkers.clone();
+            linkers.sort_unstable();
+            return linkers;
+        }
+        // Unlisted: with lists for every id, it has no linker, and its count is 0.
+        let ids = self.live_ids().filter(|&of| self.links(of).contains(&id));
+        ids.take(self.in_links.count(id)).collect()
+    }
+
+    /// Replaces a live record's links.
+    fn set_links(
+        &mut self,
+        id: u64,
+        links: &[u64],
+    ) {
+        let (mut gone, mut new) = (self.links(id), links.to_vec());
+        new.retain(|link| !gone.contains(link));
+        gone.retain(|link| !links.contains(link));
+        self.in_links.remove(id, &gone);
+        self.graph.set_links(id, links);
+        self.in_links.add(id, &new);
+    }
+
+    /// Gives the live `host` the links `list`, pruned to R if they pass its room. The prune takes
+    /// the live links of a deleted one in its place. It cannot score an id a newer graph decides:
+    /// those follow the pruned links while there is room, the lowest ids first. What it leaves with
+    /// no incoming link goes in `dropped`, with `host`.
+    fn set_or_prune(
+        &mut self,
+        linker: &Linker,
+        host: u64,
+        list: &[u64],
+        dropped: &mut Vec<(u64, u64)>,
+    ) {
+        if list.len() <= self.graph.max_links() {
+            self.set_links(host, list);
+            return;
+        }
+        let (mut newer, list): (Vec<u64>, Vec<u64>) =
+            list.iter().partition(|&&id| self.newer_has(id));
+        let mut near = self.replace_dead(&list);
+        near.retain(|&id| id != host);
+        let vector = linker.vector(host).expect("a live record has a vector");
+        let mut links = linker.prune(host, linker.candidates(vector, &near));
+        newer.sort_unstable();
+        let cut = newer.split_off(
+            newer
+                .len()
+                .min(self.graph.max_links().saturating_sub(links.len())),
+        );
+        links.extend(newer);
+        self.set_links(host, &links);
+        // What a decided id cut led to loses that route: the guard asks after it too.
+        near.extend(self.replace_dead(&cut));
+        near.sort_unstable();
+        near.dedup();
+        near.retain(|&id| id != host && self.in_links.count(id) == 0);
+        dropped.extend(near.into_iter().map(|id| (id, host)));
+    }
+
+    /// Links again each (id, host) a prune of `host` dropped, if nothing has linked to it since.
+    fn guard(
+        &mut self,
+        linker: &Linker,
+        dropped: Vec<(u64, u64)>,
+    ) {
+        for (id, host) in dropped {
+            if self.is_stranded(id) {
+                let mut near = self.links(host);
+                near.push(host);
+                self.relink(linker, id, &near);
+            }
+        }
+    }
+
+    /// The live ids the dead `id` links to, and in place of a dead one the live ids it links to,
+    /// each once, in its list's order.
+    fn led_to(
+        &self,
+        id: u64,
+    ) -> Vec<u64> {
+        let mut seen = FxHashSet::default();
+        let mut led_to = Vec::new();
+        for link in self.links(id) {
+            let next = if self.is_live(link) {
+                vec![link]
+            } else {
+                self.links(link)
+            };
+            led_to.extend(
+                next.into_iter()
+                    .filter(|&id| self.is_live(id) && seen.insert(id)),
+            );
+        }
+        led_to
+    }
+
+    /// The live ids of `list`, and those its dead ids link to, each once.
+    fn replace_dead(
+        &self,
+        list: &[u64],
+    ) -> Vec<u64> {
+        let mut near = Vec::with_capacity(list.len());
+        for &link in list {
+            if self.is_live(link) {
+                near.push(link);
+            } else {
+                near.extend(self.links(link).iter().filter(|&&id| self.is_live(id)));
+            }
+        }
+        near.sort_unstable();
+        near.dedup();
+        near
+    }
+
+    /// Whether no search can reach the live `id` through a live record's link.
+    fn is_stranded(
+        &self,
+        id: u64,
+    ) -> bool {
+        self.in_links.count(id) == 0 && self.graph.entry_point() != Some(id) && self.is_live(id)
+    }
+
+    fn link_if_room(
+        &mut self,
+        host: u64,
+        id: u64,
+    ) -> bool {
+        let mut links = self.links(host);
+        let room = links.len() < self.graph.max_links();
+        if room {
+            links.push(id);
+            self.set_links(host, &links);
+        }
+        room
+    }
+
+    /// Links to the stranded `id` from one of `near`, or else from one of the first
+    /// [`LAST_RESORT`] live records. If none can take it, it is left to the merge's walk (#4318).
+    fn relink(
+        &mut self,
+        linker: &Linker,
+        id: u64,
+        near: &[u64],
+    ) {
+        if !self.link_from(linker, id, near) {
+            let hosts: Vec<u64> = self.live_ids().take(LAST_RESORT).collect();
+            self.link_from(linker, id, &hosts);
+        }
+    }
+
+    /// Links to `id` from one of `hosts`: the closest with room, or else the closest with a link
+    /// it can give up, to an id another live record links to. False if none has either.
+    fn link_from(
+        &mut self,
+        linker: &Linker,
+        id: u64,
+        hosts: &[u64],
+    ) -> bool {
+        let vector = linker.vector(id).expect("a live record has a vector");
+        // Dead hosts go before the scoring: a newer graph's ids are never scored.
+        let hosts: Vec<u64> = hosts
+            .iter()
+            .copied()
+            .filter(|&host| host != id && self.is_live(host))
+            .collect();
+        let mut hosts = linker.candidates(vector, &hosts);
+        hosts.sort_unstable_by(Candidate::order);
+        if hosts.iter().any(|host| self.link_if_room(host.id, id)) {
+            return true;
+        }
+        hosts.iter().any(|host| self.replace_spare(host.id, id))
+    }
+
+    /// Links from `host` to `id` in place of its last link to an id another live record links to.
+    /// False if it has none.
+    fn replace_spare(
+        &mut self,
+        host: u64,
+        id: u64,
+    ) -> bool {
+        let mut links = self.links(host);
+        let spare = links
+            .iter()
+            .rposition(|&link| self.in_links.count(link) > 1);
+        if let Some(spare) = spare {
+            links[spare] = id;
+            self.set_links(host, &links);
+        }
+        spare.is_some()
+    }
+
+    /// Removes `id`'s record, and repairs the live lists that linked to it. A deleted record's link
+    /// to it stays: `id` is about to have a record again.
+    fn remove(
+        &mut self,
+        linker: &Linker,
+        id: u64,
+    ) {
+        let old_links = self.links(id);
+        let mut linkers = self.linkers(id);
+        if self.is_live(id) {
+            self.in_links.remove(id, &old_links);
+        }
+        self.graph.remove_record(id);
+        // Those `id` led a search to: its live links, and those of its dead ones.
+        let near = self.replace_dead(&old_links);
+        if self.graph.entry_point().is_none()
+            && let Some(entry_point) = self.move_entry_point(&near)
+            && !linkers.contains(&entry_point)
+        {
+            // It leads to them now, as if it had linked to `id`.
+            linkers.push(entry_point);
+        }
+        let mut links = old_links;
+        links.retain(|&link| self.is_live(link));
+        let mut added = linker.repair_links(&linkers, &links);
+        let mut dropped = Vec::new();
+        for &host in &linkers {
+            let mut list = self.links(host);
+            list.retain(|&link| link != id);
+            for (_, link) in added.extract_if(.., |(owner, _)| *owner == host) {
+                if !list.contains(&link) {
+                    list.push(link);
+                }
+            }
+            self.set_or_prune(linker, host, &list, &mut dropped);
+        }
+        self.guard(linker, dropped);
+        // Those only `id` led to, which no list took.
+        let hosts = [&linkers[..], &near].concat();
+        for link in near {
+            if self.is_stranded(link) {
+                self.relink(linker, link, &hosts);
+            }
+        }
+    }
+
+    /// The entry point is dead or gone: the first live one of `near` takes its place, or else the
+    /// first live record. It is returned.
+    fn move_entry_point(
+        &mut self,
+        near: &[u64],
+    ) -> Option<u64> {
+        let near = near.iter().copied().find(|&id| self.is_live(id));
+        let id = near.or_else(|| self.live_ids().next())?;
+        self.graph.set_entry_point(id);
+        Some(id)
+    }
+
+    /// Makes the live record closest to the mean of the live vectors the entry point.
+    fn choose_entry_point(
+        &mut self,
+        linker: &Linker,
+    ) {
+        let ids: Vec<u64> = self.live_ids().collect();
+        let mut sums = vec![0.0f64; self.options.dimension];
+        for vector in ids.iter().filter_map(|&id| linker.vector(id)) {
+            for (sum, &x) in sums.iter_mut().zip(&**vector) {
+                *sum += f64::from(x);
+            }
+        }
+        let mean: Vec<f32> = sums.iter().map(|s| (s / ids.len() as f64) as f32).collect();
+        let old = self.graph.entry_point();
+        if let Some(closest) = linker
+            .candidates(&mean, &ids)
+            .into_iter()
+            .min_by(Candidate::order)
+        {
+            self.graph.set_entry_point(closest.id);
+        }
+        // The old one may have had no incoming link: as the entry point it needed none.
+        if let Some(old) = old
+            && self.is_stranded(old)
+        {
+            self.relink(linker, old, &self.links(old));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use rand::rngs::StdRng;
+    use rand::{RngExt, SeedableRng};
+
+    use super::super::search::search;
+    use super::*;
+    use crate::graph::shared_vector::{SharedVector, counting_allocator};
+    use crate::runtime::value::Value;
+    use crate::vector_kernels::Kernel;
+    use crate::vector_kernels::Metric::{self, Cosine, Euclidean, Ip};
+
+    const ATTRIBUTE: u16 = 3;
+
+    const fn options(
+        metric: Metric,
+        dimension: usize,
+        m: usize,
+    ) -> WriteOptions {
+        WriteOptions {
+            metric,
+            dimension,
+            attribute: ATTRIBUTE,
+            m,
+            l_build: 2 * m,
+        }
+    }
+
+    type OpenWriter = fn(VectorSearchGraph, WriteOptions, &[Arc<VectorSearchGraph>]) -> GraphWriter;
+    /// A graph under test, the vectors of its attribute store, and what its entries must be.
+    struct Written {
+        writer: GraphWriter,
+        attributes: AttributeStore,
+        vectors: BTreeMap<u64, Vec<f32>>,
+        tombstones: BTreeSet<u64>,
+        /// Records a newer graph decides.
+        decided: BTreeSet<u64>,
+    }
+
+    impl Written {
+        fn new(options: WriteOptions) -> Self {
+            Self {
+                writer: GraphWriter::new(VectorSearchGraph::new(options.m as u64), options, &[]),
+                attributes: AttributeStore::new(),
+                vectors: BTreeMap::new(),
+                tombstones: BTreeSet::new(),
+                decided: BTreeSet::new(),
+            }
+        }
+
+        fn set_vector(
+            &mut self,
+            id: u64,
+            vector: Vec<f32>,
+        ) {
+            let value = Value::VecF32(SharedVector::new(&vector));
+            let row = FxHashMap::from_iter([(id, vec![(ATTRIBUTE, value)])]);
+            self.attributes.insert_attrs(&row).unwrap();
+            self.vectors.insert(id, vector);
+            self.tombstones.remove(&id);
+        }
+
+        fn insert(
+            &mut self,
+            id: u64,
+            vector: Vec<f32>,
+        ) {
+            self.set_vector(id, vector);
+            self.writer.insert(&self.attributes, id);
+        }
+
+        fn delete(
+            &mut self,
+            id: u64,
+        ) {
+            self.attributes.remove_all(&RoaringTreemap::from_iter([id]));
+            self.writer.insert_tombstone(id);
+            self.vectors.remove(&id);
+            self.tombstones.insert(id);
+        }
+
+        fn search(
+            &self,
+            query: &[f32],
+            ef_runtime: usize,
+            k: usize,
+        ) -> Vec<u64> {
+            let written = self.writer.options;
+            let options = SearchOptions {
+                metric: written.metric,
+                dimension: written.dimension,
+                attribute: ATTRIBUTE,
+                ef_runtime,
+            };
+            let newer = self.writer.newer().iter().map(AsRef::as_ref);
+            let graphs: Vec<&VectorSearchGraph> = newer.chain([self.writer.graph()]).collect();
+            let rows = search(&graphs, &self.attributes, options, query, k);
+            rows.into_iter().map(|row| row.0).collect()
+        }
+
+        /// The live ids no search finds, whatever its list's size.
+        fn missed(&self) -> Vec<u64> {
+            let (query, all) = (vec![1.0; self.writer.options.dimension], self.vectors.len());
+            let found: BTreeSet<u64> = self.search(&query, all, all).into_iter().collect();
+            let missed = self.vectors.keys().filter(|id| !found.contains(id));
+            missed.copied().collect()
+        }
+
+        /// The `k` live ids closest to `query` by exact search, in the rows' order.
+        fn exact(
+            &self,
+            query: &[f32],
+            k: usize,
+        ) -> Vec<u64> {
+            let kernel = Kernel::new(self.writer.options.metric);
+            let norm = kernel.squared_norm(query);
+            let score = |v: &[f32]| kernel.one(query, norm, v, kernel.squared_norm(v));
+            let scored = self.vectors.iter().map(|(&id, v)| (score(v), id));
+            let mut all: Vec<(f32, u64)> = scored.collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            all.into_iter().take(k).map(|row| row.1).collect()
+        }
+
+        /// L1's claim on one graph, and what the writer keeps true of its lists.
+        fn check(&self) {
+            let graph = self.writer.graph();
+            let ids: BTreeSet<u64> = graph.record_ids().chain(graph.tombstone_ids()).collect();
+            let mut linkers: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+            for &id in &ids {
+                let live = self.vectors.contains_key(&id);
+                let dead = self.tombstones.contains(&id) || self.decided.contains(&id);
+                assert_ne!(live, dead, "{id}");
+                let record = !self.tombstones.contains(&id);
+                let expected = [Entry::Tombstone, Entry::Record][usize::from(record)];
+                assert_eq!(graph.entry(id), Some(expected), "{id}");
+                let links = self.writer.links(id);
+                let distinct: BTreeSet<u64> = links.iter().copied().collect();
+                assert_eq!(distinct.len(), links.len(), "{id} links twice to one");
+                assert!(!distinct.contains(&id), "{id} links to itself");
+                for link in links {
+                    assert!(graph.links(link).is_some(), "{link} has no record");
+                    if live {
+                        linkers.entry(link).or_default().push(id);
+                    }
+                }
+            }
+            let all = self.vectors.len() + self.tombstones.len() + self.decided.len();
+            assert_eq!(ids.len(), all);
+            for id in ids {
+                let expected = linkers.remove(&id).unwrap_or_default();
+                assert_eq!(self.writer.in_links.count(id), expected.len());
+                assert_eq!(self.writer.linkers(id), expected);
+            }
+            if !self.vectors.is_empty() {
+                assert!(self.writer.is_live(graph.entry_point().unwrap()));
+            }
+        }
+    }
+
+    fn random_vector(
+        rng: &mut StdRng,
+        dimension: usize,
+    ) -> Vec<f32> {
+        (0..dimension)
+            .map(|_| rng.random_range(-1.0..1.0))
+            .collect()
+    }
+
+    /// `written` after `steps` random writes over 300 ids from `first`: inserts and rewrites, of
+    /// new vectors or of copies of `distinct` ones, and one delete in 4 if there are `deletes`.
+    fn churn(
+        written: &mut Written,
+        rng: &mut StdRng,
+        first: u64,
+        steps: usize,
+        distinct: Option<usize>,
+        deletes: bool,
+    ) {
+        let dimension = written.writer.options.dimension;
+        let copied: Vec<Vec<f32>> = (0..distinct.unwrap_or(0))
+            .map(|_| random_vector(rng, dimension))
+            .collect();
+        for _ in 0..steps {
+            let id = first + rng.random_range(0..300);
+            if deletes && rng.random_range(0..4) == 0 {
+                written.delete(id);
+            } else if copied.is_empty() {
+                written.insert(id, random_vector(rng, dimension));
+            } else {
+                written.insert(id, copied[rng.random_range(0..copied.len())].clone());
+            }
+        }
+    }
+
+    /// L1 on one graph (Lean's `WriteEntries`), and the lists' own rules, against plain maps.
+    #[test]
+    fn an_id_is_what_its_last_write_made_it() {
+        let (small, main): (OpenWriter, OpenWriter) = (GraphWriter::new, GraphWriter::over_main);
+        let cases = [
+            (1, Euclidean, small),
+            (2, Cosine, main),
+            (4, Ip, small),
+            (16, Euclidean, main),
+        ];
+        for (m, metric, open) in cases {
+            for (first, distinct) in [(0, None), ((1 << 32) - 150, Some(20))] {
+                let mut rng = StdRng::seed_from_u64(m as u64);
+                let options = options(metric, 8, m);
+                let mut written = Written::new(options);
+                written.writer = open(written.writer.into_graph(), options, &[]);
+                for _ in 0..100 {
+                    churn(&mut written, &mut rng, first, 20, distinct, true);
+                    written.check();
+                }
+            }
+        }
+    }
+
+    /// Constraint 15, copies: 500 vectors, two more copies of each, then 300 copies of one. With a
+    /// list that drops nothing, a search returns exact search's rows.
+    #[test]
+    fn copies_of_a_vector_stay_findable() {
+        for m in [16, 32] {
+            let mut rng = StdRng::seed_from_u64(15);
+            let distinct: Vec<Vec<f32>> = (0..500).map(|_| random_vector(&mut rng, 16)).collect();
+            let mut written = Written::new(options(Euclidean, 16, m));
+            let copies = distinct.iter().cycle().take(1_500);
+            for (id, vector) in (0..).zip(copies.chain([&distinct[0]; 300])) {
+                written.insert(id, vector.clone());
+            }
+            assert_eq!(written.missed(), [], "M {m}");
+            assert_eq!(
+                written.search(&distinct[0], 1_800, 400),
+                written.exact(&distinct[0], 400)
+            );
+        }
+    }
+
+    /// Constraint 15, rewrites at M 4 to 16: every live id but the entry point has a live record
+    /// linking to it, and a search finds them all. The accepted case: with 20 vectors among 300
+    /// ids, M 4 and 8 can miss some, in a group of copies that link only to each other.
+    #[test]
+    fn rewrites_strand_no_id() {
+        let copies = Some(20);
+        for (m, distinct) in [
+            (8, None),
+            (16, None),
+            (4, copies),
+            (8, copies),
+            (16, copies),
+        ] {
+            let mut rng = StdRng::seed_from_u64(m as u64);
+            let mut written = Written::new(options(Euclidean, 16, m));
+            for _ in 0..12 {
+                churn(&mut written, &mut rng, 0, 250, distinct, false);
+                let mut live = written.vectors.keys();
+                assert!(!live.any(|&id| written.writer.is_stranded(id)), "M {m}");
+                if distinct.is_none() || m == 16 {
+                    assert_eq!(written.missed(), [], "M {m}, {distinct:?}");
+                }
+            }
+        }
+    }
+
+    /// A graph of ids on a line with these lists, `dead` ids among them, and entry point 0.
+    fn line(
+        m: usize,
+        lists: &[(u64, &[u64])],
+        dead: &[u64],
+    ) -> Written {
+        let mut written = Written::new(options(Euclidean, 1, m));
+        let mut graph = VectorSearchGraph::new(m as u64);
+        for &(id, links) in lists {
+            graph.insert_record(id, links);
+            written.set_vector(id, vec![id as f32]);
+        }
+        for &id in dead {
+            graph.insert_tombstone(id);
+        }
+        graph.set_entry_point(0);
+        written.writer = GraphWriter::new(graph, written.writer.options, &[]);
+        written
+    }
+
+    /// 3 is reached through the dead 2 alone, which only the rewritten 1 links to.
+    #[test]
+    fn a_rewrite_relinks_what_a_dead_link_led_to() {
+        let mut written = line(1, &[(0, &[1]), (1, &[0, 2]), (2, &[1, 3]), (3, &[2])], &[]);
+        assert_eq!(written.missed(), []);
+        written.delete(2);
+        assert_eq!(written.missed(), []);
+        written.insert(1, vec![0.25]);
+        assert_eq!(written.missed(), []);
+        written.check();
+    }
+
+    /// Only the entry point joins the pairs 1 and 2, 3 and 4, 5 and 6. It is deleted, or rewritten.
+    /// 1, the next one, has room for more links in the first graph and none in the second. There a
+    /// rewrite prunes its list, which can leave a pair alone, as any prune can.
+    #[test]
+    fn a_deleted_or_rewritten_entry_point_cuts_nothing_off() {
+        for first in [&[2][..], &[2, 7, 8]] {
+            let hub: [(u64, &[u64]); 3] = [(0, &[1, 3, 5]), (1, first), (2, &[1, 7, 8])];
+            let back = [
+                (3, &[4][..]),
+                (4, &[3]),
+                (5, &[6]),
+                (6, &[5]),
+                (7, &[1]),
+                (8, &[1]),
+            ];
+            let pairs = [&hub[..], &back].concat();
+            let mut written = line(1, &pairs, &[]);
+            assert_eq!(written.missed(), []);
+            written.delete(0);
+            assert_eq!(written.writer.graph().entry_point(), Some(1));
+            assert_eq!(written.missed(), []);
+            written.check();
+            let mut written = line(1, &pairs, &[]);
+            written.insert(0, vec![9.0]);
+            written.check();
+            assert!(first.len() > 1 || written.missed().is_empty());
+        }
+    }
+
+    /// Unique vectors, a quarter of the writes deletes: a search passes the dead in one hop.
+    #[test]
+    fn deletes_cut_nothing_off() {
+        for m in [8, 16] {
+            let mut rng = StdRng::seed_from_u64(m as u64);
+            let mut written = Written::new(options(Euclidean, 16, m));
+            for _ in 0..12 {
+                churn(&mut written, &mut rng, 0, 250, None, true);
+                assert_eq!(written.missed(), [], "M {m}");
+            }
+        }
+    }
+
+    /// Constraint 18: the same writes give the same lists, in the same order, and so do a new
+    /// writer's over the graph so far, of any kind (while its records only grow: a new
+    /// writer takes the next doubling from their count).
+    #[test]
+    fn the_same_writes_give_the_same_lists() {
+        let write = |metric: Metric, open: Option<OpenWriter>| -> Vec<(u64, Vec<u64>)> {
+            let mut rng = StdRng::seed_from_u64(18);
+            let options = options(metric, 16, 2);
+            let mut written = Written::new(options);
+            for _ in 0..20 {
+                churn(&mut written, &mut rng, 0, 200, Some(60), true);
+                written.check();
+                if let Some(open) = open {
+                    written.writer = open(written.writer.into_graph(), options, &[]);
+                }
+            }
+            let ids = written.writer.graph().record_ids();
+            ids.map(|id| (id, written.writer.links(id))).collect()
+        };
+        let lists = write(Cosine, None);
+        assert_eq!(write(Cosine, None), lists);
+        assert_eq!(write(Cosine, Some(GraphWriter::new)), lists);
+        assert_eq!(write(Cosine, Some(GraphWriter::over_main)), lists);
+        let half: OpenWriter = |graph, options, newer| {
+            let rewritten = RoaringTreemap::from_iter(graph.record_ids().step_by(2));
+            GraphWriter::rewriting(graph, options, newer, &RoaringTreemap::new(), &rewritten)
+        };
+        assert_eq!(write(Cosine, Some(half)), lists);
+        assert_eq!(
+            write(Ip, None),
+            write(Euclidean, None),
+            "ip links are euclidean"
+        );
+    }
+
+    /// Inserts with L_build = R find the true nearest, whatever the metric.
+    #[test]
+    fn a_written_graph_finds_the_nearest() {
+        for metric in [Euclidean, Cosine, Ip] {
+            let mut rng = StdRng::seed_from_u64(1);
+            let mut written = Written::new(options(metric, 8, 16));
+            for id in 0..2_000 {
+                written.insert(id, random_vector(&mut rng, 8));
+            }
+            let mut hits = 0;
+            for _ in 0..50 {
+                let query = random_vector(&mut rng, 8);
+                let found = written.search(&query, 100, 10);
+                let exact = written.exact(&query, 10);
+                hits += exact.iter().filter(|id| found.contains(id)).count();
+            }
+            assert!(hits >= 475, "{metric:?}: {hits} of 500");
+        }
+    }
+
+    /// A list takes reverse links up to ⌈1.1R⌉, and one more prunes it to R at most.
+    #[test]
+    fn a_reverse_link_uses_the_room_then_prunes() {
+        let mut written = Written::new(options(Euclidean, 16, 5));
+        // Id 0 is closest to every other: each of the unit vectors links to it.
+        written.insert(0, vec![0.0; 16]);
+        for id in 1..=12 {
+            let mut vector = vec![0.0; 16];
+            vector[id as usize] = 1.0;
+            written.insert(id, vector);
+            if id <= 11 {
+                assert_eq!(written.writer.links(0).len(), id as usize);
+            }
+        }
+        let linker = Linker::new(&written.attributes, written.writer.options);
+        let (writer, twelve) = (&mut written.writer, Vec::from_iter(1..=12));
+        writer.set_or_prune(&linker, 0, &twelve, &mut Vec::new());
+        assert_eq!(writer.links(0).len(), 10);
+    }
+
+    /// Ids on a line, `M` 1: R is 2, and a list holds 3. Id 5 is dead, and links to 6 and 7.
+    #[test]
+    fn a_prune_replaces_a_dead_link_and_the_guard_asks_the_neighbours() {
+        let alone = [2, 3, 6, 7].map(|id| (id, &[][..]));
+        let lists = [&[(0, &[1, 2, 5][..]), (1, &[0]), (5, &[6, 7])], &alone[..]].concat();
+        let written = line(1, &lists, &[5]);
+        let (mut writer, attributes) = (written.writer, written.attributes);
+        let linker = Linker::new(&attributes, writer.options);
+        let mut dropped = Vec::new();
+        writer.set_or_prune(&linker, 0, &[1, 2, 3, 5], &mut dropped);
+        assert_eq!(writer.links(0), [1], "1 covers the rest");
+        assert_eq!(dropped, [2, 3, 6, 7].map(|id| (id, 0)));
+        // 1 is closer to 2 and 3 than their host 0 is.
+        writer.guard(&linker, dropped);
+        assert_eq!(writer.links(1), [0, 2, 3]);
+        // Then 0 is the closest to 6, and 6, on its list by now, to 7.
+        assert_eq!(writer.links(0), [1, 6]);
+        assert_eq!(writer.links(6), [7]);
+    }
+
+    /// Lists of M 1 hold 3 links. Id 9 is closest to host 1, then to 2, then to 3.
+    #[test]
+    fn a_stranded_id_goes_to_the_closest_host_with_room_or_a_link_to_spare() {
+        let relinked = |near: &[u64], lists: &[(u64, &[u64])]| -> Vec<Vec<u64>> {
+            let all = [0, 1, 2, 3, 4, 5, 6, 9].map(|id| {
+                let list = lists.iter().find(|l| l.0 == id);
+                (id, list.map_or(&[][..], |l| l.1))
+            });
+            let written = line(1, &all, &[]);
+            let (mut writer, attributes) = (written.writer, written.attributes);
+            let linker = Linker::new(&attributes, writer.options);
+            writer.relink(&linker, 9, near);
+            [1, 2, 3, 6].map(|id| writer.links(id)).to_vec()
+        };
+        let near = &[1, 2, 3];
+        let room = relinked(near, &[(1, &[4]), (2, &[5]), (3, &[4, 5, 6])]);
+        assert_eq!(room, [vec![4], vec![5, 9], vec![4, 5, 6], vec![]]);
+        // 3 alone links to 4 and 5; 6 has another linker, 0.
+        let full: [(u64, &[u64]); 4] =
+            [(1, &[0, 2, 3]), (2, &[0, 1, 3]), (3, &[4, 6, 5]), (0, &[6])];
+        let spare = relinked(near, &full);
+        assert_eq!(spare, [vec![0, 2, 3], vec![0, 1, 3], vec![4, 9, 5], vec![]]);
+        // No host near has any to spare: a record further off takes it.
+        let far = relinked(&[1, 2], &[(1, &[0, 2, 3]), (2, &[1, 4, 5])]);
+        assert_eq!(far, [vec![0, 2, 3], vec![1, 4, 5], vec![], vec![9]]);
+        // The closest host has none to spare: the next one gives up its last that has.
+        let next = relinked(near, &full[..3]);
+        assert_eq!(next, [vec![0, 2, 3], vec![0, 1, 9], vec![4, 6, 5], vec![]]);
+    }
+
+    /// Every list of the first 1,024 live records is full, of dead ids no other links to. Id 5,000
+    /// has room: the last resort finds it once it is among the first 1,024.
+    #[test]
+    fn the_last_resort_looks_at_a_capped_number_of_records() {
+        let dead: Vec<u64> = (10_000..10_000 + 3 * 1024).collect();
+        let full = (0..).zip(dead.chunks(3));
+        let empty = [5000, 6000].iter().chain(&dead).map(|&id| (id, &[][..]));
+        let lists: Vec<(u64, &[u64])> = full.chain(empty).collect();
+        let written = line(1, &lists, &dead);
+        let (mut writer, attributes) = (written.writer, written.attributes);
+        let linker = Linker::new(&attributes, writer.options);
+        writer.relink(&linker, 6000, &[]);
+        assert!(writer.is_stranded(6000));
+        writer.insert_tombstone(1);
+        writer.relink(&linker, 6000, &[]);
+        assert_eq!(writer.links(5000), [6000]);
+    }
+
+    /// The entry point is always live while a record is: a deleted one hands over, to a neighbour
+    /// or, with none live, to any record.
+    #[test]
+    fn a_deleted_entry_point_is_replaced() {
+        let mut written = Written::new(options(Euclidean, 4, 4));
+        let mut rng = StdRng::seed_from_u64(3);
+        for id in 0..200 {
+            written.insert(id, random_vector(&mut rng, 4));
+        }
+        for _ in 0..200 {
+            written.check();
+            let entry = written.writer.graph().entry_point().unwrap();
+            written.delete(entry);
+        }
+        written.insert(500, vec![0.0; 4]);
+        assert_eq!(written.missed(), []);
+        written.check();
+    }
+
+    /// At 64 records the entry point moves to the middle. The old one had no link to it, and as
+    /// the entry point needed none: it gets one.
+    #[test]
+    fn the_entry_point_moves_to_the_middle_and_the_old_one_stays_findable() {
+        // Nothing links down to 0.
+        let links = |id: u64| {
+            if id < 2 {
+                vec![id + 1]
+            } else {
+                vec![id - 1, id % 63 + 1]
+            }
+        };
+        let up: Vec<Vec<u64>> = (0..64).map(links).collect();
+        let lists: Vec<(u64, &[u64])> = (0..).zip(up.iter().map(|links| &links[..])).collect();
+        let written = line(2, &lists, &[]);
+        let (mut writer, attributes) = (written.writer, written.attributes);
+        assert_eq!(writer.in_links.count(0), 0);
+        writer.choose_entry_point(&Linker::new(&attributes, writer.options));
+        // The mean is 31.5: 31 and 32 are as close, and the lower id wins.
+        assert_eq!(writer.graph().entry_point(), Some(31));
+        assert_eq!(writer.links(1), [2, 0]);
+        let mut written = Written::new(options(Euclidean, 1, 4));
+        for id in 0..64 {
+            assert_eq!(written.writer.graph().entry_point(), (id > 0).then_some(0));
+            written.insert(id, vec![id as f32]);
+        }
+        assert_eq!(written.writer.graph().entry_point(), Some(31));
+    }
+
+    /// A writer opened with tombstones gives each id the entry tombstones one at a time give,
+    /// whether the graph has a live record of it, hides one, or has none, and counts the linkers of
+    /// what they leave live. The entry point among them hands over at the open.
+    #[test]
+    fn a_writer_opened_with_tombstones_gives_their_entries() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let options = options(Euclidean, 8, 4);
+        let mut written = Written::new(options);
+        churn(&mut written, &mut rng, 0, 300, None, true);
+        let graph = written.writer.graph().clone();
+        let entry_point = graph.entry_point().unwrap();
+        let ids = RoaringTreemap::from_iter((0..400).step_by(7).chain([entry_point]));
+        let kind = |id| (graph.entry(id), graph.links(id).is_some());
+        let kinds: Vec<(Option<Entry>, bool)> = ids.iter().map(kind).collect();
+        let all = [
+            (Some(Entry::Record), true),
+            (Some(Entry::Tombstone), true),
+            (None, false),
+        ];
+        assert!(all.iter().all(|kind| kinds.contains(kind)), "{kinds:?}");
+        let mut one_at_a_time = GraphWriter::new(graph.clone(), options, &[]);
+        ids.iter().for_each(|id| one_at_a_time.insert_tombstone(id));
+        written.writer = GraphWriter::rewriting(graph, options, &[], &ids, &RoaringTreemap::new());
+        written.attributes.remove_all(&ids);
+        written.vectors.retain(|id, _| !ids.contains(*id));
+        written.tombstones.extend(&ids);
+        written.check();
+        let entries = |graph: &VectorSearchGraph| {
+            let ids = graph.record_ids().chain(graph.tombstone_ids());
+            let entries: Vec<(u64, Option<Entry>)> = ids.map(|id| (id, graph.entry(id))).collect();
+            (graph.record_count(), entries)
+        };
+        let graph = written.writer.graph();
+        assert_eq!(entries(graph), entries(one_at_a_time.graph()));
+        assert_ne!(graph.entry_point(), Some(entry_point));
+    }
+
+    /// A newer graph decides a third of the live ids: deleted since, their vectors gone. Writes go
+    /// on around them. None is scored, relinked or added to a list, their own lists stay as they
+    /// were, and a search passes them in one hop.
+    #[test]
+    fn ids_a_newer_graph_decides_are_passed_and_never_read() {
+        for m in [1, 2, 8] {
+            let mut rng = StdRng::seed_from_u64(m as u64);
+            let options = options(Euclidean, 8, m);
+            let mut written = Written::new(options);
+            churn(&mut written, &mut rng, 0, 600, None, false);
+            let mut newer = VectorSearchGraph::new(m as u64);
+            // The entry point among them: the writer moves it at open.
+            let entry_point = written.writer.graph().entry_point();
+            let decided: Vec<u64> = written
+                .vectors
+                .keys()
+                .copied()
+                .filter(|&id| id % 3 == 0 || Some(id) == entry_point)
+                .collect();
+            for (n, &id) in decided.iter().enumerate() {
+                if n % 2 == 0 {
+                    // Deleted since: no vector.
+                    newer.insert_tombstone(id);
+                    written
+                        .attributes
+                        .remove_all(&RoaringTreemap::from_iter([id]));
+                } else {
+                    // Rewritten since: it has a vector, so a writer that scored it could link to it.
+                    newer.insert_record(id, &[]);
+                }
+                written.vectors.remove(&id);
+                written.decided.insert(id);
+            }
+            let links_to_decided = |written: &Written| -> BTreeSet<(u64, u64)> {
+                let graph = written.writer.graph();
+                let links = graph
+                    .record_ids()
+                    .flat_map(|of| written.writer.links(of).into_iter().map(move |to| (of, to)));
+                links
+                    .filter(|(_, to)| written.decided.contains(to))
+                    .collect()
+            };
+            let (before, lists) = (
+                links_to_decided(&written),
+                decided
+                    .iter()
+                    .map(|&id| written.writer.links(id))
+                    .collect::<Vec<_>>(),
+            );
+            written.writer =
+                GraphWriter::new(written.writer.into_graph(), options, &[Arc::new(newer)]);
+            written.check();
+            for _ in 0..600 {
+                let id = rng.random_range(0..300);
+                if written.decided.contains(&id) {
+                    continue;
+                }
+                if rng.random_range(0..4) == 0 {
+                    written.delete(id);
+                } else {
+                    written.insert(id, random_vector(&mut rng, 8));
+                }
+            }
+            written.check();
+            assert!(links_to_decided(&written).is_subset(&before), "M {m}");
+            assert_eq!(
+                decided
+                    .iter()
+                    .map(|&id| written.writer.links(id))
+                    .collect::<Vec<_>>(),
+                lists
+            );
+            if m >= 8 {
+                assert_eq!(written.missed(), [], "M {m}");
+            }
+            // Its record written as it is, links and all; an insert of it is refused.
+            let id = decided[0];
+            written.writer.insert_as_is(id, &[decided[1], 1_000]);
+            assert_eq!(written.writer.links(id), [decided[1], 1_000]);
+            assert_eq!(written.writer.graph().entry(id), Some(Entry::Record));
+        }
+    }
+
+    /// Ids on a line, M 1: R is 2, and a list holds 3. A newer graph decides 5, 6 and 7, which have
+    /// no vector. The prune of 0 scores 1 and 3, keeps 1, then takes the decided while there is
+    /// room, the lowest first. 7 is cut, and 8, which only 7 led to, is linked again.
+    #[test]
+    fn a_prune_keeps_ids_a_newer_graph_decides_while_there_is_room() {
+        let mut graph = VectorSearchGraph::new(1);
+        let mut written = Written::new(options(Euclidean, 1, 1));
+        for (id, links) in [
+            (0, &[1, 5, 6][..]),
+            (1, &[0]),
+            (3, &[]),
+            (5, &[]),
+            (6, &[]),
+            (7, &[8]),
+            (8, &[]),
+        ] {
+            graph.insert_record(id, links);
+            if !(5..=7).contains(&id) {
+                written.set_vector(id, vec![id as f32]);
+            }
+        }
+        graph.set_entry_point(0);
+        let mut newer = VectorSearchGraph::new(1);
+        for id in [5, 6, 7] {
+            newer.insert_tombstone(id);
+        }
+        let mut writer = GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)]);
+        let linker = Linker::new(&written.attributes, writer.options);
+        let mut dropped = Vec::new();
+        writer.set_or_prune(&linker, 0, &[7, 1, 6, 3, 5], &mut dropped);
+        assert_eq!(writer.links(0), [1, 5, 6]);
+        assert_eq!(dropped, [(3, 0), (8, 0)]);
+        writer.guard(&linker, dropped);
+        assert_eq!(writer.linkers(8), [1]);
+    }
+
+    /// A writer that keeps counts opens with as many allocations over 8,000 live records as over
+    /// 1,000: it reads the records where they are, and lists none of them.
+    #[test]
+    fn a_counting_writer_opens_without_listing_the_live_ids() {
+        let allocations = |records: u64| {
+            let mut graph = VectorSearchGraph::new(4);
+            for id in 0..records {
+                let links: Vec<u64> = (1..=4).map(|step| (id + step * 7) % records).collect();
+                graph.insert_record(id, &links);
+            }
+            graph.set_entry_point(0);
+            let count = counting_allocator::start();
+            let writer = GraphWriter::over_main(graph, options(Euclidean, 8, 4), &[]);
+            let allocations = count.allocations();
+            drop(writer);
+            allocations
+        };
+        assert_eq!(allocations(8_000), allocations(1_000));
+    }
+
+    /// CodeRabbit's case: 0 leads to 1 and 2, 1 and 4 link to each other, and so do 2 and 3. A
+    /// newer graph decides 0, the entry point. 1 takes over, and links to 2 as it has room: 3
+    /// links to 2, but nothing else leads to either. Both writers alike.
+    #[test]
+    fn a_dead_entry_points_hand_over_keeps_a_closed_group_reachable() {
+        for counts in [false, true] {
+            let mut graph = VectorSearchGraph::new(8);
+            for (id, links) in [(0, &[1, 2][..]), (1, &[4]), (4, &[1]), (2, &[3]), (3, &[2])] {
+                graph.insert_record(id, links);
+            }
+            graph.set_entry_point(0);
+            let mut newer = VectorSearchGraph::new(8);
+            newer.insert_tombstone(0);
+            let (options, newer) = (options(Euclidean, 1, 8), [Arc::new(newer)]);
+            let writer = if counts {
+                GraphWriter::over_main(graph, options, &newer)
+            } else {
+                GraphWriter::new(graph, options, &newer)
+            };
+            assert_eq!(writer.graph().entry_point(), Some(1));
+            assert_eq!(writer.links(1), [4, 2], "counts {counts}");
+            let mut reached = BTreeSet::from([1]);
+            let mut todo = vec![1];
+            while let Some(id) = todo.pop() {
+                todo.extend(
+                    writer
+                        .links(id)
+                        .into_iter()
+                        .filter(|&link| reached.insert(link)),
+                );
+            }
+            assert_eq!(reached, BTreeSet::from([1, 2, 3, 4]));
+        }
+    }
+
+    /// The entry point 0 and 1, a record it links to, are both dead: a newer graph decides them, or
+    /// `rewriting`'s tombstones delete them. The new entry point links to what 1 led to too, as a
+    /// search passes one dead record. All three writers alike.
+    #[test]
+    fn a_dead_entry_points_hand_over_passes_a_dead_link() {
+        let graphs: [&[(u64, &[u64])]; 2] = [
+            &[(0, &[1, 5]), (1, &[2]), (2, &[]), (5, &[])],
+            &[(0, &[1]), (1, &[2, 3]), (2, &[]), (3, &[])],
+        ];
+        for (lists, opening) in graphs
+            .into_iter()
+            .flat_map(|lists| (0..3).map(move |o| (lists, o)))
+        {
+            let mut graph = VectorSearchGraph::new(8);
+            for &(id, links) in lists {
+                graph.insert_record(id, links);
+            }
+            graph.set_entry_point(0);
+            let dead = RoaringTreemap::from_iter([0, 1]);
+            let mut newer = VectorSearchGraph::new(8);
+            newer.insert_tombstones(&dead);
+            let (options, newer) = (options(Euclidean, 1, 8), [Arc::new(newer)]);
+            let writer = match opening {
+                0 => GraphWriter::new(graph, options, &newer),
+                1 => GraphWriter::over_main(graph, options, &newer),
+                _ => GraphWriter::rewriting(graph, options, &[], &dead, &RoaringTreemap::new()),
+            };
+            let entry_point = writer.graph().entry_point().unwrap();
+            let mut reached = BTreeSet::from([entry_point]);
+            let mut todo = vec![entry_point];
+            while let Some(id) = todo.pop() {
+                todo.extend(
+                    writer
+                        .links(id)
+                        .into_iter()
+                        .filter(|&link| writer.is_live(link) && reached.insert(link)),
+                );
+            }
+            let live = lists
+                .iter()
+                .map(|&(id, _)| id)
+                .filter(|id| !dead.contains(*id));
+            assert_eq!(reached, live.collect(), "{lists:?}, opening {opening}");
+        }
+    }
+
+    /// 0 leads to 6 only through 5, which a newer graph decides and which has no vector. An insert's
+    /// search passes 5 in one hop, as a query's does.
+    #[test]
+    fn an_insert_searches_past_an_id_a_newer_graph_decides() {
+        let mut graph = VectorSearchGraph::new(1);
+        let mut written = Written::new(options(Euclidean, 1, 1));
+        for (id, links) in [(0, &[5][..]), (5, &[6]), (6, &[5])] {
+            graph.insert_record(id, links);
+        }
+        graph.set_entry_point(0);
+        let mut newer = VectorSearchGraph::new(1);
+        newer.insert_tombstone(5);
+        written.writer = GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)]);
+        written.set_vector(0, vec![0.0]);
+        written.set_vector(6, vec![6.0]);
+        written.insert(7, vec![7.0]);
+        assert_eq!(written.writer.links(7), [6]);
+    }
+
+    /// 0 is the entry point, and a newer graph decides it. 2 only 0 links to, so 1, the next entry
+    /// point, links to it: into its room at M 1, else in place of its last link to an id others
+    /// link to (5). With neither, 2 is left to the merge's walk (#4318), as a deleted entry point's
+    /// hand-over leaves it. Both writers alike.
+    #[test]
+    fn an_entry_point_a_newer_graph_decides_hands_over_while_it_can() {
+        let cases: [(&[u64], &[u64], usize); 3] = [
+            (&[3], &[3, 2], 1),
+            (&[3, 4, 5], &[3, 4, 2], 1),
+            (&[6, 7, 8], &[6, 7, 8], 0),
+        ];
+        for (first, links, linkers) in cases {
+            for counts in [false, true] {
+                let mut graph = VectorSearchGraph::new(1);
+                for (id, links) in [
+                    (0, &[1, 2][..]),
+                    (1, first),
+                    (2, &[]),
+                    (3, &[1, 4, 5]),
+                    (4, &[3, 5]),
+                    (5, &[3, 4]),
+                    (6, &[]),
+                    (7, &[]),
+                    (8, &[]),
+                ] {
+                    graph.insert_record(id, links);
+                }
+                graph.set_entry_point(0);
+                let mut newer = VectorSearchGraph::new(1);
+                newer.insert_tombstone(0);
+                let (options, newer) = (options(Euclidean, 1, 1), [Arc::new(newer)]);
+                let writer = if counts {
+                    GraphWriter::over_main(graph, options, &newer)
+                } else {
+                    GraphWriter::new(graph, options, &newer)
+                };
+                assert_eq!(writer.graph().entry_point(), Some(1));
+                assert_eq!(writer.links(1), links, "{first:?}");
+                assert_eq!(writer.in_links.count(2), linkers);
+                assert_eq!(
+                    writer.in_links.count(5),
+                    2 + usize::from(links.contains(&5))
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "no newer graph decides 5")]
+    fn an_id_no_newer_graph_decides_is_not_written_as_it_is() {
+        let mut writer = GraphWriter::new(
+            VectorSearchGraph::new(1),
+            options(Euclidean, 1, 1),
+            &[Arc::new(VectorSearchGraph::new(1))],
+        );
+        writer.insert_as_is(5, &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a newer graph decides 5")]
+    fn an_id_a_newer_graph_decides_is_not_inserted() {
+        let mut written = Written::new(options(Euclidean, 1, 1));
+        written.set_vector(5, vec![5.0]);
+        let mut newer = VectorSearchGraph::new(1);
+        newer.insert_tombstone(5);
+        let mut writer = GraphWriter::new(
+            VectorSearchGraph::new(1),
+            written.writer.options,
+            &[Arc::new(newer)],
+        );
+        writer.insert(&written.attributes, 5);
+    }
+}

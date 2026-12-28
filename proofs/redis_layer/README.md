@@ -147,6 +147,7 @@ C-side bugs seen along the way: C crashes on some malformed bulk tokens, and cou
 | `RelLookup.lean` | #3447 (open): the relationship lookups behind the reply encoders (endpoints, type id/name over graph, snapshots and pending), the cascade commit and `GRAPH.RECORD` |
 | `Allocator.lean` | `allocator.rs`: per-thread allocation counters |
 | `Banner.lean` | `banner/mod.rs`: the startup banner's style choice from the environment, its rendering, and the bounded line-at-a-time write |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `repro_live.py` | Live Rust-vs-C repros for the divergences above |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
@@ -172,6 +173,8 @@ The project has 353 coverage rows across `src/`. The biggest files are `buffered
 - **The Redis module API, libc, the clock and file I/O** are hypotheses (`Compact.Env`, `Bulk.Codec`) or AXIOMATISED, never Lean axioms.
 - **Concurrency** is modelled per operation, or as a single-thread log of events: the telemetry flusher, the write-queue election and GIL nesting are proven as protocols, not under an interleaving semantics.
 - **Number formatting** is abstract. Compact vector elements use `RedisModule_ReplyWithDouble` (`Env.vfmt`). Glibc prints a NaN with the sign bit set as `-nan`, which `write_f` does not reproduce (`CPf.nan_text` is stated for `nan`).
+- **The 512-byte name limit** of `GRAPH.CONSTRAINT`: `consArgs` accepts a longer label or property name, which the server refuses.
+- **The replicated flag** of a running query: `runningReply` always reports `false`, the server reports `q.is_replicated`.
 - **A refused `open_key_writable(..)?`**: the server's own error text is not modelled.
 - **Compact floats**: floats in the compact reply are compared after formatting, which matches C, not as exact values.
 - **`serializers/encoder` and `decoder`** are proven in `graph_persist`, **`divergence_guard.rs`** in `replication`, and **`redis_type.rs`** in `graph_persist`.

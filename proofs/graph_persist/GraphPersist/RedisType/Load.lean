@@ -250,6 +250,8 @@ theorem load_same_key_displaces (ms : MS Nm V) (kn : Nm) (v w : V) :
   intro r1 r2
   simp [r1, r2, loadWhole, alloc, registerAt]
 
+-- RUST src/redis_type.rs `log_rejected_key` [NOT COVERED] (#4341): logging only (a warning line naming the key, skipped when RedisModule_IsIOError, FFI, says the value ended early); no state, and both load callbacks return NULL either way (graph_rdb_load, metaLoad_spec)
+-- RUST src/redis_type.rs `log_text` [NOT COVERED] (#4341): logging only (doubles `%` and escapes control characters, so a key or name reaches RedisModule_Log, FFI, as text); no state
 -- RUST src/redis_type.rs `graphmeta_rdb_load` [PROVEN] RedisType.metaLoad: metaLoad_spec (decode = rdb_load_graph: Persist.key_rt/run_keys); cacheOnLoad: cache_size_on_load
 /-- `graphmeta_rdb_load`: decode like a graph key (`rdb_load_graph(rdb, io_db(rdb), …)`), keep a dummy byte on success,
 NULL (load failure) on error. -/

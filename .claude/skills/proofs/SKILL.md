@@ -1,6 +1,6 @@
 ---
 name: proofs
-description: Work with FalkorDB's Lean 4 proofs of the Rust engine in proofs/ — build and check them, keep them in sync with main, prove new or changed functions, confirm bugs the models find, and review a PR against the proofs. Use when asked to update/run/extend the proofs, check Lean coverage, re-target proofs after main moves, verify a function or PR formally, or when a change touches code that a `-- RUST` comment in proofs/ names.
+description: Work with FalkorDB's Lean 4 proofs of the Rust engine in proofs/ — build and check them, keep them in sync with main, prove new or changed functions, confirm bugs the models find, and review a PR against the proofs. Use when asked to update/run/extend the proofs, check Lean coverage, re-target proofs after main moves, or verify a function or PR formally. A code change alone is not a reason to use it: CI reports the verified functions a PR touches and, for a same-repo PR, proposes the updated proofs.
 allowed-tools: Bash, Read, Edit, Write
 ---
 

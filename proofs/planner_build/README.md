@@ -126,6 +126,7 @@ There are no CONDITIONAL rows in this project.
 | `PathBind.lean` | Named paths over an already-bound node: `BindsAllPaths`, `planMatchArm` (the MATCH arm), `Plan.argIsLeaf`, bugs #2311, #2727, #2737, #2743, #2744, #2725 |
 | `RemoveVerified.lean` | #3450: `VerifiedSound` (verified labels are on the node), REMOVE / WITH effect on `verified_labels`, `bug3450_remove_keeps_verified_label` |
 | `PlanStack.lean` | #3305 plan-depth caps and stack sizing: `split_filters` (`Ex.split`), `PathBound` (`PB`), `optimizer_depth_bound` (`PT.path`/`PT.bound`), `check_depth`/`check_height` (`checkDepth_ok_iff_walked`; `checkDepth_ok_iff`: the `len()` shortcut is sound), `with_plan_stack`/`with_optimizer_stack` return `f()` and reserve base + levels × per-level |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
