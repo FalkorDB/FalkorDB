@@ -92,8 +92,12 @@ use crate::index::falkordb::{
 };
 use crate::index::index_docs::IndexDocs;
 #[cfg(feature = "vector-index")]
-use crate::index::vector_index_options::VectorIndexOptions;
+use crate::index::{
+    falkordb::vector::version::VectorQueryError, vector_index_options::VectorIndexOptions,
+};
 use crate::mvcc_stats::{self, Event};
+#[cfg(not(feature = "vector-index"))]
+use crate::runtime::vec_distance;
 use crate::{
     entity_type::EntityType,
     graph::{
@@ -121,7 +125,6 @@ use crate::{
     runtime::{
         orderset::OrderSet,
         value::{SharedVector, Value},
-        vec_distance,
     },
     threadpool::spawn,
 };
@@ -4404,6 +4407,7 @@ impl Graph {
     /// look up the entity's vector property and apply the index's
     /// similarity function. Results are eagerly materialized into a
     /// `Vec` so the caller can drop the graph borrow before iterating.
+    #[cfg(not(feature = "vector-index"))]
     pub fn vector_query_nodes(
         &self,
         label: &ArcStr,
@@ -4471,6 +4475,7 @@ impl Graph {
     /// `(src, dst, edge_id, distance)` tuples. Distances are computed
     /// from the query vector and each edge's stored vector — see
     /// [`vector_query_nodes`] for why.
+    #[cfg(not(feature = "vector-index"))]
     pub fn vector_query_edges(
         &self,
         label: &ArcStr,
@@ -4528,6 +4533,84 @@ impl Graph {
         // distance instead of trusting the upstream HNSW order.
         out.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
         Ok(out.into_iter())
+    }
+
+    /// The `k` nodes whose `field` is closest to `vector`, each with its distance, by the vector
+    /// index on `label` and `field` in this version. The closest come first, equal distances by
+    /// ascending id. With no such index there are no rows.
+    ///
+    /// # Errors
+    /// If that index is still building, or `vector` is not one it can compare: of another
+    /// dimension, or with a NaN or infinite element.
+    #[cfg(feature = "vector-index")]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "one signature in both builds, and the default build's body consumes the vector"
+    )]
+    pub fn vector_query_nodes(
+        &self,
+        label: &ArcStr,
+        field: &str,
+        vector: SharedVector,
+        k: usize,
+    ) -> Result<impl Iterator<Item = (NodeId, f64)> + use<>, String> {
+        let rows = self
+            .vector_query(EntityType::Node, label, field, &vector, k)
+            .map_err(|error| error.to_string())?;
+        Ok(rows.into_iter().map(|(id, score)| (NodeId(id), score)))
+    }
+
+    /// [`Self::vector_query_nodes`] for relationships of type `label`, each with its source and
+    /// destination.
+    ///
+    /// # Errors
+    /// As [`Self::vector_query_nodes`].
+    #[cfg(feature = "vector-index")]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "one signature in both builds, and the default build's body consumes the vector"
+    )]
+    pub fn vector_query_edges(
+        &self,
+        label: &ArcStr,
+        field: &str,
+        vector: SharedVector,
+        k: usize,
+    ) -> Result<impl Iterator<Item = (NodeId, NodeId, RelationshipId, f64)> + use<>, String> {
+        let rows = self
+            .vector_query(EntityType::Relationship, label, field, &vector, k)
+            .map_err(|error| error.to_string())?;
+        // The rows outlive the borrow of this version, so they hold its endpoints themselves.
+        let endpoints = Arc::clone(&self.edge_endpoints);
+        Ok(rows.into_iter().filter_map(move |(id, score)| {
+            let (src, dst) = endpoints.get(id)?;
+            Some((NodeId(src), NodeId(dst), RelationshipId(id), score))
+        }))
+    }
+
+    /// The ids and scores of a KNN. The index, its vectors and the entity count are all this
+    /// version's.
+    #[cfg(feature = "vector-index")]
+    fn vector_query(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+        field: &str,
+        query: &[f32],
+        k: usize,
+    ) -> Result<Vec<(u64, f64)>, VectorQueryError> {
+        let key = (label.clone(), ArcStr::from(field));
+        let index = self.falkordb_index.vector_index(entity, &key)?;
+        // CREATE registers the attribute's name, so an index's attribute has an id.
+        let attribute = self.get_global_attribute_id(&key.1);
+        let (Some(index), Some(attribute)) = (index, attribute) else {
+            return Ok(Vec::new());
+        };
+        let (attributes, entity_count) = match entity {
+            EntityType::Node => (&self.node_attrs, self.node_count()),
+            EntityType::Relationship => (&self.relationship_attrs, self.relationship_count()),
+        };
+        index.query(attributes, attribute as u16, entity_count, query, k)
     }
 
     #[must_use]

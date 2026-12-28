@@ -96,6 +96,7 @@ def heldFrom (decided : EntityId → Bool) : List Listed → List EntityId
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::entry_count` [MODELLED] g.ids.length: `Listed.once` and `Listed.complete` say that each id with an entry counts once, a record its own graph's tombstone hides included; tested by held_ids_and_the_counts_follow_the_newest_entry and entries_count_each_id_once
 def Listed.hasEntry (g : Listed) : Bool := !g.ids.isEmpty
 
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::searched_graphs` [CONDITIONAL] Index.searched: createDrop (graphCount_eq: as many as `graph_count` says; newest_filter: a graph with no entry decides no id); on entry_count and graphs_not_in_main, whose rows are MODELLED
 /-- The graphs a query searches, newest first. -/
 def Index.searched (i : Index) : List Listed := i.newer.filter Listed.hasEntry ++ [i.main]
 
@@ -104,7 +105,7 @@ def stack (v : Version) : Stack :=
   | none => []
   | some i => i.searched.map (·.graph.toGraph)
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::graph_count` [CONDITIONAL] Index.graphCount: createDrop (graphCount_eq), on entry_count, whose row is MODELLED
+/-- The test-only `graph_count`. -/
 def Index.graphCount (i : Index) : Nat := 1 + (i.newer.filter Listed.hasEntry).length
 
 /-- #4030's operations that later Tasks add. -/

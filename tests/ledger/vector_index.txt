@@ -29,12 +29,6 @@
 # Lines starting with `#` and blank lines are ignored. The PR that closes an issue deletes every
 # line naming it. The file goes when the native index becomes the default.
 #
-tests/flow/test_rdb_load.py::testRestoreCorrupt::test_vector_index_graph_parameters_of_any_size_survive_restore  #4322
-tests/flow/test_vecsim.py::testVecsim::test02_locate_similar_nodes  #4322
-tests/flow/test_vecsim.py::testVecsim::test03_locate_similar_edges  #4322
-tests/flow/test_vecsim.py::testVecsim::test05_not_enough_results  #4322
-tests/flow/test_vecsim.py::testVecsim::test08_reindex_after_update_keeps_node  #4322
-tests/flow/test_vecsim.py::testVecsim::test09_delete_removes_vector_from_index  #4322
-tests/flow/test_vecsim.py::testVecsim::test10_wrong_dimension_vector_keeps_other_indexes  #4322
-tests/flow/test_vecsim.py::testVecsim::test12_huge_k_is_clamped  #4322
-tests/flow/test_vecsim.py::testVecsim::test13_query_while_index_is_under_construction  #4322
+tests/flow/test_vecsim.py::testVecsim::test08_reindex_after_update_keeps_node  #4324
+tests/flow/test_vecsim.py::testVecsim::test09_delete_removes_vector_from_index  #4324
+tests/flow/test_vecsim.py::testVecsim::test10_wrong_dimension_vector_keeps_other_indexes  #4324

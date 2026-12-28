@@ -383,7 +383,22 @@ class testVecsim():
             return any(l == label and "UNDER CONSTRUCTION" in status
                        for l, status in res.result_set)
 
+        def error_of(q):
+            try:
+                g.ro_query(q)
+            except ResponseError as e:
+                return str(e)
+
         def check_refused_until_operational(label, name, q):
+            # a wrong k is refused first, and then the build: before the query
+            # vector's dimension or its elements
+            arguments = f"Invalid arguments for procedure '{name}'"
+            assert error_of(q.replace(", 3, ", ", 0, ")) == arguments
+            for vector in ["vecf32([1.0])", "vecf32([0.0 / 0.0, 1.0])"]:
+                error = error_of(q.replace("vecf32([1.0, 1.0])", vector))
+                assert constructing(label), f"{name}: the index was built before the checks"
+                assert error == f"The vector index on '{label}' is under construction"
+
             refused = 0
             deadline = time.time() + 120
             while constructing(label):
@@ -452,3 +467,47 @@ class testVecsim():
         assert g.ro_query("MATCH (w:Written) RETURN count(w)").result_set == [[writes]]
         # holding the global lock, the worst PING would be the whole build
         assert worst < build_sec / 2, f"worst PING {worst:.3f}s during a {build_sec:.1f}s build"
+
+    def test15_errors_and_their_order(self):
+        # A KNN query on a built index is refused for its arguments first, then for its vector's
+        # dimension, and by the native index also for a NaN or an infinite element. The number of
+        # entities, here 0, limits k only after that. With no vector index there are no rows,
+        # whatever the vector. (test13 has the place of "under construction" among these.)
+        g = self.db.select_graph("vecsim_errors")
+        native = "vector-index" in os.getenv("FALKORDB_FEATURES", "")
+
+        for procedure, pattern in [("db.idx.vector.queryNodes", "(x:L)"),
+                                   ("db.idx.vector.queryRelationships", "()-[x:L]->()")]:
+            arguments = f"Invalid arguments for procedure '{procedure}'"
+            dimension = "Vector dimension mismatch, expected 2 but got "
+            not_finite = "Query vector contains non-finite values" if native else []
+
+            def answer(k, vector, attr="v"):
+                try:
+                    return g.ro_query(f"CALL {procedure}('L', '{attr}', {k}, {vector})").result_set
+                except ResponseError as e:
+                    return str(e)
+
+            def check(with_index):
+                # each wrong k and each value that is no vecf32, with and without the other
+                for k, vector in [(0, "vecf32([1, 1])"), (-1, "vecf32([1])"), (0, "vecf32([0.0 / 0.0])"),
+                                  (1.5, "vecf32([1, 1])"), (3, "[1, 1]"), (0, "[1, 1]")]:
+                    assert answer(k, vector) == arguments, (k, vector)
+                for k in [1, 9223372036854775807]:
+                    for vector, expected in [("vecf32([1, 1])", []),
+                                             ("vecf32([1])", dimension + "1"),
+                                             ("vecf32([1, 1, 1])", dimension + "3"),
+                                             ("vecf32([])", dimension + "0"),
+                                             ("vecf32([0.0 / 0.0])", dimension + "1"),
+                                             ("vecf32([0.0 / 0.0, 1])", not_finite),
+                                             ("vecf32([1, 1.0 / 0.0])", not_finite),
+                                             ("vecf32([1, -1.0 / 0.0])", not_finite)]:
+                        assert answer(k, vector) == (expected if with_index else []), (k, vector)
+                        assert answer(k, vector, attr="w") == []
+
+            create = f"CREATE VECTOR INDEX FOR {pattern} ON (x.v) OPTIONS {{dimension: 2, similarityFunction: 'euclidean'}}"
+            g.query(create)
+            wait_for_indices_to_sync(g)
+            check(with_index=True)
+            g.query(f"DROP VECTOR INDEX FOR {pattern} ON (x.v)")
+            check(with_index=False)

@@ -32,6 +32,8 @@ use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
 use super::vector::version::VectorIndexVersion;
+#[cfg(any(test, feature = "vector-index"))]
+use super::vector::version::VectorQueryError;
 use super::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 
 /// Identifies one index column: `(label, attribute)`.
@@ -907,6 +909,22 @@ impl FalkorDbIndex {
         }
     }
 
+    /// The vector index on `key` for a query to read, or `None` if there is none. While that index
+    /// builds it is an error, whatever the label's other indexes do.
+    #[cfg(any(test, feature = "vector-index"))]
+    pub(crate) fn vector_index(
+        &self,
+        entity: EntityType,
+        key: &IndexKey,
+    ) -> Result<Option<&VectorIndexVersion>, VectorQueryError> {
+        match self.vector_indexes.get(&(entity, key.clone())) {
+            Some(entry) if entry.is_building() => Err(VectorQueryError::UnderConstruction {
+                label: key.0.clone(),
+            }),
+            entry => Ok(entry.map(|entry| &entry.index)),
+        }
+    }
+
     /// The column for `(entity, label, attr)`, if one exists. Used by the populate path and tests,
     /// not the read path (which gates on state).
     #[must_use]
@@ -1644,6 +1662,44 @@ mod tests {
         assert_eq!(state(&idx), Some((2, 0, 8)));
         assert_eq!(state(&older), Some((1, 1, 16)));
         Ok(())
+    }
+
+    /// L5, Constraint 13: a query finds the index on its own key, and is refused only while that
+    /// one builds. A node label and a relationship type of one name are two keys.
+    #[test]
+    fn a_query_finds_only_the_built_index_on_its_key() {
+        let mut idx = FalkorDbIndex::new();
+        let key = |label: &str, attr: &str| -> IndexKey { (label.into(), attr.into()) };
+        for (entity, attr, dimension, building) in [
+            (Node, "v", 1, true),
+            (Node, "w", 2, false),
+            (Relationship, "v", 3, false),
+        ] {
+            let options = VectorIndexOptions {
+                dimension,
+                ..VectorIndexOptions::default()
+            };
+            idx.create_vector_index(entity, key("L", attr), &options, building);
+        }
+        let dimension = |idx: &FalkorDbIndex, entity, label, attr| {
+            let found = idx.vector_index(entity, &key(label, attr));
+            found.map(|index| index.map(|index| index.options().dimension))
+        };
+        let refused = VectorQueryError::UnderConstruction { label: "L".into() };
+        let text = "The vector index on 'L' is under construction";
+        assert_eq!(refused.to_string(), text);
+        assert_eq!(dimension(&idx, Node, "L", "v"), Err(refused));
+        assert_eq!(dimension(&idx, Node, "L", "w"), Ok(Some(2)));
+        assert_eq!(dimension(&idx, Relationship, "L", "v"), Ok(Some(3)));
+        for (entity, label, attr) in [(Node, "L", "x"), (Node, "M", "v"), (Relationship, "L", "w")]
+        {
+            assert_eq!(dimension(&idx, entity, label, attr), Ok(None));
+        }
+        for attr in ["v", "w"] {
+            idx.drop_index(&IndexType::Vector, Node, &"L".into(), &[attr.into()]);
+            assert_eq!(dimension(&idx, Node, "L", attr), Ok(None));
+        }
+        assert_eq!(dimension(&idx, Relationship, "L", "v"), Ok(Some(3)));
     }
 
     /// A column reports its pages, at sizes from empty to several levels of branches.
