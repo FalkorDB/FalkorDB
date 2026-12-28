@@ -15,7 +15,36 @@ class testCallSubqueryFlow():
     def setup_class(cls):
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
-    
+
+        # create the graph, empty: deleting or explaining on a graph that does
+        # not exist is an error, and any test may be the first one to run
+        cls.graph.query("RETURN 1")
+
+    def _start_with_raz_nodes(self, *values):
+        """Replace the graph with one that holds a node
+        (:N {name: 'Raz', v: value}) for each of `values`, created in the order
+        given. Pass the values out of order, so that a query that loses its
+        ORDER BY fails the test."""
+
+        self.graph.delete()
+        for value in values:
+            self.graph.query(f"CREATE (:N {{name: 'Raz', v: {value}}})")
+
+    def _start_with_n_nodes_and_r_paths(self):
+        """Replace the graph with one that holds
+        - six `N` nodes: three with `v` 1, three without `v`
+        - three `R` relationships, two of them forming a path of length 2
+        - nodes that are not `N`: two `M` without `v`, one `M` with `v` 1 and
+          one without a label
+        The first `N` node created has a `v`, so creation order is not the
+        order by `v`."""
+
+        self.graph.delete()
+        self.graph.query("CREATE (:N {v: 1}), ()")
+        self.graph.query("CREATE (:N)-[:R]->(:M), (:N)-[:R]->(:N)-[:R]->(:M)")
+        self.graph.query("""CREATE (:N {v: 1}), (:M {v: 1, created: true}),
+                                   (:N {id: 1, v: 1})""")
+
     def get_res_and_assertEquals(self, query, expected_result):
         """Run the query and assert the result set is as expected"""
 
@@ -153,7 +182,10 @@ updating clause.")
         """Tests that no records return from the subquery for scans that found
         nothing."""
 
-        # the graph has one node with label `N` and prop `name` with val `Raz`
+        # create one node with label `N` and prop `name` with val `Raz`
+        self.graph.delete()
+        self.graph.query("CREATE (n:N {name: 'Raz'})")
+
         # add the `v` property to the one node currently existing, with val 4
         res = self.graph.query("MATCH (n:N) SET n.v = 4")
         assert res.properties_set == 1
@@ -178,6 +210,8 @@ updating clause.")
     def test04_reference_innerReturn_alias(self):
         """Tests that the outer scope can reference the returned projections
         from the subquery"""
+
+        self._start_with_raz_nodes(4)
 
         res = self.graph.query(
             """
@@ -216,6 +250,8 @@ updating clause.")
         """Tests the case Call {} gets several records, and returns only one,
         that corresponds to a record that is not the first one it gets"""
 
+        self._start_with_raz_nodes(4)
+
         # first input record to sq yields no records, next inputs do
         res = self.graph.query(
             """
@@ -235,8 +271,6 @@ updating clause.")
     def test06_one_to_many(self):
         """Tests the case Call {} changes the amount of records such that there
         are more output records than input"""
-
-        # the graph contains the following node (:N {name: 'Raz', v: 4}})
 
         res = self.graph.query(
             """
@@ -279,6 +313,7 @@ updating clause.")
         """Tests that OPTIONAL MATCH within the subquery works appropriately,
         i.e., passes records with empty columns in case no match was found"""
 
+        self._start_with_raz_nodes(4)
         self.graph.query("CREATE (:N {name: 'Raz', v: 1})")
 
         res = self.graph.query(
@@ -302,7 +337,8 @@ updating clause.")
     def test08_filtering(self):
         """Tests filtering within the subquery"""
 
-        # the graph has two nodes, with `name` 'Raz' and `v` 1 and 4
+        self._start_with_raz_nodes(4, 1)
+
         # test filter using WHERE
         res = self.graph.query(
             """
@@ -321,7 +357,8 @@ updating clause.")
     def test09_simple_ret_eager(self):
         """Simple test for the eager and returning subquery case"""
 
-        # the graph has two nodes, with `name` 'Raz' and `v` 1 and 4
+        self._start_with_raz_nodes(4, 1)
+
         # execute a query with an eager operation and returning subquery inside
         res = self.graph.query(
             """
@@ -364,8 +401,7 @@ updating clause.")
     def test10_embedded_foreach(self):
         """Tests that FOREACH works properly when used inside a subquery"""
 
-        # the graph has two nodes with label `N`, with `name` 'Raz' and `v` 4
-        # and 5
+        self._start_with_raz_nodes(5, 4)
 
         res = self.graph.query(
             """
@@ -457,7 +493,7 @@ updating clause.")
         """Tests that SKIP and LIMIT work properly when placed inside a
         subquery"""
 
-        # the graph has two nodes, with `name` 'Raz' and `v` 5 and 6
+        self._start_with_raz_nodes(6, 5)
 
         # Test LIMIT
         res = self.graph.query(
@@ -524,8 +560,7 @@ updating clause.")
     def test12_order_by(self):
         """Tests the ordering of the output of the sq, and the outer query"""
 
-        # the graph has two nodes: (:N {name: 'Raz', v: 2}) and
-        # (:N {name: 'Raz', v: 5})
+        self._start_with_raz_nodes(6, 5)
 
         res = self.graph.query(
             """
@@ -853,6 +888,10 @@ updating clause.")
     def test18_optional_match(self):
         """Tests that we deal properly with `OPTIONAL MATCH` clauses in a
         subquery"""
+
+        # a node the OPTIONAL MATCH must not return
+        self.graph.delete()
+        self.graph.query("CREATE (:N)")
 
         res = self.graph.query (
             """
@@ -2150,6 +2189,9 @@ updating clause.")
         # 2. a Match outside the sub query will pull as many records as it can
         #    untill the sub query is depleted
 
+        self.graph.delete()
+        self.graph.query("CREATE (:N {v: 1})")
+
         q = """CALL {
                         CREATE ()
                         RETURN 0 AS X
@@ -2279,6 +2321,10 @@ updating clause.")
         assert res[1][1] == 2   # a
 
     def test34_path_graph_pattern_scope(self):
+        # nodes without a relationship, which no path below may include
+        self.graph.delete()
+        self.graph.query("CREATE (:N {v: 1}), ()")
+
         q = "CREATE (:N)-[:R]->(:M), (:N)-[:R]->(:N)-[:R]->(:M)"
         self.graph.query(q).result_set
 
@@ -2349,6 +2395,11 @@ updating clause.")
 
 
     def test_36_call_write_interplay(self):
+        # with this node, the first query below finds two `N` nodes with `v` 1:
+        # its MERGE creates `m` for one of them and matches it for the other
+        self.graph.delete()
+        self.graph.query("CREATE (:N {v: 1}), (:M)")
+
         q = """CREATE (:N {v: 1})
                WITH *
                CALL {
@@ -2376,6 +2427,8 @@ updating clause.")
         assert res[0][0] == 1 # v
 
     def test_37_call_inside_optional(self):
+        self._start_with_n_nodes_and_r_paths()
+
         q = """OPTIONAL MATCH (n:N)
                CALL {
                    WITH n
@@ -2565,6 +2618,8 @@ updating clause.")
         assert res[0][0] == 3 # created
 
     def test_44_subpath_manipulation(self):
+        self._start_with_n_nodes_and_r_paths()
+
         q = """MATCH p = (a)-[:R*1..3]->(b)
                CALL {
                    WITH p
@@ -2736,6 +2791,8 @@ updating clause.")
         assert res[2][1] == 3 # val
 
     def test_49_multiple_calls(self):
+        self._start_with_n_nodes_and_r_paths()
+
         q = """WITH 1 AS a, 2 AS b
                CALL {
                    WITH a
