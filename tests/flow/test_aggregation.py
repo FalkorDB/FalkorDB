@@ -142,6 +142,9 @@ class testAggregations():
         expected = [[0]]
         self.get_res_and_assertAlmostEquals(query, expected)
 
+        # the node is stored: it is the filter that removes it
+        self.get_res_and_assertEquals('MATCH (n:L) RETURN COUNT(n)', [[1]])
+
     def test10_AggregateCollection(self):
         """
             Collect a bunch of different items

@@ -28,6 +28,11 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         assert friend_count == 6
         assert actual_result.relationships_created == 6
 
+        # the relationships are stored, one to each of the other persons
+        query = """MATCH (:person {name:"Roi"})-[:friend]->(f:person) RETURN f.name ORDER BY f.name"""
+        actual_result = self.graph.query(query)
+        assert actual_result.result_set == [[p] for p in sorted(people) if p != "Roi"]
+
     def test02_verify_cartesian_product_streams_reset(self):
         # See https://github.com/RedisGraph/RedisGraph/issues/249
         # Forevery outgoing edge, we expect len(people) to be matched.

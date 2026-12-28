@@ -51,6 +51,11 @@ class testBoundVariables(FlowTestsBase):
         assert actual_result.relationships_created == 1
         assert actual_result.nodes_created == 1
 
+        # the new edge and node are stored
+        query = """MATCH (:L {val: 'v3'})-[:E]->(b:L) RETURN b.val"""
+        actual_result = self.graph.query(query)
+        assert actual_result.result_set == expected_result
+
     def test03_procedure_match_bound_variable(self):
         # Create a full-text index.
         create_node_fulltext_index(self.graph, "L", "val", sync=True)
