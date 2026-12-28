@@ -157,6 +157,22 @@ theorem evalRev_ok : ∀ (cs : List (E V)) (vs : List V),
         simp only [hr, Except.ok.injEq] at h; subst h
         simp [evalRev, evalRev_ok cs ws hr, hv, bind, Except.bind]
 
+/-- #4471: once every element evaluates, a list literal is the list unless
+`check_nesting(&list)` refuses its elements. -/
+theorem list_checks_nesting (cs : List (E V)) (vs : List V)
+    (h : evalRev O ev c env cs = .ok vs) :
+    evalNode O ev c env (.list cs) = (O.checkChildren (O.mkList vs)).map (fun _ => O.mkList vs) := by
+  simp only [evalNode, h, bind, Except.bind]
+  cases O.checkChildren (O.mkList vs) <;> rfl
+
+/-- #4471: once every value evaluates, a map literal is the map unless
+`check_nesting(map.values())` refuses its values. -/
+theorem map_checks_nesting (kvs : List (E V)) (kv : List (String × V))
+    (h : evalKeys O ev c env kvs = .ok kv) :
+    evalNode O ev c env (.map kvs) = (O.checkChildren (O.mkMap kv)).map (fun _ => O.mkMap kv) := by
+  simp only [evalNode, h, bind, Except.bind]
+  cases O.checkChildren (O.mkMap kv) <;> rfl
+
 /-! ## Function calls -/
 
 /-- The runtime is checked before any argument is evaluated: a call under the constant

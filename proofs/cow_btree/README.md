@@ -120,6 +120,7 @@ No open bugs. Fixed ones are in this file's git history.
 | `StrTreeModel.lean`, `StrTreeInv.lean`, `StrTreeLeafOK.lean`, `StrTreeBatch.lean`, `StrTreeRemove.lean`, `StrTreeRemoveBatch.lean`, `StrTreeFan2.lean` | The string tree (`node.rs`/`mod.rs` over `SNode`) and the per-op invariant preservation (`TInvL`, `Fan2`) |
 | `StrTreeReach.lean`, `StrTreeReachCursor.lean` | `Reach`, `reach_twf`, `reach_valid`, and the cursor / page-op theorems with no premise (`reach_new_spec`, `reach_rs_yields_spec`, `reach_pageOps`) |
 | `MergeEscape.lean` | #3738's unchanged-borrow escape in `merge_underfull` never fires on the `u64` page (`fill`, `fill_mubF_le`, `combine_two_moves`, `muStep_never_unchanged`, `merge_underfull_next_index`) |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 No path dependencies. [`../native_index`](../native_index) imports this project's `Model.lean` and `Basic.lean`.

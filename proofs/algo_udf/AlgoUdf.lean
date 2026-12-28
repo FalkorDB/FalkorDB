@@ -39,6 +39,7 @@ import AlgoUdf.UdfRepoOps
 import AlgoUdf.Betweenness
 import AlgoUdf.CostProp
 import AlgoUdf.LagContract
+import AlgoUdf.Pinned
 
 /-! ## Rust functions covered without a declaration of their own -/
 

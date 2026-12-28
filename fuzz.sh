@@ -5,7 +5,7 @@ cargo build --features fuzz
 mkdir -p fuzz/corpus/fuzz_target_runtime/
 
 # run tck tests to generate the corpus
-TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+pytest tests/tck/test_tck.py -s
 
 # run fuzz test
 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz run fuzz_target_runtime -- -max_total_time=30

@@ -2198,6 +2198,7 @@ def test_ci_gate_requires_the_perf_gate_only_where_it_runs(
         "RESULTS": json.dumps(results),
         "EVENT": "merge_group" if perf_required == "true" else "pull_request",
         "PERF_REQUIRED": perf_required,
+        "AGENT_ONLY": "false",
     }
     run = run_step(step["run"], tmp_path, env)
     assert (run.returncode == 0) == passes, run.stdout + run.stderr
@@ -2304,6 +2305,7 @@ def test_the_release_gate_runs_only_for_a_pull_request_from_this_repository(
             "RESULTS": json.dumps(results),
             "EVENT": "merge_group",
             "PERF_REQUIRED": required,
+            "AGENT_ONLY": "false",
         }
         return run_step(step["run"], tmp_path, env).returncode == 0
 
@@ -2343,8 +2345,45 @@ def test_ci_gate_lets_only_a_pull_request_run_a_flow_test_selection(
         "RESULTS": json.dumps(results),
         "EVENT": event,
         "PERF_REQUIRED": "false",
+        "AGENT_ONLY": "false",
     }
     run = run_step(step["run"], tmp_path, env)
+    assert (run.returncode == 0) == passes, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize(
+    "agent_only, check_files, other, passes",
+    [
+        ("true", "success", "skipped", True),  # only agent files changed: no code job ran
+        ("false", "success", "skipped", False),  # ... which is accepted only for that
+        ("true", "success", "failure", False),  # a failure still fails the gate
+        ("true", "success", "cancelled", False),
+        ("true", "failure", "skipped", False),  # a failed check-files is not trusted
+    ],
+)
+def test_ci_gate_accepts_skipped_code_jobs_only_for_an_agent_only_change(
+    tmp_path, agent_only, check_files, other, passes
+):
+    import shutil
+
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
+    jobs = workflow("rust-pr.yml")["jobs"]
+    assert jobs["check-files"]["outputs"]["agent_only"] == "${{ steps.check.outputs.agent_only }}"
+    step = jobs["ci-gate"]["steps"][0]
+    assert step["env"]["AGENT_ONLY"] == "${{ needs.check-files.outputs.agent_only }}"
+    results = {name: {"result": other, "outputs": {}} for name in jobs["ci-gate"]["needs"]}
+    results["check-files"]["result"] = check_files
+    (tmp_path / "bin").mkdir()
+    env = {
+        "BIN": str(tmp_path / "bin"),
+        "RESULTS": json.dumps(results),
+        "EVENT": "pull_request",
+        "PERF_REQUIRED": "false",
+        "AGENT_ONLY": agent_only,
+    }
+    run = run_step(step["run"], tmp_path, env)
+    assert "unbound variable" not in run.stderr, run.stderr
     assert (run.returncode == 0) == passes, run.stdout + run.stderr
 
 

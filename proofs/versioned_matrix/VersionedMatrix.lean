@@ -24,6 +24,7 @@ import VersionedMatrix.TensorResize
 import VersionedMatrix.CowGlue
 import VersionedMatrix.CountRows
 import VersionedMatrix.TensorSave
+import VersionedMatrix.Pinned
 
 /-! ## Rust functions covered without a declaration of their own -/
 

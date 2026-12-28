@@ -65,6 +65,7 @@ use arcstr::ArcStr;
 use chrono::{DateTime, Utc};
 use orx_tree::{Dyn, DynNode, DynTree, MemoryPolicy, NodeIdx, NodeRef};
 use roaring::RoaringTreemap;
+use smallvec::SmallVec;
 use std::{
     cell::{Cell, LazyCell, OnceCell, Ref, RefCell, RefMut},
     collections::{HashMap, VecDeque},
@@ -72,6 +73,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use thin_vec::ThinVec;
 
 /// Query result containing statistics and returned tuples.
 pub struct ResultSummary<'a> {
@@ -2051,6 +2053,26 @@ impl<'a> Runtime<'a> {
             || self.pending.borrow().node_has_changes(id)
     }
 
+    /// The labels of a node [`Self::node_differs_from_committed`] says reads
+    /// as committed, as list elements, straight from the label matrix. The
+    /// committed row has each label once and in id order, so no set is needed
+    /// to dedupe or overlay anything.
+    ///
+    /// The ids are gathered first so the list is allocated at its exact size:
+    /// the matrix iterator has no length, and a `ThinVec` grown from it starts
+    /// at four values (80 bytes, not 32, for one label).
+    pub fn committed_node_labels(
+        &self,
+        id: NodeId,
+    ) -> ThinVec<Value> {
+        let g = self.graph();
+        let label_ids: SmallVec<[LabelId; 8]> = g.get_node_label_ids(id).collect();
+        label_ids
+            .into_iter()
+            .map(|l| Value::String(g.get_label_by_id(l)))
+            .collect()
+    }
+
     pub fn get_node_labels(
         &self,
         id: NodeId,
@@ -2475,5 +2497,83 @@ mod id_bound_tests {
         assert_eq!(last_id_le(f64::INFINITY), i128::from(i64::MAX));
         assert_eq!(first_id_ge(f64::NEG_INFINITY), i128::from(i64::MIN));
         assert_eq!(last_id_le(f64::NEG_INFINITY), i128::from(i64::MIN) - 1);
+    }
+}
+
+#[cfg(test)]
+mod committed_node_labels_tests {
+    use super::Runtime;
+    use crate::graph::graph::{Graph, NodeId};
+    use crate::graph::graphblas::test_init::ensure_init;
+    use crate::index::index_docs::IndexDocs;
+    use crate::locks::WriteEscalation;
+    use crate::runtime::functions::init_functions;
+    use crate::runtime::value::Value;
+    use arcstr::ArcStr;
+    use roaring::RoaringTreemap;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    struct ReadOnly;
+
+    impl WriteEscalation for ReadOnly {
+        fn upgrade_to_write(
+            &self,
+            _fork: &mut Graph,
+            _shared: bool,
+        ) -> Result<(), String> {
+            Err("a read query does not write".into())
+        }
+    }
+
+    /// A result holds one such list per row, so room for labels the node does
+    /// not have is memory held for every row.
+    #[test]
+    fn the_list_has_room_for_the_nodes_labels_and_no_more() {
+        ensure_init();
+        let _ = init_functions();
+        let mut g = Graph::new(16, 16, 0, 0, "committed_node_labels");
+        let names: Vec<String> = (0..10).map(|i| format!("L{i}")).collect();
+        let label_ids: Vec<u64> = names
+            .iter()
+            .map(|name| g.get_label_id_mut(name).0 as u64)
+            .collect();
+        // Node n carries the first n labels: none, one, the four a growing
+        // list starts at, and more than fit on the stack.
+        let counts = [0_u64, 1, 2, 3, 4, 5, 8, 9, 10];
+        g.roll_id_batches().expect("a consistent space");
+        let ids = g
+            .node_id_space()
+            .reserve(11, &RoaringTreemap::new())
+            .expect("reserved");
+        g.create_nodes(&ids.into_iter().collect()).expect("created");
+        let mut docs = IndexDocs::default();
+        for n in counts {
+            g.set_node_labels_product(&[n], &label_ids[..n as usize], &mut docs, true);
+        }
+
+        let plan = g.get_plan("RETURN 1").expect("a plan");
+        let runtime = Runtime::new(
+            Arc::new(g),
+            HashMap::new(),
+            Arc::clone(&plan.plan),
+            false,
+            String::new(),
+            -1,
+            false,
+            None,
+            0,
+            None,
+            &ReadOnly,
+        );
+        for n in counts {
+            let labels = runtime.committed_node_labels(NodeId::from(n));
+            let expected: Vec<Value> = names[..n as usize]
+                .iter()
+                .map(|name| Value::String(ArcStr::from(name.as_str())))
+                .collect();
+            assert_eq!(labels.as_slice(), expected.as_slice(), "{n} labels");
+            assert_eq!(labels.capacity(), labels.len(), "{n} labels");
+        }
     }
 }

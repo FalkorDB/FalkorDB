@@ -116,6 +116,7 @@ CONDITIONAL rows (#3437): `materialize_node_property_exact`, `eval_property` and
 | `RuntimeReads.lean` | the runtime's attribute reads: bulk fetch = per-row read (`matNode_eq`, `matRel_eq`, `propReads`) |
 | `IntLane.lean` | #3437 integer-lane property fetch: `get_int_attrs_by_idx_batch_into` (`intBatch_sound`) and `materialize_node_property_exact` = `classify_exact_column` of the `Value` fetch (`matNodeExact_eq`, which takes `hlook`: the committed lookup equals unpacking the packed one; not proven from a shared store model, so `materialize_node_property_exact` and `eval_property` are CONDITIONAL on it) |
 | `EvalBatch.lean` | expr_semantics' `BatchLaws` for `eval_batch`, discharged |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project imports `../core` (the engine value) and `../expr_semantics` (the expression tree and `ExprEval`) through Lake path dependencies.

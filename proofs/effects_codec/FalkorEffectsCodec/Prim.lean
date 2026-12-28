@@ -31,6 +31,8 @@ inductive DErr where
   | implausible (count remaining : Nat)
   | badString
   | badValueType (t : Nat)
+  /-- `DecodeError::TooDeep` (#4471): an array inside `MAX_VALUE_NESTING` open frames. -/
+  | tooDeep
   | badOpcode (t : Nat)
   | emptyRecord (op : Nat)
   | badBool (v : Nat)

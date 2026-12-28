@@ -119,6 +119,7 @@ Also worth knowing, not filed as a bug: the examples after `hashed_pad` in `Row.
 | `Cow.lean` | `Cow` over a heap of handles; `newVersion_isolated`, `siblings_isolated`, the one-directional counterexample, and the debug `branched` flag |
 | `NarrowInt.lean` | `width_for` and the truncating cast it guards |
 | `IdentifierLimits.lean` | `validate_identifier_len` and `is_identifier_too_long` over UTF-8 byte length |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no dependencies beyond Lean core.
