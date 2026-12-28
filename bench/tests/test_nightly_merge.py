@@ -3219,3 +3219,171 @@ def test_marks_pair_with_findings_by_position_when_names_repeat(tmp_path):
     # a list that does not pair up excuses nothing
     doc["broken"] = doc["broken"][:1]
     assert merge.gate_marks(doc) == {}
+
+
+# --- the toolchain image: what a queue run is tested in, and what becomes :latest --------
+
+TOOLCHAIN_FILE = "native-deps/build.rs"
+
+
+def _main_checkout(tmp_path, monkeypatch):
+    """A clone whose origin has a main with one commit, a month old."""
+    work, origin = tmp_path / "work", tmp_path / "origin.git"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    with monkeypatch.context() as old:
+        old.setenv("GIT_COMMITTER_DATE", _hours_ago(24 * 30))
+        _git(work, "commit", "-q", "--allow-empty", "-m", "first")
+    _git(tmp_path, "init", "-q", "--bare", str(origin))
+    _git(work, "remote", "add", "origin", str(origin))
+    _git(work, "push", "-q", "origin", "main")
+    return work
+
+
+def _hours_ago(hours):
+    import time
+
+    return f"@{int(time.time() - hours * 3600)} +0000"
+
+
+def _squashed(work, *paths):
+    """One squash commit per path, each changing it; the last one's sha."""
+    for path in paths:
+        file = work / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with file.open("a") as f:
+            f.write("change\n")
+        _git(work, "add", "-A")
+        _git(work, "commit", "-q", "-m", f"change {path}")
+    return _git(work, "rev-parse", "HEAD")
+
+
+def _check_files_step(tmp_path, work, file, step_id, env):
+    """The outputs of one step of `file`'s check-files job, run in `work`."""
+    steps = workflow(file)["jobs"]["check-files"]["steps"]
+    step = next(s for s in steps if s.get("id") == step_id)
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    out = tmp_path / f"output-{step_id}"
+    out.write_text("")
+    env = {"BIN": str(tmp_path / "bin"), "GITHUB_OUTPUT": str(out), **env}
+    run = run_step(step["run"].replace("/tmp/", f"{tmp_path}/"), work, env)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+
+def _queue_check(tmp_path, work, base="main"):
+    env = {"EVENT": "merge_group", "HEAD_SHA": "", "BASE_REF": ""}
+    env["QUEUE_BASE_REF"] = f"refs/heads/{base}"
+    return _check_files_step(tmp_path, work, "rust-pr.yml", "check", env)
+
+
+def _queue_image(tmp_path, work, base="main"):
+    """The tag of the toolchain image the queue run for `work`'s HEAD uses."""
+    checked = _queue_check(tmp_path, work, base)
+    env = {"CHANGED": checked["changed"], "LANDED": checked["toolchain_landed"]}
+    env = {**env, "CI_KEY": "mg-own", "IS_FORK": "false"}
+    tag = _check_files_step(tmp_path, work, "rust-pr.yml", "toolchain", env)["tag"]
+    return tag.removeprefix("ghcr.io/falkordb/falkordb-build:")
+
+
+@pytest.mark.parametrize(
+    "queued, image",
+    [
+        ([TOOLCHAIN_FILE], "mg-own"),
+        ([TOOLCHAIN_FILE, "src/lib.rs"], "mg-own"),  # the change is in the entry ahead
+        ([TOOLCHAIN_FILE, "src/a.rs", "src/b.rs"], "mg-own"),
+        (["src/a.rs", "src/b.rs"], "latest"),
+    ],
+)
+def test_a_queue_run_uses_an_image_with_the_toolchain_changes_ahead_of_it(
+    tmp_path, monkeypatch, queued, image
+):
+    work = _main_checkout(tmp_path, monkeypatch)
+    _squashed(work, *queued)
+    assert _queue_image(tmp_path, work) == image
+
+
+def test_an_entry_that_undoes_a_toolchain_change_ahead_builds_its_own_image(tmp_path, monkeypatch):
+    """rust-push.yml promotes the image of the newest commit that changed the toolchain,
+    which is this one, though the queue branch as a whole changes nothing."""
+    work = _main_checkout(tmp_path, monkeypatch)
+    _squashed(work, TOOLCHAIN_FILE)
+    _git(work, "revert", "--no-edit", "HEAD")
+    assert _git(work, "diff", "origin/main", "HEAD") == ""
+    assert _queue_image(tmp_path, work) == "mg-own"
+
+
+@pytest.mark.parametrize("hours, by_name", [(1, True), (48, False)])
+def test_a_toolchain_change_that_just_landed_is_used_by_name(tmp_path, monkeypatch, hours, by_name):
+    """An entry can start before rust-push.yml has moved :latest."""
+    work = _main_checkout(tmp_path, monkeypatch)
+    with monkeypatch.context() as then:
+        then.setenv("GIT_COMMITTER_DATE", _hours_ago(hours))
+        landed = _squashed(work, TOOLCHAIN_FILE)
+    _squashed(work, "src/landed.rs")
+    _git(work, "push", "-q", "origin", "main")
+    _squashed(work, "src/lib.rs")
+    assert _queue_image(tmp_path, work) == (f"mg-{landed}" if by_name else "latest")
+
+
+def test_a_version_branchs_queue_does_not_look_for_landed_changes(tmp_path, monkeypatch):
+    """rust-push.yml promotes main's images only."""
+    work = _main_checkout(tmp_path, monkeypatch)
+    _squashed(work, TOOLCHAIN_FILE)
+    _git(work, "push", "-q", "origin", "HEAD:refs/heads/6.4")
+    _squashed(work, "src/lib.rs")
+    assert _queue_image(tmp_path, work, base="6.4") == "latest"
+
+
+def test_an_agent_only_entry_behind_a_toolchain_change_builds_no_image(tmp_path, monkeypatch):
+    work = _main_checkout(tmp_path, monkeypatch)
+    _squashed(work, TOOLCHAIN_FILE, "CLAUDE.md")
+    checked = _queue_check(tmp_path, work)
+    assert (checked["changed"], checked["agent_only"]) == ("true", "true")
+    condition = workflow("rust-pr.yml")["jobs"]["docker"]["if"]
+    for agent_only, builds in (("true", False), ("false", True)):
+        outputs = {"file_changed": checked["changed"], "agent_only": agent_only}
+        context = {"needs": {"check-files": {"outputs": outputs}}}
+        assert bool(github_expression(condition, context)) == builds
+
+
+@pytest.mark.parametrize(
+    "landed, hours, newest",
+    [
+        ([TOOLCHAIN_FILE, "src/a.rs"], 1, 0),  # one push, or a cancelled run's push before it
+        ([TOOLCHAIN_FILE, TOOLCHAIN_FILE, "src/a.rs"], 1, 1),
+        (["src/a.rs", TOOLCHAIN_FILE], 1, 1),
+        (["src/a.rs", "src/b.rs"], 1, None),
+        ([TOOLCHAIN_FILE, "src/a.rs"], 48, None),  # :latest has it, or a newer one built by hand
+    ],
+)
+def test_the_newest_toolchain_change_on_main_becomes_latest(
+    tmp_path, monkeypatch, landed, hours, newest
+):
+    work = _main_checkout(tmp_path, monkeypatch)
+    monkeypatch.setenv("GIT_COMMITTER_DATE", _hours_ago(hours))
+    shas = [_squashed(work, path) for path in landed]
+    want = "" if newest is None else shas[newest]
+    outputs = _check_files_step(tmp_path, work, "rust-push.yml", "check", {})
+    assert outputs == {"toolchain_sha": want}
+
+    docker = workflow("rust-push.yml")["jobs"]["docker"]
+    needs = {"check-files": {"outputs": outputs}}
+    for ref in ("refs/heads/main", "refs/heads/6.4"):
+        runs = github_expression(docker["if"], {"needs": needs, "github": {"ref": ref}})
+        assert bool(runs) == (bool(want) and ref == "refs/heads/main")
+    promote = docker["steps"][-1]
+    assert promote["env"]["CI_KEY"] == "mg-${{ needs.check-files.outputs.toolchain_sha }}"
+    assert "falkordb-build:latest" in promote["run"]
+
+
+def test_the_queue_and_the_push_look_for_the_same_toolchain_changes():
+    seen = []
+    for file in ("rust-pr.yml", "rust-push.yml"):
+        steps = workflow(file)["jobs"]["check-files"]["steps"]
+        script = next(s for s in steps if s.get("id") == "check")["run"]
+        seen.append(
+            (re.findall(r"^PATTERN=.+$", script, re.M), re.findall(r"--since=\S+ \S+ \S+", script))
+        )
+    assert [len(found) for found in seen[0]] == [1, 1]
+    assert seen[0] == seen[1]

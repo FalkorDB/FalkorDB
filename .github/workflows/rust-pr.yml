@@ -118,10 +118,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-        # Pick the right diff target for "did the toolchain change":
-        #   - merge_group → the queue commit's parent is the previous trunk tip,
-        #     so HEAD~1..HEAD is exactly this entry's contribution.
-        #     FalkorDB/FalkorDB) or a version branch (e.g. 6.0, 7.1, set by
+          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        # Pick the right diff target for "what does this pull request change":
+        #   - merge_group → the queue commit's parent is the entry ahead of it,
+        #     or the base branch's tip when it is first, so HEAD~1..HEAD is
+        #     exactly this entry's contribution. The toolchain question alone
+        #     looks further (below).
+        #   - A pull request onto main or a version branch (e.g. 6.0, 7.1, set by
         #     batch-backport.yml) → diff against that base's own merge-base.
         #   - Stacked branches that ultimately land on a trunk → diff against
         #     the trunk's merge-base, so a toolchain change anywhere in the
@@ -154,8 +157,36 @@ jobs:
           # must list its old path too, or the move would read as agent-only.
           # shellcheck disable=SC2086
           git diff --name-only --no-renames $RANGE > /tmp/changed-files.txt
+          # The toolchain image must match the whole tree under test, and :latest
+          # gets a toolchain change only about a minute after it lands on main. So
+          # in the queue, look at two more places:
+          #   - the entries ahead of this one: build an image that has their change;
+          #   - main itself: a change that landed in the last day (longer than an
+          #     entry waits in the queue) has the image the queue built for it, so
+          #     use that one by name. Keep this in step with rust-push.yml's check.
+          cp /tmp/changed-files.txt /tmp/toolchain-files.txt
+          landed=""
+          if [ "$EVENT" = "merge_group" ]; then
+            queue_base=${QUEUE_BASE_REF#refs/heads/}
+            git fetch --no-tags origin "$queue_base"
+            base=$(git merge-base "origin/$queue_base" HEAD)
+            # Appended: an entry that undoes the change of one ahead leaves no
+            # difference from the base, but rust-push.yml promotes its image.
+            git diff --name-only --no-renames "$base" HEAD >> /tmp/toolchain-files.txt
+            if [ "$queue_base" = main ]; then
+              commits=$(git rev-list --first-parent --since="24 hours ago" "$base")
+              for commit in $commits; do
+                git diff --name-only --no-renames "$commit^1" "$commit" > /tmp/landed-files.txt
+                if grep -qE "$PATTERN" /tmp/landed-files.txt; then
+                  landed="$commit"
+                  break
+                fi
+              done
+            fi
+          fi
+          echo "toolchain_landed=$landed" | tee -a "$GITHUB_OUTPUT"
           echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
-          if grep -qE "$PATTERN" /tmp/changed-files.txt; then
+          if grep -qE "$PATTERN" /tmp/toolchain-files.txt; then
             echo "changed=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "changed=false" | tee -a "$GITHUB_OUTPUT"
@@ -291,6 +322,7 @@ jobs:
         id: toolchain
         env:
           CHANGED: ${{ steps.check.outputs.changed }}
+          LANDED: ${{ steps.check.outputs.toolchain_landed }}
           CI_KEY: ${{ steps.key.outputs.ci_key }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
@@ -300,6 +332,8 @@ jobs:
           # did not change the toolchain, so :latest is also correct.
           if [ "$CHANGED" = "true" ] && [ "$IS_FORK" != "true" ]; then
             echo "tag=ghcr.io/falkordb/falkordb-build:${CI_KEY}" | tee -a "$GITHUB_OUTPUT"
+          elif [ -n "$LANDED" ]; then
+            echo "tag=ghcr.io/falkordb/falkordb-build:mg-${LANDED}" | tee -a "$GITHUB_OUTPUT"
           else
             echo "tag=ghcr.io/falkordb/falkordb-build:latest" | tee -a "$GITHUB_OUTPUT"
           fi
@@ -312,7 +346,9 @@ jobs:
     needs: check-files
     # Forks are excluded above, so file_changed is only ever true here for a
     # branch in this repo or a merge-queue entry — both of which can push.
-    if: ${{ needs.check-files.outputs.file_changed == 'true' }}
+    # An agent-only entry can sit behind a toolchain change in the queue; its
+    # code jobs skip, so nothing would use the image.
+    if: ${{ needs.check-files.outputs.file_changed == 'true' && needs.check-files.outputs.agent_only != 'true' }}
     uses: ./.github/workflows/build-toolchain.yml
     permissions:
       contents: read
