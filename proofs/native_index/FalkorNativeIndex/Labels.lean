@@ -37,7 +37,7 @@ def setLabels (x : LabelIdx) : EntityType → List (String × Nat) → LabelIdx
 def labelsMut (x : LabelIdx) (e : EntityType) (f : List (String × Nat) → List (String × Nat)) : LabelIdx :=
   x.setLabels e (f (x.labels e))
 
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::label_indexed` [PROVEN] LabelIdx.labelIndexed: labelIndexed_spec, labelIndexed_iff (count = membership under Inv)
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::label_indexed` [PROVEN] LabelIdx.labelIndexed: labelIndexed_spec, labelIndexed_iff (count = membership under Inv). A vector index counts too, which this model leaves out: tested by a_label_is_indexed_while_it_has_a_vector_index
 /-- `FalkorDbIndex::label_indexed`: `labels(entity).contains_key(label)`. -/
 def labelIndexed (x : LabelIdx) (e : EntityType) (label : String) : Bool := (hmGet (x.labels e) label).isSome
 
@@ -53,7 +53,9 @@ def insertColumn (x : LabelIdx) (e : EntityType) (label attr : String) (column :
   | none => x1.labelsMut e (fun m => hmInsert m label ((hmGet m label).getD 0 + 1))
   | some _ => x1
 
-/-- `FalkorDbIndex::drop_column`: if a column was removed, `*count -= 1` and drop the label at zero. -/
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::uncount_label` [PROVEN] the counts' part of LabelIdx.dropColumn: labels_drop, inv_drop. `drop_index` also calls it for a vector index, which this model leaves out: tested by a_label_is_indexed_while_it_has_a_vector_index
+/-- `FalkorDbIndex::drop_column`: if a column was removed, `*count -= 1` and drop the label at zero
+    (`uncount_label`). -/
 def dropColumn (x : LabelIdx) (e : EntityType) (label attr : String) : LabelIdx :=
   match x.ix.entry e label attr with
   | some _ =>
@@ -63,6 +65,10 @@ def dropColumn (x : LabelIdx) (e : EntityType) (label attr : String) : LabelIdx 
       | some n => if n - 1 = 0 then hmRemove m label else hmUpdate m label (fun _ => n - 1)
       | none => m)
   | none => x
+
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::has_indexes` [PROVEN] LabelIdx.hasIndexes: hasIndexes_eq (under Inv, FalkorDbIndex.hasColumns). A vector index counts too, which this model leaves out: tested by a_label_is_indexed_while_it_has_a_vector_index
+/-- `FalkorDbIndex::has_indexes`: `!labels(entity).is_empty()`. -/
+def hasIndexes (x : LabelIdx) (e : EntityType) : Bool := !(x.labels e).isEmpty
 
 /-! ## Accessors -/
 
@@ -149,6 +155,24 @@ def Inv (x : LabelIdx) : Prop :=
 theorem inv_new : Inv new := by
   intro e; cases e <;> refine ⟨by simp [keysNodup, new, FalkorDbIndex.new, FalkorDbIndex.columns], fun l => ?_⟩ <;>
     simp [new, FalkorDbIndex.new, FalkorDbIndex.columns, labels, cnt, hmGet]
+
+/-- **`has_indexes` is exact**: some label is counted exactly when the kind has a column. -/
+theorem hasIndexes_eq (x : LabelIdx) (hx : Inv x) (e : EntityType) : x.hasIndexes e = x.ix.hasColumns e := by
+  have h := (hx e).2
+  unfold hasIndexes FalkorDbIndex.hasColumns
+  cases hc : x.ix.columns e with
+  | nil =>
+    cases hl : x.labels e with
+    | nil => rfl
+    | cons p ps =>
+      have := h p.1
+      simp [hl, hc, hmGet, cnt] at this
+  | cons c cs =>
+    cases hl : x.labels e with
+    | nil =>
+      have := h c.1.1
+      simp [hl, hc, hmGet, cnt] at this
+    | cons p ps => rfl
 
 /-- **`label_indexed` is exact**: some column has the label. -/
 theorem labelIndexed_iff (x : LabelIdx) (hx : Inv x) (e : EntityType) (label : String) :

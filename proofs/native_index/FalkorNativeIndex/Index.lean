@@ -279,8 +279,8 @@ def setColumns (x : FalkorDbIndex) : EntityType → List (IndexKey × IndexEntry
 -- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::columns_mut` [PROVEN] columnsMut/setColumns: columnsMut_spec, columns_setColumns
 def columnsMut (x : FalkorDbIndex) (e : EntityType) (f : List (IndexKey × IndexEntry) → List (IndexKey × IndexEntry)) :
     FalkorDbIndex := x.setColumns e (f (x.columns e))
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::has_columns` [PROVEN] hasColumns: hasColumns_spec, hasColumns_of_hasColumn
-/-- `has_columns`. -/
+/-- `has_indexes`, asked of the columns: the Rust asks the label counts, which say the same
+    (`LabelIdx.hasIndexes_eq`). -/
 def hasColumns (x : FalkorDbIndex) (e : EntityType) : Bool := !(x.columns e).isEmpty
 -- RUST graph/src/index/falkordb/tuples.rs `EncodedTuples::len` [PROVEN] EncodedTuples.len: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
 -- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::len` [PROVEN] len: len_spec
