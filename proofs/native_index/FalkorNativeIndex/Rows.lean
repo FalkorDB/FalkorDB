@@ -293,9 +293,23 @@ theorem distinctRem_initial (streams : List (List Nat)) : distinctRem [] [] [] =
 
 /-! ## What the builder asks of a version (`versioned.rs`) -/
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::index_generation` [PROVEN] Rows.lean indexGeneration (the entry's generation and whether it is Building)
-/-- `Graph::index_generation` (`versioned.rs`): the entry's generation and whether it is `Building`. -/
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::index_generation` [PROVEN] Rows.lean indexGenerationId (the entry's generation and whether it is Building; a column: indexGeneration, #4544 a vector index: VEN): indexGenerationId_column, indexGenerationId_vector
+/-- `Graph::index_generation` (`versioned.rs`) on a column: the entry's generation and whether it is `Building`. -/
 def indexGeneration (en : Option EN) : Option (Nat × Bool) := en.map (fun e => (e.generation, e.isBuilding))
+
+/-- `Graph::index_generation`, dispatched on `IndexId` (`col`/`vec` as in `indexBuildReadId`). -/
+def indexGenerationId (col : EntityType → IndexKey → Option EN) (vec : EntityType → IndexKey → Option VEN) :
+    IndexId → Option (Nat × Bool)
+  | .column e k => indexGeneration (col e k)
+  | .vector e k => (vec e k).map (fun v => (v.generation, v.building))
+
+theorem indexGenerationId_column (col : EntityType → IndexKey → Option EN)
+    (vec : EntityType → IndexKey → Option VEN) (e : EntityType) (k : IndexKey) :
+    indexGenerationId col vec (.column e k) = (col e k).map (fun c => (c.generation, c.isBuilding)) := rfl
+
+theorem indexGenerationId_vector (col : EntityType → IndexKey → Option EN)
+    (vec : EntityType → IndexKey → Option VEN) (e : EntityType) (k : IndexKey) :
+    indexGenerationId col vec (.vector e k) = (vec e k).map (fun v => (v.generation, v.building)) := rfl
 
 -- RUST graph/src/index/falkordb/versioned.rs `Graph::building_since` [PROVEN] Rows.lean buildingSince: buildingSince_iff (Building here, absent or another generation in `older`)
 /-- `Graph::building_since` (`versioned.rs`): the generation of an entry that is `Building` here and,

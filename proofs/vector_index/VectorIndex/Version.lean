@@ -230,7 +230,6 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexDefinition::field_name` [NOT COVERED] a text, and the refusal of a NUL byte; tested by a_refused_vector_create_says_what_it_did_and_changes_nothing and vector_index_info_joins_the_labels_other_indexes
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::entries_not_in_main` [NOT COVERED] the sum of entry_count, which no claim reads; tested by held_ids_and_the_counts_follow_the_newest_entry
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as StoredIndex>::memory_usage` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_is_what_every_graph_allocated
--- RUST graph/src/index/falkordb/falkordb_index.rs `IndexDdlError::no_such_index` [NOT COVERED] a text; tested by a_vector_drop_takes_what_is_there_and_no_other_label_or_entity
 -- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::vector_index` [NOT COVERED] a map lookup; tested by a_vector_index_created_again_is_a_new_index
 -- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::vector_index_info` [NOT COVERED] the rows of `db.indexes()`; tested by vector_index_info_joins_the_labels_other_indexes
 -- RUST graph/src/graph/graph.rs `native_vector` [NOT COVERED] whether the build has the feature; tested by vector_ddl_goes_to_the_native_index_alone

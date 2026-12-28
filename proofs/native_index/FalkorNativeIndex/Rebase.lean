@@ -419,8 +419,8 @@ def EN.indexerApply (e : EN) (work : EncodedTuples) (next : Option BuildCursor) 
 def EN.buildingRead (e : EN) : Option Nat :=
   match e.state with | .building _ _ => some e.read | .ready => none
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::index_build_read` [PROVEN] Rebase.lean indexBuildRead: indexBuildRead_spec
-/-- `Graph::index_build_read` (`versioned.rs`): the entry's count, `None` if absent or `Ready`. -/
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::index_build_read` [PROVEN] Rebase.lean indexBuildReadId (a column: indexBuildRead; #4544 a vector index: VEN.buildingRead): indexBuildReadId_column, indexBuildRead_spec, indexBuildReadId_vector
+/-- `Graph::index_build_read` (`versioned.rs`) on a column: the entry's count, `None` if absent or `Ready`. -/
 def indexBuildRead (en : Option EN) : Option Nat := en.bind EN.buildingRead
 
 theorem indexBuildRead_spec (en : Option EN) (r : Nat) :
@@ -432,6 +432,38 @@ theorem indexBuildRead_spec (en : Option EN) (r : Nat) :
     cases hs : e.state with
     | ready => simp [EN.buildingRead, hs]
     | building n w => simp [EN.buildingRead, hs]
+
+/-- `IndexEntry<VectorIndexVersion>` as the builder reads it (#4544): its generation, whether it is
+    `Building` (its cursor is `()`) and the `read` of `BuildState::Building { read, .. }`. The vector
+    index's graphs are proofs/vector_index. -/
+structure VEN where
+  generation : Nat
+  building : Bool
+  read : Nat
+
+/-- `Building { read, .. }` gives `Some(read)`, `Ready` gives `None`. -/
+def VEN.buildingRead (v : VEN) : Option Nat := if v.building then some v.read else none
+
+/-- `Graph::index_build_read` (`versioned.rs`), dispatched on `IndexId`: `col`/`vec` are the version's
+    lookups (`FalkorDbIndex::entry`, `FalkorDbIndex::vector_index`). -/
+def indexBuildReadId (col : EntityType → IndexKey → Option EN) (vec : EntityType → IndexKey → Option VEN) :
+    IndexId → Option Nat
+  | .column e k => indexBuildRead (col e k)
+  | .vector e k => (vec e k).bind VEN.buildingRead
+
+theorem indexBuildReadId_column (col : EntityType → IndexKey → Option EN)
+    (vec : EntityType → IndexKey → Option VEN) (e : EntityType) (k : IndexKey) :
+    indexBuildReadId col vec (.column e k) = indexBuildRead (col e k) := rfl
+
+/-- A vector index reports its count while `Building`, nothing when absent or `Ready`. -/
+theorem indexBuildReadId_vector (col : EntityType → IndexKey → Option EN)
+    (vec : EntityType → IndexKey → Option VEN) (e : EntityType) (k : IndexKey) (r : Nat) :
+    indexBuildReadId col vec (.vector e k) = some r ↔
+      ∃ v, vec e k = some v ∧ v.building = true ∧ v.read = r := by
+  simp only [indexBuildReadId]
+  cases vec e k with
+  | none => simp
+  | some v => cases hb : v.building <;> simp [VEN.buildingRead, hb]
 
 /-- **A batch that does not reach the end adds what it read to the count** (`so_far.saturating_add(read)`,
     `versioned.rs`); one that reaches the end flips the entry `Ready`, which reports no count. -/
