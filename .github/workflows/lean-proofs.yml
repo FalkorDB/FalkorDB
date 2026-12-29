@@ -81,21 +81,34 @@ jobs:
           fi
           echo "run=${run}" >> "$GITHUB_OUTPUT"
 
+      # Two caches, saved only on main, where every ref can restore them; a pull
+      # request restores and never saves. proof-impact.yml's re-prove restores both
+      # too: a cache is found only under the same `path` lines, so keep them, and the
+      # key prefixes, the same there.
+      #
+      # The toolchain is most of the size and changes only when a pin does, so it is
+      # not saved again with every .lean change.
+      - name: Restore elan and the Lean toolchain
+        if: steps.scope.outputs.run == 'true'
+        id: toolchain-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ~/.elan
+          key: lean-toolchain-${{ runner.os }}-elan-${{ env.ELAN_VERSION }}-${{ hashFiles('proofs/*/lean-toolchain') }}
+
       # The Lean build is incremental on its own trace files, so a restored
       # proofs/*/.lake makes an unchanged project a no-op. The exact key hits when
       # no .lean file changed; otherwise the newest cache for the same toolchains is
       # restored and only the changed modules (and their dependents) are rebuilt.
-      - name: Cache elan and the Lake build directories
+      - name: Restore the Lake build directories
         if: steps.scope.outputs.run == 'true'
-        id: cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
         with:
-          path: |
-            ~/.elan
-            proofs/*/.lake
-          key: lean-${{ runner.os }}-elan-${{ env.ELAN_VERSION }}-${{ hashFiles('proofs/*/lean-toolchain') }}-${{ hashFiles('proofs/**/*.lean', 'proofs/*/lakefile.toml', 'proofs/*/lake-manifest.json') }}
+          path: proofs/*/.lake
+          key: lean-build-${{ runner.os }}-${{ hashFiles('proofs/*/lean-toolchain') }}-${{ hashFiles('proofs/**/*.lean', 'proofs/*/lakefile.toml', 'proofs/*/lake-manifest.json') }}
           restore-keys: |
-            lean-${{ runner.os }}-elan-${{ env.ELAN_VERSION }}-${{ hashFiles('proofs/*/lean-toolchain') }}-
+            lean-build-${{ runner.os }}-${{ hashFiles('proofs/*/lean-toolchain') }}-
 
       - name: Install elan
         if: steps.scope.outputs.run == 'true'
@@ -117,6 +130,22 @@ jobs:
         run: |
           set -euo pipefail
           bash proofs/lean_ci.sh
+
+      # The key the restore step computed: the build may have written a
+      # lake-manifest.json since, which would change the hash.
+      - name: Save elan and the Lean toolchain
+        if: github.ref == 'refs/heads/main' && steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ~/.elan
+          key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
+
+      - name: Save the Lake build directories
+        if: github.ref == 'refs/heads/main' && steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: proofs/*/.lake
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
 
       # pr_impact.py decides which verified fns proof-impact.yml re-proves.
       - name: Test proofs/pr_impact.py
