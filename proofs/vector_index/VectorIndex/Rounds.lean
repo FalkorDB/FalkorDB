@@ -145,6 +145,7 @@ theorem writeAll_entry (round : List (EntityId × List EntityId)) (g : Stored) (
     rw [step, insertRecord_entry]
     by_cases hr : y ∈ rest.map Prod.fst <;> by_cases hi : y = r.1 <;> simp [hr, hi]
 
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::link_round` [CONDITIONAL] Rounds.insertRound: the body of GraphWriter::insert_round, whose row says what holds
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::insert_round` [CONDITIONAL] Rounds.insertRound: insertRound_entry (the round's ids become records and no other entry changes), for any reverse links, prunes, guard and entry point; VectorSearchGraph's edits are `Stored`'s; tested by a_round_links_what_its_searches_missed_and_its_own_links_once
 def insertRound (edits : Stored → List Edit) (g : Stored) (round : List (EntityId × List EntityId)) :
     Stored :=

@@ -274,8 +274,14 @@ class testGraphInfo():
     def test04_delete_graph(self):
         """make sure reporting stream is deleted when graph is deleted"""
 
-        # validate that stream exists
+        # start without a stream, issue a query to create it, and wait for it: a
+        # background thread writes the entry shortly after the reply
         stream_name = StreamName(self.graph)
+        self.conn.delete(stream_name)
+        self.graph.query("RETURN 1")
+        consumeStream(self.conn, self.env, stream_name, drop=False)
+
+        # validate that stream exists
         assert self.conn.type(stream_name) == "stream"
 
         # make sure graph is deleted synchronously
@@ -624,10 +630,12 @@ class testGraphInfo():
            save (DEBUG RELOAD) drops the stream, so the divergent consumer-group
            cursor Redis replicates for it can never corrupt an RDB"""
 
-        stream = StreamName(self.graph)
+        # a graph of its own, so its stream holds no other test's entries
+        graph = self.db.select_graph("telemetry_reload")
+        stream = StreamName(graph)
 
         # produce a telemetry entry
-        self.graph.query("RETURN 'reload'")
+        graph.query("RETURN 'reload'")
         logged_queries = consumeStream(self.conn, self.env, stream, drop=False,
                 n_items=1)
         assert [q.Query for q in logged_queries] == ["RETURN 'reload'"]

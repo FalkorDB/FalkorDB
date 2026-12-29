@@ -118,10 +118,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-        # Pick the right diff target for "did the toolchain change":
-        #   - merge_group → the queue commit's parent is the previous trunk tip,
-        #     so HEAD~1..HEAD is exactly this entry's contribution.
-        #     FalkorDB/FalkorDB) or a version branch (e.g. 6.0, 7.1, set by
+          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        # Pick the right diff target for "what does this pull request change":
+        #   - merge_group → the queue commit's parent is the entry ahead of it,
+        #     or the base branch's tip when it is first, so HEAD~1..HEAD is
+        #     exactly this entry's contribution. The toolchain question alone
+        #     looks further (below).
+        #   - A pull request onto main or a version branch (e.g. 6.0, 7.1, set by
         #     batch-backport.yml) → diff against that base's own merge-base.
         #   - Stacked branches that ultimately land on a trunk → diff against
         #     the trunk's merge-base, so a toolchain change anywhere in the
@@ -155,11 +158,6 @@ jobs:
           # shellcheck disable=SC2086
           git diff --name-only --no-renames $RANGE > /tmp/changed-files.txt
           echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
-          if grep -qE "$PATTERN" /tmp/changed-files.txt; then
-            echo "changed=true" | tee -a "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" | tee -a "$GITHUB_OUTPUT"
-          fi
           if grep -qE '^(tests/jepsen/|\.github/workflows/jepsen\.yml$)' /tmp/changed-files.txt; then
             echo "jepsen=true" | tee -a "$GITHUB_OUTPUT"
           else
@@ -177,9 +175,49 @@ jobs:
           # rust-push.yml's promote-edge.
           AGENT_PATTERN='^((.*/)?CLAUDE\.md|REVIEW\.md|(.*/)?AGENTS\.md|\.claude/.*|\.github/copilot-instructions\.md|\.github/instructions/.*)$'
           if [ -s /tmp/changed-files.txt ] && ! grep -qvE "$AGENT_PATTERN" /tmp/changed-files.txt; then
-            echo "agent_only=true" | tee -a "$GITHUB_OUTPUT"
+            agent_only=true
           else
-            echo "agent_only=false" | tee -a "$GITHUB_OUTPUT"
+            agent_only=false
+          fi
+          echo "agent_only=$agent_only" | tee -a "$GITHUB_OUTPUT"
+          # The toolchain image must match the whole tree under test, and :latest
+          # gets a toolchain change only about a minute after it lands on main. So
+          # in the queue, look at two more places:
+          #   - the entries ahead of this one: build an image that has their change
+          #     (not for an agent-only entry, whose code jobs skip);
+          #   - main itself: a change that landed in the last day (longer than an
+          #     entry waits in the queue) has the image the queue built for it, so
+          #     use that one by name. Keep this in step with rust-push.yml's check.
+          cp /tmp/changed-files.txt /tmp/toolchain-files.txt
+          landed=""
+          if [ "$EVENT" = "merge_group" ]; then
+            queue_base=${QUEUE_BASE_REF#refs/heads/}
+            git fetch --no-tags origin "$queue_base"
+            base=$(git merge-base "origin/$queue_base" HEAD)
+            # Appended: an entry whose own files match always builds its image,
+            # because the check below and rust-push.yml's look for it once it has
+            # landed. So must one that undoes the change of an entry ahead, which
+            # leaves no difference from the base, and an agent-only one
+            # (native-deps/CLAUDE.md).
+            if [ "$agent_only" != true ]; then
+              git diff --name-only --no-renames "$base" HEAD >> /tmp/toolchain-files.txt
+            fi
+            if [ "$queue_base" = main ]; then
+              commits=$(git rev-list --first-parent --since="24 hours ago" "$base")
+              for commit in $commits; do
+                git diff --name-only --no-renames "$commit^1" "$commit" > /tmp/landed-files.txt
+                if grep -qE "$PATTERN" /tmp/landed-files.txt; then
+                  landed="$commit"
+                  break
+                fi
+              done
+            fi
+          fi
+          echo "toolchain_landed=$landed" | tee -a "$GITHUB_OUTPUT"
+          if grep -qE "$PATTERN" /tmp/toolchain-files.txt; then
+            echo "changed=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # Infrastructure changes from a fork are refused rather than handled.
@@ -291,6 +329,7 @@ jobs:
         id: toolchain
         env:
           CHANGED: ${{ steps.check.outputs.changed }}
+          LANDED: ${{ steps.check.outputs.toolchain_landed }}
           CI_KEY: ${{ steps.key.outputs.ci_key }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
@@ -300,6 +339,8 @@ jobs:
           # did not change the toolchain, so :latest is also correct.
           if [ "$CHANGED" = "true" ] && [ "$IS_FORK" != "true" ]; then
             echo "tag=ghcr.io/falkordb/falkordb-build:${CI_KEY}" | tee -a "$GITHUB_OUTPUT"
+          elif [ -n "$LANDED" ]; then
+            echo "tag=ghcr.io/falkordb/falkordb-build:mg-${LANDED}" | tee -a "$GITHUB_OUTPUT"
           else
             echo "tag=ghcr.io/falkordb/falkordb-build:latest" | tee -a "$GITHUB_OUTPUT"
           fi
@@ -335,6 +376,8 @@ jobs:
       packages: write
       # select-tests (FalkorDB/auryn-test-impact) deletes the graph's older cache entries
       actions: write
+      # select-tests' Auryn telemetry (OIDC); _ci-pipeline grants it to that job alone
+      id-token: write
     with:
       ci_key: ${{ needs.check-files.outputs.ci_key }}
       commit_sha: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -391,6 +434,38 @@ jobs:
           cargo run --locked --manifest-path native-deps/Cargo.toml -- lock --check
       - name: Server pins agree across Dockerfiles
         run: build/check-server-pins.sh
+
+  # The native vector index's cargo feature (`vector-index`, #4030) is off by default, so `lint`
+  # never compiles it. Its builds and suites are ci-pipeline's vector-index jobs.
+  vector-index-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ${{ needs.check-files.outputs.toolchain_tag }}
+    needs:
+      - check-files
+      - docker
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Not lint's: a cache restored on an exact key is not saved again, and lint also
+          # checks the fuzz crates.
+          shared-key: "vector-index-clippy"
+      - name: The root crate's feature turns on graph's
+        # The module is built with the root crate's feature; a module built with only graph's
+        # once left the root's part of a gated path out.
+        run: |
+          cargo tree -e features -i graph --features vector-index | tee /tmp/features.txt
+          grep -q 'graph feature "vector-index"' /tmp/features.txt
+      - name: Lint
+        # Both packages by name: with none selected, clippy lints only the root package's targets.
+        run: |
+          CXX=clang++-23 cargo clippy -p falkordb-rs -p graph --all-targets --features vector-index -- -D warnings
+
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -628,6 +703,68 @@ jobs:
     with:
       image: ghcr.io/falkordb/falkordb-server:rc-${{ needs.check-files.outputs.ci_key }}-valkey
 
+  # /perf's image of the feature: ci-pipeline's release `vector-index` module, layered onto this
+  # run's rc-<key>-valkey, pushed as rc-<key>-vector-index-valkey (amd64, the perf VMs' arch). The
+  # module is built from the merge commit, the base image from the head: for a pull request behind
+  # main they differ by more than the feature, so merge main in before measuring one against the
+  # other. In the merge queue they are one commit. For a same-repo pull request, and
+  # for every merge-queue entry: main's is the baseline a pull request under the feature reports
+  # against. A `/perf` comment measures rc-pr-<N>-valkey; this one is measured by dispatching
+  # perf-nightly.yml with candidate_image and baseline_image. Not one of ci-gate's needs: a
+  # missing image blocks no merge, and shows as a red check.
+  vector-index-image:
+    needs: [check-files, ci-pipeline]
+    if: ${{ !cancelled() && needs.ci-pipeline.result == 'success' && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download the feature's module
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vector-index-release-binary
+          path: ${{ runner.temp }}/module
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Layer it onto this run's image
+        env:
+          CI_KEY: ${{ needs.check-files.outputs.ci_key }}
+        working-directory: ${{ runner.temp }}/module
+        run: |
+          set -euo pipefail
+          repo=ghcr.io/falkordb/falkordb-server
+          # By digest, so the base cannot move between this build and its tag.
+          base=$(docker buildx imagetools inspect "$repo:rc-$CI_KEY-valkey" --format '{{.Manifest.Digest}}')
+          [[ "$base" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image $repo:rc-$CI_KEY-valkey ($base)"; exit 1; }
+          image=$repo:rc-$CI_KEY-vector-index-valkey
+          # An artifact loses the execute bit, and a server refuses a module without it.
+          cat > Dockerfile <<'EOF'
+          ARG BASE
+          FROM ${BASE}
+          COPY libfalkordb.so /tmp/falkordb.so
+          # The base's own check (build/runtime/Dockerfile): the module resolves every library and symbol.
+          RUN install -m 755 /tmp/falkordb.so "$FALKORDB_BIN_PATH/falkordb.so" && rm /tmp/falkordb.so && \
+              lddr="$(ldd -r "$FALKORDB_BIN_PATH/falkordb.so" 2>&1)" && echo "$lddr" && \
+              ! echo "$lddr" | grep -E 'undefined symbol|not found'
+          EOF
+          docker buildx build --platform linux/amd64 --build-arg "BASE=$repo@$base" --tag "$image" --load .
+          # Pushed only once it serves a query: the image's own entrypoint loads the module.
+          docker run -d --name vector-index-smoke -e BROWSER=0 "$image"
+          for _ in $(seq 1 60); do
+            docker exec vector-index-smoke sh -c '"$FALKORDB_SERVER-cli" PING' 2>/dev/null | grep -q PONG && break
+            sleep 1
+          done
+          docker exec vector-index-smoke sh -c '"$FALKORDB_SERVER-cli" GRAPH.QUERY smoke "RETURN 1"' | tee smoke.txt
+          grep -q 'Query internal execution time' smoke.txt || { docker logs vector-index-smoke; exit 1; }
+          docker rm -f vector-index-smoke
+          docker push "$image"
+          echo "pushed $image, from $repo:rc-$CI_KEY-valkey@$base" | tee -a "$GITHUB_STEP_SUMMARY"
+
   # One Chat line per merge-queue run in which the bundled browser failed: the
   # image legs' browser-check cells (_image-leg.yml) each record a result.
   # Deliberately not one of ci-gate's needs, so reporting can never block a
@@ -713,6 +850,7 @@ jobs:
       - docker
       - ci-pipeline
       - lint
+      - vector-index-lint
       - coverage
       - fuzz
       - macos

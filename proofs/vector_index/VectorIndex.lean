@@ -12,3 +12,5 @@ import VectorIndex.Fold
 import VectorIndex.FanOut
 import VectorIndex.DeleteStep
 import VectorIndex.Rounds
+import VectorIndex.Reachability
+import VectorIndex.Version

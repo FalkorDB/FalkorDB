@@ -11,7 +11,7 @@ on:
   pull_request:
     # Everything these tests read: the toolset, the suites not yet moved into
     # bench/, every workflow some tests parse: the perf ones (this file
-    # included), rust-pr.yml, benchmark-cov.yml and release-tag.yml, and the
+    # included), rust-pr.yml, rust-push.yml, benchmark-cov.yml and release-tag.yml, and the
     # flow-test shard scripts and the workflows that run them.
     paths:
       - "bench/**"
@@ -19,6 +19,7 @@ on:
       - ".github/workflows/perf-*.yml"
       - ".github/workflows/_perf-*.yml"
       - ".github/workflows/rust-pr.yml"
+      - ".github/workflows/rust-push.yml"
       - ".github/workflows/benchmark-cov.yml"
       - ".github/workflows/release-tag.yml"
       - "tests/flow/test_matrix_split.py"

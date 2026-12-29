@@ -27,9 +27,8 @@
 //!   "indices_sz_mb",                              <int> ]
 //! ```
 //!
-//! `indices_sz_mb` is RediSearch's own estimate of its (Fulltext and Vector)
-//! indexes plus the native index's columns, which hold the Range fields, so the
-//! reply is C's nine pairs.
+//! `indices_sz_mb` is RediSearch's own estimate of its indexes plus what the
+//! native index holds, so the reply is C's nine pairs.
 //!
 //! The `total_graph_sz_mb` value is the sum of all other MB-rounded
 //! components, which avoids truncation discrepancies when clients verify

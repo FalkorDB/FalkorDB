@@ -10,6 +10,11 @@ class testForeachFlow():
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+    def clear_graph(self):
+        """start from an empty graph; there is none to delete when a test runs alone"""
+        if self.db.connection.exists(GRAPH_ID):
+            self.graph.delete()
+
     def get_res_and_assertEquals(self, query, expected_result):
         actual_result = self.graph.query(query)
         assert actual_result.result_set == expected_result
@@ -92,7 +97,7 @@ class testForeachFlow():
         """tests that FOREACH with an aliased list works properly"""
 
         # clear db
-        self.graph.delete()
+        self.clear_graph()
 
         res = self.graph.query(
         "CYPHER li = [0, 1, 2, 3, 4] FOREACH(i in $li | CREATE (n:N {v: i}))"
@@ -178,7 +183,7 @@ class testForeachFlow():
     def test03_case(self):
         """tests a CASE WHEN THEN ELSE"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         # perform a conditional query using a CASE expression
         res = self.graph.query("""
@@ -203,7 +208,7 @@ class testForeachFlow():
     def test04_tie_with_foreach(self):
         """test the tieing of different segments with FOREACH"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         # populate graph
         self.graph.query(
@@ -232,7 +237,7 @@ class testForeachFlow():
         namely, the Foreach clause should run once for every record passed to it
         """
 
-        self.graph.delete()
+        self.clear_graph()
 
         # create 5 nodes
         self.graph.query("UNWIND range(0, 4) as val CREATE (n:N {v: val})")
@@ -254,7 +259,7 @@ class testForeachFlow():
     def test06_field_access(self):
         """validate that Foreach accesses fields correctly"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         # create two nodes with list properties
         self.graph.query("CREATE (:N {li: [1, 2, 3, 4]}), (:M {li: [1, 2, 3, 4]})")
@@ -271,7 +276,7 @@ class testForeachFlow():
     def test07_midfail(self):
         """mid-evaluation failure (memory free'd appropriately)"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         try:
             self.graph.query("FOREACH(i in [1, 2, 0, 3] | CREATE (n:N {v: 1/i}))")
@@ -281,6 +286,7 @@ class testForeachFlow():
         # assure that no nodes are left (undo-log was applied correctly)
         res = self.graph.query("MATCH (n) return count(n)")
         assert res.result_set[0][0] == 0
+        self.get_res_and_assertEquals("MATCH (n:N) RETURN n", [])
 
         # collect may not be used inside the list expression of FOREACH
         try:
@@ -295,6 +301,8 @@ class testForeachFlow():
 
     def test08_complex(self):
         """complicate things up"""
+
+        self.clear_graph()
 
         #-----------------------------------------------------------------------
         # addressing node properties in the record sent to Foreach
@@ -451,7 +459,7 @@ class testForeachFlow():
         """validate that edge (relationship) manipulation (creation, deletion update)
         operations work correctly when embedded in a FOREACH clause"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         # ----------------------------------------------------------------------
         # create an edge between 2 nodes
@@ -500,7 +508,7 @@ class testForeachFlow():
     def test11_path_reference(self):
         """reference a named path in the FOREACH clause"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         # create some data
         res = self.graph.query(
@@ -579,7 +587,7 @@ class testForeachFlow():
         on an empty record so that the rest of the execution-plan is executed
         as well"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         # create a node with label `N`
         res = self.graph.query("CREATE (:N)")
@@ -645,7 +653,7 @@ class testForeachFlow():
         """Tests that updates in between cycles of body execution are treated
         correctly"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         # create a node with property `v` initialized with value 1
         res = self.graph.query("CREATE (:N {v: 1})")
@@ -667,7 +675,7 @@ class testForeachFlow():
     def test17_bound_variables(self):
         """Tests that foreach bound variables correctly"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         res = self.graph.query("""CREATE (:M), (:N {name: "a"}), (:N {name: "b"}), (:N {name: "c"})""")
         assert res.nodes_created == 4
@@ -689,7 +697,7 @@ class testForeachFlow():
     def test18_foreach_within_conditional_traverse(self):
         """Tests that a FOREACH clause can be used within a conditional traversal"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         res = self.graph.query("""CREATE ()""")
         assert res.nodes_created == 1
@@ -713,7 +721,7 @@ class testForeachFlow():
         """Tests that a pattern comprehension can be used in the FOREACH list
         expression (https://github.com/FalkorDB/FalkorDB/issues/2176)"""
 
-        self.graph.delete()
+        self.clear_graph()
 
         self.graph.query("""CREATE (a:A {id: 1}), (b1:B {v: 1}), (b2:B {v: 2}),
                                    (a)-[:R]->(b1), (a)-[:R]->(b2)""")

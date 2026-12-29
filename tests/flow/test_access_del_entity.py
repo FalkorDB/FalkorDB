@@ -1,6 +1,12 @@
 from common import *
 
 
+def clear_graph(db, graph):
+    """start from an empty graph; there is none to delete when a test runs alone"""
+    if db.connection.exists(graph.name):
+        graph.delete()
+
+
 class testAccessDelNode():
     @classmethod
     def setup_class(cls):
@@ -106,7 +112,7 @@ class testAccessDelNode():
 
     def test05_update_deleted_node_lables(self):
         # clear graph
-        self.graph.delete()
+        clear_graph(self.db, self.graph)
 
         # Add label to a deleted node
 
@@ -130,10 +136,13 @@ class testAccessDelNode():
         res = self.graph.query(q)
         assert res.labels_removed == 0
         assert res.nodes_deleted == 1
+        assert self.graph.query("MATCH (n) RETURN n").result_set == []
 
     def test06_merge_using_deleted_node_attr(self):
         # try to merge a node based on a deleted node attribute
-        
+
+        clear_graph(self.db, self.graph)
+
         q = "CREATE (:A {v:1})"
         res = self.graph.query(q)
         assert res.nodes_created == 1
@@ -146,7 +155,7 @@ class testAccessDelNode():
 
     def test07_dobule_node_delete(self):
         # clear graph
-        self.graph.delete()
+        clear_graph(self.db, self.graph)
 
         # try to delete a deleted node
         # expecting a single delete to be performed
@@ -369,7 +378,7 @@ class testAccessDelEdge():
 
     def test07_dobule_edge_delete(self):
         # clear graph
-        self.graph.delete()
+        clear_graph(self.db, self.graph)
 
         # try to delete a deleted edge
         # expecting a single delete to be performed
@@ -411,7 +420,7 @@ class testAccessDelEdge():
     def test09_implicitly_deleted_edge_in_write_only_query(self):
         # an edge removed implicitly by DETACH DELETE must remain readable by
         # later clauses even when the query has no RETURN clause
-        self.graph.delete()
+        clear_graph(self.db, self.graph)
 
         q = """CREATE (a:EdgeCluster)-[r:R]->(a)
                WITH r, a DETACH DELETE a

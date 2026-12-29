@@ -12,6 +12,24 @@ namespace IndexLayer.Meta
 inductive IType | range | fulltext | vector
   deriving DecidableEq, Repr
 
+-- RUST graph/src/index/mod.rs `IndexType::in_redisearch` [PROVEN] Meta.IType.inRedisearch (both cfgs; `vi` = the `vector-index` cargo feature): inRedisearch_default, inRedisearch_feature, inRedisearch_range, inRedisearch_fulltext
+/-- `IndexType::in_redisearch` (`mod.rs`, #4544): whether RediSearch holds an index of this type.
+`vi` is the `vector-index` cargo feature: off (the default build), every type but Range; on, only
+Fulltext (Vector is then the native index's). -/
+def IType.inRedisearch (vi : Bool) (t : IType) : Bool := if vi then t == .fulltext else t != .range
+
+/-- The default build: what `!= Range` said before #4544, so every model written with it is unchanged. -/
+theorem IType.inRedisearch_default (t : IType) : IType.inRedisearch false t = (t != .range) := rfl
+
+theorem IType.inRedisearch_feature (t : IType) : IType.inRedisearch true t = (t == .fulltext) := rfl
+
+/-- Range is never RediSearch's, Fulltext always is, whatever the build. -/
+theorem IType.inRedisearch_range (vi : Bool) : IType.inRedisearch vi .range = false := by
+  cases vi <;> decide
+
+theorem IType.inRedisearch_fulltext (vi : Bool) : IType.inRedisearch vi .fulltext = true := by
+  cases vi <;> decide
+
 /-- `TextIndexOptions` (only the fields the index layer reads). -/
 structure TextOpts where
   weight : Option Nat := none

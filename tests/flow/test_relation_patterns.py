@@ -209,6 +209,11 @@ class testRelationPattern(FlowTestsBase):
 
     # Test traversals over transposed edge matrices.
     def test06_transposed_traversals(self):
+        # start from (v1)-[:e]->(v2)-[:e]->(v3)-[:q]->(v4)-[:q]->(v5)
+        self.graph.delete()
+        self.populate_graph()
+        self.graph.query("MATCH (n {val: 'v3'}) CREATE (n)-[:q]->(:L {val: 'v4'})-[:q]->(:L {val: 'v5'})")
+
         # The intermediate node 'b' will be used to form the scan operation because it is filtered.
         # As such, one of the traversals must be transposed.
         query = """MATCH (a)-[e]->(b {val:'v3'})-[]->(c:L) RETURN COUNT(e)"""

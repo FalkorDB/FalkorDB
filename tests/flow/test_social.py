@@ -15,6 +15,10 @@ class testSocialFlow(FlowTestsBase):
         cls.graph = Graph(redis_con, social.social_utils.graph_name)
         social.social_utils.populate_graph(redis_con, cls.graph)
  
+    def repopulate_graph(self):
+        self.graph.delete()
+        social.social_utils.populate_graph(self.env.getConnection(), self.graph)
+
     def assert_reversed_pattern(self, query, resultset):
         # Test reversed pattern query.
         reversed_query = ReversePattern().reverse_query_pattern(query)
@@ -294,6 +298,10 @@ class testSocialFlow(FlowTestsBase):
             queries.happy_birthday_query)
 
     def test23_friends_age_statistics(self):
+        # the expected ages are those after Roi Lipman's friends had their birthday
+        self.repopulate_graph()
+        self.graph.query(queries.happy_birthday_query.query)
+
         q = queries.friends_age_statistics_query.query
         actual_result = self.graph.query(q)
 
@@ -364,6 +372,11 @@ class testSocialFlow(FlowTestsBase):
         actual_result = self.graph.query(q)
 
     def test30_post_delete_label(self):
+        # delete Roi Lipman's friendships, then the person
+        self.repopulate_graph()
+        self.graph.query(queries.delete_friendships_query.query)
+        self.graph.query(queries.delete_person_query.query)
+
         q = queries.post_delete_label_query.query
         actual_result = self.graph.query(q)
 

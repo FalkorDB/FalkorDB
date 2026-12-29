@@ -448,6 +448,10 @@ class testComprehensionFunctions(FlowTestsBase):
         assert actual_result.result_set == expected_result
 
     def test20_pattern_comprehension_in_switch_case(self):
+        # start from nodes without relationships
+        self.graph.delete()
+        self.graph.query("UNWIND range(1, 10) AS x CREATE (:N{v:x})")
+
         query = "RETURN CASE WHEN [()-[]-() | 1] THEN [()-[]-() | 0] END AS v3"
         actual_result = self.graph.query(query)
         expected_result = [[[]]]

@@ -9,6 +9,9 @@ class testFilters():
         cls.env, cls.db = Env()
         cls.g = cls.db.select_graph(GRAPH_ID)
 
+        # an empty graph: GRAPH.EXPLAIN fails on a graph that does not exist
+        cls.g.query("RETURN 1")
+
     def test01_filter_with_different_predicates(self):
         self.g.query("UNWIND range(1, 5) AS x CREATE (:N { v: x, b: x % 2 = 0 })")
 

@@ -653,3 +653,36 @@ class testGraphPersistency():
 
         res = g.ro_query("MATCH (u:U) RETURN u.v").result_set
         assert res == [[2]]
+
+    # Every matrix decoded from the RDB goes through a GraphBLAS container that
+    # starts out with five empty vectors; losing them leaks on every load.
+    def test_reload_does_not_leak(self):
+        g = self.db.select_graph("reload_leak")
+        g.query("""UNWIND range(1, 100) AS i
+                   CREATE (a:A:B {v: i})-[:R]->(b:C {v: i}), (a)-[:R]->(b),
+                          (a)-[:S]->(b), (b)-[:T]->(a)""")
+
+        def used_memory():
+            # the graph a reload replaces is freed on another thread, so one
+            # reading may still count it
+            readings = []
+            for _ in range(10):
+                readings.append(self.conn.info("memory")["used_memory"])
+                sleep(0.05)
+            return min(readings)
+
+        # the first reloads settle one-off allocations
+        for _ in range(3):
+            self.env.dumpAndReload()
+        before = used_memory()
+
+        reloads = 20
+        for _ in range(reloads):
+            self.env.dumpAndReload()
+        per_reload = (used_memory() - before) / reloads
+
+        res = g.ro_query("MATCH ()-[e]->() RETURN count(e)").result_set
+        assert res == [[400]]
+        # losing the vectors costs 28,800 bytes per reload of this graph: 3 labels
+        # and 3 relationship types, 5 headers of 240 bytes for each matrix
+        assert per_reload < 1024

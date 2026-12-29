@@ -51,6 +51,11 @@ class testBoundVariables(FlowTestsBase):
         assert actual_result.relationships_created == 1
         assert actual_result.nodes_created == 1
 
+        # the new edge and node are stored
+        query = """MATCH (:L {val: 'v3'})-[:E]->(b:L) RETURN b.val"""
+        actual_result = self.graph.query(query)
+        assert actual_result.result_set == expected_result
+
     def test03_procedure_match_bound_variable(self):
         # Create a full-text index.
         create_node_fulltext_index(self.graph, "L", "val", sync=True)
@@ -83,6 +88,11 @@ class testBoundVariables(FlowTestsBase):
         assert actual_result.result_set == expected_result
 
     def test05_unwind_reference_entities(self):
+        # start from (v1)-[:E]->(v2)-[:E]->(v3)-[:E]->(v4)
+        self.graph.delete()
+        self.populate_graph()
+        self.graph.query("MATCH (a:L {val: 'v3'}) CREATE (a)-[:E]->(:L {val: 'v4'})")
+
         query = """MATCH ()-[a]->() UNWIND a as x RETURN id(x)"""
         actual_result = self.graph.query(query)
 

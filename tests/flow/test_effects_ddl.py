@@ -67,6 +67,15 @@ class testEffects_01_ConstraintAsEffect(_EffectsBase):
 
     def test02_v3_announces_a_drop_as_an_effect(self):
         self.set_effects_config()
+        # the constraint this test drops, held by both sides
+        self.start_over()
+        self.query_and_sync("CREATE (:Small {v: 1})")
+        create_mandatory_node_constraint(self.master_graph, 'Small', 'v')
+        held = [['MANDATORY', 'Small', ['v'], 'NODE', 'OPERATIONAL']]
+        assert self.wait_for_constraint_settled(self.master_graph, 'Small') == held
+        self.wait_for_replica_offset()
+        assert self.wait_for_constraint_settled(self.replica_graph, 'Small') == held
+
         self.monitor_mark()
         self.master_graph.execute_command(
             "GRAPH.CONSTRAINT", "DROP", self.GRAPH_ID, "MANDATORY", "NODE",
@@ -481,6 +490,12 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
         cls._setup()
 
     def _build(self):
+        # An earlier test of the class may have left its graph, constraint and
+        # all; a constraint cannot be created twice. These tests delete it with
+        # GRAPH.DELETE, where `start_over` would send DEL.
+        if self.master.exists(self.GRAPH_ID):
+            self.master_graph.execute_command("GRAPH.DELETE", self.GRAPH_ID)
+            self.wait_for_replica_offset()
         self.set_effects_config()
         props = ", ".join(f"{p}: x" for p in self.PROPS)
         self.query_and_sync(
@@ -532,8 +547,6 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
         # drop mid-validation makes the apply a silent no-op. The settling thread
         # then read "no constraint found" as OPERATIONAL and announced a CREATE,
         # leaving the replica enforcing a constraint the master did not have.
-        self.master_graph.execute_command("GRAPH.DELETE", self.GRAPH_ID)
-        self.wait_for_replica_offset()
         self._build()
         self._create_pending()
 
@@ -617,8 +630,6 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
         # leaves a thread retrying against a graph nobody holds until the process
         # exits. The settler must also not resurrect the key by committing into
         # it after the delete.
-        self.master_graph.execute_command("GRAPH.DELETE", self.GRAPH_ID)
-        self.wait_for_replica_offset()
         self._build()
         self._create_pending()
 
