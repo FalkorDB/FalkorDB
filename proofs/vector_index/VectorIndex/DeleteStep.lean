@@ -14,14 +14,14 @@ entries, keeps every other id's, and leaves no link to a deleted id (L1's part a
 | `addNew` | `DeleteStep::list`'s `add`: a link goes on the end unless the list holds it |
 | `newList` | `DeleteStep::list`: an affected record's new list, from main alone |
 | `next` | main' as the step leaves it, id by id |
-| `start`, `setLists`, `runChunks` | `DeleteStep::start`, `VectorSearchGraph::set_lists`, `DeleteStep::run` with `Run::chunk`: the edits, in chunks |
+| `start`, `setLists`, `runChunks` | `DeleteStep::start`, `VectorSearchGraph::set_lists`, `DeleteStep::run`: the edits, in chunks |
 
 `next` is the claim's graph: its entries are the claim's by definition, and `deleteStep` proves
 that its lists link to no deleted id. `runChunks_toGraph` shows that the edits, in any chunks, make
 `next` from a main with no tombstone, so `runDeleteStep` is the claim of what the Rust's edits
 make. `chunks_change_nothing` shows that where the chunks start and end changes no list. That each
 list is computed from main alone, and never from main', is taken as given here: the model computes
-it that way, and the Rust is tested for it on 1 and 4 threads.
+it that way, and the Rust is tested for it on 1, 2 and 4 threads.
 
 What the model leaves out:
 - Which links the rule chooses. `Rule` holds `closest` and `prune` as any functions that choose
@@ -176,8 +176,7 @@ def start (s : Stored) (dead : List EntityId) : Stored := dead.foldl Stored.remo
 def setLists (lists : EntityId → List EntityId) (s : Stored) (owners : List EntityId) : Stored :=
   owners.foldl (fun s x => Insert.apply s (.links x (lists x))) s
 
--- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::run` [CONDITIONAL] DeleteStep.runChunks: runDeleteStep (#4316's DeleteStep), runChunks_toGraph, chunks_change_nothing; the pool's tasks are not modelled: each list is computed from main alone, tested on 1 and 4 threads by chunks_and_threads_change_nothing
--- RUST graph/src/index/falkordb/vector/delete_step.rs `Run::chunk` [CONDITIONAL] DeleteStep.runChunks: as DeleteStep::run
+-- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::run` [CONDITIONAL] DeleteStep.runChunks: runDeleteStep (#4316's DeleteStep), runChunks_toGraph, chunks_change_nothing; the tasks are not modelled: each list is computed from main alone, tested on 1, 2 and 4 threads by chunks_and_threads_change_nothing
 def runChunks (lists : EntityId → List EntityId) (s : Stored) (chunks : List (List EntityId)) :
     Stored :=
   chunks.foldl (setLists lists) s

@@ -28,6 +28,7 @@
 //! list depends only on main and the first pass, never on main', so neither the chunk size nor the
 //! number of threads changes main' (Constraint 18).
 
+use std::mem::take;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -171,7 +172,9 @@ impl DeleteStep {
         range: Range<usize>,
     ) -> Result<Vec<Joins>, WriteError> {
         let mut linker = Linker::new(attributes, self.options);
-        let choose = |(dead_index, &dead): (usize, &u64)| {
+        let mut joins = Vec::with_capacity(range.len());
+        let dead = self.dead.iter().enumerate().skip(range.start);
+        for (dead_index, &dead) in dead.take(range.len()) {
             let its_linkers = linkers.of(dead_index);
             let its_linkers = its_linkers.ok_or(WriteError::OtherLinkers(dead))?;
             let (mut counts, mut chosen) = (Vec::new(), Vec::new());
@@ -183,13 +186,12 @@ impl DeleteStep {
                 }
                 counts.push(count);
             }
-            Ok(Joins {
+            joins.push(Joins {
                 counts: counts.into(),
                 linkers: chosen.into(),
-            })
-        };
-        let dead = self.dead.iter().enumerate().skip(range.start);
-        dead.take(range.len()).map(choose).collect()
+            });
+        }
+        Ok(joins)
     }
 
     /// The second pass, for the affected records `owners`: their new lists, in order. `joins`
@@ -202,10 +204,11 @@ impl DeleteStep {
         owners: &[u64],
     ) -> Result<Vec<Vec<u64>>, WriteError> {
         let mut linker = Linker::new(attributes, self.options);
-        owners
-            .iter()
-            .map(|&id| self.list(&mut linker, joins, main, id))
-            .collect()
+        let mut lists = Vec::with_capacity(owners.len());
+        for &id in owners {
+            lists.push(self.list(&mut linker, joins, main, id)?);
+        }
+        Ok(lists)
     }
 
     /// The new list of the affected record `owner`, built as the module docs describe: its kept
@@ -290,45 +293,53 @@ impl DeleteStep {
         Ok(next)
     }
 
-    /// Runs the step on the build pool: side 2's choices for every dead record, then the affected
-    /// lists `chunk` at a time, each chunk written into main' before the next starts. `done` gets
-    /// main', on the thread of the last task, or why the step could not go on. `attributes` is the
-    /// store at the merge's version (a clone shares it). If a task panics, `done` is dropped without
-    /// being called.
+    /// Runs the step, on this thread and the build pool's: side 2's choices for every dead record,
+    /// then the affected lists `chunk` at a time, each chunk written into main' before the next
+    /// starts. Gives main'. `attributes` is the store at the merge's version (a clone shares it).
     pub fn run(
-        self,
+        mut self,
         linkers: Linkers,
         spawn: &Spawn,
         main: Arc<VectorSearchGraph>,
         attributes: AttributeStore,
         chunk: usize,
-        done: impl FnOnce(Result<VectorSearchGraph, WriteError>) + Send + 'static,
-    ) {
-        let dead = self.dead.len();
-        let run = Arc::new(Run {
-            step: self,
+    ) -> Result<VectorSearchGraph, WriteError> {
+        let (dead, affected) = (self.dead.len(), take(&mut self.affected));
+        let state = (self, linkers, main, attributes);
+        let joins_per_task = fan_out(spawn, state, dead, |state, range| {
+            let (step, linkers, main, attributes) = state;
+            step.joins(linkers, main, attributes, range)
+        });
+        let ((step, _, main, attributes), joins_per_task) =
+            joins_per_task.ok_or(WriteError::TaskLost)?;
+        let mut joins = Vec::with_capacity(dead);
+        for task in joins_per_task {
+            joins.extend(task?);
+        }
+        let mut next = step.start(&main)?;
+        let mut run = Run {
+            step,
+            joins,
             main,
             attributes,
-            spawn: Arc::clone(spawn),
-            chunk: chunk.max(1),
-        });
-        let task_run = Arc::clone(&run);
-        let joins = move |range: Range<usize>| {
-            let Run {
-                step,
-                main,
-                attributes,
-                ..
-            } = &*task_run;
-            step.joins(&linkers, main, attributes, range)
+            owners: Vec::new(),
         };
-        fan_out(spawn, dead, joins, move |joins| {
-            let joins = joins.into_iter().flatten_ok().collect::<Result<_, _>>();
-            match joins.and_then(|joins| Ok((joins, run.step.start(&run.main)?))) {
-                Ok((joins, next)) => Run::chunk(run, Arc::new(joins), next, 0, done),
-                Err(error) => done(Err(error)),
+        let mut affected = affected.into_iter();
+        loop {
+            run.owners = affected.by_ref().take(chunk.max(1)).collect();
+            let owners = run.owners.len();
+            if owners == 0 {
+                return Ok(next);
             }
-        });
+            let lists = fan_out(spawn, run, owners, |run, range| {
+                let owners = &run.owners[range];
+                run.step
+                    .lists(&run.joins, &run.main, &run.attributes, owners)
+            });
+            let (after, lists) = lists.ok_or(WriteError::TaskLost)?;
+            run = after;
+            next.set_lists(&run.owners, lists.into_iter().flatten_ok())?;
+        }
     }
 }
 
@@ -346,58 +357,21 @@ impl VectorSearchGraph {
     }
 }
 
-/// What every task of one run shares.
+/// What the second pass's tasks read.
 struct Run {
     step: DeleteStep,
+    /// Every dead record's side 2 choices, by its index in [`DeleteStep::dead`].
+    joins: Vec<Joins>,
     main: Arc<VectorSearchGraph>,
     attributes: AttributeStore,
-    spawn: Spawn,
-    chunk: usize,
-}
-
-impl Run {
-    /// Computes on the pool the lists of `chunk` affected records, from the `first`-th in id order
-    /// (counted from 0), and writes them into `next`; then the next chunk, and once none is, `done`.
-    fn chunk(
-        run: Arc<Self>,
-        joins: Arc<Vec<Joins>>,
-        mut next: VectorSearchGraph,
-        first: u64,
-        done: impl FnOnce(Result<VectorSearchGraph, WriteError>) + Send + 'static,
-    ) {
-        let Some(start) = run.step.affected.select(first) else {
-            done(Ok(next));
-            return;
-        };
-        let mut owners = run.step.affected.iter();
-        owners.advance_to(start);
-        let owners: Arc<[u64]> = owners.take(run.chunk).collect();
-        let (task_run, task_joins) = (Arc::clone(&run), Arc::clone(&joins));
-        let task_owners = Arc::clone(&owners);
-        let lists = move |range: Range<usize>| {
-            let Self {
-                step,
-                main,
-                attributes,
-                ..
-            } = &*task_run;
-            step.lists(&task_joins, main, attributes, &task_owners[range])
-        };
-        let spawn = Arc::clone(&run.spawn);
-        fan_out(&spawn, owners.len(), lists, move |lists| {
-            match next.set_lists(&owners, lists.into_iter().flatten_ok()) {
-                Ok(()) => Self::chunk(run, joins, next, first + owners.len() as u64, done),
-                Err(error) => done(Err(error)),
-            }
-        });
-    }
+    /// The chunk's affected records.
+    owners: Vec<u64>,
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::mpsc::channel;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use rand::rngs::StdRng;
     use rand::{RngExt, SeedableRng};
@@ -407,7 +381,7 @@ mod tests {
     use super::*;
     use crate::graph::shared_vector::SharedVector;
     use crate::graph::shared_vector::counting_allocator;
-    use crate::index::falkordb::online_build::test_spawn;
+    use crate::index::falkordb::online_build::{Workers, test_spawn};
     use crate::runtime::value::Value;
     use crate::vector_kernels::Metric::{self, Cosine, Euclidean};
 
@@ -475,8 +449,7 @@ mod tests {
         (lists, graph.entry_point())
     }
 
-    /// The step on the pool `spawn`, in chunks of `chunk`, started from a task on the pool, as the
-    /// merge job's is: a step that waited for its tasks would hold the only thread.
+    /// The step on the pool `spawn`, in chunks of `chunk`.
     fn run(
         spawn: &Spawn,
         main: &VectorSearchGraph,
@@ -487,14 +460,8 @@ mod tests {
         chunk: usize,
     ) -> TestResult<VectorSearchGraph> {
         let (step, linkers) = DeleteStep::new(main, options, deleted.clone(), newer.clone())?;
-        let (sender, receiver) = channel();
         let (main, attributes) = (Arc::new(main.clone()), attributes.clone());
-        let done = move |next: Result<_, _>| _ = sender.send(next);
-        let first = Arc::clone(spawn);
-        spawn(Box::new(move || {
-            step.run(linkers, &first, main, attributes, chunk, done);
-        }));
-        Ok(receiver.recv_timeout(Duration::from_secs(60))??)
+        Ok(step.run(linkers, spawn, main, attributes, chunk)?)
     }
 
     /// The step as #4030 states it: `repair_links` per dead record, all lists at once.
@@ -752,12 +719,9 @@ mod tests {
             (no_record, linkers, WriteError::NoRecord(9)),
             (other, none, WriteError::OtherLinkers(1)),
         ] {
-            let (sender, receiver) = channel();
-            let done = move |next: Result<_, _>| _ = sender.send(next.err());
-            let (spawn, main) = (test_spawn(1), Arc::new(main.clone()));
-            step.run(linkers, &spawn, main, attributes.clone(), CHUNK, done);
-            let error = receiver.recv_timeout(Duration::from_secs(60));
-            assert_eq!(error, Ok(Some(why)));
+            let main = Arc::new(main.clone());
+            let next = step.run(linkers, &test_spawn(1), main, attributes.clone(), CHUNK);
+            assert_eq!(next.err(), Some(why));
         }
         Ok(())
     }
@@ -801,7 +765,8 @@ mod tests {
     /// 3% of the rest is newer; in both, even ids get new vectors and odd ones lose theirs.
     #[test]
     fn chunks_and_threads_change_nothing() -> TestResult {
-        let pools = [1, 2, 4].map(test_spawn);
+        // This thread works too: 1, 2 and 4 threads.
+        let pools = [Workers::none().spawn, test_spawn(1), test_spawn(3)];
         for (m, metric) in [(4, Euclidean), (8, Cosine)] {
             let mut rng = StdRng::seed_from_u64(m as u64);
             let options = options(metric, 8, m);

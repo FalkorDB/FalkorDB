@@ -763,19 +763,16 @@ impl GraphWriter {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::ops::Range;
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
 
     use rand::rngs::StdRng;
     use rand::{RngExt, SeedableRng};
 
     use super::super::delete_step::DeleteStep;
     use super::super::error::TestResult;
-    use super::super::rounds::build;
     use super::super::search::{SearchOptions, search};
     use super::*;
     use crate::graph::shared_vector::{SharedVector, counting_allocator};
-    use crate::index::falkordb::online_build::test_spawn;
+    use crate::index::falkordb::online_build::{Workers, test_spawn};
     use crate::runtime::value::Value;
     use crate::vector_kernels::Kernel;
     use crate::vector_kernels::Metric::{self, Cosine, Euclidean, Ip};
@@ -1015,7 +1012,7 @@ mod tests {
     ///
     /// 300 ids take 1,200 writes, 1 in 5 a delete. A writer opens over that graph with tombstones
     /// and a newer graph, and rewrites 60 ids. Then it merges into a main built from ids 200 to
-    /// 1,200: the delete step, the rounds and the walk, on 1, 2 and 4 threads.
+    /// 1,200: the delete step, the rounds and the walk, on 1, 2 and 4 threads, this one included.
     #[test]
     fn the_lists_are_the_same_in_every_version() -> TestResult {
         let fingerprints = [(1, Euclidean), (2, Cosine), (8, Ip), (16, Euclidean)]
@@ -1064,29 +1061,25 @@ mod tests {
                 (300..1_200).for_each(|id| written.set_vector(id, vector(&mut random)));
                 let (pending, attributes) = (written.writer.into_graph(), &written.attributes);
                 let deleted = pending.record_set() | pending.tombstones();
-                let merge = |threads| -> TestResult<_> {
-                    let (spawn, (sender, receiver)) = (test_spawn(threads), channel());
-                    let send = move |main| _ = sender.send(main);
-                    let (ids, done) = ((200..1_200).collect(), Box::new(send.clone()));
-                    build(options, &ids, attributes.clone(), Arc::clone(&spawn), done);
-                    let main: GraphWriter = receiver.recv_timeout(Duration::from_secs(120))??;
+                let merge = |pool| -> TestResult<_> {
+                    let workers = Workers::on(pool);
+                    let empty = VectorSearchGraph::new(m as u64);
+                    let main = GraphWriter::over_main(empty, options, &[])?;
+                    let main = main.insert_new((200..1_200).collect(), attributes, &workers)?;
                     let main = Arc::new(main.into_graph());
                     let (step, linkers) =
                         DeleteStep::new(&main, options, deleted.clone(), decided.clone())?;
-                    let (newer, pending) = (newer.clone(), pending.clone());
-                    let (vectors, pool) = (attributes.clone(), Arc::clone(&spawn));
-                    let insert = move |next: Result<_, _>| match next
-                        .and_then(|next| GraphWriter::over_main(next, options, &newer))
-                    {
-                        Ok(main) => main.insert_pending(pending, vectors, pool, Box::new(send)),
-                        Err(error) => send(Err(error)),
-                    };
-                    step.run(linkers, &spawn, main, attributes.clone(), 100, insert);
-                    let mut main = receiver.recv_timeout(Duration::from_secs(120))??;
+                    let next = step.run(linkers, &workers.spawn, main, attributes.clone(), 100)?;
+                    let main = GraphWriter::over_main(next, options, &newer)?;
+                    let mut main = main.insert_pending(pending.clone(), attributes, &workers)?;
                     main.connect(attributes, true)?;
                     Ok(fingerprint(main.graph()))
                 };
-                let merged = [merge(1)?, merge(2)?, merge(4)?];
+                let merged = [
+                    merge(Workers::none().spawn)?,
+                    merge(test_spawn(1))?,
+                    merge(test_spawn(3))?,
+                ];
                 assert_eq!(merged, [merged[0]; 3], "1, 2 and 4 threads");
                 Ok([first, fingerprint(&pending), merged[0]])
             })

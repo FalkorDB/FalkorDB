@@ -2,15 +2,17 @@
 //! "The build pool"; #4317).
 //!
 //! Both put many records into main' at once, in rounds. A round's ids search main' as it stood when
-//! the round started, on the build pool, [`TASK_ITEMS`] to a task ([`fan_out`]), and each task
-//! returns its ids' links. The task that finishes last links them in, alone and in the insert order
-//! ([`GraphWriter::insert_round`]), and starts the next round. So the lists depend on neither the
-//! number of threads nor the order the tasks finish in (Constraint 18).
+//! the round started, on this thread and the build pool's, [`TASK_ITEMS`] to a task ([`fan_out`]),
+//! and each task returns its ids' links. Then this thread links them in, alone and in the insert
+//! order ([`GraphWriter::insert_round`]), and starts the next round. So the lists depend on neither
+//! the number of threads nor the order the tasks finish in (Constraint 18).
 //!
 //! [`TASK_ITEMS`]: super::super::online_build::TASK_ITEMS
 //!
 //! **A round** takes at most 2% of the records main' holds when it starts, and at least one id. Its
-//! ids cannot find each other in the search, so it stays small beside the graph they search.
+//! ids cannot find each other in the search, so it stays small beside the graph they search. A round
+//! of the build takes at most 3% of its batch too: a batch can be small beside main', and the ids
+//! that came in together, often alike, are all in it.
 //!
 //! **The insert order.** The ids go in sorted by a mix of their bits ([`order_key`]), which depends
 //! on nothing but the set of ids. Ids that came in together are often alike, and a round of them
@@ -23,7 +25,6 @@
 //! cannot see, can stay linked.
 
 use std::ops::Range;
-use std::sync::Arc;
 
 use itertools::Itertools;
 use roaring::RoaringTreemap;
@@ -33,17 +34,13 @@ use super::insert::GraphWriter;
 use super::linker::{Linker, List, WriteOptions};
 use super::search_graph::{Links, VectorSearchGraph};
 use crate::graph::attribute_store::AttributeStore;
-use crate::index::falkordb::online_build::{Spawn, fan_out};
-
-/// What runs once every id is in: main', and its writer, for the merge's next steps (#4318). Or, as
-/// soon as the rounds cannot go on, why.
-///
-/// It runs on the thread of the task that ends the last round, or at once on the caller's when no
-/// id goes in. A task that panics stops the rounds: `done` is dropped, never run.
-pub type Done = Box<dyn FnOnce(Result<GraphWriter, WriteError>) + Send>;
+use crate::index::falkordb::online_build::{Workers, fan_out};
 
 /// A round takes at most this percent of the records of main'.
 const ROUND_PERCENT: u64 = 2;
+
+/// A round of the build takes at most this percent of its batch.
+const ROUND_PERCENT_OF_BATCH: usize = 3;
 
 /// L_build for main, the merge and the CREATE build: max(efConstruction / 2, R).
 pub const fn main_l_build(
@@ -58,51 +55,61 @@ pub const fn main_l_build(
     }
 }
 
-/// The CREATE build: main from `ids`, a snapshot's, whose vectors are `attributes`. An id with no
-/// valid vector there is left out. `options.l_build` is [`main_l_build`]'s. `done` gets main.
-pub fn build(
-    options: WriteOptions,
-    ids: &RoaringTreemap,
-    attributes: AttributeStore,
-    spawn: Spawn,
-    done: Done,
-) {
-    let empty = VectorSearchGraph::new(options.m as u64);
-    let main = match GraphWriter::over_main(empty, options, &[]) {
-        Ok(main) => main,
-        Err(error) => {
-            done(Err(error));
-            return;
-        }
-    };
-    let mut with_vector: Vec<u64> = ids.iter().collect();
-    options.retain_valid_vectors(&attributes, &mut with_vector);
-    let insert_order = insert_order(with_vector);
-    run_rounds(main, insert_order, None, attributes, spawn, done);
-}
-
 impl GraphWriter {
+    /// A batch of the CREATE build: `ids` go into this writer's graph, main, opened with every
+    /// other graph of the version that `attributes` are the vectors of, and L_build
+    /// [`main_l_build`]. Gives main'.
+    ///
+    /// An id with no valid vector is left out, and so is one that a newer graph decides, as a
+    /// writer wrote it since the build started, and one that main holds.
+    ///
+    /// # Errors
+    /// [`WriteError::NotWanted`] once `workers` says so, before the next round.
+    pub fn insert_new(
+        self,
+        mut ids: Vec<u64>,
+        attributes: &AttributeStore,
+        workers: &Workers<'_>,
+    ) -> Result<Self, WriteError> {
+        ids.retain(|&id| self.graph().entry(id).is_none() && !self.newer_has(id));
+        self.options().retain_valid_vectors(attributes, &mut ids);
+        let insert_order = insert_order(ids);
+        let run = Run {
+            main: self,
+            largest_round: insert_order.len() * ROUND_PERCENT_OF_BATCH / 100,
+            insert_order,
+            pending: None,
+            attributes: attributes.clone(),
+        };
+        run.rounds(workers)
+    }
+
     /// The merge's insert step: P's live records go into this writer's graph, main' after the
     /// delete step, which holds none of P's ids, opened with the graphs newer than P. `attributes`
     /// are the vectors of the version the merge reads: each of P's live records that no newer graph
-    /// decides has its vector there (L1). `done` gets main'.
+    /// decides has its vector there (L1). Gives main'.
     ///
     /// A record a newer graph decides may have no vector here, or another one: it goes in first, as
     /// it is, with its links in P to its live records ([`Self::insert_as_is`]), which all go in.
+    ///
+    /// # Errors
+    /// [`WriteError::NotWanted`] once `workers` says so, before the next round.
     pub fn insert_pending(
         mut self,
         pending: VectorSearchGraph,
-        attributes: AttributeStore,
-        spawn: Spawn,
-        done: Done,
-    ) {
-        match self.insert_decided(&pending) {
-            Ok(undecided) => {
-                let insert_order = insert_order(undecided.iter().collect());
-                run_rounds(self, insert_order, Some(pending), attributes, spawn, done);
-            }
-            Err(error) => done(Err(error)),
-        }
+        attributes: &AttributeStore,
+        workers: &Workers<'_>,
+    ) -> Result<Self, WriteError> {
+        let undecided = self.insert_decided(&pending)?;
+        let run = Run {
+            main: self,
+            insert_order: insert_order(undecided.iter().collect()),
+            // P's links hold its ids together.
+            largest_round: usize::MAX,
+            pending: Some(pending),
+            attributes: attributes.clone(),
+        };
+        run.rounds(workers)
     }
 
     /// The first part of [`Self::insert_pending`]: P's live records that a newer graph decides go
@@ -177,9 +184,11 @@ impl WriteOptions {
     }
 }
 
-/// `ids`, a set's, in the order they go in: sorted by [`order_key`].
+/// `ids` in the order they go in: sorted by [`order_key`], each once.
 fn insert_order(mut ids: Vec<u64>) -> Vec<u64> {
     ids.sort_unstable_by_key(|&id| order_key(id));
+    // An id that went in twice would link to itself.
+    ids.dedup();
     // The order lives through every round: no room past its ids.
     ids.shrink_to_fit();
     ids
@@ -204,103 +213,79 @@ const fn order_key(id: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// The rounds' state. It moves from round to round: a round's tasks share it, and the task that
-/// ends the round holds it alone, as [`fan_out`] frees the tasks' work before that task runs on.
+/// What a round's tasks read.
 struct Run {
     /// main'.
     main: GraphWriter,
     /// The ids, in the order they go in.
     insert_order: Vec<u64>,
+    /// The most ids a round takes, if main' would let it take more. A round takes one at least.
+    largest_round: usize,
     /// The merge's P: a link in P seeds an id's prune if it names an id that goes in by the end of
     /// its round.
     pending: Option<VectorSearchGraph>,
     attributes: AttributeStore,
-    spawn: Spawn,
-}
-
-/// Runs the rounds over `insert_order`, [`insert_order`]'s.
-fn run_rounds(
-    main: GraphWriter,
-    insert_order: Vec<u64>,
-    pending: Option<VectorSearchGraph>,
-    attributes: AttributeStore,
-    spawn: Spawn,
-    done: Done,
-) {
-    let mut ids = insert_order.iter().copied();
-    if let Some(id) = ids.find(|&id| main.graph().entry(id).is_some()) {
-        done(Err(WriteError::AlreadyIn(id)));
-        return;
-    }
-    let run = Run {
-        main,
-        insert_order,
-        pending,
-        attributes,
-        spawn,
-    };
-    run_round(run, 0, done);
-}
-
-/// Runs the round that starts at position `first` of the insert order, or `done` once there is
-/// none.
-fn run_round(
-    run: Run,
-    first: usize,
-    done: Done,
-) {
-    let ids_left = run.insert_order.len() - first;
-    if ids_left == 0 {
-        let Run {
-            main,
-            insert_order,
-            pending,
-            ..
-        } = run;
-        // The order and P are freed before `done` runs.
-        drop((insert_order, pending));
-        done(Ok(main));
-        return;
-    }
-    let most = (run.main.graph().record_count() * ROUND_PERCENT / 100).max(1);
-    let size = usize::try_from(most).map_or(ids_left, |most| most.min(ids_left));
-    let round = first..first + size;
-    let spawn = Arc::clone(&run.spawn);
-    let run = Arc::new(run);
-    let (task_run, task_round) = (Arc::clone(&run), round.clone());
-    // A task returns the links of its ids, in their order.
-    let choose = move |range: Range<usize>| {
-        let mut linker = Linker::new(&task_run.attributes, task_run.main.options());
-        let first = task_round.start + range.start;
-        let ids = task_run.insert_order.iter().skip(first).take(range.len());
-        let links = |&id| task_run.choose_links(&mut linker, id, task_round.end);
-        ids.map(links).collect()
-    };
-    fan_out(&spawn, size, choose, move |links_per_task| {
-        let inserted = Run::insert_round(run, round.start, links_per_task);
-        match inserted {
-            Ok(run) => run_round(run, round.end, done),
-            Err(error) => done(Err(error)),
-        }
-    });
 }
 
 impl Run {
-    /// Inserts the round that starts at position `first` of the insert order. The tasks chose its
-    /// links: each task's, in task order, hold each id's, in the insert order. `run` is held by no
-    /// task any more: [`fan_out`] frees their work first.
-    fn insert_round(
-        run: Arc<Self>,
+    /// Runs the rounds over the insert order, and gives main'.
+    fn rounds(
+        mut self,
+        workers: &Workers<'_>,
+    ) -> Result<GraphWriter, WriteError> {
+        let mut ids = self.insert_order.iter().copied();
+        if let Some(id) = ids.find(|&id| self.main.graph().entry(id).is_some()) {
+            return Err(WriteError::AlreadyIn(id));
+        }
+        let mut first = 0;
+        while first < self.insert_order.len() {
+            if !(workers.is_wanted)() {
+                return Err(WriteError::NotWanted);
+            }
+            let size = self.round_size(first);
+            // A task returns the links of its ids, in their order.
+            let choose = move |run: &Self, range: Range<usize>| {
+                let mut linker = Linker::new(&run.attributes, run.main.options());
+                let ids = run.insert_order.iter().skip(first + range.start);
+                let mut links = Vec::with_capacity(range.len());
+                for &id in ids.take(range.len()) {
+                    links.push(run.choose_links(&mut linker, id, first + size)?);
+                }
+                Ok(links)
+            };
+            let chosen = fan_out(&workers.spawn, self, size, choose);
+            let (run, links_per_task) = chosen.ok_or(WriteError::TaskLost)?;
+            self = run;
+            self.insert_round(first..first + size, links_per_task)?;
+            first += size;
+        }
+        Ok(self.main)
+    }
+
+    /// How many ids the round that starts at position `first` of the insert order takes.
+    fn round_size(
+        &self,
         first: usize,
+    ) -> usize {
+        let of_main = self.main.graph().record_count() * ROUND_PERCENT / 100;
+        let most = usize::try_from(of_main).unwrap_or(usize::MAX);
+        let most = most.min(self.largest_round).max(1);
+        most.min(self.insert_order.len() - first)
+    }
+
+    /// Inserts the ids at `round` in the insert order. The tasks chose their links: each task's, in
+    /// task order, hold each id's, in the insert order.
+    fn insert_round(
+        &mut self,
+        round: Range<usize>,
         links_per_task: Vec<Result<Vec<Vec<u64>>, WriteError>>,
-    ) -> Result<Self, WriteError> {
-        let mut run = Arc::into_inner(run).ok_or(WriteError::RoundHeld)?;
-        let ids = run.insert_order.iter().skip(first);
-        let records = ids.zip(links_per_task.into_iter().flatten_ok());
-        let records = records.map(|(&id, links)| Ok((id, links?)));
-        let records: Vec<(u64, Vec<u64>)> = records.collect::<Result<_, _>>()?;
-        run.main.insert_round(&run.attributes, &records)?;
-        Ok(run)
+    ) -> Result<(), WriteError> {
+        let ids = self.insert_order.iter().skip(round.start);
+        let mut records = Vec::with_capacity(round.len());
+        for (&id, links) in ids.zip(links_per_task.into_iter().flatten_ok()) {
+            records.push((id, links?));
+        }
+        self.main.insert_round(&self.attributes, &records)
     }
 
     /// The links of `id`, one of a round that ends at position `round_end` of the insert order:
@@ -331,12 +316,10 @@ impl Run {
 
 #[cfg(test)]
 mod tests {
-    use std::hint::black_box;
+    use std::cell::Cell;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
 
-    use parking_lot::Mutex;
     use rand::rngs::StdRng;
     use rand::{RngExt, SeedableRng};
     use rustc_hash::FxHashMap;
@@ -347,7 +330,7 @@ mod tests {
     use super::*;
     use crate::graph::shared_vector::SharedVector;
     use crate::graph::shared_vector::counting_allocator;
-    use crate::index::falkordb::online_build::{TASK_ITEMS, test_spawn};
+    use crate::index::falkordb::online_build::{Spawn, TASK_ITEMS, test_spawn};
     use crate::runtime::value::Value;
     use crate::vector_kernels::Metric::{self, Euclidean, Ip};
 
@@ -409,30 +392,15 @@ mod tests {
         store
     }
 
-    /// Starts the rounds from a task on `spawn`'s pool, as the build job does, and waits for main':
-    /// rounds that never end, as a step that waits for its tasks on a pool of one thread, fail here.
-    fn finish(
-        spawn: Spawn,
-        rounds: impl FnOnce(Spawn, Done) + Send + 'static,
-    ) -> TestResult<GraphWriter> {
-        let (sender, receiver) = channel();
-        let pool = Arc::clone(&spawn);
-        pool(Box::new(move || {
-            rounds(spawn, Box::new(move |main| _ = sender.send(main)));
-        }));
-        Ok(receiver.recv_timeout(Duration::from_secs(120))??)
-    }
-
     fn build_on(
         spawn: Spawn,
         options: WriteOptions,
         ids: &[u64],
         attributes: &AttributeStore,
     ) -> TestResult<GraphWriter> {
-        let (ids, attributes) = (ids.iter().copied().collect(), attributes.clone());
-        finish(spawn, move |spawn, done| {
-            build(options, &ids, attributes, spawn, done);
-        })
+        let empty = VectorSearchGraph::new(options.m as u64);
+        let main = GraphWriter::over_main(empty, options, &[])?;
+        Ok(main.insert_new(ids.to_vec(), attributes, &Workers::on(spawn))?)
     }
 
     fn merge_on(
@@ -441,10 +409,7 @@ mod tests {
         pending: &VectorSearchGraph,
         attributes: &AttributeStore,
     ) -> TestResult<GraphWriter> {
-        let (pending, attributes) = (pending.clone(), attributes.clone());
-        finish(spawn, move |spawn, done| {
-            main.insert_pending(pending, attributes, spawn, done);
-        })
+        Ok(main.insert_pending(pending.clone(), attributes, &Workers::on(spawn))?)
     }
 
     /// A pending graph written as W and the fold write it: L_build = R, one insert at a time.
@@ -482,8 +447,7 @@ mod tests {
     }
 
     /// Constraint 18: a build, then a merge into it with several rounds, give the same lists in the
-    /// same order on 1, 2 and 4 threads. The last rounds have 60 ids or more: 4 tasks at once. On
-    /// one thread too, they end: no task waits for another.
+    /// same order on 1, 2 and 4 threads. The last rounds have 60 ids or more: 4 tasks at once.
     #[test]
     fn the_lists_do_not_depend_on_the_threads() -> TestResult {
         let vectors = subspace(&mut StdRng::seed_from_u64(18), 0, 3_500, 8, 0.0);
@@ -494,45 +458,94 @@ mod tests {
         (3_000..3_500)
             .step_by(7)
             .for_each(|id| pending.insert_tombstone(id));
-        let run = |threads: usize| -> TestResult<_> {
-            let main = build_on(test_spawn(threads), options, &ids[..3_000], &attributes)?;
+        let run = |pool: Spawn| -> TestResult<_> {
+            let main = build_on(Arc::clone(&pool), options, &ids[..3_000], &attributes)?;
             let built = lists(&main);
-            let merged = merge_on(test_spawn(threads), main, &pending, &attributes)?;
+            let merged = merge_on(pool, main, &pending, &attributes)?;
             assert_eq!(merged.graph().record_count(), 3_500 - 72);
             Ok((built, lists(&merged)))
         };
-        let one = run(1)?;
-        assert_eq!(run(2)?, one, "2 threads");
-        assert_eq!(run(4)?, one, "4 threads");
+        let one = run(Workers::none().spawn)?;
+        assert_eq!(
+            run(test_spawn(1))?,
+            one,
+            "2 threads: this one and the pool's"
+        );
+        assert_eq!(run(test_spawn(3))?, one, "4 threads");
         Ok(())
     }
 
-    /// A round takes max(1, ⌊2% of main'⌋) ids, in tasks of 16, and every id goes in once.
+    /// A round takes max(1, ⌊2% of main'⌋) ids, but at most 3% of the build's batch, in tasks of 16,
+    /// and every id goes in once. A merge's round has no limit of 3%.
     #[test]
-    fn a_round_takes_at_most_2_percent_of_main() -> TestResult {
-        let vectors = subspace(&mut StdRng::seed_from_u64(2), 0, 3_000, 4, 0.0);
+    fn a_round_takes_at_most_2_percent_of_main_and_3_of_the_builds_batch() -> TestResult {
+        let vectors = subspace(&mut StdRng::seed_from_u64(2), 0, 4_000, 4, 0.0);
         let attributes = store(&vectors);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
-        let tasks = Arc::new(AtomicUsize::new(0));
+        let options = options(Euclidean, 4, 2, 8);
+        let (tasks, rounds) = (Arc::new(AtomicUsize::new(0)), Cell::new(0));
         let (counted, pool) = (Arc::clone(&tasks), test_spawn(2));
-        let spawn: Spawn = Arc::new(move |task| {
-            counted.fetch_add(1, Ordering::Relaxed);
-            pool(task);
-        });
-        let main = build_on(spawn, options(Euclidean, 4, 2, 8), &ids, &attributes)?;
-        assert!(
-            ids.iter()
-                .all(|&id| main.graph().entry(id) == Some(Entry::Record))
-        );
-        assert_eq!(main.graph().record_count(), 3_000);
-        // One task starts the build, then each round's tasks.
-        let (mut count, mut expected) = (0_u64, 1);
-        while count < 3_000 {
-            let size = (count / 50).max(1).min(3_000 - count);
-            expected += size.div_ceil(TASK_ITEMS as u64);
-            count += size;
-        }
-        assert_eq!(tasks.load(Ordering::Relaxed) as u64, expected);
+        let workers = Workers {
+            spawn: Arc::new(move |task| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                pool(task);
+            }),
+            is_wanted: &|| {
+                rounds.set(rounds.get() + 1);
+                true
+            },
+        };
+        // The rounds, and the tasks given to the pool: this thread has one of each round's.
+        let expected = |mut count: usize, batch: usize, largest: usize| {
+            let (end, mut rounds, mut tasks) = (count + batch, 0, 0);
+            while count < end {
+                let size = (count / 50).min(largest).max(1).min(end - count);
+                (rounds, tasks) = (rounds + 1, tasks + size.div_ceil(TASK_ITEMS) - 1);
+                count += size;
+            }
+            (rounds, tasks)
+        };
+        let ran = || (rounds.take(), tasks.swap(0, Ordering::Relaxed));
+
+        let main = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[])?;
+        let main = main.insert_new(ids[..2_000].to_vec(), &attributes, &workers)?;
+        assert_eq!(ran(), expected(0, 2_000, 60));
+        // 2% of main' is 40 ids by now, and 3% of this batch is 30.
+        let main = main.insert_new(ids[2_000..3_000].to_vec(), &attributes, &workers)?;
+        assert_eq!(ran(), expected(2_000, 1_000, 30));
+        assert_ne!(expected(2_000, 1_000, 30), expected(2_000, 1_000, 1_000));
+        let pending = pending(options, &ids[3_000..], &attributes)?;
+        let main = main.insert_pending(pending, &attributes, &workers)?;
+        assert_eq!(ran(), expected(3_000, 1_000, 1_000));
+
+        let is_record = |&id: &u64| main.graph().entry(id) == Some(Entry::Record);
+        assert!(ids.iter().all(is_record));
+        assert_eq!(main.graph().record_count(), 4_000);
+        Ok(())
+    }
+
+    /// A batch passes over the ids main holds, and those a newer graph decides: the first keep
+    /// their lists, and the others stay out. An id given twice goes in once.
+    #[test]
+    fn a_batch_passes_over_the_ids_main_or_a_newer_graph_has() -> TestResult {
+        let vectors = subspace(&mut StdRng::seed_from_u64(9), 0, 300, 4, 0.0);
+        let (attributes, options) = (store(&vectors), options(Euclidean, 4, 2, 8));
+        let ids: Vec<u64> = (0..300).collect();
+        let main = build_on(test_spawn(2), options, &ids[..200], &attributes)?;
+        let held = lists(&main);
+        let mut newer = VectorSearchGraph::new(2);
+        newer.insert_tombstone(250);
+        newer.insert_record(260, &[])?;
+        let main = GraphWriter::over_main(main.into_graph(), options, &[Arc::new(newer)])?;
+        let workers = Workers::on(test_spawn(2));
+        let main = main.insert_new(ids[..200].to_vec(), &attributes, &workers)?;
+        assert_eq!(lists(&main), held);
+        let twice = ids.iter().chain(&ids).copied().collect();
+        let main = main.insert_new(twice, &attributes, &workers)?;
+        let expected = (0..300).filter(|id| ![250, 260].contains(id));
+        assert!(main.graph().record_ids().eq(expected));
+        let to_itself = |(id, links): (u64, Vec<u64>)| links.contains(&id);
+        assert!(!lists(&main).0.into_iter().any(to_itself));
         Ok(())
     }
 
@@ -672,26 +685,7 @@ mod tests {
         Ok(())
     }
 
-    /// [`GraphWriter::insert_pending`] with every task on this thread, whose allocations a count
-    /// sees.
-    fn merge_here(
-        main: GraphWriter,
-        pending: VectorSearchGraph,
-        attributes: AttributeStore,
-        done: Done,
-    ) {
-        let queue: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::default();
-        let queued = Arc::clone(&queue);
-        let spawn: Spawn = Arc::new(move |task| queued.lock().push(task));
-        main.insert_pending(pending, attributes, spawn, done);
-        loop {
-            let task = queue.lock().pop();
-            let Some(task) = task else { break };
-            task();
-        }
-    }
-
-    /// A task's ids share its buffers: 1,000 ids make 5,443 allocations, for their links, their
+    /// A task's ids share its buffers: 1,000 ids make 5,134 allocations, for their links, their
     /// tasks and what main' keeps. The bound leaves no room for one more an id.
     #[test]
     fn a_rounds_ids_share_their_tasks_buffers() -> TestResult {
@@ -702,39 +696,16 @@ mod tests {
         let main = build_on(test_spawn(2), options, &ids[..2_000], &attributes)?;
         let pending = pending(options, &ids[2_000..], &attributes)?;
         let count = counting_allocator::start();
-        merge_here(main, pending, attributes, Box::new(drop));
+        // Every task on this thread, whose allocations the count sees.
+        let merged = main.insert_pending(pending, &attributes, &Workers::none());
         let allocations = count.allocations();
         assert!(allocations < 5_650, "1,000 ids: {allocations} allocations");
-        Ok(())
-    }
-
-    /// The order and P are freed before `done` runs: what follows the merge (#4318's walk) runs
-    /// beside main' alone. P holds 3,000 records, all but 10 deleted, so main' gains little.
-    #[test]
-    fn a_merge_frees_the_order_and_p_before_done() -> TestResult {
-        const PROBE: isize = 4 << 20;
-        let vectors = subspace(&mut StdRng::seed_from_u64(10), 0, 4_000, 4, 0.0);
-        let attributes = store(&vectors);
-        let options = options(Euclidean, 4, 2, 8);
-        let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
-        let main = build_on(test_spawn(2), options, &ids[..1_000], &attributes)?;
-        let mut pending = pending(options, &ids[1_000..], &attributes)?;
-        (1_010..4_000).for_each(|id| pending.insert_tombstone(id));
-        let pending_bytes = isize::try_from(pending.memory_usage())?;
-        let done: Done = Box::new(|main| {
-            // What the rounds still hold is live beside this.
-            black_box(vec![1_u8; PROBE.unsigned_abs()]);
-            drop(main);
-        });
-        let count = counting_allocator::start();
-        merge_here(main, pending, attributes, done);
-        let held = count.peak_bytes() - PROBE;
-        assert!(held < -pending_bytes / 2, "{held} held, P {pending_bytes}");
+        merged?;
         Ok(())
     }
 
     /// Rounds that cannot go on give why, and no main': main' has an id of P already, one a newer
-    /// graph decides included, an id of P has no vector, or a task still holds the round.
+    /// graph decides included, or an id of P has no vector.
     #[test]
     fn rounds_that_cannot_go_on_say_why() -> TestResult {
         let vectors = subspace(&mut StdRng::seed_from_u64(12), 0, 200, 4, 0.0);
@@ -759,24 +730,42 @@ mod tests {
             let newer: Vec<_> = newer.into_iter().collect();
             let main = GraphWriter::over_main(main, options, &newer)?;
             let pending = pending(options, &ids[of_p], &all)?;
-            let (sender, receiver) = channel();
-            let done = move |main: Result<GraphWriter, _>| _ = sender.send(main.err());
             let attributes = store(&vectors[..with_vector]);
-            merge_here(main, pending, attributes, Box::new(done));
-            assert_eq!(receiver.try_iter().collect::<Vec<_>>(), [why]);
+            let merged = main.insert_pending(pending, &attributes, &Workers::none());
+            assert_eq!(merged.err(), why);
         }
-        let run = Arc::new(Run {
-            main: GraphWriter::over_main(VectorSearchGraph::new(2), options, &[])?,
-            insert_order: vec![0],
-            pending: None,
-            attributes: all,
-            spawn: test_spawn(1),
-        });
-        let mut linker = Linker::new(&run.attributes, options);
-        let chosen = run.choose_links(&mut linker, 200, 1);
-        assert_eq!(chosen, Err(WriteError::NoVector(200)));
-        let held = Run::insert_round(Arc::clone(&run), 0, vec![Ok(vec![vec![]])]);
-        assert_eq!(held.err(), Some(WriteError::RoundHeld));
+        Ok(())
+    }
+
+    /// The rounds ask before each one whether they are still wanted, and stop when they are not:
+    /// here at the 5th, with 4 of the ids in. A build with no id left to insert does not ask.
+    #[test]
+    fn rounds_nobody_wants_stop() -> TestResult {
+        let vectors = subspace(&mut StdRng::seed_from_u64(13), 0, 200, 4, 0.0);
+        let (attributes, options) = (store(&vectors), options(Euclidean, 4, 2, 8));
+        let asked = Cell::new(0);
+        let workers = Workers {
+            is_wanted: &|| {
+                asked.set(asked.get() + 1);
+                asked.get() < 5
+            },
+            ..Workers::none()
+        };
+        let open = || GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]);
+        let ids: Vec<u64> = (0..200).collect();
+        let pending = pending(options, &ids, &attributes)?;
+        let built = open()?.insert_new(ids, &attributes, &workers);
+        assert_eq!(
+            (built.err(), asked.take()),
+            (Some(WriteError::NotWanted), 5)
+        );
+        let merged = open()?.insert_pending(pending, &attributes, &workers);
+        assert_eq!(
+            (merged.err(), asked.get()),
+            (Some(WriteError::NotWanted), 5)
+        );
+        let none = open()?.insert_new(vec![], &attributes, &workers);
+        assert_eq!((none.err(), asked.get()), (None, 5));
         Ok(())
     }
 
