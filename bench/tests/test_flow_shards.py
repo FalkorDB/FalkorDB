@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -1016,6 +1017,11 @@ def test_a_server_stopped_during_a_body_that_wrote_its_profile_is_the_tests(tmp_
 
 
 def test_the_flow_suite_wraps_each_body_and_says_when_it_was_cut_short(monkeypatch):
+    # conftest.py sets the flow suite's hypothesis profile, and bench has no hypothesis
+    hypothesis = types.ModuleType("hypothesis")
+    hypothesis.settings = types.SimpleNamespace(register_profile=lambda *a, **k: None,
+                                                load_profile=lambda name: None)
+    monkeypatch.setitem(sys.modules, "hypothesis", hypothesis)
     conftest = load(FLOW_CONFTEST, "flow_conftest")
     assert conftest.pytest_runtest_call.pytest_impl["hookwrapper"]
     calls = []
