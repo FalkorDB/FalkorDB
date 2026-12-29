@@ -65,11 +65,12 @@ def _profile_ddl(r):
     # GIL under L1-write on the background profile path — an uncovered #726
     # inversion (the profile path installed no L1HeldScope, so the assertion
     # could not even catch it). It now runs through the write loop's
-    # GIL->L1-write DDL branch. Swallow the expected "already indexed" after the
-    # first success; we only assert the command returns rather than hanging.
+    # GIL->L1-write DDL branch.
     try:
         r.execute_command("GRAPH.PROFILE", "test", "CREATE INDEX FOR (n:Node) ON (n.v)")
     except Exception:
+        # "already indexed" after the first success, or any other error: the
+        # test asserts only that the command returns rather than hanging
         pass
 
 

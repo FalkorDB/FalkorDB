@@ -58,12 +58,11 @@ class testMvccHistory(FlowTestsBase):
 
     def test_mvcc_version_discard_on_error(self):
         self.graph.query("UNWIND range(1, 1000) AS x CREATE (:Node {id: x})")
-        try:
+        # the third row divides by zero after the first two were set
+        with pytest.raises(ResponseError, match="Division by zero"):
             self.graph.query(
                 "UNWIND [1, 2, 3] AS x MATCH (n:Node {id: x}) SET n.id = 1 / (x - 3)"
             )
-        except:
-            pass
 
         res = self.graph.query("MATCH (n:Node) RETURN n.id")
         assert res.result_set == [[x] for x in range(1, 1001)]
