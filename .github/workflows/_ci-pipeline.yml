@@ -161,7 +161,7 @@ jobs:
         continue-on-error: true
         uses: FalkorDB/auryn-test-impact@73802441b60f94bba402fc6da5930df55cd0af6a # v1.14.1
         with:
-          auryn-version: "1.13.0"
+          auryn-version: "1.15.1"
           runners: flow
           run-all-above: "100000"
           comment: "false"
