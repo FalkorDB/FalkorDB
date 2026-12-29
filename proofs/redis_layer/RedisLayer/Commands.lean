@@ -105,13 +105,52 @@ def debugIndexBuild (parseU : String → Option Nat) (rest : List String) : Res 
     | _, _ => (.err debugIndexBuildUsage, none)
   | _ => (.err debugIndexBuildUsage, none)
 
--- RUST src/commands/debug.rs `graph_debug` [PROVEN] Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated, debug_dotless_i_unknown; MVCC_STATS and INDEX_BUILD in every build (test_hooks dropped): debug_mvcc_stats_dispatched, debug_index_build_dispatched
+def coverageDumpUsage : String := "Usage: GRAPH.DEBUG COVERAGE_DUMP"
+
+def coverageDumpWriteErr : String := "COVERAGE_DUMP: the profile file could not be written"
+
+def coverageDumpNoFeature : String := "COVERAGE_DUMP needs a build with the coverage-dump feature"
+
+-- RUST src/commands/debug.rs `debug_coverage_dump` [PROVEN] Commands.debugCoverageDump (#4539; both cfg bodies: `feature` is cfg(feature = "coverage-dump"), `writeRc` the FFI __llvm_profile_write_file's return): debug_coverage_dump_no_feature, debug_coverage_dump_bad, debug_coverage_dump_write_failed, debug_coverage_dump_ok, debug_coverage_dump_reset_iff
+-- RUST src/commands/debug.rs `debug_coverage_dump::__llvm_profile_write_file` [AXIOMATISED] LLVM profile runtime FFI (writes the counters to LLVM_PROFILE_FILE; its return is debugCoverageDump's writeRc)
+-- RUST src/commands/debug.rs `debug_coverage_dump::__llvm_profile_reset_counters` [AXIOMATISED] LLVM profile runtime FFI (zeroes the counters; debugCoverageDump's `true`)
+/-- `debug_coverage_dump` (`GRAPH.DEBUG COVERAGE_DUMP`) on the arguments after the subcommand: the
+reply and whether the counters were written and reset. Without the `coverage-dump` feature it is
+always its own error. With it: any argument is the usage error (no write); else the profile is
+written (`writeRc`, its C return) and, only if that returned 0, the counters reset and `OK`. -/
+def debugCoverageDump (feature : Bool) (writeRc : Int) (rest : List String) : Res × Bool :=
+  if !feature then (.err coverageDumpNoFeature, false) else
+  match rest with
+  | _ :: _ => (.err coverageDumpUsage, false)
+  | [] => if writeRc ≠ 0 then (.err coverageDumpWriteErr, false) else (.ok, true)
+
+theorem debug_coverage_dump_no_feature (writeRc : Int) (rest : List String) :
+    debugCoverageDump false writeRc rest = (.err coverageDumpNoFeature, false) := rfl
+
+theorem debug_coverage_dump_bad (writeRc : Int) (a : String) (rest : List String) :
+    debugCoverageDump true writeRc (a :: rest) = (.err coverageDumpUsage, false) := rfl
+
+theorem debug_coverage_dump_write_failed (writeRc : Int) (h : writeRc ≠ 0) :
+    debugCoverageDump true writeRc [] = (.err coverageDumpWriteErr, false) := by
+  simp [debugCoverageDump, h]
+
+theorem debug_coverage_dump_ok : debugCoverageDump true 0 [] = (.ok, true) := rfl
+
+/-- The counters are reset exactly when the build has the feature, there is no argument and the
+profile write succeeded; then the reply is `OK`. -/
+theorem debug_coverage_dump_reset_iff (feature : Bool) (writeRc : Int) (rest : List String) :
+    (debugCoverageDump feature writeRc rest).2 = true ↔
+      feature = true ∧ rest = [] ∧ writeRc = 0 := by
+  cases feature <;> cases rest <;> simp [debugCoverageDump] <;> split <;> simp_all
+
+-- RUST src/commands/debug.rs `graph_debug` [PROVEN] Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated, debug_dotless_i_unknown; MVCC_STATS and INDEX_BUILD in every build (test_hooks dropped): debug_mvcc_stats_dispatched, debug_index_build_dispatched; #4539 COVERAGE_DUMP dispatched (its handler gates on the feature), never replicated: debug_coverage_dump_dispatched, debug_coverage_dump_not_replicated
 -- RUST src/commands/debug.rs `debug_aux` [PROVEN] Commands.debugCmd: debug_bad_action_replicated, debug_aux_non_ascii_unknown
 /-- `graph_debug`: result and whether the command is replicated (`debug_aux` replicates verbatim on
 every path past its action, the unknown-action error included; `next_str` with no action is
 `WrongArity`, before the replicate). Since #4133 the arity floor is 2 and `MVCC_STATS` /
 `INDEX_BUILD` (`debugMvccStats` / `debugIndexBuild`, this instance's own state) are never
-replicated. Both ship in every build (#4133 dropped the `test_hooks` feature). -/
+replicated. Both ship in every build (#4133 dropped the `test_hooks` feature). #4539 adds
+`COVERAGE_DUMP` (`debugCoverageDump`), dispatched in every build and never replicated. -/
 def debugCmd (args : List String) : Res × Bool :=
   if args.length < 2 then (.wrongArity, false) else
   match args with
@@ -125,6 +164,7 @@ def debugCmd (args : List String) : Res × Bool :=
         else (.err ("Unknown AUX action: " ++ act), true)
     else if up sub = "MVCC_STATS" then (.noReply, false)
     else if up sub = "INDEX_BUILD" then (.noReply, false)
+    else if up sub = "COVERAGE_DUMP" then (.noReply, false)
     else (.err ("Unknown DEBUG subcommand: " ++ sub), false)
   | _ => (.wrongArity, false)
 
@@ -154,6 +194,18 @@ theorem debug_new_not_replicated (rest : List String) :
     (debugCmd ("GRAPH.DEBUG" :: "MVCC_STATS" :: rest)).2 = false ∧
     (debugCmd ("GRAPH.DEBUG" :: "INDEX_BUILD" :: rest)).2 = false := by
   constructor <;> simp [debugCmd, up] <;> split <;> rfl
+
+/-- **`COVERAGE_DUMP` is dispatched** (#4539): any ASCII case reaches `debug_coverage_dump`
+(which itself errors without the feature), never the unknown-subcommand error. -/
+theorem debug_coverage_dump_dispatched (rest : List String) :
+    debugCmd ("GRAPH.DEBUG" :: "coverage_dump" :: rest) = (.noReply, false) ∧
+    debugCmd ("GRAPH.DEBUG" :: "COVERAGE_DUMP" :: rest) = (.noReply, false) := by
+  constructor <;> simp [debugCmd, up]
+
+/-- `COVERAGE_DUMP` is this process's own counters: never replicated. -/
+theorem debug_coverage_dump_not_replicated (rest : List String) :
+    (debugCmd ("GRAPH.DEBUG" :: "COVERAGE_DUMP" :: rest)).2 = false := by
+  simp [debugCmd, up] <;> split <;> rfl
 
 /-- Subcommand names fold ASCII case only: `ındex_build` (dotless `ı`) is not `INDEX_BUILD`. -/
 theorem debug_dotless_i_unknown :
