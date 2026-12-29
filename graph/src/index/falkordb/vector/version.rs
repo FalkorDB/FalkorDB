@@ -5,10 +5,15 @@ use std::sync::Arc;
 
 use roaring::RoaringTreemap;
 
+use super::error::WriteError;
+use super::linker::WriteOptions;
+use super::rounds::main_l_build;
 use super::search_graph::VectorSearchGraph;
 use crate::entity_type::EntityType;
 use crate::graph::graph::Graph;
-use crate::index::falkordb::falkordb_index::{FalkorDbIndex, IndexKey};
+use crate::index::falkordb::falkordb_index::{BuildCursor, FalkorDbIndex, IndexKey};
+use crate::index::falkordb::graph_writes::scan_entities;
+use crate::index::falkordb::online_build::Workers;
 use crate::index::falkordb::versioned::{BuildState, IndexEntry, VersionedIndex};
 use crate::index::vector_index_options::VectorIndexOptions;
 use crate::vector_kernels::Metric;
@@ -66,7 +71,7 @@ impl ResolvedVectorOptions {
 #[derive(Clone)]
 pub struct VectorIndexVersion {
     options: ResolvedVectorOptions,
-    main: Arc<VectorSearchGraph>,
+    pub main: Arc<VectorSearchGraph>,
     /// Full graphs that wait for their merge into `main`, oldest first.
     sealed: Arc<[Arc<VectorSearchGraph>]>,
     /// The graph that `unfolded` is folded into.
@@ -88,25 +93,43 @@ impl VectorIndexVersion {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4321"))]
     pub const fn options(&self) -> ResolvedVectorOptions {
         self.options
     }
 
+    /// What writing main needs, `attribute` being the id of the attribute that holds the vectors.
+    /// A 0 given for M or efConstruction means the default.
+    pub fn main_write_options(
+        &self,
+        attribute: u16,
+    ) -> WriteOptions {
+        let options = self.options();
+        let or_default = |given, default| if given == 0 { default } else { given };
+        let m = or_default(options.m, DEFAULT_M);
+        let ef_construction = or_default(options.ef_construction, DEFAULT_EF_CONSTRUCTION);
+        WriteOptions {
+            metric: options.metric,
+            // No vector is as long as a dimension that does not fit.
+            dimension: usize::try_from(options.dimension).unwrap_or(usize::MAX),
+            attribute,
+            m,
+            l_build: main_l_build(m, ef_construction),
+        }
+    }
+
     /// Every graph but main, oldest first.
-    fn graphs_not_in_main(&self) -> impl DoubleEndedIterator<Item = &VectorSearchGraph> {
+    pub fn graphs_not_in_main(&self) -> impl DoubleEndedIterator<Item = &Arc<VectorSearchGraph>> {
         self.sealed
             .iter()
             .chain(&self.open)
             .chain(self.unfolded.iter())
-            .map(Arc::as_ref)
     }
 
     /// How many entries the graphs other than main have, one per id per graph.
     #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4327"))]
     pub fn entries_not_in_main(&self) -> u64 {
         self.graphs_not_in_main()
-            .map(VectorSearchGraph::entry_count)
+            .map(|graph| graph.entry_count())
             .sum()
     }
 
@@ -125,13 +148,23 @@ impl VectorIndexVersion {
         Arc::make_mut(&mut self.main)
     }
 
+    /// Adds `graph`, the newest, as a write's commit does (#4324).
+    #[cfg(test)]
+    pub fn push_unfolded(
+        &mut self,
+        graph: VectorSearchGraph,
+    ) {
+        let unfolded = self.unfolded.iter().cloned();
+        self.unfolded = unfolded.chain([Arc::new(graph)]).collect();
+    }
+
     /// The ids whose newest entry is a record.
     #[cfg(test)]
     pub fn held_ids(&self) -> RoaringTreemap {
         let mut held = RoaringTreemap::new();
         let mut decided = RoaringTreemap::new();
         let newest_first = self.graphs_not_in_main().rev();
-        for graph in newest_first.chain(once(self.main.as_ref())) {
+        for graph in newest_first.chain(once(&self.main)) {
             held |= graph.record_set() - graph.tombstones() - &decided;
             decided |= graph.record_set() | graph.tombstones();
         }
@@ -139,12 +172,14 @@ impl VectorIndexVersion {
     }
 }
 
-/// One job builds the whole index, so it has no batches, and no place to resume from. Its writes do
-/// not go through [`IndexEntry::writer_record`] either.
+/// A batch puts its vectors into main ([`VectorIndexVersion::insert_batch`]). A writer's go into a
+/// newer graph, whose entry for an id decides over main's. So whatever writers did since a batch
+/// was read, its main goes into the published copy as it is, and nothing else changes.
 impl VersionedIndex for VectorIndexVersion {
-    type Cursor = ();
+    type Cursor = BuildCursor;
     type Changes = ();
-    type Batch = ();
+    /// main'.
+    type Batch = Arc<VectorSearchGraph>;
     type Name = (EntityType, IndexKey);
     type Scratch = ();
 
@@ -162,73 +197,85 @@ impl VersionedIndex for VectorIndexVersion {
         index.vector_indexes.get_mut(name)
     }
 
+    /// Nothing: no write reaches a vector index until #4324, and then in a graph of its own.
     fn writer_record(
         &mut self,
-        _state: &mut BuildState<()>,
+        _state: &mut BuildState<BuildCursor>,
         _changes: (),
-        _place: impl Fn(u64) -> Option<()>,
+        _place: impl Fn(u64) -> Option<BuildCursor>,
         _scratch: &mut (),
     ) {
-        unreachable!("one job builds a vector index, not indexer batches")
     }
 
+    /// The fork has written nothing in the index, as no write reaches a vector index until #4324:
+    /// the published copy is right as it is.
     fn writer_rebase(
         &mut self,
-        _state: &BuildState<()>,
+        _state: &BuildState<BuildCursor>,
         _name: &Self::Name,
         _written: &RoaringTreemap,
         _published: &Graph,
         _fork: &Graph,
     ) {
-        unreachable!("one job builds a vector index, not indexer batches")
     }
 
+    /// Never run: catching up costs nothing here, so a batch always inserts ([`Self::batch_len`]).
+    /// It would give the same index.
     fn indexer_catch_up(
         &mut self,
-        _state: &BuildState<()>,
-        _name: &Self::Name,
+        _state: &BuildState<BuildCursor>,
+        name: &Self::Name,
         _written: &RoaringTreemap,
         _batch_version: &Graph,
-        _published: &Graph,
+        published: &Graph,
     ) {
-        unreachable!("one job builds a vector index, not indexer batches")
+        if let Some(published) = Self::entry(&published.falkordb_index, name) {
+            let main = Arc::clone(&self.main);
+            *self = published.index.clone();
+            self.main = main;
+        }
     }
 
     fn indexer_insert(
         &mut self,
         _name: &Self::Name,
-        _batch: &(),
+        batch: &Self::Batch,
         _written: &RoaringTreemap,
-        _from: (),
-        _next: Option<()>,
+        _from: BuildCursor,
+        _next: Option<BuildCursor>,
         _published: &Graph,
     ) {
-        unreachable!("one job builds a vector index, not indexer batches")
+        self.main = Arc::clone(batch);
     }
 
-    fn batch_len(_batch: &()) -> usize {
-        unreachable!("one job builds a vector index, not indexer batches")
+    /// None: putting main in costs the same whatever it holds.
+    fn batch_len(_batch: &Self::Batch) -> usize {
+        0
     }
 
     fn indexer_read(
         &self,
-        _version: &Graph,
-        _name: &Self::Name,
-        _from: (),
-        _budget: usize,
-    ) -> ((), Option<()>) {
-        unreachable!("one job builds a vector index, not indexer batches")
+        version: &Graph,
+        name: &Self::Name,
+        from: BuildCursor,
+        budget: usize,
+        workers: &Workers<'_>,
+    ) -> Result<(Self::Batch, Option<BuildCursor>), WriteError> {
+        let mut ids = Vec::new();
+        let next = scan_entities(version, &name.1.0, from, budget, |id| ids.push(id));
+        let main = self.insert_batch(version, name, ids, workers)?;
+        Ok((Arc::new(main), next))
     }
 
     fn indexer_add(
         &mut self,
-        _batch: &mut (),
+        batch: &mut Self::Batch,
     ) {
-        unreachable!("one job builds a vector index, not indexer batches")
+        self.main = Arc::clone(batch);
     }
 
     fn memory_usage(&self) -> usize {
-        once(self.main.as_ref())
+        once(&self.main)
             .chain(self.graphs_not_in_main())
             .map(|graph| size_of::<VectorSearchGraph>() + graph.memory_usage())
             .sum()
@@ -269,22 +316,23 @@ mod tests {
             });
             let options = index.options();
             let numbers = [options.m, options.ef_construction, options.ef_runtime];
-            (
-                options.dimension,
-                options.metric,
-                numbers,
-                index.main.max_links(),
-            )
+            let main = index.main_write_options(7);
+            assert_eq!((main.dimension, main.attribute), (3, 7));
+            assert_eq!(main.metric, options.metric);
+            let main = [index.main.max_links(), main.m, main.l_build];
+            (options.dimension, options.metric, numbers, main)
         };
+        // Main has 1.1 times 2M links, and is written with half of efConstruction.
         let left_out = given(None, [None; 3]);
-        assert_eq!(left_out, (3, Metric::Euclidean, [16, 200, 10], 36));
-        // An M of 0 builds as 16: 1.1 times 2M links.
+        let defaults = ([16, 200, 10], [36, 16, 100]);
+        assert_eq!(left_out, (3, Metric::Euclidean, defaults.0, defaults.1));
         for (name, metric) in [("ip", Metric::Ip), ("cosine", Metric::Cosine)] {
             let zeros = given(Some(name), [Some(0); 3]);
-            assert_eq!(zeros, (3, metric, [0; 3], 36));
+            assert_eq!(zeros, (3, metric, [0; 3], [36, 16, 100]));
         }
-        let all = given(Some("euclidean"), [Some(5), Some(6), Some(usize::MAX)]);
-        assert_eq!(all, (3, Metric::Euclidean, [5, 6, usize::MAX], 11));
+        let all = given(Some("euclidean"), [Some(5), Some(60), Some(usize::MAX)]);
+        let numbers = [5, 60, usize::MAX];
+        assert_eq!(all, (3, Metric::Euclidean, numbers, [11, 5, 30]));
     }
 
     /// What falkordb-server 6.4.0 and 6.4.1 refuse and accept.

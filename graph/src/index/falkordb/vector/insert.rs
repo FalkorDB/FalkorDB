@@ -150,6 +150,7 @@ impl GraphWriter {
     /// Goes on writing `graph`, a small one: a write's W. `options.m` is the graph's, and `newer`
     /// are the version's graphs newer than it, in any order. Reads every list, and keeps the
     /// linkers of each id. An entry point a newer graph decides moves to a live record.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4324"))]
     pub fn new(
         graph: VectorSearchGraph,
         options: WriteOptions,
@@ -274,6 +275,7 @@ impl GraphWriter {
     }
 
     /// Makes `id`'s entry a tombstone. A record it has keeps its links. Nothing is repaired.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4324"))]
     pub fn insert_tombstone(
         &mut self,
         id: u64,

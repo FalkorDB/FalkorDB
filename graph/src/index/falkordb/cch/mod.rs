@@ -31,6 +31,8 @@ use std::sync::Arc;
 use roaring::RoaringTreemap;
 
 use super::falkordb_index::FalkorDbIndex;
+use super::online_build::Workers;
+use super::vector::error::WriteError;
 use super::versioned::{BuildState, IndexEntry, VersionedIndex};
 use crate::graph::graph::{Graph, TypeId};
 use crate::graph::graphblas::tensor::GrB_INDEX_MAX;
@@ -434,7 +436,8 @@ impl VersionedIndex for CchIndex {
         _def: &CchIndexDef,
         _from: (),
         _budget: usize,
-    ) -> (Arc<Cch>, Option<()>) {
+        _workers: &Workers<'_>,
+    ) -> Result<(Arc<Cch>, Option<()>), WriteError> {
         unreachable!("CCH is not dispatched through IndexId until the background build")
     }
 

@@ -27,9 +27,11 @@ use super::cch::{CchError, CchIndex, CchIndexDef};
 use super::docs::{DistinctIter, DocIter};
 use super::encode::{ColumnKey, KeyKind};
 use super::graph_writes;
+use super::online_build::Workers;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
+use super::vector::error::WriteError;
 use super::vector::version::VectorIndexVersion;
 use super::versioned::{BuildState, IndexEntry, VersionedIndex};
 
@@ -420,8 +422,9 @@ impl VersionedIndex for IndexColumn {
         (_, (label, attr)): &(EntityType, IndexKey),
         from: BuildCursor,
         budget: usize,
-    ) -> (EncodedTuples, Option<BuildCursor>) {
-        graph_writes::scan(version, label, attr, from, budget, self)
+        _workers: &Workers<'_>,
+    ) -> Result<(EncodedTuples, Option<BuildCursor>), WriteError> {
+        Ok(graph_writes::scan(version, label, attr, from, budget, self))
     }
 
     fn indexer_add(
@@ -886,7 +889,7 @@ impl FalkorDbIndex {
         has_entities: bool,
     ) {
         let state = if has_entities {
-            BuildState::building(())
+            BuildState::building(BuildCursor::new(entity))
         } else {
             BuildState::Ready
         };

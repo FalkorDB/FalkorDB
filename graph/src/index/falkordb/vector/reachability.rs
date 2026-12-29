@@ -1,5 +1,5 @@
-//! The end of a merge: the entry point and the reachability walk (#4318; #4030, "The merge", steps
-//! 3 and 4).
+//! The end of a merge, and of each batch of the CREATE build: the entry point and the reachability
+//! walk (#4318; #4030, "The merge", steps 3 and 4).
 //!
 //! A search starts at the entry point and follows links, so it can only find records that links
 //! lead to. After a merge's inserts, some records may have no such path. For example, records with

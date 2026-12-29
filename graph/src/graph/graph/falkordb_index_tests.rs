@@ -5,6 +5,7 @@
 use super::{Graph, NodeId, Plan, RelationshipId};
 use crate::entity_type::EntityType;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
+use crate::graph::shared_vector::SharedVector;
 use crate::index::Field;
 use crate::index::falkordb::encode::{ColumnKey, KeyKind, encode_numeric, for_each_stored_key};
 use crate::index::falkordb::falkordb_index::{BuildCursor, IndexColumn, IndexKey};
@@ -12,7 +13,8 @@ use crate::index::falkordb::graph_writes;
 use crate::index::falkordb::online_build::{
     self, BuildHost, Builder, Job, LocalHost, Sizing, Step,
 };
-#[cfg(feature = "vector-index")]
+use crate::index::falkordb::vector::error::TestResult;
+use crate::index::falkordb::vector::search_graph::VectorSearchGraph;
 use crate::index::falkordb::vector::version::VectorIndexVersion;
 use crate::index::falkordb::versioned::{
     BuildState, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch, REFRESH_COST,
@@ -31,6 +33,8 @@ use crate::runtime::runtime::Runtime;
 use crate::runtime::value::Value;
 use arcstr::ArcStr;
 use orx_tree::{Dfs, NodeRef};
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -3650,7 +3654,7 @@ fn job_on(
 /// A commit hands the builder each index its version brings in `Building`, with its generation:
 /// one created, or one dropped and created again under the same name, which is another generation.
 /// An index already `Building` in the version before, or brought in `Ready`, is not handed over
-/// again.
+/// again. The same goes for a vector index.
 #[test]
 fn a_commit_hands_the_builder_each_index_it_brings_in_building() {
     let (mvcc, label, v, _) = mvcc_building(&[10, 20]);
@@ -3674,6 +3678,17 @@ fn a_commit_hands_the_builder_each_index_it_brings_in_building() {
         [(id(&w), w_is)],
         "w is new; u came in Ready"
     );
+    let vector = IndexId::Vector(EntityType::Node, (label.clone(), v.clone()));
+    let mut with_vector = after.new_version();
+    let (key, options) = ((label.clone(), v.clone()), VectorIndexOptions::default());
+    let index = &mut with_vector.falkordb_index;
+    index.create_vector_index(EntityType::Node, key, &options, true);
+    let vector_is = building_generation(&with_vector, &vector).unwrap();
+    let handed = with_vector.indexes_to_build_since(&after);
+    assert_eq!(handed, [(vector, vector_is)]);
+    let handed = with_vector.new_version();
+    let handed = handed.indexes_to_build_since(&with_vector);
+    assert!(handed.is_empty(), "handed over once");
     drop_index_on(&mut after, &label, &v);
     create_index_on(&mut after, &label, &v);
     let v_is = building_generation(&after, &id(&v)).expect("v is Building again");
@@ -3798,37 +3813,53 @@ fn a_job_whose_index_is_dropped_or_created_again_is_cancelled() {
     }
 }
 
-/// The version a batch's commit replaces is freed once the batch is over, with no lock of the
-/// host's held: right after the publish, still holding the lock, it is alive, and once the batch
-/// has returned, nothing holds it. A batch of scattered values copies most of its column, and the
-/// old pages go with that version.
+/// The version a batch read and the one its commit replaces are freed once the batch is over, with
+/// no lock of the host's held: right after the publish, still holding the lock, they are alive, and
+/// once the batch has returned, nothing holds them. They are one version, or two if a writer
+/// commits while the batch reads. A batch of scattered values copies most of its column, and the
+/// old pages go with the version it replaces; what writers replaced goes with the one it read.
 #[test]
-fn a_batch_frees_the_version_it_replaces_after_the_hosts_lock() {
-    let (mvcc, label, attr, _) = mvcc_building(&[10, 20, 30]);
-    let host = TestHost::new(mvcc);
-    let id = IndexId::Column(EntityType::Node, (label, attr));
-    let replaced = Arc::downgrade(&host.mvcc.read());
-    let alive_under_lock = Arc::new(AtomicBool::new(false));
-    host.after_publish({
-        let (alive, replaced) = (Arc::clone(&alive_under_lock), replaced.clone());
-        move |mvcc| {
-            assert!(
-                !Weak::ptr_eq(&Arc::downgrade(&mvcc.read()), &replaced),
-                "the batch published nothing"
-            );
-            alive.store(replaced.upgrade().is_some(), Ordering::SeqCst);
+fn a_batch_frees_the_versions_it_read_and_replaces_after_the_hosts_lock() {
+    for writer in [false, true] {
+        let (mvcc, label, attr, ids) = mvcc_building(&[10, 20, 30]);
+        let host = TestHost::new(mvcc);
+        let id = IndexId::Column(EntityType::Node, (label, attr));
+        let versions = Arc::new(parking_lot::Mutex::new(vec![Arc::downgrade(
+            &host.mvcc.read(),
+        )]));
+        if writer {
+            let versions = Arc::clone(&versions);
+            host.before_publish(move |mvcc| {
+                commit_write(mvcc, |g| {
+                    set_attr(g, ids[0], &ArcStr::from("age"), Value::Int(1));
+                });
+                versions.lock().push(Arc::downgrade(&mvcc.read()));
+            });
         }
-    });
-    let mut job = job_on(&host, &id, Sizing::fixed(1));
-    assert_eq!(job.step(), Step::More);
-    assert!(
-        alive_under_lock.load(Ordering::SeqCst),
-        "the replaced version was freed under the host's lock"
-    );
-    assert!(
-        replaced.upgrade().is_none(),
-        "the replaced version outlived its batch"
-    );
+        let alive_under_lock = Arc::new(AtomicBool::new(false));
+        host.after_publish({
+            let (alive, versions) = (Arc::clone(&alive_under_lock), Arc::clone(&versions));
+            move |mvcc| {
+                let (versions, published) = (versions.lock(), Arc::downgrade(&mvcc.read()));
+                assert!(
+                    versions.iter().all(|old| !Weak::ptr_eq(old, &published)),
+                    "the batch published nothing"
+                );
+                let held = versions.iter().all(|old| old.upgrade().is_some());
+                alive.store(held, Ordering::SeqCst);
+            }
+        });
+        let mut job = job_on(&host, &id, Sizing::fixed(1));
+        assert_eq!(job.step(), Step::More);
+        assert!(
+            alive_under_lock.load(Ordering::SeqCst),
+            "a version was freed under the host's lock, with a writer: {writer}"
+        );
+        assert!(
+            versions.lock().iter().all(|old| old.upgrade().is_none()),
+            "a version outlived its batch, with a writer: {writer}"
+        );
+    }
 }
 
 /// A batch its commit does not publish is freed once the batch is over, with no lock of the host's
@@ -4547,8 +4578,8 @@ fn a_labels_progress_is_the_slower_of_its_column_and_redisearch() {
 
 // --- Vector indexes ---
 
-/// A `Building` vector index counts in its label's build, beside a Range column that is further
-/// on. No indexer batch builds it.
+/// A `Building` vector index counts in its label's build, beside a Range column. The label shows
+/// what the build that is furthest behind has read.
 #[test]
 fn a_building_vector_index_counts_in_its_labels_build() {
     let v = ArcStr::from("v");
@@ -4559,24 +4590,426 @@ fn a_building_vector_index_counts_in_its_labels_build() {
         .create_vector_index(EntityType::Node, key.clone(), &options, true);
     create_index_on(&mut g, &label, &v);
     let vector = IndexId::Vector(EntityType::Node, key.clone());
-    assert!(g.indexer_prepare(&vector, 4).is_none());
     let column = IndexId::Column(EntityType::Node, key);
-    assert!(g.indexer_prepare(&column, 4).is_some());
     let field = |ty| Arc::new(Field::new(CString::default(), ty, None));
     let both = vec![field(IndexType::Range), field(IndexType::Vector)];
-    let mut info = IndexInfo {
-        label,
-        pending: 0,
-        progress: 0,
-        total: 0,
-        fields: HashMap::from([(v.clone(), both)]),
-        field_order: vec![v],
-        language: None,
-        stopwords: None,
-        entity_type: String::from("NODE"),
+    let shown = |g: &Graph| {
+        let mut info = IndexInfo {
+            label: label.clone(),
+            pending: 0,
+            progress: 0,
+            total: 0,
+            fields: HashMap::from([(v.clone(), both.clone())]),
+            field_order: vec![v.clone()],
+            language: None,
+            stopwords: None,
+            entity_type: String::from("NODE"),
+        };
+        g.add_native_build(EntityType::Node, &mut info);
+        (info.pending, info.progress, info.total)
     };
-    g.add_native_build(EntityType::Node, &mut info);
-    assert_eq!((info.pending, info.progress, info.total), (2, 0, 6));
+    for (id, budget, expected) in [
+        (&column, 4, (2, 0, 6)),
+        (&vector, 3, (2, 3, 6)),
+        (&column, 4, (1, 3, 6)),
+        (&vector, 3, (0, 0, 0)),
+    ] {
+        assert!(g.indexer_prepare(id, budget).is_some());
+        assert_eq!(shown(&g), expected, "{id:?}");
+    }
+}
+
+/// `count` nodes and `count` relationships, each with a vector of 4 floats, but every tenth, which
+/// has an integer, under a `Building` vector index on each: the two indexes, with the ids each
+/// must hold once built. With this few links and candidates, the rounds alone leave ids that no
+/// link leads to.
+fn vectors_building(count: u64) -> (Arc<TestHost>, [(IndexId, RoaringTreemap); 2]) {
+    let attr = ArcStr::from("embedding");
+    let (mut g, person, nodes) = people_with(&attr, &vec![0; count as usize]);
+    let knows = ArcStr::from("KNOWS");
+    let edges = add_edges(&mut g, &knows, &attr, &nodes, &nodes, 0);
+    let mut random = StdRng::seed_from_u64(1);
+    let options = VectorIndexOptions {
+        dimension: 4,
+        m: Some(2),
+        ef_construction: Some(8),
+        ..VectorIndexOptions::default()
+    };
+    let indexes = [
+        (EntityType::Node, person, nodes),
+        (EntityType::Relationship, knows, edges),
+    ];
+    let indexes = indexes.map(|(entity, label, ids)| {
+        let with_vector = ids.into_iter().filter(|id| id % 10 != 0);
+        let held: RoaringTreemap = with_vector.collect();
+        for id in &held {
+            let floats: [f32; 4] = random.random();
+            let vector = Value::VecF32(SharedVector::new(&floats));
+            match entity {
+                EntityType::Node => set_attr(&mut g, id, &attr, vector),
+                EntityType::Relationship => set_edge_attr(&mut g, id, &attr, vector),
+            }
+        }
+        let key = (label, attr.clone());
+        g.falkordb_index
+            .create_vector_index(entity, key.clone(), &options, true);
+        (IndexId::Vector(entity, key), held)
+    });
+    (TestHost::new(MvccGraph::from_graph(g)), indexes)
+}
+
+/// Start `builder`, and in it a job for each vector index `host`'s published version holds
+/// `Building`.
+fn start_vector_builds(
+    builder: &Arc<Builder>,
+    host: &TestHost,
+    threads: usize,
+) {
+    builder.start(threads);
+    for (id, generation) in host.mvcc.read().vector_indexes_to_build(None) {
+        builder.enqueue(Arc::downgrade(&host.mvcc), id, generation);
+    }
+}
+
+/// A job holds its builder until its last task ends.
+fn wait_for_jobs(builder: &Arc<Builder>) {
+    wait_until("the jobs to end", || Arc::strong_count(builder) == 1);
+}
+
+/// Vector index `id` in `g`: whether it is `Building`, and its version.
+fn vector_index<'graph>(
+    g: &'graph Graph,
+    id: &IndexId,
+) -> Option<(bool, &'graph VectorIndexVersion)> {
+    let IndexId::Vector(entity, key) = id else {
+        return None;
+    };
+    let entry = VectorIndexVersion::entry(&g.falkordb_index, &(*entity, key.clone()))?;
+    Some((entry.is_building(), &entry.index))
+}
+
+/// The ids that links lead to from main's entry point, itself included.
+fn reached(main: &VectorSearchGraph) -> RoaringTreemap {
+    let mut left: Vec<u64> = main.entry_point().into_iter().collect();
+    let mut reached = RoaringTreemap::new();
+    while let Some(id) = left.pop() {
+        if reached.insert(id) {
+            left.extend(main.links(id).expect("a record").iter());
+        }
+    }
+    reached
+}
+
+/// Constraint 18, L1 and L5: a vector index builds in batches, on nodes and on relationships. Once
+/// built it holds exactly the entities with a vector, a search can reach each of them, and it is
+/// the same on one thread and on four. The graph's data version stays.
+#[test]
+fn a_vector_index_builds_in_batches_the_same_on_any_number_of_threads() {
+    // The last rounds are more than one task each.
+    let (host, indexes) = vectors_building(1_200);
+    let start = host.mvcc.read();
+    let built = [1, 4].map(|threads| {
+        let host = TestHost::new(MvccGraph::from_graph(start.new_build_version()));
+        let builder = builder_on(&host, Sizing::fixed(500));
+        start_vector_builds(&builder, &host, threads);
+        wait_for_jobs(&builder);
+        assert!(host.warnings.lock().is_empty());
+        host.mvcc.read()
+    });
+    for (id, held) in &indexes {
+        let mains = built.each_ref().map(|g| {
+            let (building, index) = vector_index(g, id).unwrap();
+            assert!(!building);
+            assert_eq!(g.version, start.version, "a build changes no data");
+            assert_eq!(index.held_ids(), *held);
+            let main = &index.main;
+            assert_eq!(reached(main), *held);
+            let links = |id| main.links(id).map(|links| links.iter().collect::<Vec<_>>());
+            let lists: Vec<_> = held.iter().map(links).collect();
+            (main.entry_point(), lists)
+        });
+        assert_eq!(mains[0], mains[1], "{id:?}");
+    }
+}
+
+/// Constraint 11: writers write while a vector index builds, each into a newer graph, before a
+/// batch reads their entities, while it reads, and after. Once built, the index holds exactly the
+/// entities with a vector, and main has nothing for those written before their batch read them.
+#[test]
+fn a_vector_build_and_the_writers_beside_it_keep_out_of_each_others_way() -> TestResult {
+    let attr = ArcStr::from("embedding");
+    let (host, indexes) = vectors_building(250);
+    for (id, mut held) in indexes {
+        let IndexId::Vector(entity, key) = id.clone() else {
+            unreachable!()
+        };
+        // What a writer that drops the vectors of `dropped`, and gives those of `set` a new one,
+        // leaves in the index.
+        let entries = |dropped: &[u64], set: &[u64]| -> TestResult<VectorSearchGraph> {
+            let mut own = VectorSearchGraph::new(2);
+            own.insert_tombstones(&dropped.iter().copied().collect());
+            for &id in set {
+                own.insert_record(id, &[])?;
+            }
+            Ok(own)
+        };
+        // That writer's work, `own` being its entries.
+        let (attr, name, embedding) = (attr.clone(), (entity, key), attr.clone());
+        let write = move |g: &mut Graph, dropped: &[u64], set: &[u64], own: VectorSearchGraph| {
+            let new = Value::VecF32(SharedVector::new(&[0.5; 4]));
+            for (ids, value) in [(dropped, &Value::Null), (set, &new)] {
+                for &id in ids {
+                    match entity {
+                        EntityType::Node => set_attr(g, id, &attr, value.clone()),
+                        EntityType::Relationship => set_edge_attr(g, id, &attr, value.clone()),
+                    }
+                }
+            }
+            let entry = VectorIndexVersion::entry_mut(&mut g.falkordb_index, &name);
+            entry.unwrap().index.push_unfolded(own);
+        };
+        let builder = builder_on(&host, Sizing::fixed(100));
+        let generation = generation_of(&host, &id);
+        let graph = Arc::downgrade(&host.mvcc);
+        let mut job = Job::new(Arc::clone(&builder), graph, id.clone(), generation);
+        assert_eq!(job.step(), Step::More);
+        // Main loses most of its records, and its entry point: the next batches link around them.
+        let read = host.mvcc.read();
+        let main = &vector_index(&read, &id).unwrap().1.main;
+        let entry_point = main.entry_point().unwrap();
+        let (kept, mut dropped): (Vec<u64>, Vec<u64>) = main
+            .record_ids()
+            .partition(|&id| id % 3 == 0 && id != entry_point);
+        // These are not read yet. 110 had no vector.
+        dropped.push(201);
+        let set = [kept[0], 110, 202];
+        let own = entries(&dropped, &set)?;
+        host.write(|g| write(g, &dropped, &set, own));
+        let (writer, late) = (Arc::downgrade(&host), write.clone());
+        let (drop_late, set_late) = ([kept[1], 101, 203], [kept[2], 120, 204]);
+        let own = entries(&drop_late, &set_late)?;
+        *builder.while_reading.lock() = Some(Box::new(move |_| {
+            let host = writer.upgrade().unwrap();
+            host.write(|g| late(g, &drop_late, &set_late, own));
+        }));
+        assert_eq!(job.step(), Step::More);
+        // The last batch is too small for its rounds to choose an entry point.
+        let read = host.mvcc.read();
+        let main = &vector_index(&read, &id).unwrap().1.main;
+        let entry_point = main.entry_point().unwrap();
+        let mut others = [kept[3], 102, kept[4], 103, 104].to_vec();
+        others.retain(|&id| id != entry_point);
+        let drop_last = [entry_point, others[0], others[1]];
+        let own = entries(&drop_last, &others[2..4])?;
+        host.write(|g| write(g, &drop_last, &others[2..4], own));
+        assert_eq!(job.step(), Step::Done);
+        assert_eq!(*host.warnings.lock(), [] as [String; 0]);
+
+        for dropped in [&dropped[..], &drop_late, &drop_last] {
+            held -= dropped.iter().copied().collect::<RoaringTreemap>();
+        }
+        held |= RoaringTreemap::from([110, 120]);
+        let g = host.mvcc.read();
+        let (building, index) = vector_index(&g, &id).unwrap();
+        assert!(!building);
+        assert_eq!(index.held_ids(), held, "{id:?}");
+        let main = &index.main;
+        for id in [dropped[0], kept[0], kept[1], 101] {
+            assert!(main.entry(id).is_some(), "{id}");
+        }
+        for id in [201, 110, 202, 203, 204, 120] {
+            assert!(main.entry(id).is_none(), "{id}");
+        }
+        // What only main has is reached, from the live record closest to their mean.
+        let newer: Vec<_> = index.graphs_not_in_main().collect();
+        let live = main.record_ids();
+        let live: RoaringTreemap = live
+            .filter(|&id| newer.iter().all(|graph| graph.entry(id).is_none()))
+            .collect();
+        assert!((live.clone() - reached(main)).is_empty(), "{id:?}");
+        let vector = |id| match entity {
+            EntityType::Node => g.get_node_attribute(NodeId::from(id), &embedding),
+            EntityType::Relationship => {
+                g.get_relationship_attribute(RelationshipId::from(id), &embedding)
+            }
+        };
+        let vectors: Vec<(u64, Vec<f32>)> = live
+            .iter()
+            .map(|id| match vector(id) {
+                Some(Value::VecF32(vector)) => (id, vector.to_vec()),
+                other => panic!("{id}: {other:?}"),
+            })
+            .collect();
+        let mean = [0, 1, 2, 3].map(|at| {
+            let sum: f32 = vectors.iter().map(|(_, vector)| vector[at]).sum();
+            sum / vectors.len() as f32
+        });
+        let distance = |vector: &[f32]| -> f32 {
+            let squares = vector.iter().zip(mean).map(|(x, mean)| (x - mean).powi(2));
+            squares.sum()
+        };
+        let closest = vectors
+            .iter()
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)));
+        assert_eq!(main.entry_point(), closest.map(|&(id, _)| id), "{id:?}");
+    }
+    Ok(())
+}
+
+/// Constraints 11 and 13: a batch whose index was dropped, or dropped and created again, publishes
+/// nothing, whether that happens in the middle of its rounds or as it is about to publish. In the
+/// middle, no other round starts.
+#[test]
+fn a_vector_batch_nobody_wants_publishes_nothing() {
+    for (create_again, at_publish) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (host, [(id, _), (other, _)]) = vectors_building(600);
+        let IndexId::Vector(entity, key) = id.clone() else {
+            unreachable!()
+        };
+        let builder = builder_on(&host, Sizing::fixed(1_000));
+        let generation = generation_of(&host, &id);
+        let graph = Arc::downgrade(&host.mvcc);
+        let mut job = Job::new(Arc::clone(&builder), graph, id.clone(), generation);
+        let change = move |mvcc: &Arc<MvccGraph>| {
+            commit_write(mvcc, |g| {
+                let (label, attributes) = (&key.0, std::slice::from_ref(&key.1));
+                let index = &mut g.falkordb_index;
+                index.drop_index(&IndexType::Vector, entity, label, attributes);
+                if create_again {
+                    let options = VectorIndexOptions::default();
+                    index.create_vector_index(entity, key.clone(), &options, true);
+                }
+            });
+        };
+        let rounds = Arc::new(AtomicUsize::new(0));
+        if at_publish {
+            host.before_publish(change);
+        } else {
+            let (rounds, changed) = (Arc::clone(&rounds), Arc::downgrade(&host));
+            *builder.before_wanted.lock() = Some(Arc::new(move || {
+                if rounds.fetch_add(1, Ordering::SeqCst) == 20 {
+                    let host = changed.upgrade().unwrap();
+                    let _global = host.local.lock();
+                    change(&host.mvcc);
+                }
+            }));
+        }
+        let case = format!("created again: {create_again}, at publish: {at_publish}");
+        // The step looks at the published version again only if it published or was refused.
+        assert_eq!(job.step(), Step::Cancelled, "{case}");
+
+        let g = host.mvcc.read();
+        let index = vector_index(&g, &id);
+        assert_eq!(index.is_some(), create_again, "{case}");
+        if let Some((building, index)) = index {
+            assert!(building && index.held_ids().is_empty(), "{case}");
+            assert_ne!(generation_of(&host, &id), generation, "{case}");
+        }
+        assert!(vector_index(&g, &other).unwrap().0, "{case}");
+        assert!(host.warnings.lock().is_empty(), "{case}");
+        // The round that made the change is the last.
+        let expected = if at_publish { 0 } else { 21 };
+        assert_eq!(rounds.load(Ordering::SeqCst), expected, "{case}");
+    }
+}
+
+/// A batch stops at its next round once its graph was deleted, or its builder was stopped.
+#[test]
+fn a_vector_batch_of_a_deleted_graph_or_a_stopped_builder_stops() {
+    let (host, [(id, _), _]) = vectors_building(600);
+    for stop in [false, true] {
+        let mvcc = MvccGraph::from_graph(host.mvcc.read().new_build_version());
+        let generation = generation_of(&host, &id);
+        let builder = builder_on(&host, Sizing::fixed(1_000));
+        let graph = Arc::downgrade(&mvcc);
+        let mut job = Job::new(Arc::clone(&builder), graph, id.clone(), generation);
+        let (graph, rounds) = (parking_lot::Mutex::new(Some(mvcc)), AtomicUsize::new(0));
+        let rounds = Arc::new((graph, rounds));
+        let (asked, stopped) = (Arc::clone(&rounds), Arc::downgrade(&builder));
+        *builder.before_wanted.lock() = Some(Arc::new(move || {
+            if asked.1.fetch_add(1, Ordering::SeqCst) != 20 {
+            } else if stop {
+                stopped.upgrade().unwrap().stop_within(Duration::ZERO);
+            } else {
+                drop(asked.0.lock().take());
+            }
+        }));
+        assert_eq!(job.step(), Step::Cancelled, "stopped: {stop}");
+        assert_eq!(rounds.1.load(Ordering::SeqCst), 21, "stopped: {stop}");
+    }
+}
+
+/// A vector index's batch that meets another index's keeps it: only its own index goes into the
+/// version published meanwhile.
+#[test]
+fn batches_of_two_vector_indexes_keep_each_other() {
+    let (host, [(first, _), (second, _)]) = vectors_building(300);
+    let builder = builder_on(&host, Sizing::fixed(100));
+    let (graph, generation) = (Arc::downgrade(&host.mvcc), generation_of(&host, &first));
+    let mut job = Job::new(Arc::clone(&builder), graph, first.clone(), generation);
+    let mut other = job_on(&host, &second, Sizing::fixed(100));
+    *builder.while_reading.lock() = Some(Box::new(move |_| {
+        assert_eq!(other.step(), Step::More);
+    }));
+    assert_eq!(job.step(), Step::More);
+    let g = host.mvcc.read();
+    for id in [first, second] {
+        assert_eq!(g.index_build_read(&id), Some(100), "{id:?}");
+        let (_, index) = vector_index(&g, &id).unwrap();
+        assert_eq!(index.held_ids().len(), 90, "{id:?}");
+    }
+}
+
+/// A batch that cannot be made publishes nothing and says so once: the index stays `Building` with
+/// what it had, and the warning names it, with why and what to do. Here main has too little room
+/// for the links of the index's M.
+#[test]
+fn a_vector_batch_that_cannot_be_made_ends_the_build() {
+    let (host, [_, (id, _)]) = vectors_building(100);
+    let IndexId::Vector(entity, key) = id.clone() else {
+        unreachable!()
+    };
+    host.write(|g| {
+        let entry = VectorIndexVersion::entry_mut(&mut g.falkordb_index, &(entity, key));
+        entry.unwrap().index.main = Arc::new(VectorSearchGraph::new(1));
+    });
+    let before = host.mvcc.read();
+    assert_eq!(
+        job_on(&host, &id, Sizing::fixed(1_000)).step(),
+        Step::Failed
+    );
+    assert!(Arc::ptr_eq(&before, &host.mvcc.read()));
+    let warnings = host.warnings.lock();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    for part in [
+        "KNOWS",
+        "embedding",
+        "links are too many for id",
+        "Drop it and create it again",
+    ] {
+        assert!(warnings[0].contains(part), "{warnings:?}");
+    }
+}
+
+/// A writer that forked before a build ended takes the write lock and commits after it: the index
+/// stays built.
+#[test]
+fn a_writer_from_before_a_vector_build_ended_keeps_the_built_index() -> TestResult {
+    let (host, indexes) = vectors_building(100);
+    let mut fork = host.mvcc.fork();
+    let builder = builder_on(&host, Sizing::fixed(1));
+    start_vector_builds(&builder, &host, 1);
+    wait_for_jobs(&builder);
+    set_attr(&mut fork, 1, &ArcStr::from("age"), Value::Int(1));
+    escalate(&host.mvcc, &mut fork)?;
+    host.mvcc.commit(fork)?;
+    let g = host.mvcc.read();
+    for (id, held) in &indexes {
+        let (building, index) = vector_index(&g, id).unwrap();
+        assert!(!building, "{id:?}");
+        assert_eq!(index.held_ids(), *held);
+    }
+    Ok(())
 }
 
 /// Under the feature a vector index takes a Range index's route, on nodes and on relationships, for

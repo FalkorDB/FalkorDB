@@ -111,13 +111,18 @@ impl MvccGraph {
         Self::from_graph(Graph::new(n, e, cache_size, 0, name))
     }
 
-    /// Create an `MvccGraph` from an already-constructed `Graph`.
-    /// Used by the RDB load path.
+    /// Create an `MvccGraph` from an already-constructed `Graph`. No commit published it, so what a
+    /// commit does for the version it publishes happens here: the indexers get the graph, and the
+    /// builder starts the builds a load left to do.
     #[must_use]
     pub fn from_graph(graph: Graph) -> Arc<Self> {
-        Arc::new(Self {
+        let mvcc = Arc::new(Self {
             graph: ArcSwap::from_pointee(graph),
-        })
+        });
+        let version = mvcc.read();
+        version.set_indexer_graph(Arc::clone(&version));
+        online_build::enqueue_loaded(&mvcc);
+        mvcc
     }
 
     /// The published version. Takes no lock.
@@ -250,7 +255,7 @@ impl MvccGraph {
 
     /// Commit an indexer batch. `prepared` is a build version of a published one
     /// ([`Graph::new_build_version`]) with `batch` already applied
-    /// ([`Graph::indexer_prepare`]), made with no lock held. How it goes in depends on what
+    /// ([`Graph::indexer_prepare_with`]), made with no lock held. How it goes in depends on what
     /// committed since ([`Graph::indexer_fit`]):
     /// - nothing: `prepared` is published as it is;
     /// - only other indexes' batches: `batch`'s index is put into a new build version of the
