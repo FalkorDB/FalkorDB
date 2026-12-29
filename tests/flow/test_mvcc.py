@@ -150,8 +150,12 @@ def can_spawn():
             and os.path.exists(server_binary()) and os.path.exists(module_path()))
 
 
+# CI's `test` job sets MVCC_OWN_SERVERS=1: these tests must run there, on the
+# release build, so a server or module it cannot find fails them instead of
+# skipping them.
 needs_own_server = pytest.mark.skipif(
-    not can_spawn(), reason="starts servers of its own: needs a local server binary and module")
+    not can_spawn() and not os.getenv("MVCC_OWN_SERVERS"),
+    reason="starts servers of its own: needs a local server binary and module")
 
 
 def free_port():

@@ -288,6 +288,15 @@ jobs:
         run: |
           . /data/venv/bin/activate
           RELEASE=1 pytest tests/tck/test_tck.py -s
+      # The MVCC tests that start servers of their own (snapshot/reload, replica)
+      # skip where the server is a container, as in the image cells, so the
+      # release build runs them here. MVCC_OWN_SERVERS=1 makes a server they
+      # cannot start a failure, not a skip.
+      - name: Run the MVCC tests on servers of their own
+        if: ${{ !cancelled() }}
+        run: |
+          . /data/venv/bin/activate
+          RELEASE=1 VERBOSE=0 MVCC_OWN_SERVERS=1 TEST=tests/flow/test_mvcc.py:testMvccOwnServers ./flow.sh
   # Release flavour. The vehicle is the whole difference between the events: a
   # fork pull request tests the binary it just built; a same-repo pull request
   # and the queue test the images (image-valkey, image-redis below). Same file
