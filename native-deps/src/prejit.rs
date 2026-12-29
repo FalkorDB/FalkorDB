@@ -134,16 +134,6 @@ fn workload() -> Vec<Step> {
                 "prejit_harvest",
             ],
         ),
-        (
-            "pytest e2e + functions",
-            "pytest",
-            vec!["tests/test_e2e.py", "tests/test_functions.py", "-vv"],
-        ),
-        (
-            "pytest mvcc + concurrency",
-            "pytest",
-            vec!["tests/test_mvcc.py", "tests/test_concurrency.py", "-vv"],
-        ),
         ("TCK", "pytest", vec!["tests/tck/test_tck.py", "-s"]),
         // Includes test_harmonic_centrality.py, whose tiny and 200-node graphs
         // are the only source of LAGraph's HLL dot4 kernels.
