@@ -21,6 +21,12 @@ class testIndexUpdatesFlow(FlowTestsBase):
         cls.populate_graph()
         cls.build_indices()
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("index_lifecycle_checked")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     @classmethod
     def new_node(cls):
         return Node(labels = labels[node_ctr % 2],
@@ -702,6 +708,73 @@ class testIndexUpdatesFlow(FlowTestsBase):
         expected = outcome('array_operand_truth', False)
         assert "Type mismatch" in str(expected)
         assert outcome('array_operand_index', True) == expected
+
+    # Index creation and node mutations over 100000 nodes, checking node IDs and plan step counts. Every query goes through common.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+    def test_index(self):
+        res = query(self.checked_graph,
+            "UNWIND range(1, 100000) AS x CREATE (n:Node {vi: x, vs: tostring(x)})",
+            write=True,
+        )
+        assert res.nodes_created == 100000
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 5}) RETURN n")
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 5, "vs": "5"})]
+        ]
+
+        query(self.checked_graph, "CREATE INDEX FOR (n:Node) ON (n.vi, n.vs)", write=True)
+
+        wait_for_indices_to_sync(self.checked_graph)
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 5}) RETURN n", steps=2)
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 5, "vs": "5"})]
+        ]
+
+        res = query(self.checked_graph, "MATCH (n:Node {vs: '5'}) RETURN n", steps=2)
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 5, "vs": "5"})]
+        ]
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 5}) SET n.vi = 0", write=True)
+        assert res.properties_set == 1
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 5}) RETURN n")
+        assert res.result_set == []
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 0}) RETURN n")
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 0, "vs": "5"})]
+        ]
+
+        query(self.checked_graph, "MATCH (n:Node {vi: 0}) REMOVE n:Node", write=True)
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 0}) RETURN n")
+        assert res.result_set == []
+
+        query(self.checked_graph, "MATCH (n {vi: 0}) SET n:Node", write=True)
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 0}) RETURN n")
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 0, "vs": "5"})]
+        ]
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 0}) DELETE n", write=True)
+        assert res.nodes_deleted == 1
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 0}) RETURN n")
+        assert res.result_set == []
+
+        res = query(self.checked_graph, "CREATE (n:Node {vi: 5, vs: '5'})", write=True)
+        assert res.nodes_created == 1
+
+        res = query(self.checked_graph, "MATCH (n:Node {vi: 5}) RETURN n")
+        assert res.result_set == [
+            [Node(4, labels=["Node"], properties={"vi": 5, "vs": "5"})]
+        ]
+
+        query(self.checked_graph, "DROP INDEX FOR (n:Node) ON (n.vi, n.vs)", write=True)
+
 
 class testNativeOnlyFeedFlow(FlowTestsBase):
     # The native index is the only Range index, so nothing may also feed Range fields to

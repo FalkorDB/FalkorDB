@@ -10,6 +10,12 @@ class testNodeByIDFlow(FlowTestsBase):
         cls.graph = cls.db.select_graph(GRAPH_ID)
         cls.populate_graph()
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("match_node_by_id")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     @classmethod
     def populate_graph(cls):
         # Create entities
@@ -496,3 +502,16 @@ class testNodeByIDFlow(FlowTestsBase):
         assert g.query(q).result_set == [[0, 101, 7]]
 
         g.delete()
+
+    # Matching a node by id() against the same match by property. Every query goes through common.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+    def test_match_node_by_id(self):
+        query(self.checked_graph, "UNWIND range(0, 1000) AS x CREATE (n:N {v: x})", write=True)
+
+        q1 = "MATCH (n) WHERE id(n) = 1000 RETURN n.v"
+        q2 = "MATCH (n) WHERE n.v = 1000 RETURN n.v"
+        res1 = query(self.checked_graph, q1)
+        res2 = query(self.checked_graph, q2)
+
+        assert res1.result_set == res2.result_set == [[1000]]
+        assert "NodeByIdSeek" in str(self.checked_graph.explain(q1))
+        assert "NodeByIdSeek" not in str(self.checked_graph.explain(q2))

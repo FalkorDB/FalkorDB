@@ -27,9 +27,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Keep this the same as rust-pr.yml's `env`: rust-cache hashes it into the key of the
+# coverage entry that the pull requests restore.
 env:
   CARGO_TERM_COLOR: always
-  CARGO_FUZZ_VERSION: 0.13.2
 
 jobs:
   check-files:
@@ -216,6 +217,8 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # Not on a version branch: only main's entry can be restored by every ref.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run code coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
@@ -237,14 +240,13 @@ jobs:
             TEST_OBJECTS="$TEST_OBJECTS -object $bin"
           done
           echo "Additional coverage objects: $TEST_OBJECTS"
-          # Snapshot coverage here, before the e2e/TCK suites run below, so
+          # Snapshot coverage here, before the TCK suite runs below, so
           # cargo test's own profraw can be reported as its own Codecov flag
-          # (unit-tests) instead of being indistinguishable from e2e coverage.
+          # (unit-tests) instead of being indistinguishable from TCK coverage.
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov-unit.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov-unit.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov-unit.txt.all
           lcov --ignore-errors unused -r codecov-unit.txt.all -o codecov-unit.txt
           . /data/venv/bin/activate
-          pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
           pytest tests/tck/test_tck.py -s
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov.txt.all
@@ -274,6 +276,9 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # `coverage` saves this key. This job finishes first and compiles no test
+          # dependencies, so an entry from here would lack them.
+          save-if: false
       - name: Build with coverage
         # coverage-dump: GRAPH.DEBUG COVERAGE_DUMP, which coverage-flow calls
         # around each test to keep what each test ran.
@@ -400,10 +405,10 @@ jobs:
           path: ${{ runner.temp }}/flow-lcov
           merge-multiple: true
       - name: Record the coverage
-        uses: FalkorDB/auryn-test-impact@73802441b60f94bba402fc6da5930df55cd0af6a # v1.14.1
+        uses: FalkorDB/auryn-test-impact@08a161a17f3c18303771403d185eb41caa44b826 # v1.16.6
         env:
           FLOW_LCOV_DIR: ${{ runner.temp }}/flow-lcov
         with:
-          auryn-version: "1.15.1"
+          auryn-version: "1.15.5"
           runners: flow
           run-all-above: "0"

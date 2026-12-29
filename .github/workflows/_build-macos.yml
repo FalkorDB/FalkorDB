@@ -308,22 +308,6 @@ jobs:
         if: ${{ !inputs.deps_only }}
         run: cargo test --release -p graph
 
-      - name: E2E and function tests
-        if: ${{ !inputs.deps_only }}
-        env:
-          RELEASE: "1"
-          TARGET: ${{ env.MODULE }}
-          PORT: "26379"
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/venv"
-          . "$RUNNER_TEMP/venv/bin/activate"
-          pip install -q -r tests/requirements.txt
-          for SERVER in valkey redis; do
-            echo "=== $SERVER"
-            FALKORDB_SERVER="$SERVER" pytest tests/test_e2e.py tests/test_functions.py -q -p no:cacheprovider
-          done
-
       - name: Upload falkordb-${{ env.SUFFIX }}.so
         if: ${{ !inputs.deps_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

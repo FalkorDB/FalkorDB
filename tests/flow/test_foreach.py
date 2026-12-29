@@ -9,6 +9,12 @@ class testForeachFlow():
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("foreach_unnamed_slot")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     def clear_graph(self):
         """start from an empty graph; there is none to delete when a test runs alone"""
         if self.db.connection.exists(GRAPH_ID):
@@ -779,3 +785,12 @@ class testForeachFlow():
         self.get_res_and_assertEquals(
             "MATCH (b:B) RETURN b.v, b.filtered ORDER BY b.v",
             [[1, None], [2, 1]])
+
+    # FOREACH slot naming, checked through common.query_exception.
+    def test_foreach_slot_of_an_unnamed_entity_cannot_be_named(self):
+        """The slot a FOREACH keeps for an unnamed entity it created is not a name
+        a query can spell."""
+        query_exception(self.checked_graph,
+            "FOREACH (i IN [] | CREATE ()) WITH _foreach_0_1 AS n RETURN n",
+            "not defined",
+        )

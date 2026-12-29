@@ -25,9 +25,10 @@ concurrency:
   # Never cancel a queue entry: a cancelled run reports nothing at all.
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
+# rust-cache hashes every CARGO* variable into its key: keep this the same as the `env` of
+# rust-deps-cache.yml and rust-push.yml, which save the entries the jobs here restore.
 env:
   CARGO_TERM_COLOR: always
-  CARGO_FUZZ_VERSION: 0.13.2
 
 permissions:
   contents: read
@@ -413,6 +414,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "clippy"
+          # Saved only on main (rust-deps-cache.yml), where every ref can restore it.
+          save-if: false
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
@@ -455,6 +458,8 @@ jobs:
           # Not lint's: a cache restored on an exact key is not saved again, and lint also
           # checks the fuzz crates.
           shared-key: "vector-index-clippy"
+          # Saved only on main (rust-deps-cache.yml), where every ref can restore it.
+          save-if: false
       - name: The root crate's feature turns on graph's
         # The module is built with the root crate's feature; a module built with only graph's
         # once left the root's part of a gated path out.
@@ -485,6 +490,8 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # Saved only on main (rust-push.yml), where every ref can restore it.
+          save-if: false
       - name: Run code coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
@@ -506,14 +513,13 @@ jobs:
             TEST_OBJECTS="$TEST_OBJECTS -object $bin"
           done
           echo "Additional coverage objects: $TEST_OBJECTS"
-          # Snapshot coverage here, before the e2e/TCK suites run below, so
+          # Snapshot coverage here, before the TCK suite runs below, so
           # cargo test's own profraw can be reported as its own Codecov flag
-          # (unit-tests) instead of being indistinguishable from e2e coverage.
+          # (unit-tests) instead of being indistinguishable from TCK coverage.
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov-unit.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov-unit.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov-unit.txt.all
           lcov --ignore-errors unused -r codecov-unit.txt.all -o codecov-unit.txt
           . /data/venv/bin/activate
-          pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
           pytest tests/tck/test_tck.py -s
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov.txt.all
@@ -552,6 +558,8 @@ jobs:
       - check-files
       - docker
     if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    env:
+      CARGO_FUZZ_VERSION: 0.13.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -846,6 +854,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      actions: read     # the job-times report lists this run's jobs and reads their logs
+      id-token: write   # Auryn telemetry: an OIDC token proves the repository and run
     needs:
       - check-files
       - docker
@@ -906,3 +918,24 @@ jobs:
                    | all(.value.result == "success"))
             end
           ' > /dev/null
+
+      # Telemetry (opt-in, beta): the run's flow-test job times, so the dashboard
+      # measures the CI time saved from the jobs as they ran
+      # (https://tia-telemetry.falkordb.com). It lists this run attempt's jobs
+      # with GitHub's API and sends only the flow jobs' families, split, times,
+      # conclusions and how many tests each ran, never a test name. The flow
+      # jobs: coverage-flow, release-flow(-svc) and a-sanitizer-flow(-svc), as
+      # on the dashboard's imported runs; not the Redis leg (image-redis),
+      # which a pull request runs only when labelled. A pull request only: the
+      # merge queue also builds every image and runs the Redis leg, so its runs
+      # are not the baseline a pull request's are compared with. After the
+      # assertion, and whatever it says: never fails the gate (no permission or
+      # an API failure sends nothing; a fork's pull request gets no OIDC token).
+      - name: Report the flow jobs' times (Auryn)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: FalkorDB/auryn-test-impact/report@08a161a17f3c18303771403d185eb41caa44b826 # v1.16.6
+        with:
+          telemetry: dashboard
+          telemetry-public: "true"
+          test-jobs: '^(?!ci-pipeline / image-redis\b).* / (coverage|release|a-sanitizer)-flow(-svc)?\b'
