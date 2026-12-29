@@ -3,7 +3,9 @@ from common import *
 from infra.env import uses_existing_service
 from time import sleep
 
-GRAPH_ID = "divergence_report"
+# With a `%`: every line of the report names the graph, and the logger reads the
+# whole message as a printf format.
+GRAPH_ID = "divergence_report_50%d"
 
 # What the replica logs for a refused payload, one message per line of the
 # report (src/divergence_guard.rs); group 1 is the line.
@@ -174,11 +176,11 @@ class testDivergenceReport(FlowTestsBase):
         assert replica.ro_query("MATCH (n) RETURN count(n)").result_set[0][0] == 1
 
         blob = self._report(graph, replica_con, "RogueShape",
-                            "CREATE (:Diverges {marker: 'find me', n: 42})")
+                            "CREATE (:Diverges {marker: 'find 50%d me', n: 42})")
 
         # What it says: the record rendering is the half a reader compares
         # against the query that ran on the master.
-        self._assert_record(blob, "CreateNode", "find me", "42")
+        self._assert_record(blob, "CreateNode", "find 50%d me", "42")
 
         # What arrived: the bytes are the half that still works when the
         # decoding is the thing that is wrong.
@@ -191,7 +193,13 @@ class testDivergenceReport(FlowTestsBase):
 
         # And the guard still did its job: the report is an addition to the
         # resync, not a replacement for it.
-        assert "Forced full resync" in self._replica_log()
+        log = self._replica_log()
+        assert "Forced full resync" in log
+
+        # Each of its lines names the graph as it is, `%` included.
+        assert f"diverged from master applying GRAPH.EFFECT on graph '{GRAPH_ID}'" in log
+        assert f"Diverged payload on '{GRAPH_ID}': " in blob
+        assert f"after divergence detected on graph '{GRAPH_ID}'" in log
 
     # ------------------------------------------------------------------
     # One record kind each. Every kind renders through the same `{record:?}`,

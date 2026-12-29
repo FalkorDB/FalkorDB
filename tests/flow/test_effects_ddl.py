@@ -480,7 +480,9 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
     `GRAPH.CONSTRAINT CREATE` answers `Constraint already exists` from then on.
     """
 
-    GRAPH_ID = "effects_settling_races"
+    # With a `%`: the settling thread names the graph in the log, and the logger
+    # reads the whole message as a printf format.
+    GRAPH_ID = "effects_settling_races_50%d"
 
     N = 1_000_000
     PROPS = ('a', 'b', 'c')
@@ -520,11 +522,26 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
 
         # Inside the validation window, so the escalation at the end of it is the
         # call that gets refused.
-        self.master.execute_command("CLIENT", "PAUSE", 3000, "WRITE")
-        assert self.constraint_rows(self.master_graph, 'Huge') == [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'UNDER CONSTRUCTION']], "the pause must land while the constraint is still building"
+        self.master.execute_command("CLIENT", "PAUSE", 60_000, "WRITE")
+        try:
+            assert self.constraint_rows(self.master_graph, 'Huge') == [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'UNDER CONSTRUCTION']], "the pause must land while the constraint is still building"
 
-        # It waits the window out and settles. The timeout is well past the 3s
-        # pause, so a failure here means it gave up rather than that it was slow.
+            # Lifted once the refusal is in the log, which names the graph as it
+            # is: how long validation takes depends on the machine.
+            refusal = f"constraint announcement on graph '{self.GRAPH_ID}' is deferred".encode()
+            if self.replica_log_count(refusal) is None:
+                time.sleep(3)  # this mode's log is not readable
+            else:
+                deadline = time.time() + 50
+                while self.replica_log_count(refusal) == 0 and time.time() < deadline:
+                    time.sleep(0.05)
+                assert self.replica_log_count(refusal) == 1
+        finally:
+            self.master.execute_command("CLIENT", "UNPAUSE")
+
+        # The next attempt settles it. The timeout is well past the time between
+        # two attempts, so a failure here means it gave up rather than that it
+        # was slow.
         settled = self.wait_for_constraint_settled(self.master_graph, 'Huge')
         assert settled == [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'OPERATIONAL']]
 
