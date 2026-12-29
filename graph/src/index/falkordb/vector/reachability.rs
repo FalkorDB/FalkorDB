@@ -4,7 +4,8 @@
 //! A search starts at the entry point and follows links, so it can only find records that links
 //! lead to. After a merge's inserts, some records may have no such path. For example, records with
 //! identical vectors can end up linked only to each other: each has an incoming link, but no link
-//! enters the group from outside. [`connect`] settles the entry point, then adds the missing links.
+//! enters the group from outside. [`GraphWriter::connect`] settles the entry point, then adds the
+//! missing links.
 //!
 //! Terms used in this file:
 //! - **main'**: the new main the merge builds.
@@ -53,54 +54,71 @@ use super::search::Candidate;
 use super::search_graph::for_each_id;
 use crate::graph::attribute_store::AttributeStore;
 
-/// Settles the entry point of main', then adds links until a search from it can reach every live
-/// record. It adds and removes no record. `writer` holds main' once the merge's inserts are done,
-/// and `attributes` holds the vectors of the version the merge reads.
-///
-/// `entry_point_deleted` says whether P, or a graph newer than P, has an entry for main's entry
-/// point. The caller must say, as main' does not show it: its entry point has moved on by now, and
-/// if P wrote the id again, it is live here.
-pub fn connect(
-    writer: &mut GraphWriter,
-    attributes: &AttributeStore,
-    entry_point_deleted: bool,
-) {
-    let mut linker = Linker::new(attributes, writer.options());
-    let live = |writer: &GraphWriter| {
-        let entry_point = writer.graph().entry_point();
-        entry_point.filter(|&id| writer.is_live(id))
-    };
-    if entry_point_deleted || live(writer).is_none() {
-        writer.choose_entry_point(&mut linker);
-    }
-    let Some(entry_point) = live(writer) else {
-        // No live record: nothing to enter by, nothing to link.
-        return;
-    };
-    let mut walk = Walk::new(writer, entry_point);
-    let unmarked = &walk.live - &walk.marked;
-    // First those no live record links to: each needs a link anyway, and may lead to others. Then
-    // the closed groups.
-    for only_stranded in [true, false] {
-        for id in &unmarked {
-            if !walk.marked.contains(id) && (!only_stranded || writer.is_stranded(id)) {
-                let met = near(writer, &mut linker, id);
-                walk.link(writer, id, &met);
+impl GraphWriter {
+    /// Settles the entry point of main', then adds links until a search from it can reach every
+    /// live record. It adds and removes no record. This writer holds main' once the merge's inserts
+    /// are done, and `attributes` holds the vectors of the version the merge reads.
+    ///
+    /// `entry_point_deleted` says whether P, or a graph newer than P, has an entry for main's entry
+    /// point. The caller must say, as main' does not show it: its entry point has moved on by now,
+    /// and if P wrote the id again, it is live here.
+    pub fn connect(
+        &mut self,
+        attributes: &AttributeStore,
+        entry_point_deleted: bool,
+    ) {
+        let mut linker = Linker::new(attributes, self.options());
+        let live = |writer: &Self| {
+            let entry_point = writer.graph().entry_point();
+            entry_point.filter(|&id| writer.is_live(id))
+        };
+        if entry_point_deleted || live(self).is_none() {
+            self.choose_entry_point(&mut linker);
+        }
+        let Some(entry_point) = live(self) else {
+            // No live record: nothing to enter by, nothing to link.
+            return;
+        };
+        let mut walk = Walk::new(self, entry_point);
+        let unmarked = &walk.live - &walk.marked;
+        // First those no live record links to: each needs a link anyway, and may lead to others. Then
+        // the closed groups.
+        for only_stranded in [true, false] {
+            for id in &unmarked {
+                if !walk.marked.contains(id) && (!only_stranded || self.is_stranded(id)) {
+                    let met = self.near(&mut linker, id);
+                    walk.link(self, id, &met);
+                }
             }
         }
     }
-}
 
-/// The live records a search of main' for `id`'s vector expands, the closest first.
-fn near(
-    writer: &GraphWriter,
-    linker: &mut Linker,
-    id: u64,
-) -> Vec<u64> {
-    let vector = linker.vector(id).expect("a live record has a vector");
-    let mut near = linker.expanded(writer.graph(), writer.newer(), vector);
-    near.sort_unstable_by(Candidate::order);
-    near.iter().map(|candidate| candidate.id).collect()
+    /// The live records a search of main' for `id`'s vector expands, the closest first.
+    fn near(
+        &self,
+        linker: &mut Linker,
+        id: u64,
+    ) -> Vec<u64> {
+        let vector = linker.vector(id).expect("a live record has a vector");
+        let mut near = linker.expanded(self.graph(), self.newer(), vector);
+        near.sort_unstable_by(Candidate::order);
+        near.iter().map(|candidate| candidate.id).collect()
+    }
+
+    /// The number that stands for the link at `place` in `host`'s list, as a bit of
+    /// [`Walk::through`]. Each host has `max_links` numbers, one for each place. The walk only
+    /// appends a link or replaces one where it stands, so a link keeps its number.
+    ///
+    /// For an M near 2^63 the product wraps, and two links may share a number. That does no harm:
+    /// the walk looks a link up only in a full list, and no list is ever that long.
+    const fn link_bit(
+        &self,
+        host: u64,
+        place: usize,
+    ) -> u64 {
+        let max_links = self.graph().max_links() as u64;
+        host.wrapping_mul(max_links).wrapping_add(place as u64)
+    }
 }
 
 /// The walk's state. The file's comment defines marked, used and spare.
@@ -112,7 +130,7 @@ struct Walk {
     /// The dead ids it has gone through. All they lead to is marked, and their lists never change,
     /// so each is read once.
     passed: RoaringTreemap,
-    /// The used links, each as its [`link_bit`].
+    /// The used links, each as its [`GraphWriter::link_bit`].
     through: RoaringTreemap,
     /// The last record marked. None of its links is used: a record marked through one would have
     /// been marked later.
@@ -157,7 +175,7 @@ impl Walk {
                         continue;
                     }
                     if self.live.contains(link) {
-                        self.mark(link, link_bit(writer, host, place));
+                        self.mark(link, writer.link_bit(host, place));
                         open.insert(link);
                         continue;
                     }
@@ -166,7 +184,7 @@ impl Walk {
                     }
                     for behind in writer.iter_links(link) {
                         if !self.marked.contains(behind) && self.live.contains(behind) {
-                            self.mark(behind, link_bit(writer, host, place));
+                            self.mark(behind, writer.link_bit(host, place));
                             open.insert(behind);
                         }
                     }
@@ -210,7 +228,7 @@ impl Walk {
             links[place] = id;
             writer.set_links(host, &links);
         }
-        self.mark(id, link_bit(writer, host, place));
+        self.mark(id, writer.link_bit(host, place));
         self.mark_from(writer, id);
     }
 
@@ -223,23 +241,8 @@ impl Walk {
         let places = 0..writer.iter_links(host).count();
         places
             .rev()
-            .find(|&place| !self.through.contains(link_bit(writer, host, place)))
+            .find(|&place| !self.through.contains(writer.link_bit(host, place)))
     }
-}
-
-/// The number that stands for the link at `place` in `host`'s list, as a bit of [`Walk::through`].
-/// Each host has `max_links` numbers, one for each place. The walk only appends a link or replaces
-/// one where it stands, so a link keeps its number.
-///
-/// For an M near 2^63 the product wraps, and two links may share a number. That does no harm: the
-/// walk looks a link up only in a full list, and no list is ever that long.
-const fn link_bit(
-    writer: &GraphWriter,
-    host: u64,
-    place: usize,
-) -> u64 {
-    let max_links = writer.graph().max_links() as u64;
-    host.wrapping_mul(max_links).wrapping_add(place as u64)
 }
 
 #[cfg(test)]
@@ -253,7 +256,6 @@ mod tests {
 
     use super::super::delete_step::{CHUNK, DeleteStep};
     use super::super::linker::WriteOptions;
-    use super::super::rounds::insert_pending;
     use super::super::search::{SearchOptions, search};
     use super::super::search_graph::VectorSearchGraph;
     use super::*;
@@ -422,7 +424,7 @@ mod tests {
             let deleted = rng.random_range(0..2) > 0;
             let mut writer = open();
             stranded += missed(&writer, &attributes).len();
-            connect(&mut writer, &attributes, deleted);
+            writer.connect(&attributes, deleted);
             assert_eq!(missed(&writer, &attributes), [], "seed {seed}");
             let live = |writer: &GraphWriter| {
                 let entry_point = writer.graph().entry_point();
@@ -446,10 +448,10 @@ mod tests {
             }
             gave_up += evicted(&before, &after);
             let mut again = open();
-            connect(&mut again, &attributes, deleted);
+            again.connect(&attributes, deleted);
             assert_eq!(lists(&again), after, "seed {seed}: another run");
             // Nothing is left to do: a second walk changes nothing.
-            connect(&mut writer, &attributes, deleted);
+            writer.connect(&attributes, deleted);
             assert_eq!(lists(&writer), after, "seed {seed}: a second walk");
         }
         assert!(stranded > 1_000 && gave_up > 1_000, "{stranded}, {gave_up}");
@@ -481,7 +483,7 @@ mod tests {
                 writer.insert(&attributes, id);
             }
             stranded.push(missed(&writer, &attributes).len());
-            connect(&mut writer, &attributes, false);
+            writer.connect(&attributes, false);
             assert_eq!(missed(&writer, &attributes), [], "M {m}, {distinct:?}");
         }
         println!("unreachable before the walk, by shape: {stranded:?}");
@@ -509,7 +511,7 @@ mod tests {
                 writer
             };
             let mut main = write(&mut (0..3_000));
-            connect(&mut main, &all, false);
+            main.connect(&all, false);
             let main = main.graph().clone();
             let entry_point = main.entry_point().unwrap();
             // P rewrote 1, 11, 21 and so on up to 591, and added 3,000 to 3,199.
@@ -533,7 +535,7 @@ mod tests {
             let insert = move |next| {
                 let main = GraphWriter::over_main(next, options, &[Arc::new(newer)]);
                 let done = Box::new(move |main| sender.send(main).unwrap());
-                insert_pending(main, pending, merge_attributes, rounds_spawn, done);
+                main.insert_pending(pending, merge_attributes, rounds_spawn, done);
             };
             let main = Arc::new(main);
             step.run(linkers, &spawn, main, attributes.clone(), CHUNK, insert);
@@ -541,7 +543,7 @@ mod tests {
 
             assert!(main.live_ids().eq(vectors.keys().copied()));
             stranded += missed(&main, &attributes).len();
-            connect(&mut main, &attributes, true);
+            main.connect(&attributes, true);
             assert_eq!(missed(&main, &attributes), [], "M {m}");
             assert_eq!(main.graph().entry_point(), middle(&main, &vectors));
         }
@@ -668,7 +670,7 @@ mod tests {
         let (mut writer, attributes) = line(&graph, &[], Some(2));
         writer.insert_tombstone(6);
         let before: usize = lists(&writer).values().map(Vec::len).sum();
-        connect(&mut writer, &attributes, false);
+        writer.connect(&attributes, false);
         assert_eq!(missed(&writer, &attributes), []);
         // Nothing links to 0 either. Each of the two gets one link, from the closest marked record.
         assert_eq!(writer.graph().entry_point(), Some(2));
@@ -683,7 +685,7 @@ mod tests {
         let links: Vec<Vec<u64>> = (0..9).map(|id| vec![(id + 1) % 9, (id + 8) % 9]).collect();
         let graph: Vec<(u64, &[u64])> = (0..).zip(links.iter().map(|links| &links[..])).collect();
         let (mut writer, attributes) = line(&graph, &[], Some(0));
-        connect(&mut writer, &attributes, false);
+        writer.connect(&attributes, false);
         assert_eq!(writer.graph().entry_point(), Some(0));
 
         // Deleting 0 moves the entry point to 0's first link, 1. Then `connect` chooses 4, the
@@ -691,7 +693,7 @@ mod tests {
         let (mut writer, attributes) = line(&graph, &[], Some(0));
         writer.insert_tombstone(0);
         assert_eq!(writer.graph().entry_point(), Some(1));
-        connect(&mut writer, &attributes, true);
+        writer.connect(&attributes, true);
         assert_eq!(writer.graph().entry_point(), Some(4));
         assert_eq!(missed(&writer, &attributes), []);
 
@@ -699,13 +701,13 @@ mod tests {
         let (mut writer, attributes) = line(&graph, &[], Some(0));
         writer.insert_tombstone(0);
         writer.insert(&attributes, 0);
-        connect(&mut writer, &attributes, true);
+        writer.connect(&attributes, true);
         assert_eq!(writer.graph().entry_point(), Some(4));
         assert_eq!(missed(&writer, &attributes), []);
 
         // Main has no entry point: `connect` chooses one.
         let (mut writer, attributes) = line(&graph, &[], None);
-        connect(&mut writer, &attributes, false);
+        writer.connect(&attributes, false);
         assert_eq!(writer.graph().entry_point(), Some(4));
     }
 
@@ -726,7 +728,7 @@ mod tests {
         };
         let mut writer = GraphWriter::over_main(graph, options, &[]);
         assert_eq!(missed(&writer, &attributes), [0, 2, 3, 5, 6, 8]);
-        connect(&mut writer, &attributes, false);
+        writer.connect(&attributes, false);
         assert_eq!(missed(&writer, &attributes), []);
     }
 
@@ -736,7 +738,7 @@ mod tests {
         for (graph, dead) in [(&[][..], &[][..]), (&[(1, &[2][..]), (2, &[])], &[1, 2])] {
             let (mut writer, attributes) = line(graph, dead, None);
             let before = lists(&writer);
-            connect(&mut writer, &attributes, false);
+            writer.connect(&attributes, false);
             assert_eq!(lists(&writer), before);
             assert_eq!(writer.graph().entry_point(), None);
         }

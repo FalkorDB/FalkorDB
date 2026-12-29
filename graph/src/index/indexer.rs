@@ -68,8 +68,6 @@ use parking_lot::Mutex;
 use roaring::RoaringTreemap;
 
 use super::Index;
-#[cfg(feature = "vector-index")]
-use super::falkordb::vector::version;
 use super::redisearch::{SPEC_MAX_FIELD_ID, SPEC_WIDEFIELD_THRESHOLD};
 pub use super::{
     Document, Field, IndexInfo, IndexQuery, IndexResultsIter, IndexType, ScoredIdIter,
@@ -465,7 +463,7 @@ impl Indexer {
         #[cfg(feature = "vector-index")]
         if let (Some(options), [attr, ..]) = (&vector_options, attrs.as_slice()) {
             CString::new(label.as_str()).map_err(|e| e.to_string())?;
-            if version::refuses(options) {
+            if options.is_refused() {
                 return Err(format!("failed to configure vector field 'vector:{attr}'"));
             }
         }

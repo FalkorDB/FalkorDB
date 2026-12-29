@@ -34,79 +34,82 @@ const LEAST_MERGE: u64 = 4_096;
 /// How long P goes with no new input before it is sealed.
 const IDLE: Duration = Duration::from_secs(1);
 
-/// Folds `unfolded`, the oldest frozen graphs of a version, oldest first, into `open`, that
-/// version's open P, and returns the new P. Every id gets the entry folding them one by one, oldest
-/// first, gives; the lists may differ. `newer` are the version's graphs newer than all of
-/// `unfolded`, in any order, and `attributes` its attribute store. The fold's L_build is R,
-/// whatever `options.l_build` says.
-///
-/// One writer takes the whole prefix, as opening one reads the list of every live record of P. It
-/// opens with the prefix's tombstones, so it reads no list they delete. It counts each id's
-/// linkers, and lists them only for the ids whose record in P an insert replaces: only such a
-/// rewrite asks who links to an id. Its newer graphs leave the prefix out: an id of the prefix is live in
-/// P until the fold writes it. Each id's newest entry among `unfolded` is the one folded: a record
-/// that a newer graph of the prefix deletes or rewrites is passed, never inserted.
-///
-/// # Panics
-/// May panic if a live record of `open` or `unfolded` that no graph of `newer` has an entry for
-/// has no vector in `attributes`. In a version, L1 says it has one.
-pub fn fold(
-    open: VectorSearchGraph,
-    unfolded: &[Arc<VectorSearchGraph>],
-    newer: &[Arc<VectorSearchGraph>],
-    attributes: &AttributeStore,
-    options: WriteOptions,
-) -> VectorSearchGraph {
-    let options = WriteOptions {
-        l_build: options.m.saturating_mul(2),
-        ..options
-    };
-    // Each id's newest entry among `unfolded`, newest graph first, as sets. A tombstone hides a
-    // record of its own graph. One set of records a graph, the newest first, as the oldest graph's
-    // records go in first.
-    let mut met = RoaringTreemap::new();
-    let mut tombstones = RoaringTreemap::new();
-    let mut records: Vec<RoaringTreemap> = Vec::with_capacity(unfolded.len());
-    for (index, next) in unfolded.iter().rev().enumerate() {
-        tombstones |= next.tombstones() - &met;
-        met |= next.tombstones();
-        let mut fresh = next.record_set();
-        fresh -= &met;
-        // Only an older graph's records ask for these, and none is older than the oldest.
-        if index + 1 < unfolded.len() {
-            met |= &fresh;
+impl VectorSearchGraph {
+    /// Folds `unfolded`, the oldest frozen graphs of a version, oldest first, into this graph, that
+    /// version's open P, and returns the new P. Every id gets the entry folding them one by one,
+    /// oldest first, gives; the lists may differ. `newer` are the version's graphs newer than all
+    /// of `unfolded`, in any order, and `attributes` its attribute store. The fold's L_build is R,
+    /// whatever `options.l_build` says.
+    ///
+    /// One writer takes the whole prefix, as opening one reads the list of every live record of P.
+    /// It opens with the prefix's tombstones, so it reads no list they delete. It counts each id's
+    /// linkers, and lists them only for the ids whose record in P an insert replaces: only such a
+    /// rewrite asks who links to an id. Its newer graphs leave the prefix out: an id of the prefix
+    /// is live in P until the fold writes it. Each id's newest entry among `unfolded` is the one
+    /// folded: a record that a newer graph of the prefix deletes or rewrites is passed, never
+    /// inserted.
+    ///
+    /// # Panics
+    /// May panic if a live record of this graph or `unfolded` that no graph of `newer` has an entry
+    /// for has no vector in `attributes`. In a version, L1 says it has one.
+    pub fn fold(
+        self,
+        unfolded: &[Arc<Self>],
+        newer: &[Arc<Self>],
+        attributes: &AttributeStore,
+        options: WriteOptions,
+    ) -> Self {
+        let options = WriteOptions {
+            l_build: options.m.saturating_mul(2),
+            ..options
+        };
+        // Each id's newest entry among `unfolded`, newest graph first, as sets. A tombstone hides a
+        // record of its own graph. One set of records a graph, the newest first, as the oldest graph's
+        // records go in first.
+        let mut met = RoaringTreemap::new();
+        let mut tombstones = RoaringTreemap::new();
+        let mut records: Vec<RoaringTreemap> = Vec::with_capacity(unfolded.len());
+        for (index, next) in unfolded.iter().rev().enumerate() {
+            tombstones |= next.tombstones() - &met;
+            met |= next.tombstones();
+            let mut fresh = next.record_set();
+            fresh -= &met;
+            // Only an older graph's records ask for these, and none is older than the oldest.
+            if index + 1 < unfolded.len() {
+                met |= &fresh;
+            }
+            records.push(fresh);
         }
-        records.push(fresh);
+        // The ids a newer graph decides go into P as they are, and only those P has no live record
+        // of. Of the rest, only an insert over a record P has asks who links to the id.
+        let mut decided = RoaringTreemap::new();
+        for graph in newer {
+            decided |= graph.record_set();
+            decided |= graph.tombstones();
+        }
+        let in_p = self.record_set();
+        let mut as_is = RoaringTreemap::new();
+        let mut rewritten = RoaringTreemap::new();
+        for fresh in &mut records {
+            as_is |= &*fresh & &decided;
+            *fresh -= &decided;
+            rewritten |= &*fresh & &in_p;
+        }
+        // A record P has is the one P would be given: it stays, block and all.
+        as_is -= in_p - self.tombstones();
+        let mut writer = GraphWriter::rewriting(self, options, newer, &tombstones, &rewritten);
+        // No insert scores, links or edits these, and each keeps the links P has for it.
+        for_each_id(&as_is, |id| {
+            let links: Vec<u64> =
+                (writer.graph().links(id)).map_or_default(|links| links.iter().collect());
+            writer.insert_as_is(id, &links);
+        });
+        // The oldest graph's records first.
+        for fresh in records.iter().rev() {
+            for_each_id(fresh, |id| writer.insert(attributes, id));
+        }
+        writer.into_graph()
     }
-    // The ids a newer graph decides go into P as they are, and only those P has no live record
-    // of. Of the rest, only an insert over a record P has asks who links to the id.
-    let mut decided = RoaringTreemap::new();
-    for graph in newer {
-        decided |= graph.record_set();
-        decided |= graph.tombstones();
-    }
-    let in_p = open.record_set();
-    let mut as_is = RoaringTreemap::new();
-    let mut rewritten = RoaringTreemap::new();
-    for fresh in &mut records {
-        as_is |= &*fresh & &decided;
-        *fresh -= &decided;
-        rewritten |= &*fresh & &in_p;
-    }
-    // A record P has is the one P would be given: it stays, block and all.
-    as_is -= in_p - open.tombstones();
-    let mut writer = GraphWriter::rewriting(open, options, newer, &tombstones, &rewritten);
-    // No insert scores, links or edits these, and each keeps the links P has for it.
-    for_each_id(&as_is, |id| {
-        let links: Vec<u64> =
-            (writer.graph().links(id)).map_or_default(|links| links.iter().collect());
-        writer.insert_as_is(id, &links);
-    });
-    // The oldest graph's records first.
-    for fresh in records.iter().rev() {
-        for_each_id(fresh, |id| writer.insert(attributes, id));
-    }
-    writer.into_graph()
 }
 
 /// Why the open P is sealed.
@@ -124,7 +127,7 @@ pub enum Seal {
 /// Everything the seal rule reads.
 #[derive(Clone, Copy, Debug)]
 pub struct SealInputs {
-    /// P's entries ([`entries`]).
+    /// P's entries ([`VectorSearchGraph::entry_count`]).
     pub open: u64,
     /// Main's entries.
     pub main: u64,
@@ -136,34 +139,31 @@ pub struct SealInputs {
     pub idle: Duration,
 }
 
-/// Whether the open P is sealed now, and why: the first of [`Seal`]'s triggers that holds. While
-/// the index builds, P is never sealed, and an empty P never is. This is the steady state: the
-/// seal right after the build publishes is not decided here.
-pub const fn seal(inputs: SealInputs) -> Option<Seal> {
-    let SealInputs {
-        open,
-        main,
-        merger_free,
-        building,
-        idle,
-    } = inputs;
-    if building || open == 0 {
-        None
-    // At least 2% of main, exactly: open / main ≥ 1 / 50.
-    } else if merger_free && open >= LEAST_MERGE && open.saturating_mul(50) >= main {
-        Some(Seal::MergerFree)
-    } else if open >= FULL {
-        Some(Seal::Full)
-    } else if idle.as_nanos() >= IDLE.as_nanos() {
-        Some(Seal::Idle)
-    } else {
-        None
+impl SealInputs {
+    /// Whether the open P is sealed now, and why: the first of [`Seal`]'s triggers that holds.
+    /// While the index builds, P is never sealed, and an empty P never is. This is the steady
+    /// state: the seal right after the build publishes is not decided here.
+    pub const fn seal(self) -> Option<Seal> {
+        let Self {
+            open,
+            main,
+            merger_free,
+            building,
+            idle,
+        } = self;
+        if building || open == 0 {
+            None
+        // At least 2% of main, exactly: open / main ≥ 1 / 50.
+        } else if merger_free && open >= LEAST_MERGE && open.saturating_mul(50) >= main {
+            Some(Seal::MergerFree)
+        } else if open >= FULL {
+            Some(Seal::Full)
+        } else if idle.as_nanos() >= IDLE.as_nanos() {
+            Some(Seal::Idle)
+        } else {
+            None
+        }
     }
-}
-
-/// A graph's entries, as the seal rule counts them: one per id, a record or a tombstone.
-pub fn entries(graph: &VectorSearchGraph) -> u64 {
-    graph.record_count() + graph.tombstone_count()
 }
 
 #[cfg(test)]
@@ -277,13 +277,9 @@ mod tests {
             &self,
             unfolded: &[Arc<VectorSearchGraph>],
         ) -> VectorSearchGraph {
-            fold(
-                self.open.clone(),
-                unfolded,
-                &[],
-                &self.attributes,
-                self.options,
-            )
+            self.open
+                .clone()
+                .fold(unfolded, &[], &self.attributes, self.options)
         }
 
         fn fold_next(
@@ -303,13 +299,7 @@ mod tests {
         ) {
             let prefix: Vec<Arc<VectorSearchGraph>> = self.unfolded.drain(..count).collect();
             let open = self.open.clone();
-            let folded = fold(
-                open,
-                &prefix,
-                &self.unfolded,
-                &self.attributes,
-                self.options,
-            );
+            let folded = open.fold(&prefix, &self.unfolded, &self.attributes, self.options);
             let links = |graph: &VectorSearchGraph, id| -> Vec<u64> {
                 graph
                     .links(id)
@@ -429,7 +419,7 @@ mod tests {
                         let count = rng.random_range(1..=version.unfolded.len());
                         version.fold_prefix(count, IDS);
                     }
-                    2 if entries(&version.open) > 0 => {
+                    2 if version.open.entry_count() > 0 => {
                         let open =
                             std::mem::replace(&mut version.open, VectorSearchGraph::new(m as u64));
                         version.sealed.push(open);
@@ -549,13 +539,8 @@ mod tests {
                 l_build,
                 ..version.options
             };
-            fold(
-                open.clone(),
-                slice::from_ref(next),
-                &[],
-                &version.attributes,
-                options,
-            )
+            open.clone()
+                .fold(slice::from_ref(next), &[], &version.attributes, options)
         };
         let mut deleted = open.clone();
         deleted.insert_tombstones(next.tombstones());
@@ -649,8 +634,7 @@ mod tests {
     ) -> VectorSearchGraph {
         let mut open = version.open.clone();
         for graph in graphs {
-            open = fold(
-                open,
+            open = open.fold(
                 slice::from_ref(graph),
                 &[],
                 &version.attributes,
@@ -688,18 +672,14 @@ mod tests {
             [Arc::new(graph)]
         };
         let (attributes, options, published) = (AttributeStore::new(), options(8, 4), open.clone());
-        let folded = fold(
-            open.clone(),
-            &one(1, false),
-            &one(1, true),
-            &attributes,
-            options,
-        );
+        let folded = open
+            .clone()
+            .fold(&one(1, false), &one(1, true), &attributes, options);
         assert_eq!(folded.entry(1), Some(Entry::Record));
         assert_eq!(folded.links(1), Some(Links::Narrow(&[2])));
         let (prefix, newer) = (one(100, false), one(100, true));
         let count = counting_allocator::start();
-        let folded = fold(open, &prefix, &newer, &attributes, options);
+        let folded = open.fold(&prefix, &newer, &attributes, options);
         assert_eq!(count.live_bytes(), 0, "P's record of 100 is written again");
         assert_eq!(folded.links(100), Some(Links::Narrow(&[2])));
         drop(published);
@@ -787,13 +767,7 @@ mod tests {
             let newer = version.unfolded.split_off(1);
             let (open, attributes) = (version.open.clone(), &version.attributes);
             let count = counting_allocator::start();
-            drop(fold(
-                open,
-                &version.unfolded,
-                &newer,
-                attributes,
-                version.options,
-            ));
+            drop(open.fold(&version.unfolded, &newer, attributes, version.options));
             count.allocations()
         };
         let (small, large) = (allocations(1_000, 0), allocations(8_000, 0));
@@ -813,13 +787,14 @@ mod tests {
     fn each_seal_trigger_fires_at_its_boundary() {
         let seal_at = |open, main, merger_free, idle: Duration| {
             let building = false;
-            seal(SealInputs {
+            let inputs = SealInputs {
                 open,
                 main,
                 merger_free,
                 building,
                 idle,
-            })
+            };
+            inputs.seal()
         };
         let none = Duration::ZERO;
         // The merger is free: at least max(2% of main, 4,096). 2% of 204,850 is 4,097, of 250,001 a
@@ -865,14 +840,12 @@ mod tests {
                 building: true,
                 idle,
             };
-            assert_eq!(seal(inputs), None);
-            assert!(
-                seal(SealInputs {
-                    building: false,
-                    ..inputs
-                })
-                .is_some()
-            );
+            assert_eq!(inputs.seal(), None);
+            let steady = SealInputs {
+                building: false,
+                ..inputs
+            };
+            assert!(steady.seal().is_some());
         }
     }
 
@@ -884,6 +857,6 @@ mod tests {
         graph.insert_record(2, &[1]);
         graph.insert_tombstone(2);
         graph.insert_tombstone(3);
-        assert_eq!(entries(&graph), 3);
+        assert_eq!(graph.entry_count(), 3);
     }
 }

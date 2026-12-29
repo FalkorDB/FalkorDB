@@ -34,7 +34,7 @@ use std::sync::Arc;
 use roaring::RoaringTreemap;
 
 use super::linker::{Linker, WriteOptions};
-use super::search_graph::{Links, VectorSearchGraph};
+use super::search_graph::VectorSearchGraph;
 use crate::graph::attribute_store::AttributeStore;
 use crate::index::falkordb::online_build::{Spawn, fan_out};
 
@@ -69,14 +69,6 @@ struct Joins {
     linkers: Box<[u64]>,
 }
 
-/// The ids `id`'s list links to, in order; none if `graph` has no record for `id`.
-fn links(
-    graph: &VectorSearchGraph,
-    id: u64,
-) -> impl Iterator<Item = u64> + '_ {
-    graph.links(id).map(Links::iter).into_iter().flatten()
-}
-
 impl DeleteStep {
     /// The first pass's scan, from `main`'s lists alone (no vector is read): the dead and affected
     /// records, and each dead record's [`Linkers`]. `deleted` holds the ids P deleted or rewrote,
@@ -102,7 +94,7 @@ impl DeleteStep {
         let mut affected = RoaringTreemap::new();
         for id in &kept {
             let before = pairs.len();
-            let dead_links = links(main, id).filter(|&link| deleted.contains(link));
+            let dead_links = main.iter_links(id).filter(|&link| deleted.contains(link));
             pairs.extend(dead_links.map(|link| (link, id)));
             if pairs.len() > before {
                 affected.insert(id);
@@ -148,7 +140,7 @@ impl DeleteStep {
         main: &VectorSearchGraph,
         id: u64,
     ) -> Vec<u64> {
-        links(main, id)
+        main.iter_links(id)
             .filter(|&link| self.can_measure(link))
             .collect()
     }
@@ -205,8 +197,9 @@ impl DeleteStep {
         main: &VectorSearchGraph,
         owner: u64,
     ) -> Vec<u64> {
-        let (dead_links, mut list): (Vec<u64>, Vec<u64>) =
-            links(main, owner).partition(|&id| self.deleted.contains(id));
+        let (dead_links, mut list): (Vec<u64>, Vec<u64>) = main
+            .iter_links(owner)
+            .partition(|&id| self.deleted.contains(id));
         if self.newer.contains(owner) {
             return list;
         }
@@ -266,7 +259,8 @@ impl DeleteStep {
         if next.entry_point().is_none()
             && let Some(old) = main.entry_point()
         {
-            let entry_point = links(main, old)
+            let entry_point = main
+                .iter_links(old)
                 .find(|&id| self.can_measure(id))
                 .or_else(|| next.record_ids().find(|&id| self.can_measure(id)))
                 .or_else(|| next.record_ids().next());
@@ -445,7 +439,7 @@ mod tests {
         graph: &VectorSearchGraph,
         id: u64,
     ) -> Vec<u64> {
-        links(graph, id).collect()
+        graph.iter_links(id).collect()
     }
 
     /// Every record's list, in order, and the entry point.
@@ -492,7 +486,7 @@ mod tests {
         for &id in &dead {
             let links_to = |&of: &u64| !newer.contains(of) && list(main, of).contains(&id);
             let linkers: Vec<u64> = kept.iter().copied().filter(links_to).collect();
-            let links: Vec<u64> = links(main, id).filter(|&link| scored(link)).collect();
+            let links: Vec<u64> = main.iter_links(id).filter(|&link| scored(link)).collect();
             repairs.insert(id, linker.repair_links(&linkers, &links));
         }
         let mut next = main.clone();
@@ -533,7 +527,7 @@ mod tests {
             next.set_links(owner, &new);
         }
         if let Some(old) = main.entry_point().filter(|&id| deleted.contains(id)) {
-            let near = links(main, old).find(|&id| scored(id));
+            let near = main.iter_links(old).find(|&id| scored(id));
             let any = kept.iter().copied().find(|&id| scored(id));
             if let Some(id) = near.or(any).or_else(|| kept.first().copied()) {
                 next.set_entry_point(id);

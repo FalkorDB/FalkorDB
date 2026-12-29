@@ -159,6 +159,14 @@ impl VectorSearchGraph {
         }
     }
 
+    /// [`Self::links`]'s ids, in order; none if `id` has no record.
+    pub fn iter_links(
+        &self,
+        id: u64,
+    ) -> impl Iterator<Item = u64> {
+        self.links(id).into_iter().flat_map(Links::iter)
+    }
+
     /// Makes `id`'s entry a record with these links: any tombstone of it goes, and so do the
     /// links of a record it had.
     pub fn insert_record(
@@ -273,6 +281,11 @@ impl VectorSearchGraph {
     /// The ids with a tombstone, as one set.
     pub const fn tombstones(&self) -> &RoaringTreemap {
         &self.tombstones
+    }
+
+    /// How many ids have an entry here: a record or a tombstone, a deleted record as its tombstone.
+    pub fn entry_count(&self) -> u64 {
+        self.record_count() + self.tombstone_count()
     }
 
     /// How many ids' entry is a record. With [`Self::tombstone_count`], each id counts once.
