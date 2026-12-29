@@ -25,9 +25,10 @@ concurrency:
   # Never cancel a queue entry: a cancelled run reports nothing at all.
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
+# rust-cache hashes every CARGO* variable into its key: keep this the same as the `env` of
+# rust-deps-cache.yml and rust-push.yml, which save the entries the jobs here restore.
 env:
   CARGO_TERM_COLOR: always
-  CARGO_FUZZ_VERSION: 0.13.2
 
 permissions:
   contents: read
@@ -413,9 +414,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "clippy"
-          # A merge-queue ref's cache can only be restored by that same ref, so saving it
-          # only fills the repository's cache quota.
-          save-if: ${{ github.event_name != 'merge_group' }}
+          # Saved only on main (rust-deps-cache.yml), where every ref can restore it.
+          save-if: false
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
@@ -456,9 +456,8 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
-          # A merge-queue ref's cache can only be restored by that same ref, so saving it
-          # only fills the repository's cache quota.
-          save-if: ${{ github.event_name != 'merge_group' }}
+          # Saved only on main (rust-push.yml), where every ref can restore it.
+          save-if: false
       - name: Run code coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
@@ -526,6 +525,8 @@ jobs:
       - check-files
       - docker
     if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    env:
+      CARGO_FUZZ_VERSION: 0.13.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
