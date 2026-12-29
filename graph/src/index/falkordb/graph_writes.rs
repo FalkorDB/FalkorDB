@@ -12,6 +12,10 @@
 //! RediSearch's documents (see [`pending_writes`](super::pending_writes)), so the index changes
 //! once per unit of work and not once per write call.
 //!
+//! A vector index takes part in the same way, with one difference: what is staged for it is only
+//! which entities changed. Applying the changes drops them until #4324, which reads the vectors
+//! the entities have then.
+//!
 //! The graph calls each function **before** it changes anything itself, so the old values,
 //! labels and types are still there to read: the B-tree is keyed by `(value, id)`, so removing an
 //! entry needs its exact value. The buffer is applied after the graph writes, to the same private
@@ -42,7 +46,8 @@ use super::tuples::EncodedTuples;
 use super::versioned::IndexId;
 
 /// What one write call stages, made by [`stage`]: the changes so far, and which label (node) or
-/// type (edge) ids have some column, asked of the index once per id the call touches.
+/// type (edge) ids have some column or vector index, asked of the index once per id the call
+/// touches.
 ///
 /// An entity under no indexed label then costs no attribute reads and no column lookups. Without
 /// it, a graph with one index anywhere pays, for every entity written, a column lookup per
@@ -71,7 +76,8 @@ impl<'g> Staging<'g> {
         }
     }
 
-    /// Whether label or type `id` has some column. An id the schema does not have yet has none.
+    /// Whether label or type `id` has some column or vector index. An id the schema does not have
+    /// yet has none.
     fn indexed(
         &self,
         id: usize,
@@ -143,13 +149,13 @@ impl<'g> Staging<'g> {
 }
 
 /// The changes `body` stages for entities of kind `entity`: none, without running it, when no
-/// column indexes that kind at all. Every write function below is one call of this.
+/// column or vector index is on that kind at all. Every write function below is one call of this.
 fn stage(
     g: &Graph,
     entity: EntityType,
     body: impl FnOnce(&mut Staging<'_>),
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(entity) {
+    if !g.falkordb_index.has_indexes(entity) {
         return IndexChanges::new(entity);
     }
     let mut staging = Staging::new(g, entity);
@@ -187,6 +193,9 @@ pub fn node_attrs_set(
                 };
                 // Hoisted out of the label loop: the old value does not depend on the label.
                 let old = g.get_node_attribute_by_idx(NodeId::from(id), *attr_id);
+                if same_vector(old.as_ref(), new_value) {
+                    continue;
+                }
                 for label_id in &labels {
                     let label = s.name(label_id.0);
                     if let Some(old) = &old {
@@ -230,6 +239,9 @@ pub fn node_rows_set(
                     continue;
                 };
                 let old = g.get_node_attribute_by_idx(NodeId::from(id), attr_id);
+                if same_vector(old.as_ref(), new_value) {
+                    continue;
+                }
                 for label in &labels {
                     if let Some(old) = &old {
                         s.remove(label, attr, old, id);
@@ -462,10 +474,12 @@ fn edge_attrs_set_with(
                 let Some(attr) = g.rel_attr_name(*attr_id) else {
                     continue;
                 };
-                if let Some(old) =
-                    g.get_relationship_attribute_by_idx(RelationshipId::from(id), *attr_id)
-                {
-                    s.remove(type_name, &attr, &old, id);
+                let old = g.get_relationship_attribute_by_idx(RelationshipId::from(id), *attr_id);
+                if same_vector(old.as_ref(), new_value) {
+                    continue;
+                }
+                if let Some(old) = &old {
+                    s.remove(type_name, &attr, old, id);
                 }
                 s.add(type_name, &attr, new_value, id);
             }
@@ -699,6 +713,33 @@ pub fn populate(
 }
 
 // ---- Shared ----
+
+/// Whether a SET of `new` over `old` leaves the vector it had: the same dimension, and the same
+/// bits in every element, so -0.0 over 0.0 is a change. Such a SET costs a vector index nothing,
+/// and a column has no key for a vector, so the SET stages nothing.
+#[cfg(feature = "vector-index")]
+fn same_vector(
+    old: Option<&Value>,
+    new: &Value,
+) -> bool {
+    let (Some(Value::VecF32(old)), Value::VecF32(new)) = (old, new) else {
+        return false;
+    };
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(&**new)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+}
+
+/// Without native vector indexes, a SET stages the same whatever the old vector was.
+#[cfg(not(feature = "vector-index"))]
+const fn same_vector(
+    _old: Option<&Value>,
+    _new: &Value,
+) -> bool {
+    false
+}
 
 /// The node's label ids, reusing `out`'s allocation across nodes.
 ///

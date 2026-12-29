@@ -603,8 +603,8 @@ impl BuildCursor {
 pub struct FalkorDbIndex {
     node_columns: HashMap<IndexKey, IndexEntry<IndexColumn>>,
     edge_columns: HashMap<IndexKey, IndexEntry<IndexColumn>>,
-    /// How many columns each label (node) or type (edge) has, kept beside the column maps so a
-    /// write asks about the labels it touches rather than walking every column.
+    /// How many columns and vector indexes each label (node) or type (edge) has, kept beside their
+    /// maps so a write asks about the labels it touches rather than walking every index.
     node_labels: HashMap<ArcStr, usize>,
     edge_labels: HashMap<ArcStr, usize>,
     /// Indexes created in this version and those before it: the next one's generation.
@@ -647,18 +647,19 @@ impl FalkorDbIndex {
         self.node_columns.is_empty() && self.edge_columns.is_empty()
     }
 
-    /// Whether any column exists for `entity` — the write path's fast path: with none, a hook
-    /// stages nothing and skips the graph reads staging would cost.
+    /// Whether `entity` has any column or vector index — the write path's fast path: with none, a
+    /// hook stages nothing and skips the graph reads staging would cost.
     #[must_use]
-    pub fn has_columns(
+    pub fn has_indexes(
         &self,
         entity: EntityType,
     ) -> bool {
-        !self.columns(entity).is_empty()
+        !self.labels(entity).is_empty()
     }
 
-    /// Whether some column indexes an attribute of label (node) or type (edge) `label`. Lets a
-    /// write skip an entity none of whose labels is indexed without reading its attributes.
+    /// Whether some column or vector index is on an attribute of label (node) or type (edge)
+    /// `label`. Lets a write skip an entity none of whose labels is indexed without reading its
+    /// attributes.
     #[must_use]
     pub fn label_indexed(
         &self,
@@ -810,12 +811,21 @@ impl FalkorDbIndex {
             .remove(&(label.clone(), attr.clone()))
             .is_some()
         {
-            let labels = self.labels_mut(entity);
-            if let Some(count) = labels.get_mut(label) {
-                *count -= 1;
-                if *count == 0 {
-                    labels.remove(label);
-                }
+            self.uncount_label(entity, label);
+        }
+    }
+
+    /// A column or vector index of label or type `label` is gone: one fewer for its label.
+    fn uncount_label(
+        &mut self,
+        entity: EntityType,
+        label: &ArcStr,
+    ) {
+        let labels = self.labels_mut(entity);
+        if let Some(count) = labels.get_mut(label) {
+            *count -= 1;
+            if *count == 0 {
+                labels.remove(label);
             }
         }
     }
@@ -856,7 +866,9 @@ impl FalkorDbIndex {
             IndexType::Vector => {
                 for attr in attrs {
                     let key = (label.clone(), attr.clone());
-                    self.vector_indexes.remove(&(entity, key));
+                    if self.vector_indexes.remove(&(entity, key)).is_some() {
+                        self.uncount_label(entity, label);
+                    }
                 }
             }
             _ => {}
@@ -884,7 +896,10 @@ impl FalkorDbIndex {
             state,
             self.indexes_created,
         );
-        self.vector_indexes.insert((entity, key), entry);
+        let label = key.0.clone();
+        if self.vector_indexes.insert((entity, key), entry).is_none() {
+            *self.labels_mut(entity).entry(label).or_default() += 1;
+        }
     }
 
     /// The column for `(entity, label, attr)`, if one exists. Used by the populate path and tests,
@@ -1046,6 +1061,8 @@ impl FalkorDbIndex {
             writes.drain(EntityType::Relationship),
             &place,
         );
+        // Until #4324 applies them to the vector indexes, the staged vector changes are dropped.
+        writes.vectors.clear();
     }
 
     /// One entity kind's part of [`apply`](Self::apply): each column records its changes as its
@@ -1356,6 +1373,7 @@ mod tests {
     use super::*;
     use crate::entity_type::EntityType::{Node, Relationship};
     use std::iter::once;
+    use std::slice::from_ref;
     use std::sync::Arc;
 
     fn arc(s: &str) -> ArcStr {
@@ -1615,12 +1633,7 @@ mod tests {
         entry.index.main_mut().insert_record(1, &[]);
         let older = idx.clone();
 
-        idx.drop_index(
-            &IndexType::Vector,
-            Node,
-            &key.0,
-            std::slice::from_ref(&key.1),
-        );
+        idx.drop_index(&IndexType::Vector, Node, &key.0, from_ref(&key.1));
         assert_eq!(state(&idx), None);
         create(&mut idx, 8);
         assert_eq!(state(&idx), Some((2, 0, 8)));
@@ -1763,6 +1776,43 @@ mod tests {
         assert!(idx.label_indexed(Node, &label));
         idx.drop_column(Node, &label, &b);
         assert!(!idx.label_indexed(Node, &label));
+    }
+
+    /// The write path's gates count a vector index as they count a column.
+    #[test]
+    fn a_label_is_indexed_while_it_has_a_vector_index() {
+        let key: IndexKey = (arc("L"), arc("a"));
+        let gates = |idx: &FalkorDbIndex| {
+            [Node, Relationship]
+                .map(|kind| (idx.has_indexes(kind), idx.label_indexed(kind, &key.0)))
+        };
+        let none = [(false, false); 2];
+        let mut idx = FalkorDbIndex::new();
+        assert_eq!(gates(&idx), none);
+        let drop = |idx: &mut FalkorDbIndex, entity, ty: IndexType| {
+            idx.drop_index(&ty, entity, &key.0, from_ref(&key.1));
+        };
+        // Whichever of the two indexes on the attribute goes first, the other still counts.
+        for (entity, first, last) in [
+            (Node, IndexType::Range, IndexType::Vector),
+            (Relationship, IndexType::Vector, IndexType::Range),
+        ] {
+            let one = [Node, Relationship].map(|kind| (kind == entity, kind == entity));
+            idx.create_column(entity, &key.0, &key.1);
+            let options = VectorIndexOptions::default();
+            // Created twice, it replaces itself, and counts once.
+            for _ in 0..2 {
+                idx.create_vector_index(entity, key.clone(), &options, false);
+            }
+            assert_eq!(gates(&idx), one);
+            drop(&mut idx, entity, first);
+            assert_eq!(gates(&idx), one);
+            // Dropping an index that is not there changes nothing.
+            drop(&mut idx, entity, first);
+            assert_eq!(gates(&idx), one);
+            drop(&mut idx, entity, last);
+            assert_eq!(gates(&idx), none);
+        }
     }
 
     /// A `Building` index also holds the entities writers changed since its last batch, until a
