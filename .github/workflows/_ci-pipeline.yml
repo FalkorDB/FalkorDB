@@ -128,7 +128,8 @@ jobs:
       # data file, or test_matrix_split.py), and a shared helper at the
       # top of tests/ (conftest.py, record.py...). A changed flow test file is
       # selected by the action itself, and an added or renamed one by "Pick the
-      # scope" below.
+      # scope" below. Auryn itself (1.15.4+) also runs every file for a change
+      # to any other workflow file.
       - name: Changes that need every flow test
         id: paths
         run: |
@@ -159,9 +160,9 @@ jobs:
         id: auryn
         if: ${{ steps.paths.outputs.all != 'true' }}
         continue-on-error: true
-        uses: FalkorDB/auryn-test-impact@73802441b60f94bba402fc6da5930df55cd0af6a # v1.14.1
+        uses: FalkorDB/auryn-test-impact@3dc84674b302b4c834ea3e04da49c14aed74b6bd # v1.16.5
         with:
-          auryn-version: "1.15.1"
+          auryn-version: "1.15.4"
           runners: flow
           run-all-above: "100000"
           comment: "false"
