@@ -949,6 +949,25 @@ class testConcurrentWriteFlow(FlowTestsBase):
         else:
             assert inline_sec < read_sec / 4, "inline write took %.3fs: it waited for the write" % inline_sec
 
+    def _index_ddl_mid_write(self, slow_write, read_sec, *statements):
+        # runs `statements`, index DDL, inline while `slow_write` runs beside the
+        # reads. returns how long they took, once the write is done and the
+        # graph's indexes are built
+        async def run():
+            pool, g = self._async_graph(16)
+            loop = asyncio.get_running_loop()
+            write_task = asyncio.create_task(g.query(slow_write))
+            await asyncio.sleep(min(0.5, read_sec / 3))
+            assert not write_task.done()
+            inline_sec = await loop.run_in_executor(None, self._inline_query, *statements)
+            await write_task
+            await pool.aclose()
+            return inline_sec
+
+        inline_sec = asyncio.run(run())
+        wait_for_indices_to_sync(self.graph)
+        return inline_sec
+
     def test_01_write_runs_beside_long_read(self):
         # a write sent behind a long read returns while the read is still
         # running, and the read answers from the version it started on
@@ -1028,26 +1047,55 @@ class testConcurrentWriteFlow(FlowTestsBase):
                       f"UNWIND range(0, {n}) AS a UNWIND range(0, {n}) AS b "
                       f"WITH a, b WHERE a + b < 0 RETURN count(a)")
 
-        async def run(self):
-            pool, g = self._async_graph(16)
-            loop = asyncio.get_running_loop()
-            write_task = asyncio.create_task(g.query(slow_write))
-            await asyncio.sleep(min(0.5, read_sec / 3))
-            assert not write_task.done()
-            # the (:L) marks the versions from after the index, see _assert_ran_again
-            inline_sec = await loop.run_in_executor(
-                None, self._inline_query,
-                "CREATE FULLTEXT INDEX FOR (x:A) ON (x.name)", "CREATE (:L)")
-            await write_task
-            await pool.aclose()
-            return inline_sec
-
-        inline_sec = asyncio.run(run(self))
+        # the (:L) marks the versions from after the index, see _assert_ran_again
+        inline_sec = self._index_ddl_mid_write(
+            slow_write, read_sec, "CREATE FULLTEXT INDEX FOR (x:A) ON (x.name)", "CREATE (:L)")
         # index DDL takes the write lock, so it waited for the slow write's read lock
         self._assert_ran_again(inline_sec, read_sec, inline_waited=True)
-        wait_for_indices_to_sync(self.graph)
         a = self.graph.ro_query("MATCH (x:A) RETURN count(x)").result_set[0][0]
         found = self.graph.ro_query(
             "CALL db.idx.fulltext.queryNodes('A', 'hello') YIELD node RETURN count(node)")
         assert a == 1
         assert found.result_set[0][0] == 1
+
+    def test_04_vector_index_ddl_mid_write(self):
+        # a write that began before CREATE VECTOR INDEX, or before DROP and a
+        # CREATE with other options, and publishes after them runs again: a KNN on
+        # the new index then finds exactly the nodes that have a vector of its
+        # dimension, the write's own included
+        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
+            return  # with a vector index of RediSearch's, no write runs beside the reads
+
+        def create(dimension, m):
+            return (f"CREATE VECTOR INDEX FOR (x:A) ON (x.e) "
+                    f"OPTIONS {{dimension:{dimension}, similarityFunction:'euclidean', M:{m}}}")
+
+        for before, ddl, dimension, m, expected in [
+                ([], [create(2, 16)], 2, 16, [*range(2, 11), 20]),
+                ([create(2, 16)], ["DROP VECTOR INDEX FOR (x:A) ON (x.e)", create(3, 8)], 3, 8,
+                 [0, *range(12, 20), 21])]:
+            self.conn.delete(GRAPH_ID)
+            self.graph.query("UNWIND range(0, 9) AS i CREATE (:A {i:i, e:vecf32([i,0])}), (:A {i:i+10, e:vecf32([i+10,0,0])})")
+            for statement in before:
+                self.graph.query(statement)
+            wait_for_indices_to_sync(self.graph)
+
+            # `seen` is the M of the index in the version this run began on
+            n, read_sec = calibrate_long_read(self.graph, 1.5)
+            slow_write = (f"CALL db.indexes() YIELD options WITH max(options.e.M) AS seen "
+                          f"MATCH (a:A {{i:0}}), (b:A {{i:10}}), (c:A {{i:1}}), (d:A {{i:11}}) "
+                          f"SET a.e = vecf32([0,0,0]), b.e = vecf32([10,0]) DELETE c, d "
+                          f"CREATE (:A {{i:20, e:vecf32([20,0]), seen:seen}}), (:A {{i:21, e:vecf32([21,0,0])}}) "
+                          f"WITH 1 AS one UNWIND range(0, {n}) AS a UNWIND range(0, {n}) AS b "
+                          f"WITH a, b WHERE a + b < 0 RETURN count(a)")
+            ddl_sec = self._index_ddl_mid_write(slow_write, read_sec, *ddl)
+            # the DDL waited for the write's read lock, so a run was going when it published...
+            assert ddl_sec > read_sec / 4, "DDL took %.3fs: it did not wait for the write" % ddl_sec
+            # ...and the run that was published began after it. nothing but the DDL overtook the write
+            assert self.graph.ro_query("MATCH (x:A {i:20}) RETURN x.seen").result_set == [[m]]
+            options = self.graph.ro_query("CALL db.indexes() YIELD options RETURN options.e.dimension, options.e.M")
+            assert options.result_set == [[dimension, m]]
+            held = self.graph.ro_query(
+                "CALL db.idx.vector.queryNodes('A', 'e', 100, vecf32($v)) YIELD node RETURN node.i ORDER BY node.i",
+                params={'v': [0] * dimension}).result_set
+            assert held == [[i] for i in expected]
