@@ -85,26 +85,45 @@ pub fn search(
     rows
 }
 
-/// Every live id the search of `graph` for `query` expands, at L = `width`: the L closest it finds, and those expanded on the way and evicted since. `newer` are the graphs newer
-/// than `graph`, whose entries hide its own. An insert picks its links among them
-/// ([`super::linker`]). The list is the buffers' own, to give back with
-/// [`Buffers::keep_candidates`].
-///
-/// # Panics
-/// If `query` is not of the index's dimension.
-pub(super) fn expanded<'version>(
-    graph: &VectorSearchGraph,
-    newer: &[impl Borrow<VectorSearchGraph>],
-    scorer: Scorer<'version>,
-    width: usize,
-    query: &[f32],
-    buffers: &mut Buffers<'version>,
-) -> Vec<Candidate<'version>> {
-    assert_eq!(query.len(), scorer.dimension, "the query's dimension");
-    let mut expanded = buffers.take_candidates();
-    let mut searcher = Searcher::new(scorer, query, width, buffers);
-    searcher.search_graph(graph, newer, Some(&mut expanded));
-    expanded
+impl VectorSearchGraph {
+    /// Every live id the search of this graph for `query` expands, at L = `width`: the L closest it
+    /// finds, and those expanded on the way and evicted since. `newer` are the graphs newer than
+    /// this one, whose entries hide its own. An insert picks its links among them
+    /// ([`super::linker`]). The list is the buffers' own, to give back with
+    /// [`Buffers::keep_candidates`].
+    ///
+    /// # Panics
+    /// If `query` is not of the index's dimension.
+    pub(super) fn expanded<'version>(
+        &self,
+        newer: &[impl Borrow<Self>],
+        scorer: Scorer<'version>,
+        width: usize,
+        query: &[f32],
+        buffers: &mut Buffers<'version>,
+    ) -> Vec<Candidate<'version>> {
+        assert_eq!(query.len(), scorer.dimension, "the query's dimension");
+        let mut expanded = buffers.take_candidates();
+        let mut searcher = Searcher::new(scorer, query, width, buffers);
+        searcher.search_graph(self, newer, Some(&mut expanded));
+        expanded
+    }
+
+    /// What `id` is in this graph, whose newer graphs are `newer`: two lookups per newer graph.
+    fn met(
+        &self,
+        newer: &[impl Borrow<Self>],
+        id: u64,
+    ) -> Met {
+        match self.entry(id) {
+            None => Met::Absent,
+            Some(Entry::Tombstone) => Met::Dead,
+            Some(Entry::Record) if newer.iter().any(|g| g.borrow().entry(id).is_some()) => {
+                Met::Dead
+            }
+            Some(Entry::Record) => Met::Live,
+        }
+    }
 }
 
 /// The metric's name, as `vec_distance::distance` takes it.
@@ -296,20 +315,6 @@ enum Met {
     Absent,
 }
 
-/// What `id` is in `graph`, whose newer graphs are `newer`: two lookups per newer graph.
-fn met(
-    graph: &VectorSearchGraph,
-    newer: &[impl Borrow<VectorSearchGraph>],
-    id: u64,
-) -> Met {
-    match graph.entry(id) {
-        None => Met::Absent,
-        Some(Entry::Tombstone) => Met::Dead,
-        Some(Entry::Record) if newer.iter().any(|g| g.borrow().entry(id).is_some()) => Met::Dead,
-        Some(Entry::Record) => Met::Live,
-    }
-}
-
 /// One query's search, in buffers every graph's search reuses.
 struct Searcher<'version, 'query, 'buffers> {
     scorer: Scorer<'version>,
@@ -377,11 +382,11 @@ impl<'version, 'query, 'buffers> Searcher<'version, 'query, 'buffers> {
         id: u64,
     ) {
         let Buffers { visited, batch, .. } = &mut *self.buffers;
-        match met(graph, newer, id) {
+        match graph.met(newer, id) {
             Met::Live => batch.push(id),
             Met::Dead => {
                 for link in graph.links(id).into_iter().flat_map(Links::iter) {
-                    if !visited.contains(&link) && met(graph, newer, link) == Met::Live {
+                    if !visited.contains(&link) && graph.met(newer, link) == Met::Live {
                         visited.insert(link);
                         batch.push(link);
                     }
@@ -1068,8 +1073,8 @@ mod tests {
         }
     }
 
-    /// [`expanded`] is every id the search expands: the closest L live ones among them, each once,
-    /// each at the kernel's distance.
+    /// [`VectorSearchGraph::expanded`] is every id the search expands: the closest L live ones
+    /// among them, each once, each at the kernel's distance.
     #[test]
     fn the_expanded_ids_hold_the_closest_found() {
         let version = version_with_deletes(9, 8, integer_vector);
@@ -1088,7 +1093,7 @@ mod tests {
                 };
                 let scorer = Scorer::new(&version.store, Metric::Euclidean, ATTRIBUTE, 8);
                 let newer: [&VectorSearchGraph; 0] = [];
-                let expanded = expanded(main, &newer, scorer, ef_runtime, &query, &mut buffers);
+                let expanded = main.expanded(&newer, scorer, ef_runtime, &query, &mut buffers);
                 let ids: BTreeSet<u64> = expanded.iter().map(|c| c.id).collect();
                 assert_eq!(ids.len(), expanded.len(), "an id expanded twice");
                 let kernel = Kernel::new(Metric::Euclidean);

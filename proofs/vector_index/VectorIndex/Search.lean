@@ -9,7 +9,7 @@ live) and `search_complete` (L3's part: on one connected graph with n records, m
 
 | here | there |
 | --- | --- |
-| `met` | `met`: what an id is in the graph searched, given the newer graphs |
+| `met` | `VectorSearchGraph::met`: what an id is in the graph searched, given the newer graphs |
 | `meet` | `Searcher::meet`, with the batch it appends to |
 | `gather` | the loop over an expanded record's links in `Searcher::search_graph`, and the entry point, met as a link is |
 | `insertBeam` | `Beam::insert`: kept while the list is short; else it replaces the farthest, if before it |
@@ -57,7 +57,7 @@ inductive Met where
   | absent
 deriving DecidableEq
 
--- RUST graph/src/index/falkordb/vector/search.rs `met` [CONDITIONAL] Search.met: isLive_iff (live: a record here and no entry in a newer graph), searchAll_sound (a live id's newest entry is that record, and no other graph has it live); VectorSearchGraph's `entry` and `links` are #4313's `Graph` (their CONDITIONAL rows in SearchGraph.lean)
+-- RUST graph/src/index/falkordb/vector/search.rs `VectorSearchGraph::met` [CONDITIONAL] Search.met: isLive_iff (live: a record here and no entry in a newer graph), searchAll_sound (a live id's newest entry is that record, and no other graph has it live); VectorSearchGraph's `entry` and `links` are #4313's `Graph` (their CONDITIONAL rows in SearchGraph.lean)
 def met (newer : Stack) (g : Graph) (x : EntityId) : Met :=
   match g.entry x with
   | none => .absent
@@ -654,7 +654,7 @@ theorem search_complete (ef : Nat) (score rescore : Array Float → EntityId →
 -- RUST graph/src/index/falkordb/vector/search.rs `Buffers::keep_candidates` [NOT COVERED] a field write; tested by an_insert_allocates_only_for_what_is_kept
 -- RUST graph/src/index/falkordb/vector/search.rs `Buffers::recycled` [NOT COVERED] the same buffers, empty; tested by an_insert_allocates_only_for_what_is_kept and the_lists_are_the_same_in_every_version
 -- RUST graph/src/index/falkordb/vector/search.rs `recycle` [NOT COVERED] an empty buffer of another lifetime; tested as Buffers::recycled
--- RUST graph/src/index/falkordb/vector/search.rs `expanded` [NOT COVERED] the ids one graph's search expands, its newer graphs' entries hiding its own as in `met`, for an insert to pick links from; #4315's claim holds whatever it picks; tested by the_expanded_ids_hold_the_closest_found
+-- RUST graph/src/index/falkordb/vector/search.rs `VectorSearchGraph::expanded` [NOT COVERED] the ids one graph's search expands, its newer graphs' entries hiding its own as in `met`, for an insert to pick links from; #4315's claim holds whatever it picks; tested by the_expanded_ids_hold_the_closest_found
 -- RUST graph/src/index/falkordb/vector/search.rs `metric_name` [NOT COVERED] the kernel's metric to `vec_distance`'s name; every test checks each row's score against `vec_distance::distance` bit for bit
 
 end VectorIndex.Search

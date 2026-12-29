@@ -14,7 +14,7 @@ that proves it: the walk changes no entry and leaves the graph connected (L3's p
 | `markLeads`, `markFrom` | `Walk::mark_from`: one record's links, and the records still open |
 | `giveUp` | `Walk::spare`, and the link put in its place |
 | `linkTo` | `Walk::link` |
-| `walk` | `connect` |
+| `walk` | `GraphWriter::connect` |
 
 **It ends.** `markFrom` ends because each step marks a record or closes one, which Lean checks
 (`termination_by`). The walk then makes one step for each record left unmarked. A step needs no
@@ -167,7 +167,7 @@ def giveUp (free : EntityId → Bool) (id : EntityId) : List EntityId → Option
     | some ys' => some (y :: ys')
     | none => if free y then some (id :: ys) else none
 
--- RUST graph/src/index/falkordb/vector/reachability.rs `link_bit` [CONDITIONAL] Reachability.isFree: giveUp_some; as Walk::spare; distinct links have distinct bits, as a place is below max_links, while id * max_links + place is below 2^64. The engine's ids are dense, so only a huge M passes that, where the Rust wraps: no list is full then, and only a full list's bits are read
+-- RUST graph/src/index/falkordb/vector/reachability.rs `GraphWriter::link_bit` [CONDITIONAL] Reachability.isFree: giveUp_some; as Walk::spare; distinct links have distinct bits, as a place is below max_links, while id * max_links + place is below 2^64. The engine's ids are dense, so only a huge M passes that, where the Rust wraps: no list is full then, and only a full list's bits are read
 /-- Whether the walk marked nothing through `host`'s link to `y`: each record of `host`'s that `y` leads
     to was marked through a link before it. -/
 def isFree (g : Graph) (led : Pairs) (host y : EntityId) : Bool :=
@@ -226,7 +226,7 @@ def step (e : EntityId) (st : St) (id : EntityId) : St :=
 def start (g : Graph) (e : EntityId) : St :=
   { g := g, led := markFrom newer ids g e [] [e] }
 
--- RUST graph/src/index/falkordb/vector/reachability.rs `connect` [CONDITIONAL] Reachability.walk: walk_connects (#4318's WalkConnects), walk_found (with graphs newer than main, every live record is led to from the entry point through live links, and dead ids in one hop, as `Searcher::search_graph` goes), for any choice; as Walk::mark_from; the entry point, main's or the one `GraphWriter::choose_entry_point` picks, is a live record, tested by every_live_record_is_found_after_the_walk and mains_entry_point_stays_unless_the_merge_deleted_it
+-- RUST graph/src/index/falkordb/vector/reachability.rs `GraphWriter::connect` [CONDITIONAL] Reachability.walk: walk_connects (#4318's WalkConnects), walk_found (with graphs newer than main, every live record is led to from the entry point through live links, and dead ids in one hop, as `Searcher::search_graph` goes), for any choice; as Walk::mark_from; the entry point, main's or the one `GraphWriter::choose_entry_point` picks, is a live record, tested by every_live_record_is_found_after_the_walk and mains_entry_point_stays_unless_the_merge_deleted_it
 def walk (g : Graph) : Graph :=
   match c.entry g (ids.filter (live newer ids g)) with
   | none => g
@@ -791,6 +791,6 @@ end Proofs
 
 /-! ## Not covered -/
 
--- RUST graph/src/index/falkordb/vector/reachability.rs `near` [NOT COVERED] a search by f32 distances, `Choice.near`: the claim holds whatever it meets; tested by every_live_record_is_found_after_the_walk
+-- RUST graph/src/index/falkordb/vector/reachability.rs `GraphWriter::near` [NOT COVERED] a search by f32 distances, `Choice.near`: the claim holds whatever it meets; tested by every_live_record_is_found_after_the_walk
 
 end VectorIndex.Reachability

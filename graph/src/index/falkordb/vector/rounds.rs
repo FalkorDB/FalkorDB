@@ -66,84 +66,88 @@ pub fn build(
 ) {
     let main = GraphWriter::over_main(VectorSearchGraph::new(options.m as u64), options, &[]);
     let mut with_vector: Vec<u64> = ids.iter().collect();
-    retain_valid_vectors(options, &attributes, &mut with_vector);
+    options.retain_valid_vectors(&attributes, &mut with_vector);
     let insert_order = insert_order(with_vector);
     run_rounds(main, insert_order, None, attributes, spawn, done);
 }
 
-/// The merge's insert step: P's live records go into `main`, main' after the delete step, which
-/// holds none of P's ids, opened with the graphs newer than P. `attributes` are the vectors of the
-/// version the merge reads: each of P's live records that no newer graph decides has its vector
-/// there (L1). `done` gets main'.
-///
-/// A record a newer graph decides may have no vector here, or another one: it goes in first, as it
-/// is, with its links in P to its live records ([`GraphWriter::insert_as_is`]), which all go in.
-pub fn insert_pending(
-    mut main: GraphWriter,
-    pending: VectorSearchGraph,
-    attributes: AttributeStore,
-    spawn: Spawn,
-    done: Done,
-) {
-    let mut live = pending.record_set();
-    live -= pending.tombstones();
-    let mut decided = RoaringTreemap::new();
-    for graph in main.newer() {
-        decided |= graph.record_set();
-        decided |= graph.tombstones();
+impl GraphWriter {
+    /// The merge's insert step: P's live records go into this writer's graph, main' after the
+    /// delete step, which holds none of P's ids, opened with the graphs newer than P. `attributes`
+    /// are the vectors of the version the merge reads: each of P's live records that no newer graph
+    /// decides has its vector there (L1). `done` gets main'.
+    ///
+    /// A record a newer graph decides may have no vector here, or another one: it goes in first, as
+    /// it is, with its links in P to its live records ([`Self::insert_as_is`]), which all go in.
+    pub fn insert_pending(
+        mut self,
+        pending: VectorSearchGraph,
+        attributes: AttributeStore,
+        spawn: Spawn,
+        done: Done,
+    ) {
+        let mut live = pending.record_set();
+        live -= pending.tombstones();
+        let mut decided = RoaringTreemap::new();
+        for graph in self.newer() {
+            decided |= graph.record_set();
+            decided |= graph.tombstones();
+        }
+        decided &= &live;
+        for id in &decided {
+            assert!(self.graph().entry(id).is_none(), "{id} is in main' already");
+            let links = pending.links(id).into_iter().flat_map(Links::iter);
+            let links: Vec<u64> = links.filter(|&link| live.contains(link)).collect();
+            self.insert_as_is(id, &links);
+        }
+        live -= &decided;
+        let insert_order = insert_order(live.iter().collect());
+        run_rounds(self, insert_order, Some(pending), attributes, spawn, done);
     }
-    decided &= &live;
-    for id in &decided {
-        assert!(main.graph().entry(id).is_none(), "{id} is in main' already");
-        let links = pending.links(id).into_iter().flat_map(Links::iter);
-        let links: Vec<u64> = links.filter(|&link| live.contains(link)).collect();
-        main.insert_as_is(id, &links);
-    }
-    live -= &decided;
-    let insert_order = insert_order(live.iter().collect());
-    run_rounds(main, insert_order, Some(pending), attributes, spawn, done);
 }
 
-/// How many vectors [`retain_valid_vectors`] reads at once, into one buffer.
+/// How many vectors [`WriteOptions::retain_valid_vectors`] reads at once, into one buffer.
 const VECTOR_READ_BATCH: usize = 256;
 
-/// Keeps the ids whose vector in `attributes` is valid: of the index's dimension, with every
-/// element finite (#4030's reference). An index of dimension 0 keeps none, an empty vector
-/// included.
-fn retain_valid_vectors(
-    options: WriteOptions,
-    attributes: &AttributeStore,
-    ids: &mut Vec<u64>,
-) {
-    let WriteOptions {
-        attribute,
-        dimension,
-        ..
-    } = options;
-    if dimension == 0 {
-        ids.clear();
-        return;
-    }
-    let mut vectors = Vec::with_capacity(VECTOR_READ_BATCH);
-    let mut kept = 0;
-    for first in (0..ids.len()).step_by(VECTOR_READ_BATCH) {
-        let batch = first..ids.len().min(first + VECTOR_READ_BATCH);
-        attributes.prefetch_vectors(&ids[batch.clone()], attribute, dimension);
-        vectors.clear();
-        attributes.get_vector_attrs_by_idx_batch_into(
-            &ids[batch.clone()],
+impl WriteOptions {
+    /// Keeps the ids whose vector in `attributes` is valid: of the index's dimension, with every
+    /// element finite (#4030's reference). An index of dimension 0 keeps none, an empty vector
+    /// included.
+    fn retain_valid_vectors(
+        self,
+        attributes: &AttributeStore,
+        ids: &mut Vec<u64>,
+    ) {
+        let Self {
             attribute,
             dimension,
-            &mut vectors,
-        );
-        for (at, vector) in batch.zip(vectors.iter().copied()) {
-            if vector.is_some_and(|v| v[..dimension].iter().all(|x| x.is_finite())) {
-                ids[kept] = ids[at];
-                kept += 1;
+            ..
+        } = self;
+        if dimension == 0 {
+            ids.clear();
+            return;
+        }
+        let mut vectors = Vec::with_capacity(VECTOR_READ_BATCH);
+        let mut kept = 0;
+        for first in (0..ids.len()).step_by(VECTOR_READ_BATCH) {
+            let batch = first..ids.len().min(first + VECTOR_READ_BATCH);
+            attributes.prefetch_vectors(&ids[batch.clone()], attribute, dimension);
+            vectors.clear();
+            attributes.get_vector_attrs_by_idx_batch_into(
+                &ids[batch.clone()],
+                attribute,
+                dimension,
+                &mut vectors,
+            );
+            for (at, vector) in batch.zip(vectors.iter().copied()) {
+                if vector.is_some_and(|v| v[..dimension].iter().all(|x| x.is_finite())) {
+                    ids[kept] = ids[at];
+                    kept += 1;
+                }
             }
         }
+        ids.truncate(kept);
     }
-    ids.truncate(kept);
 }
 
 /// `ids`, a set's, in the order they go in: sorted by [`order_key`].
@@ -397,7 +401,7 @@ mod tests {
     ) -> GraphWriter {
         let (pending, attributes) = (pending.clone(), attributes.clone());
         finish(spawn, move |spawn, done| {
-            insert_pending(main, pending, attributes, spawn, done);
+            main.insert_pending(pending, attributes, spawn, done);
         })
     }
 
@@ -620,7 +624,8 @@ mod tests {
         }
     }
 
-    /// [`insert_pending`] with every task on this thread, whose allocations a count sees.
+    /// [`GraphWriter::insert_pending`] with every task on this thread, whose allocations a count
+    /// sees.
     fn merge_here(
         main: GraphWriter,
         pending: VectorSearchGraph,
@@ -630,7 +635,7 @@ mod tests {
         let queue: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::default();
         let queued = Arc::clone(&queue);
         let spawn: Spawn = Arc::new(move |task| queued.lock().push(task));
-        insert_pending(main, pending, attributes, spawn, done);
+        main.insert_pending(pending, attributes, spawn, done);
         loop {
             let task = queue.lock().pop();
             let Some(task) = task else { break };

@@ -42,23 +42,24 @@ const MEDOID_BATCH: usize = 1024;
 /// vector for one id; this many distances is about an insert's own search.
 const LAST_RESORT: usize = 1024;
 
-/// Whether `graph` has a live record of `id`: a record, and no entry in a graph of `newer`.
-fn is_live_in(
-    graph: &VectorSearchGraph,
-    newer: &[Arc<VectorSearchGraph>],
-    id: u64,
-) -> bool {
-    graph.entry(id) == Some(Entry::Record) && !newer.iter().any(|graph| graph.entry(id).is_some())
-}
+impl VectorSearchGraph {
+    /// Whether this graph has a live record of `id`: a record, and no entry in a graph of `newer`.
+    fn is_live(
+        &self,
+        newer: &[Arc<Self>],
+        id: u64,
+    ) -> bool {
+        self.entry(id) == Some(Entry::Record)
+            && !newer.iter().any(|graph| graph.entry(id).is_some())
+    }
 
-/// The ids `graph` has a live record of, ascending.
-fn live_ids_in<'a>(
-    graph: &'a VectorSearchGraph,
-    newer: &'a [Arc<VectorSearchGraph>],
-) -> impl Iterator<Item = u64> + 'a {
-    graph
-        .record_ids()
-        .filter(move |&id| is_live_in(graph, newer, id))
+    /// The ids this graph has a live record of, ascending.
+    fn live_ids<'a>(
+        &'a self,
+        newer: &'a [Arc<Self>],
+    ) -> impl Iterator<Item = u64> + 'a {
+        self.record_ids().filter(move |&id| self.is_live(newer, id))
+    }
 }
 
 /// The live records that link to each id.
@@ -207,7 +208,7 @@ impl GraphWriter {
             ..
         } = &mut writer;
         let mut links = Vec::new();
-        for id in live_ids_in(graph, newer) {
+        for id in graph.live_ids(newer) {
             links.clear();
             links.extend(graph.links(id).into_iter().flat_map(Links::iter));
             in_links.add(id, &links);
@@ -391,11 +392,11 @@ impl GraphWriter {
         &self,
         id: u64,
     ) -> bool {
-        is_live_in(&self.graph, &self.newer, id)
+        self.graph.is_live(&self.newer, id)
     }
 
     pub(super) fn live_ids(&self) -> impl Iterator<Item = u64> {
-        live_ids_in(&self.graph, &self.newer)
+        self.graph.live_ids(&self.newer)
     }
 
     /// The links of `id`'s record, a deleted one's included, read in place. None if it has no record.
@@ -403,7 +404,7 @@ impl GraphWriter {
         &self,
         id: u64,
     ) -> impl Iterator<Item = u64> {
-        self.graph.links(id).into_iter().flat_map(Links::iter)
+        self.graph.iter_links(id)
     }
 
     /// [`Self::iter_links`]'s links, copied into a list. Collecting that iterator instead costs an
@@ -737,8 +738,7 @@ mod tests {
     use rand::{RngExt, SeedableRng};
 
     use super::super::delete_step::DeleteStep;
-    use super::super::reachability::connect;
-    use super::super::rounds::{build, insert_pending};
+    use super::super::rounds::build;
     use super::super::search::{SearchOptions, search};
     use super::*;
     use crate::graph::shared_vector::{SharedVector, counting_allocator};
@@ -1039,11 +1039,11 @@ mod tests {
                     let (vectors, pool) = (attributes.clone(), Arc::clone(&spawn));
                     let insert = move |next| {
                         let main = GraphWriter::over_main(next, options, &newer);
-                        insert_pending(main, pending, vectors, pool, Box::new(send));
+                        main.insert_pending(pending, vectors, pool, Box::new(send));
                     };
                     step.run(linkers, &spawn, main, attributes.clone(), 100, insert);
                     let mut main = receiver.recv_timeout(Duration::from_secs(120)).unwrap();
-                    connect(&mut main, attributes, true);
+                    main.connect(attributes, true);
                     fingerprint(main.graph())
                 });
                 assert_eq!(merged, [merged[0]; 3], "1, 2 and 4 threads");

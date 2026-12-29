@@ -159,6 +159,7 @@ Each row names the test that checks it.
 -/
 
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `Links::iter` [NOT COVERED] an iterator over the stored list; tested by a_graph_reads_back_what_its_edits_wrote
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::iter_links` [NOT COVERED] `Links::iter` over `VectorSearchGraph::links`, empty for an id with no record; tested by a_dead_record_gives_each_linker_its_closest_links_and_each_link_its_closest_linkers, whose lists are written out
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `treemap_bytes` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_equals_the_allocators_live_bytes
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_ids` [NOT COVERED] an iterator over the blocks; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::record_set` [NOT COVERED] the blocks' bits as a roaring set, `LinkBlocks::id_set`; tested against the records read back by a_graph_reads_back_what_its_edits_wrote, and by a_record_set_holds_each_record_across_every_boundary

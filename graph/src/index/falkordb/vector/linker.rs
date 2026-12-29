@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
-use super::search::{Buffers, Candidate, Scorer, Scoring, expanded};
+use super::search::{Buffers, Candidate, Scorer, Scoring};
 use super::search_graph::VectorSearchGraph;
 use crate::graph::attribute_store::AttributeStore;
 use crate::graph::shared_vector::SharedVector;
@@ -114,8 +114,8 @@ impl<'version> Linker<'version> {
         self.scorer.vector(id, &mut self.buffers.scoring)
     }
 
-    /// What a new record at `vector` can link to: what the search of `graph` [`expanded`] at L_build,
-    /// by the metric links are chosen by.
+    /// What a new record at `vector` can link to: what the search of `graph`
+    /// [expands](VectorSearchGraph::expanded) at L_build, by the metric links are chosen by.
     pub(super) fn expanded(
         &mut self,
         graph: &VectorSearchGraph,
@@ -123,7 +123,7 @@ impl<'version> Linker<'version> {
         vector: &[f32],
     ) -> Vec<Candidate<'version>> {
         let (width, buffers) = (self.options.l_build, &mut self.buffers);
-        expanded(graph, newer, self.scorer, width, vector, buffers)
+        graph.expanded(newer, self.scorer, width, vector, buffers)
     }
 
     /// Each of `ids` with its distance from `from`, in order. One with no vector is left out. The

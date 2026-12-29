@@ -14,7 +14,7 @@ entries, keeps every other id's, and leaves no link to a deleted id (L1's part a
 | `addNew` | `DeleteStep::list`'s `add`: a link goes on the end unless the list holds it |
 | `newList` | `DeleteStep::list`: an affected record's new list, from main alone |
 | `next` | main' as the step leaves it, id by id |
-| `start`, `setLists`, `runChunks` | `DeleteStep::start`, `DeleteStep::set_lists`, `DeleteStep::run` with `Run::chunk`: the edits, in chunks |
+| `start`, `setLists`, `runChunks` | `DeleteStep::start`, `VectorSearchGraph::set_lists`, `DeleteStep::run` with `Run::chunk`: the edits, in chunks |
 
 `next` is the claim's graph: its entries are the claim's by definition, and `deleteStep` proves
 that its lists link to no deleted id. `runChunks_toGraph` shows that the edits, in any chunks, make
@@ -172,7 +172,7 @@ theorem deleteStep (r : Rule) (newer : EntityId → Bool) (linkers : EntityId �
 -- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::start` [CONDITIONAL] DeleteStep.start: start_records; VectorSearchGraph's edits are `Stored`'s; the entry point is not modelled, tested by the_entry_point_moves_to_a_kept_record
 def start (s : Stored) (dead : List EntityId) : Stored := dead.foldl Stored.removeRecord s
 
--- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::set_lists` [CONDITIONAL] DeleteStep.setLists: setLists_records; VectorSearchGraph's edits are `Stored`'s
+-- RUST graph/src/index/falkordb/vector/delete_step.rs `VectorSearchGraph::set_lists` [CONDITIONAL] DeleteStep.setLists: setLists_records; VectorSearchGraph's edits are `Stored`'s
 def setLists (lists : EntityId → List EntityId) (s : Stored) (owners : List EntityId) : Stored :=
   owners.foldl (fun s x => Insert.apply s (.links x (lists x))) s
 
@@ -364,7 +364,6 @@ theorem runDeleteStep (r : Rule) (m : Stored) (i : Input) (dead : List EntityId)
 Each row names the test that checks it.
 -/
 
--- RUST graph/src/index/falkordb/vector/delete_step.rs `links` [NOT COVERED] an iterator over a stored list; every test reads through it
 -- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::new` [NOT COVERED] the scan that lists the dead and the affected records, which runChunks_toGraph takes as its hypotheses `hdead` and `hchunks`, and the linkers, any lists here; tested by chunks_and_threads_change_nothing against a scan of every list, and its tombstone refusal by main_holds_no_tombstone
 
 end VectorIndex.DeleteStep
