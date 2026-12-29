@@ -19,7 +19,7 @@ proofs/expr_semantics' `E` — the `ExprIR` model whose per-row evaluator is `ev
 | `case` | `eval_case` (:246) |
 | `map`, `list` | guard `len > 0 && is_row_independent(node)` (`rowIndep`): `eval_node` on row `rows[0]`, one `Scalar` (`rowOnce`, :249-254, #2527); else `eval_per_row` |
 | `eq`, `neq`, `cmp` | `compare_columns` (:247-252; `CmpOp::from_expr_ir` is `kindOp`) |
-| `func f cs` | guard `!Aggregation && !counts_comprehension && struct_fn.is_none() && !write && !any(Distinct)`, then `eval_has_labels` for `hasLabels`, else `eval_function` (:250-266; `size(<ListComprehension>)` is never an `E.func`, see `E`, and `Dispatch.size_comprehension_per_row`) |
+| `func f cs` | guard `!Aggregation && !counts_comprehension && struct_fn.is_none() && !write && !any(Distinct)`, then `eval_has_labels` for `hasLabels`, `rand_column(len)` as `Floats` for `rand()` with no argument (`randCol`), else `eval_function` (:250-266; `size(<ListComprehension>)` is never an `E.func`, see `E`, and `Dispatch.size_comprehension_per_row`) |
 | everything else | `eval_per_row` (:270) |
 
 `E`'s binary constructors are exactly the `num_children() == 2` shapes and `prop`/`not` the
@@ -72,6 +72,9 @@ structure Arms (Val C : Type) where
     Except String C
   compare : C → C → CmpOp → Nat → C
   hasLabels : List (E Val) → List Nat → Option C
+  /-- `ExprColumn::Floats(rand_column(len), NullBitmap::none(len))`: one draw per row of the
+  generator behind the registry's `rand` (`f`), found once. -/
+  randCol : Fn Val → Nat → Except String C
   evalFunction : (E Val → List Nat → Except String C) → Fn Val → List (E Val) → List Nat → Except String C
 
 mutual
@@ -157,7 +160,7 @@ end
 
 variable (A : Arms Val C)
 
--- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval` [CONDITIONAL] VecEval.eval (over expr_semantics E, arms and guards in source order): eval_sound; CoreBridge.lawful (Lawful instance from the lane theorems), vec_sound (= ExprEval::eval_node per row; PropReads discharged by RuntimeReads.propReads); Dispatch eval: eval_sound, eval_cmp, eval_param_missing (Kind/Node model); Map | List arm (#2527, len > 0 && is_row_independent: eval_node on rows[0], one Scalar): VecEval.rowIndep, CoreBridge.rowOnce (lawful rowOnce field via rowIndep_vars + expr_semantics evalNode_frame), Dispatch rowOnce; #3437 FuncInvocation guard !counts_comprehension (Dispatch.countsComp): size_comprehension_per_row, in E size(<ListComprehension>) is a compound shape so VecEval's func arm never sees it; CONDITIONAL on hlook (through the lawful prop field = eval_property, whose node-column read is IntLane.matNodeExact_eq): the committed value lookup byIdxN equals unpacking the packed lookup (look id i).map Packed.unpack
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval` [CONDITIONAL] VecEval.eval (over expr_semantics E, arms and guards in source order): eval_sound; CoreBridge.lawful (Lawful instance from the lane theorems), vec_sound (= ExprEval::eval_node per row; PropReads discharged by RuntimeReads.propReads); Dispatch eval: eval_sound, eval_cmp, eval_param_missing (Kind/Node model); Map | List arm (#2527, len > 0 && is_row_independent: eval_node on rows[0], one Scalar): VecEval.rowIndep, CoreBridge.rowOnce (lawful rowOnce field via rowIndep_vars + expr_semantics evalNode_frame), Dispatch rowOnce; #3437 FuncInvocation guard !counts_comprehension (Dispatch.countsComp): size_comprehension_per_row, in E size(<ListComprehension>) is a compound shape so VecEval's func arm never sees it; rand() arm (rand_column(len) as Floats, no nulls): FuncLane.randLane, randLane_sound (= eval_node per row), randLane_floats, Dispatch randCol; CONDITIONAL on hlook (through the lawful prop field = eval_property, whose node-column read is IntLane.matNodeExact_eq): the committed value lookup byIdxN equals unpacking the packed lookup (look id i).map Packed.unpack
 /-- `VectorEval::eval` (vector_expr.rs). -/
 noncomputable def eval (e : E Val) (rows : List Nat) : Except String C :=
   let len := rows.length
@@ -196,6 +199,7 @@ noncomputable def eval (e : E Val) (rows : List Nat) : Except String C :=
         match A.hasLabels cs rows with
         | some col => .ok col
         | none => A.evalFunction sub f cs rows
+      else if f.name = "rand" ∧ cs = [] then A.randCol f len
       else A.evalFunction sub f cs rows
     else A.perRow e rows
   | _ => A.perRow e rows
@@ -249,6 +253,8 @@ structure Lawful (Scope : Nat → Prop) (Rows : Nat → Prop) (HL : Fn Val → P
     Sound S (.cmp op a b) rows (A.compare x y (cmpOf op) rows.length)
   hasLabels : ∀ f cs rows col, fnGuard f cs = true → HL f → (∀ id ∈ E.varsL cs, Scope id) →
     (∀ r ∈ rows, Rows r) → A.hasLabels cs rows = some col → Sound S (.func f cs) rows col
+  rand : ∀ f rows col, fnGuard f [] = true → f.name = "rand" →
+    A.randCol f rows.length = .ok col → Sound S (.func f []) rows col
   func : ∀ ev f cs rows col, fnGuard f cs = true → (∀ c ∈ cs, SoundEv S Rows ev c) → (∀ r ∈ rows, Rows r) →
     A.evalFunction ev f cs rows = .ok col → Sound S (.func f cs) rows col
 
@@ -409,7 +415,11 @@ theorem eval_sound {Scope : Nat → Prop} {Rows : Nat → Prop} {HL : Fn Val →
           · rename_i col' hl; simp only [Except.ok.injEq] at h; subst h
             exact L.hasLabels f cs rows col' hg (hf f (by simp [E.funcs]) hn) hvs hrows hl
           · exact L.func _ f cs rows col hg kids hrows h
-        · exact L.func _ f cs rows col hg kids hrows h
+        · split at h
+          · rename_i hr
+            obtain ⟨hn, rfl⟩ := hr
+            exact L.rand f rows col hg hn h
+          · exact L.func _ f cs rows col hg kids hrows h
       · exact L.perRow _ rows col h
     | map kvs =>
       simp only at h

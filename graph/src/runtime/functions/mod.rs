@@ -437,7 +437,7 @@ mod string;
 pub mod temporal;
 mod trig;
 
-pub use math::apply_pow;
+pub use math::{apply_pow, rand_column};
 pub(crate) use string::regex_captures_list;
 
 use crate::runtime::{
