@@ -61,6 +61,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ${{ inputs.cache_key }}
+          # A merge-queue ref's cache can only be restored by that same ref, so saving it
+          # only fills the repository's cache quota.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - name: Build
         env:
           PROFILE: ${{ inputs.profile }}
