@@ -39,7 +39,8 @@ skipped before or during its body, or xfailed. Its folder then holds
 of the class's shared part may be missing: a server stopped outside a test's
 body and wrote no profile, or did not take the dump before a body (its
 counters then go to that body, and the class's shared part, which is every
-test's, lacks them). Then `_shared/` holds `incomplete`. An incomplete test
+test's, lacks them), or a replica that refused the dumps, whose whole run is
+the class's, stopped and wrote no profile. Then `_shared/` holds `incomplete`. An incomplete test
 gets no coverage report, so Auryn records it as failed and every pull request
 runs it.
 
@@ -179,12 +180,12 @@ def shared_folder(nodeid):
 
 
 def _lost(live, profile_dir):
-    """The names of the servers up at the last look that are gone now and wrote no
-    profile since (killed, or crashed): what they ran since their last dump is
+    """(pid, name) of each server up at the last look that is gone now and wrote no
+    profile since (killed, or crashed): what it ran since its last dump is
     missing. Called before the profiles are filed, while a stopped server's last
     profile is still in `profile_dir`."""
     up = {s.pid for s in live}
-    lost = [name for pid, name in sorted(_seen.items()) if pid not in up
+    lost = [(pid, name) for pid, name in sorted(_seen.items()) if pid not in up
             and not glob.glob(os.path.join(profile_dir, f"falkordb-{pid}-*.profraw"))]
     _seen.clear()
     _seen.update((s.pid, s.name) for s in live)
@@ -197,7 +198,7 @@ def before_call(nodeid, servers, profile_dir, client):
         return
     live = _live(servers)
     why = [f"{name} stopped outside a test's body and wrote no profile"
-           for name in _lost(live, profile_dir)]
+           for _, name in _lost(live, profile_dir)]
     # a failed dump leaves the counters to the body: the test gets more, its class less
     why += [f"before the body of {nodeid}: {w}" for s in live if (w := _dump(s, client))]
     _file(profile_dir, shared_folder(nodeid), shared_folder(nodeid))
@@ -213,8 +214,11 @@ def after_call(nodeid, servers, profile_dir, client, self_started=(), cut_short=
         return
     _ran.add(nodeid)
     live = _live(servers)
-    why = [f"{name} stopped during the test and wrote no profile"
-           for name in _lost(live, profile_dir)]
+    lost = _lost(live, profile_dir)
+    why = [f"{name} stopped during the test and wrote no profile" for _, name in lost]
+    # a server that refused the dumps ran the class's share all along: that is lost too
+    lost_shared = [f"{name} refused the dumps and stopped during {nodeid} without writing a profile"
+                   for pid, name in lost if pid in _refused]
     why += [w for s in live if (w := _dump(s, client))]
     folder = test_folder(nodeid)
     _file(profile_dir, folder, shared_folder(nodeid))
@@ -224,6 +228,8 @@ def after_call(nodeid, servers, profile_dir, client, self_started=(), cut_short=
     why += _self_started_lost(self_started, profile_dir)
     if why:
         _mark(folder, why)
+    if lost_shared:
+        _mark(shared_folder(nodeid), lost_shared)
     for pid in set(_clients) - {s.pid for s in live}:
         _clients.pop(pid).close()
 
@@ -234,7 +240,7 @@ def after_test(nodeid, servers, profile_dir, self_started=()):
     if not _on(profile_dir):
         return
     why = [f"{name} stopped outside a test's body and wrote no profile"
-           for name in _lost(_live(servers), profile_dir)]
+           for _, name in _lost(_live(servers), profile_dir)]
     _file(profile_dir, shared_folder(nodeid), shared_folder(nodeid))
     _write(unit_folder(nodeid), "id", unit(nodeid))
     why += _self_started_lost(self_started, profile_dir)

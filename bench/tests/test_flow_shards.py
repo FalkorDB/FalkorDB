@@ -883,6 +883,8 @@ def test_a_test_whose_coverage_may_be_missing_is_marked_incomplete(tmp_path, mon
     assert "killed stopped during the test and wrote no profile" in (unit / "test01" / "incomplete").read_text()
     assert "did not run its body" in (unit / "test02" / "incomplete").read_text()
     assert not (unit / "test03" / "incomplete").exists()
+    # it took the dumps: what it ran before the body is filed, so the class keeps its share
+    assert not (unit / "_shared" / "incomplete").exists()
 
 
 @pytest.mark.parametrize("when", ["set-up", "tear-down"])
@@ -1056,6 +1058,29 @@ def test_a_replicas_profiles_are_its_classs_even_when_it_stops_or_is_promoted_in
     assert sum("falkordb-72-" in name for name in merged(unit / "_shared")) == 3
     assert [n.split("-", 1)[1] for n in merged(unit / "test01")] == ["falkordb-71-1.profraw"]
     assert not list(out.rglob("incomplete"))
+
+
+def test_a_replica_that_refused_the_dumps_and_is_killed_in_a_body_leaves_its_class_incomplete(
+    tmp_path, monkeypatch
+):
+    profiles = tmp_path / "profraw"
+    profiles.mkdir()
+    primary = FakeServer("primary", 73, profiles)
+    replica = FakeServer("replica", 74, profiles, replica=True)
+    out, hook = harness(tmp_path, monkeypatch, [primary, replica])
+    t1, t2 = "tests/flow/test_v.py::testV::test01", "tests/flow/test_v.py::testV::test02"
+    hook["before"](t1)  # the replica refuses: all it runs is the class's, test01's set-up included
+    hook["after"](t1)
+    hook["finish"](t1)
+    hook["before"](t2)
+    replica.stop(writes_profile=False)  # killed during test02's body: its whole run is lost
+    hook["after"](t2)
+    hook["finish"](t2)
+    unit = out / "tests_flow_test_v.py--testV"
+    # test01 lacks the replica's share as much as test02 does
+    assert f"replica refused the dumps and stopped during {t2}" in (unit / "_shared" / "incomplete").read_text()
+    assert (unit / "test02" / "incomplete").exists()
+    assert not (unit / "test01" / "incomplete").exists()
 
 
 def test_the_raw_profiles_stay_when_they_cannot_be_merged(tmp_path, monkeypatch):
