@@ -165,6 +165,10 @@ jobs:
       # checksums file. setup-trivy (which trivy-action calls by default)
       # downloads through get.trivy.dev, and a DNS outage there failed every
       # scan, so both trivy-action steps skip it.
+      #
+      # Both also leave the Actions cache alone. It would keep a copy of the 107 MiB
+      # vulnerability database per ref and per day, and downloading it takes seconds. The
+      # second scan reuses the copy the first one left on disk.
       - name: Install Trivy
         env:
           TRIVY_VERSION: '0.76.1'
@@ -188,6 +192,7 @@ jobs:
           output: trivy-report.json
           exit-code: '0'
           skip-setup-trivy: true
+          cache: 'false'
 
       - name: Upload report
         if: ${{ !cancelled() }}
@@ -207,6 +212,7 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           skip-setup-trivy: true
+          cache: 'false'
 
       # master posts these as a PR comment. That needs `pull-requests: write`
       # and has no pull request to land on in the merge queue; the run summary
