@@ -237,6 +237,7 @@ impl VersionedIndex for VectorIndexVersion {
 
 #[cfg(test)]
 mod tests {
+    use super::super::error::TestResult;
     use super::*;
     use crate::graph::shared_vector::counting_allocator;
 
@@ -244,15 +245,15 @@ mod tests {
     fn graph(
         records: &[u64],
         tombstones: &[u64],
-    ) -> Arc<VectorSearchGraph> {
+    ) -> TestResult<Arc<VectorSearchGraph>> {
         let mut graph = VectorSearchGraph::new(4);
         for &id in records {
-            graph.insert_record(id, &[]).unwrap();
+            graph.insert_record(id, &[])?;
         }
         for &id in tombstones {
             graph.insert_tombstone(id);
         }
-        Arc::new(graph)
+        Ok(Arc::new(graph))
     }
 
     /// L7: an option left out is its default, and one given is reported as it is, a 0 included.
@@ -309,42 +310,45 @@ mod tests {
 
     /// An id's newest entry decides, whichever graph it is in, and an id counts once per graph.
     #[test]
-    fn held_ids_and_the_counts_follow_the_newest_entry() {
+    fn held_ids_and_the_counts_follow_the_newest_entry() -> TestResult {
         let state = |version: &VectorIndexVersion| {
             let held: Vec<u64> = version.held_ids().iter().collect();
             (held, version.graph_count(), version.entries_not_in_main())
         };
         let mut version = VectorIndexVersion::new(&VectorIndexOptions::default());
         assert_eq!(state(&version), (vec![], 1, 0));
-        version.main = graph(&[1, 2, 3, 4, 5], &[]);
+        version.main = graph(&[1, 2, 3, 4, 5], &[])?;
         assert_eq!(state(&version), (vec![1, 2, 3, 4, 5], 1, 0));
         // 2 is deleted, then written again. 6's record is hidden by its own graph's tombstone, so
         // that graph has one entry for it.
-        version.sealed = Arc::new([graph(&[3, 6], &[2, 6]), graph(&[2], &[])]);
+        version.sealed = Arc::new([graph(&[3, 6], &[2, 6])?, graph(&[2], &[])?]);
         assert_eq!(state(&version), (vec![1, 2, 3, 4, 5], 3, 4));
-        version.open = Some(graph(&[7], &[3]));
+        version.open = Some(graph(&[7], &[3])?);
         assert_eq!(state(&version), (vec![1, 2, 4, 5, 7], 4, 6));
         // An empty graph is not searched.
-        version.unfolded = Arc::new([graph(&[], &[]), graph(&[3], &[1])]);
+        version.unfolded = Arc::new([graph(&[], &[])?, graph(&[3], &[1])?]);
         assert_eq!(state(&version), (vec![2, 3, 4, 5, 7], 5, 8));
+        Ok(())
     }
 
     /// Constraint 20: the reported size is what the index's graphs hold, wherever they are.
     #[test]
-    fn memory_usage_is_what_every_graph_allocated() {
-        let graphs = [1, 2, 3, 4].map(|size| {
+    fn memory_usage_is_what_every_graph_allocated() -> TestResult {
+        let filled = |size: u64| -> TestResult<_> {
             let count = counting_allocator::start();
             let mut graph = VectorSearchGraph::new(16);
-            (0..size * 1_000).for_each(|id| graph.insert_record(id, &[id; 32]).unwrap());
+            (0..size * 1_000).try_for_each(|id| graph.insert_record(id, &[id; 32]))?;
             graph.shrink_to_fit();
             let held = usize::try_from(count.live_bytes()).unwrap();
-            (Arc::new(graph), size_of::<VectorSearchGraph>() + held)
-        });
+            Ok((Arc::new(graph), size_of::<VectorSearchGraph>() + held))
+        };
+        let graphs = [filled(1)?, filled(2)?, filled(3)?, filled(4)?];
         let expected: usize = graphs.iter().map(|(_, bytes)| bytes).sum();
         let [main, sealed, open, unfolded] = graphs.map(|(graph, _)| graph);
         let mut version = VectorIndexVersion::new(&VectorIndexOptions::default());
         (version.main, version.open) = (main, Some(open));
         (version.sealed, version.unfolded) = (Arc::new([sealed]), Arc::new([unfolded]));
         assert_eq!(version.memory_usage(), expected);
+        Ok(())
     }
 }

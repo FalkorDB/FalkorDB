@@ -770,6 +770,7 @@ mod tests {
     use rand::{RngExt, SeedableRng};
 
     use super::super::delete_step::DeleteStep;
+    use super::super::error::TestResult;
     use super::super::rounds::build;
     use super::super::search::{SearchOptions, search};
     use super::*;
@@ -811,15 +812,14 @@ mod tests {
     }
 
     impl Written {
-        fn new(options: WriteOptions) -> Self {
-            Self {
-                writer: GraphWriter::new(VectorSearchGraph::new(options.m as u64), options, &[])
-                    .unwrap(),
+        fn new(options: WriteOptions) -> TestResult<Self> {
+            Ok(Self {
+                writer: GraphWriter::new(VectorSearchGraph::new(options.m as u64), options, &[])?,
                 attributes: AttributeStore::new(),
                 vectors: BTreeMap::new(),
                 tombstones: BTreeSet::new(),
                 decided: BTreeSet::new(),
-            }
+            })
         }
 
         fn set_vector(
@@ -838,19 +838,21 @@ mod tests {
             &mut self,
             id: u64,
             vector: Vec<f32>,
-        ) {
+        ) -> TestResult {
             self.set_vector(id, vector);
-            self.writer.insert(&self.attributes, id).unwrap();
+            self.writer.insert(&self.attributes, id)?;
+            Ok(())
         }
 
         fn delete(
             &mut self,
             id: u64,
-        ) {
+        ) -> TestResult {
             self.attributes.remove_all(&RoaringTreemap::from_iter([id]));
-            self.writer.insert_tombstone(id).unwrap();
+            self.writer.insert_tombstone(id)?;
             self.vectors.remove(&id);
             self.tombstones.insert(id);
+            Ok(())
         }
 
         fn search(
@@ -858,7 +860,7 @@ mod tests {
             query: &[f32],
             ef_runtime: usize,
             k: usize,
-        ) -> Vec<u64> {
+        ) -> TestResult<Vec<u64>> {
             let written = self.writer.options;
             let options = SearchOptions {
                 metric: written.metric,
@@ -868,16 +870,16 @@ mod tests {
             };
             let newer = self.writer.newer().iter().map(AsRef::as_ref);
             let graphs: Vec<&VectorSearchGraph> = newer.chain([self.writer.graph()]).collect();
-            let rows = search(&graphs, &self.attributes, options, query, k);
-            rows.unwrap().into_iter().map(|row| row.0).collect()
+            let rows = search(&graphs, &self.attributes, options, query, k)?;
+            Ok(rows.into_iter().map(|row| row.0).collect())
         }
 
         /// The live ids no search finds, whatever its list's size.
-        fn missed(&self) -> Vec<u64> {
+        fn missed(&self) -> TestResult<Vec<u64>> {
             let (query, all) = (vec![1.0; self.writer.options.dimension], self.vectors.len());
-            let found: BTreeSet<u64> = self.search(&query, all, all).into_iter().collect();
+            let found: BTreeSet<u64> = self.search(&query, all, all)?.into_iter().collect();
             let missed = self.vectors.keys().filter(|id| !found.contains(id));
-            missed.copied().collect()
+            Ok(missed.copied().collect())
         }
 
         /// The `k` live ids closest to `query` by exact search, in the rows' order.
@@ -949,7 +951,7 @@ mod tests {
         steps: usize,
         distinct: Option<usize>,
         deletes: bool,
-    ) {
+    ) -> TestResult {
         let dimension = written.writer.options.dimension;
         let copied: Vec<Vec<f32>> = (0..distinct.unwrap_or(0))
             .map(|_| random_vector(rng, dimension))
@@ -957,18 +959,19 @@ mod tests {
         for _ in 0..steps {
             let id = first + rng.random_range(0..300);
             if deletes && rng.random_range(0..4) == 0 {
-                written.delete(id);
+                written.delete(id)?;
             } else if copied.is_empty() {
-                written.insert(id, random_vector(rng, dimension));
+                written.insert(id, random_vector(rng, dimension))?;
             } else {
-                written.insert(id, copied[rng.random_range(0..copied.len())].clone());
+                written.insert(id, copied[rng.random_range(0..copied.len())].clone())?;
             }
         }
+        Ok(())
     }
 
     /// L1 on one graph (Lean's `WriteEntries`), and the lists' own rules, against plain maps.
     #[test]
-    fn an_id_is_what_its_last_write_made_it() {
+    fn an_id_is_what_its_last_write_made_it() -> TestResult {
         let (small, main): (OpenWriter, OpenWriter) = (GraphWriter::new, GraphWriter::over_main);
         let cases = [
             (1, Euclidean, small),
@@ -980,14 +983,15 @@ mod tests {
             for (first, distinct) in [(0, None), ((1 << 32) - 150, Some(20))] {
                 let mut rng = StdRng::seed_from_u64(m as u64);
                 let options = options(metric, 8, m);
-                let mut written = Written::new(options);
-                written.writer = open(written.writer.into_graph(), options, &[]).unwrap();
+                let mut written = Written::new(options)?;
+                written.writer = open(written.writer.into_graph(), options, &[])?;
                 for _ in 0..100 {
-                    churn(&mut written, &mut rng, first, 20, distinct, true);
+                    churn(&mut written, &mut rng, first, 20, distinct, true)?;
                     written.check();
                 }
             }
         }
+        Ok(())
     }
 
     /// Every id's list, in order, and the entry point, as one number.
@@ -1013,9 +1017,10 @@ mod tests {
     /// and a newer graph, and rewrites 60 ids. Then it merges into a main built from ids 200 to
     /// 1,200: the delete step, the rounds and the walk, on 1, 2 and 4 threads.
     #[test]
-    fn the_lists_are_the_same_in_every_version() {
-        let fingerprints =
-            [(1, Euclidean), (2, Cosine), (8, Ip), (16, Euclidean)].map(|(m, metric)| {
+    fn the_lists_are_the_same_in_every_version() -> TestResult {
+        let fingerprints = [(1, Euclidean), (2, Cosine), (8, Ip), (16, Euclidean)]
+            .into_iter()
+            .map(|(m, metric)| -> TestResult<_> {
                 let mut state = m as u64;
                 // splitmix64, as `rand`'s generators may change with its version.
                 let mut random = |below: u64| {
@@ -1028,13 +1033,13 @@ mod tests {
                     (0..8).map(|_| random(9) as f32 - 4.0).collect()
                 };
                 let options = options(metric, 8, m);
-                let mut written = Written::new(options);
+                let mut written = Written::new(options)?;
                 for _ in 0..1_200 {
                     let id = random(300);
                     if random(5) == 0 {
-                        written.delete(id);
+                        written.delete(id)?;
                     } else {
-                        written.insert(id, vector(&mut random));
+                        written.insert(id, vector(&mut random))?;
                     }
                 }
                 let first = fingerprint(written.writer.graph());
@@ -1051,44 +1056,41 @@ mod tests {
                     &newer,
                     &tombstones,
                     &rewritten,
-                )
-                .unwrap();
+                )?;
                 for id in &rewritten {
-                    written.insert(id, vector(&mut random));
+                    written.insert(id, vector(&mut random))?;
                 }
 
                 (300..1_200).for_each(|id| written.set_vector(id, vector(&mut random)));
                 let (pending, attributes) = (written.writer.into_graph(), &written.attributes);
                 let deleted = pending.record_set() | pending.tombstones();
-                let merged = [1, 2, 4].map(|threads| {
+                let merge = |threads| -> TestResult<_> {
                     let (spawn, (sender, receiver)) = (test_spawn(threads), channel());
-                    let send = move |main: Result<GraphWriter, WriteError>| {
-                        sender.send(main.unwrap()).unwrap();
-                    };
+                    let send = move |main| _ = sender.send(main);
                     let (ids, done) = ((200..1_200).collect(), Box::new(send.clone()));
                     build(options, &ids, attributes.clone(), Arc::clone(&spawn), done);
-                    let main = Arc::new(
-                        receiver
-                            .recv_timeout(Duration::from_secs(120))
-                            .unwrap()
-                            .into_graph(),
-                    );
+                    let main: GraphWriter = receiver.recv_timeout(Duration::from_secs(120))??;
+                    let main = Arc::new(main.into_graph());
                     let (step, linkers) =
-                        DeleteStep::new(&main, options, deleted.clone(), decided.clone()).unwrap();
+                        DeleteStep::new(&main, options, deleted.clone(), decided.clone())?;
                     let (newer, pending) = (newer.clone(), pending.clone());
                     let (vectors, pool) = (attributes.clone(), Arc::clone(&spawn));
-                    let insert = move |next: Result<_, _>| {
-                        let main = GraphWriter::over_main(next.unwrap(), options, &newer).unwrap();
-                        main.insert_pending(pending, vectors, pool, Box::new(send));
+                    let insert = move |next: Result<_, _>| match next
+                        .and_then(|next| GraphWriter::over_main(next, options, &newer))
+                    {
+                        Ok(main) => main.insert_pending(pending, vectors, pool, Box::new(send)),
+                        Err(error) => send(Err(error)),
                     };
                     step.run(linkers, &spawn, main, attributes.clone(), 100, insert);
-                    let mut main = receiver.recv_timeout(Duration::from_secs(120)).unwrap();
-                    main.connect(attributes, true).unwrap();
-                    fingerprint(main.graph())
-                });
+                    let mut main = receiver.recv_timeout(Duration::from_secs(120))??;
+                    main.connect(attributes, true)?;
+                    Ok(fingerprint(main.graph()))
+                };
+                let merged = [merge(1)?, merge(2)?, merge(4)?];
                 assert_eq!(merged, [merged[0]; 3], "1, 2 and 4 threads");
-                [first, fingerprint(&pending), merged[0]]
-            });
+                Ok([first, fingerprint(&pending), merged[0]])
+            })
+            .collect::<TestResult<Vec<_>>>()?;
         let expected = [
             [
                 0xBFA3_D3A0_7104_1880,
@@ -1112,6 +1114,7 @@ mod tests {
             ],
         ];
         assert_eq!(fingerprints, expected, "{fingerprints:#018X?}");
+        Ok(())
     }
 
     /// An insert allocates for what the graph and the writer keep, not for what it only looks at.
@@ -1120,7 +1123,7 @@ mod tests {
     /// New ids grow the link blocks and the lists of linkers. Writing the same records again ends up
     /// growing neither: two a rewrite are left, its list of linkers and its list of repairs.
     #[test]
-    fn an_insert_allocates_only_for_what_is_kept() {
+    fn an_insert_allocates_only_for_what_is_kept() -> TestResult {
         let mut newer = VectorSearchGraph::new(8);
         newer.insert_tombstone(9_999);
         let newer = [Arc::new(newer)];
@@ -1131,54 +1134,56 @@ mod tests {
         let options = options(Euclidean, 8, 8);
         for (open, most) in [(GraphWriter::new as OpenWriter, 1_900), (folding, 680)] {
             let mut rng = StdRng::seed_from_u64(8);
-            let mut written = Written::new(options);
+            let mut written = Written::new(options)?;
             (0..1_500).for_each(|id| written.set_vector(id, random_vector(&mut rng, 8)));
-            let insert = |writer: &mut GraphWriter, ids: Range<u64>| -> usize {
+            let insert = |writer: &mut GraphWriter, mut ids: Range<u64>| -> TestResult<usize> {
                 let count = counting_allocator::start();
-                ids.for_each(|id| writer.insert(&written.attributes, id).unwrap());
-                count.allocations()
+                ids.try_for_each(|id| writer.insert(&written.attributes, id))?;
+                Ok(count.allocations())
             };
             let mut writer = written.writer;
             // The commonest write: its page's slot, page, block and links, and the vector's read.
-            assert_eq!(insert(&mut writer, 0..1), 5, "one record");
-            insert(&mut writer, 1..1_000);
-            let mut writer = open(writer.into_graph(), options, &newer).unwrap();
-            insert(&mut writer, 0..500);
+            assert_eq!(insert(&mut writer, 0..1)?, 5, "one record");
+            insert(&mut writer, 1..1_000)?;
+            let mut writer = open(writer.into_graph(), options, &newer)?;
+            insert(&mut writer, 0..500)?;
             // Their linkers' next prunes read the dead ones' lists.
-            (500..750).for_each(|id| writer.insert_tombstone(id).unwrap());
-            let new = insert(&mut writer, 1_000..1_500);
+            (500..750).try_for_each(|id| writer.insert_tombstone(id))?;
+            let new = insert(&mut writer, 1_000..1_500)?;
             assert!(new < most, "500 new records: {new} allocations");
-            (0..4).for_each(|_| _ = insert(&mut writer, 0..500));
-            let again = insert(&mut writer, 0..500);
+            (0..4).try_for_each(|_| insert(&mut writer, 0..500).map(drop))?;
+            let again = insert(&mut writer, 0..500)?;
             assert!(again < 1_400, "500 rewrites: {again} allocations");
         }
+        Ok(())
     }
 
     /// Constraint 15, copies: 500 vectors, two more copies of each, then 300 copies of one. With a
     /// list that drops nothing, a search returns exact search's rows.
     #[test]
-    fn copies_of_a_vector_stay_findable() {
+    fn copies_of_a_vector_stay_findable() -> TestResult {
         for m in [16, 32] {
             let mut rng = StdRng::seed_from_u64(15);
             let distinct: Vec<Vec<f32>> = (0..500).map(|_| random_vector(&mut rng, 16)).collect();
-            let mut written = Written::new(options(Euclidean, 16, m));
+            let mut written = Written::new(options(Euclidean, 16, m))?;
             let copies = distinct.iter().cycle().take(1_500);
             for (id, vector) in (0..).zip(copies.chain([&distinct[0]; 300])) {
-                written.insert(id, vector.clone());
+                written.insert(id, vector.clone())?;
             }
-            assert_eq!(written.missed(), [], "M {m}");
+            assert_eq!(written.missed()?, [], "M {m}");
             assert_eq!(
-                written.search(&distinct[0], 1_800, 400),
+                written.search(&distinct[0], 1_800, 400)?,
                 written.exact(&distinct[0], 400)
             );
         }
+        Ok(())
     }
 
     /// Constraint 15, rewrites at M 4 to 16: every live id but the entry point has a live record
     /// linking to it, and a search finds them all. The accepted case: with 20 vectors among 300
     /// ids, M 4 and 8 can miss some, in a group of copies that link only to each other.
     #[test]
-    fn rewrites_strand_no_id() {
+    fn rewrites_strand_no_id() -> TestResult {
         let copies = Some(20);
         for (m, distinct) in [
             (8, None),
@@ -1188,16 +1193,17 @@ mod tests {
             (16, copies),
         ] {
             let mut rng = StdRng::seed_from_u64(m as u64);
-            let mut written = Written::new(options(Euclidean, 16, m));
+            let mut written = Written::new(options(Euclidean, 16, m))?;
             for _ in 0..12 {
-                churn(&mut written, &mut rng, 0, 250, distinct, false);
+                churn(&mut written, &mut rng, 0, 250, distinct, false)?;
                 let mut live = written.vectors.keys();
                 assert!(!live.any(|&id| written.writer.is_stranded(id)), "M {m}");
                 if distinct.is_none() || m == 16 {
-                    assert_eq!(written.missed(), [], "M {m}, {distinct:?}");
+                    assert_eq!(written.missed()?, [], "M {m}, {distinct:?}");
                 }
             }
         }
+        Ok(())
     }
 
     /// A graph of ids on a line with these lists, `dead` ids among them, and entry point 0.
@@ -1205,38 +1211,39 @@ mod tests {
         m: usize,
         lists: &[(u64, &[u64])],
         dead: &[u64],
-    ) -> Written {
-        let mut written = Written::new(options(Euclidean, 1, m));
+    ) -> TestResult<Written> {
+        let mut written = Written::new(options(Euclidean, 1, m))?;
         let mut graph = VectorSearchGraph::new(m as u64);
         for &(id, links) in lists {
-            graph.insert_record(id, links).unwrap();
+            graph.insert_record(id, links)?;
             written.set_vector(id, vec![id as f32]);
         }
         for &id in dead {
             graph.insert_tombstone(id);
         }
-        graph.set_entry_point(0).unwrap();
-        written.writer = GraphWriter::new(graph, written.writer.options, &[]).unwrap();
-        written
+        graph.set_entry_point(0)?;
+        written.writer = GraphWriter::new(graph, written.writer.options, &[])?;
+        Ok(written)
     }
 
     /// 3 is reached through the dead 2 alone, which only the rewritten 1 links to.
     #[test]
-    fn a_rewrite_relinks_what_a_dead_link_led_to() {
-        let mut written = line(1, &[(0, &[1]), (1, &[0, 2]), (2, &[1, 3]), (3, &[2])], &[]);
-        assert_eq!(written.missed(), []);
-        written.delete(2);
-        assert_eq!(written.missed(), []);
-        written.insert(1, vec![0.25]);
-        assert_eq!(written.missed(), []);
+    fn a_rewrite_relinks_what_a_dead_link_led_to() -> TestResult {
+        let mut written = line(1, &[(0, &[1]), (1, &[0, 2]), (2, &[1, 3]), (3, &[2])], &[])?;
+        assert_eq!(written.missed()?, []);
+        written.delete(2)?;
+        assert_eq!(written.missed()?, []);
+        written.insert(1, vec![0.25])?;
+        assert_eq!(written.missed()?, []);
         written.check();
+        Ok(())
     }
 
     /// Only the entry point joins the pairs 1 and 2, 3 and 4, 5 and 6. It is deleted, or rewritten.
     /// 1, the next one, has room for more links in the first graph and none in the second. There a
     /// rewrite prunes its list, which can leave a pair alone, as any prune can.
     #[test]
-    fn a_deleted_or_rewritten_entry_point_cuts_nothing_off() {
+    fn a_deleted_or_rewritten_entry_point_cuts_nothing_off() -> TestResult {
         for first in [&[2][..], &[2, 7, 8]] {
             let hub: [(u64, &[u64]); 3] = [(0, &[1, 3, 5]), (1, first), (2, &[1, 7, 8])];
             let back = [
@@ -1248,203 +1255,209 @@ mod tests {
                 (8, &[1]),
             ];
             let pairs = [&hub[..], &back].concat();
-            let mut written = line(1, &pairs, &[]);
-            assert_eq!(written.missed(), []);
-            written.delete(0);
+            let mut written = line(1, &pairs, &[])?;
+            assert_eq!(written.missed()?, []);
+            written.delete(0)?;
             assert_eq!(written.writer.graph().entry_point(), Some(1));
-            assert_eq!(written.missed(), []);
+            assert_eq!(written.missed()?, []);
             written.check();
-            let mut written = line(1, &pairs, &[]);
-            written.insert(0, vec![9.0]);
+            let mut written = line(1, &pairs, &[])?;
+            written.insert(0, vec![9.0])?;
             written.check();
-            assert!(first.len() > 1 || written.missed().is_empty());
+            assert!(first.len() > 1 || written.missed()?.is_empty());
         }
+        Ok(())
     }
 
     /// Unique vectors, a quarter of the writes deletes: a search passes the dead in one hop.
     #[test]
-    fn deletes_cut_nothing_off() {
+    fn deletes_cut_nothing_off() -> TestResult {
         for m in [8, 16] {
             let mut rng = StdRng::seed_from_u64(m as u64);
-            let mut written = Written::new(options(Euclidean, 16, m));
+            let mut written = Written::new(options(Euclidean, 16, m))?;
             for _ in 0..12 {
-                churn(&mut written, &mut rng, 0, 250, None, true);
-                assert_eq!(written.missed(), [], "M {m}");
+                churn(&mut written, &mut rng, 0, 250, None, true)?;
+                assert_eq!(written.missed()?, [], "M {m}");
             }
         }
+        Ok(())
     }
 
     /// Constraint 18: the same writes give the same lists, in the same order, and so do a new
     /// writer's over the graph so far, of any kind (while its records only grow: a new
     /// writer takes the next doubling from their count).
     #[test]
-    fn the_same_writes_give_the_same_lists() {
-        let write = |metric: Metric, open: Option<OpenWriter>| -> Vec<(u64, Vec<u64>)> {
-            let mut rng = StdRng::seed_from_u64(18);
-            let options = options(metric, 16, 2);
-            let mut written = Written::new(options);
-            for _ in 0..20 {
-                churn(&mut written, &mut rng, 0, 200, Some(60), true);
-                written.check();
-                if let Some(open) = open {
-                    written.writer = open(written.writer.into_graph(), options, &[]).unwrap();
+    fn the_same_writes_give_the_same_lists() -> TestResult {
+        let write =
+            |metric: Metric, open: Option<OpenWriter>| -> TestResult<Vec<(u64, Vec<u64>)>> {
+                let mut rng = StdRng::seed_from_u64(18);
+                let options = options(metric, 16, 2);
+                let mut written = Written::new(options)?;
+                for _ in 0..20 {
+                    churn(&mut written, &mut rng, 0, 200, Some(60), true)?;
+                    written.check();
+                    if let Some(open) = open {
+                        written.writer = open(written.writer.into_graph(), options, &[])?;
+                    }
                 }
-            }
-            let ids = written.writer.graph().record_ids();
-            ids.map(|id| (id, written.writer.links(id))).collect()
-        };
-        let lists = write(Cosine, None);
-        assert_eq!(write(Cosine, None), lists);
-        assert_eq!(write(Cosine, Some(GraphWriter::new)), lists);
-        assert_eq!(write(Cosine, Some(GraphWriter::over_main)), lists);
+                let ids = written.writer.graph().record_ids();
+                Ok(ids.map(|id| (id, written.writer.links(id))).collect())
+            };
+        let lists = write(Cosine, None)?;
+        assert_eq!(write(Cosine, None)?, lists);
+        assert_eq!(write(Cosine, Some(GraphWriter::new))?, lists);
+        assert_eq!(write(Cosine, Some(GraphWriter::over_main))?, lists);
         let half: OpenWriter = |graph, options, newer| {
             let rewritten = RoaringTreemap::from_iter(graph.record_ids().step_by(2));
             GraphWriter::rewriting(graph, options, newer, &RoaringTreemap::new(), &rewritten)
         };
-        assert_eq!(write(Cosine, Some(half)), lists);
+        assert_eq!(write(Cosine, Some(half))?, lists);
         assert_eq!(
-            write(Ip, None),
-            write(Euclidean, None),
+            write(Ip, None)?,
+            write(Euclidean, None)?,
             "ip links are euclidean"
         );
+        Ok(())
     }
 
     /// Inserts with L_build = R find the true nearest, whatever the metric.
     #[test]
-    fn a_written_graph_finds_the_nearest() {
+    fn a_written_graph_finds_the_nearest() -> TestResult {
         for metric in [Euclidean, Cosine, Ip] {
             let mut rng = StdRng::seed_from_u64(1);
-            let mut written = Written::new(options(metric, 8, 16));
+            let mut written = Written::new(options(metric, 8, 16))?;
             for id in 0..2_000 {
-                written.insert(id, random_vector(&mut rng, 8));
+                written.insert(id, random_vector(&mut rng, 8))?;
             }
             let mut hits = 0;
             for _ in 0..50 {
                 let query = random_vector(&mut rng, 8);
-                let found = written.search(&query, 100, 10);
+                let found = written.search(&query, 100, 10)?;
                 let exact = written.exact(&query, 10);
                 hits += exact.iter().filter(|id| found.contains(id)).count();
             }
             assert!(hits >= 475, "{metric:?}: {hits} of 500");
         }
+        Ok(())
     }
 
     /// A list takes reverse links up to ⌈1.1R⌉, and one more prunes it to R at most.
     #[test]
-    fn a_reverse_link_uses_the_room_then_prunes() {
-        let mut written = Written::new(options(Euclidean, 16, 5));
+    fn a_reverse_link_uses_the_room_then_prunes() -> TestResult {
+        let mut written = Written::new(options(Euclidean, 16, 5))?;
         // Id 0 is closest to every other: each of the unit vectors links to it.
-        written.insert(0, vec![0.0; 16]);
+        written.insert(0, vec![0.0; 16])?;
         for id in 1..=12 {
             let mut vector = vec![0.0; 16];
             vector[id as usize] = 1.0;
-            written.insert(id, vector);
+            written.insert(id, vector)?;
             if id <= 11 {
                 assert_eq!(written.writer.links(0).len(), id as usize);
             }
         }
         let mut linker = Linker::new(&written.attributes, written.writer.options);
         let (writer, twelve) = (&mut written.writer, Vec::from_iter(1..=12));
-        writer
-            .set_or_prune(&mut linker, 0, &twelve, &mut Vec::new())
-            .unwrap();
+        writer.set_or_prune(&mut linker, 0, &twelve, &mut Vec::new())?;
         assert_eq!(writer.links(0).len(), 10);
+        Ok(())
     }
 
     /// Ids on a line, `M` 1: R is 2, and a list holds 3. Id 5 is dead, and links to 6 and 7.
     #[test]
-    fn a_prune_replaces_a_dead_link_and_the_guard_asks_the_neighbours() {
+    fn a_prune_replaces_a_dead_link_and_the_guard_asks_the_neighbours() -> TestResult {
         let alone = [2, 3, 6, 7].map(|id| (id, &[][..]));
         let lists = [&[(0, &[1, 2, 5][..]), (1, &[0]), (5, &[6, 7])], &alone[..]].concat();
-        let written = line(1, &lists, &[5]);
+        let written = line(1, &lists, &[5])?;
         let (mut writer, attributes) = (written.writer, written.attributes);
         let mut linker = Linker::new(&attributes, writer.options);
         let mut dropped = Vec::new();
-        writer
-            .set_or_prune(&mut linker, 0, &[1, 2, 3, 5], &mut dropped)
-            .unwrap();
+        writer.set_or_prune(&mut linker, 0, &[1, 2, 3, 5], &mut dropped)?;
         assert_eq!(writer.links(0), [1], "1 covers the rest");
         assert_eq!(dropped, [2, 3, 6, 7].map(|id| (id, 0)));
         // 1 is closer to 2 and 3 than their host 0 is.
-        writer.guard(&mut linker, dropped).unwrap();
+        writer.guard(&mut linker, dropped)?;
         assert_eq!(writer.links(1), [0, 2, 3]);
         // Then 0 is the closest to 6, and 6, on its list by now, to 7.
         assert_eq!(writer.links(0), [1, 6]);
         assert_eq!(writer.links(6), [7]);
+        Ok(())
     }
 
     /// Lists of M 1 hold 3 links. Id 9 is closest to host 1, then to 2, then to 3.
     #[test]
-    fn a_stranded_id_goes_to_the_closest_host_with_room_or_a_link_to_spare() {
-        let relinked = |near: &[u64], lists: &[(u64, &[u64])]| -> Vec<Vec<u64>> {
+    fn a_stranded_id_goes_to_the_closest_host_with_room_or_a_link_to_spare() -> TestResult {
+        let relinked = |near: &[u64], lists: &[(u64, &[u64])]| -> TestResult<Vec<Vec<u64>>> {
             let all = [0, 1, 2, 3, 4, 5, 6, 9].map(|id| {
                 let list = lists.iter().find(|l| l.0 == id);
                 (id, list.map_or(&[][..], |l| l.1))
             });
-            let written = line(1, &all, &[]);
+            let written = line(1, &all, &[])?;
             let (mut writer, attributes) = (written.writer, written.attributes);
             let mut linker = Linker::new(&attributes, writer.options);
-            writer.relink(&mut linker, 9, near).unwrap();
+            writer.relink(&mut linker, 9, near)?;
             assert_ne!(linker.buffers.take_candidates().capacity(), 0, "given back");
-            [1, 2, 3, 6].map(|id| writer.links(id)).to_vec()
+            Ok([1, 2, 3, 6].map(|id| writer.links(id)).to_vec())
         };
         let near = &[1, 2, 3];
-        let room = relinked(near, &[(1, &[4]), (2, &[5]), (3, &[4, 5, 6])]);
+        let room = relinked(near, &[(1, &[4]), (2, &[5]), (3, &[4, 5, 6])])?;
         assert_eq!(room, [vec![4], vec![5, 9], vec![4, 5, 6], vec![]]);
         // 3 alone links to 4 and 5; 6 has another linker, 0.
         let full: [(u64, &[u64]); 4] =
             [(1, &[0, 2, 3]), (2, &[0, 1, 3]), (3, &[4, 6, 5]), (0, &[6])];
-        let spare = relinked(near, &full);
+        let spare = relinked(near, &full)?;
         assert_eq!(spare, [vec![0, 2, 3], vec![0, 1, 3], vec![4, 9, 5], vec![]]);
         // No host near has any to spare: a record further off takes it.
-        let far = relinked(&[1, 2], &[(1, &[0, 2, 3]), (2, &[1, 4, 5])]);
+        let far = relinked(&[1, 2], &[(1, &[0, 2, 3]), (2, &[1, 4, 5])])?;
         assert_eq!(far, [vec![0, 2, 3], vec![1, 4, 5], vec![], vec![9]]);
         // The closest host has none to spare: the next one gives up its last that has.
-        let next = relinked(near, &full[..3]);
+        let next = relinked(near, &full[..3])?;
         assert_eq!(next, [vec![0, 2, 3], vec![0, 1, 9], vec![4, 6, 5], vec![]]);
+        Ok(())
     }
 
     /// Every list of the first 1,024 live records is full, of dead ids no other links to. Id 5,000
     /// has room: the last resort finds it once it is among the first 1,024.
     #[test]
-    fn the_last_resort_looks_at_a_capped_number_of_records() {
+    fn the_last_resort_looks_at_a_capped_number_of_records() -> TestResult {
         let dead: Vec<u64> = (10_000..10_000 + 3 * 1024).collect();
         let full = (0..).zip(dead.chunks(3));
         let empty = [5000, 6000].iter().chain(&dead).map(|&id| (id, &[][..]));
         let lists: Vec<(u64, &[u64])> = full.chain(empty).collect();
-        let written = line(1, &lists, &dead);
+        let written = line(1, &lists, &dead)?;
         let (mut writer, attributes) = (written.writer, written.attributes);
         let mut linker = Linker::new(&attributes, writer.options);
-        writer.relink(&mut linker, 6000, &[]).unwrap();
+        writer.relink(&mut linker, 6000, &[])?;
         assert!(writer.is_stranded(6000));
-        writer.insert_tombstone(1).unwrap();
-        writer.relink(&mut linker, 6000, &[]).unwrap();
+        writer.insert_tombstone(1)?;
+        writer.relink(&mut linker, 6000, &[])?;
         assert_eq!(writer.links(5000), [6000]);
+        Ok(())
     }
 
     /// The entry point is always live while a record is: a deleted one hands over, to a neighbour
     /// or, with none live, to any record.
     #[test]
-    fn a_deleted_entry_point_is_replaced() {
-        let mut written = Written::new(options(Euclidean, 4, 4));
+    fn a_deleted_entry_point_is_replaced() -> TestResult {
+        let mut written = Written::new(options(Euclidean, 4, 4))?;
         let mut rng = StdRng::seed_from_u64(3);
         for id in 0..200 {
-            written.insert(id, random_vector(&mut rng, 4));
+            written.insert(id, random_vector(&mut rng, 4))?;
         }
         for _ in 0..200 {
             written.check();
             let entry = written.writer.graph().entry_point().unwrap();
-            written.delete(entry);
+            written.delete(entry)?;
         }
-        written.insert(500, vec![0.0; 4]);
-        assert_eq!(written.missed(), []);
+        written.insert(500, vec![0.0; 4])?;
+        assert_eq!(written.missed()?, []);
         written.check();
+        Ok(())
     }
 
     /// At 64 records the entry point moves to the middle. The old one had no link to it, and as
     /// the entry point needed none: it gets one.
     #[test]
-    fn the_entry_point_moves_to_the_middle_and_the_old_one_stays_findable() {
+    fn the_entry_point_moves_to_the_middle_and_the_old_one_stays_findable() -> TestResult {
         // Nothing links down to 0.
         let links = |id: u64| {
             if id < 2 {
@@ -1455,32 +1468,31 @@ mod tests {
         };
         let up: Vec<Vec<u64>> = (0..64).map(links).collect();
         let lists: Vec<(u64, &[u64])> = (0..).zip(up.iter().map(|links| &links[..])).collect();
-        let written = line(2, &lists, &[]);
+        let written = line(2, &lists, &[])?;
         let (mut writer, attributes) = (written.writer, written.attributes);
         assert_eq!(writer.in_links.count(0), 0);
-        writer
-            .choose_entry_point(&mut Linker::new(&attributes, writer.options))
-            .unwrap();
+        writer.choose_entry_point(&mut Linker::new(&attributes, writer.options))?;
         // The mean is 31.5: 31 and 32 are as close, and the lower id wins.
         assert_eq!(writer.graph().entry_point(), Some(31));
         assert_eq!(writer.links(1), [2, 0]);
-        let mut written = Written::new(options(Euclidean, 1, 4));
+        let mut written = Written::new(options(Euclidean, 1, 4))?;
         for id in 0..64 {
             assert_eq!(written.writer.graph().entry_point(), (id > 0).then_some(0));
-            written.insert(id, vec![id as f32]);
+            written.insert(id, vec![id as f32])?;
         }
         assert_eq!(written.writer.graph().entry_point(), Some(31));
+        Ok(())
     }
 
     /// A writer opened with tombstones gives each id the entry tombstones one at a time give,
     /// whether the graph has a live record of it, hides one, or has none, and counts the linkers of
     /// what they leave live. The entry point among them hands over at the open.
     #[test]
-    fn a_writer_opened_with_tombstones_gives_their_entries() {
+    fn a_writer_opened_with_tombstones_gives_their_entries() -> TestResult {
         let mut rng = StdRng::seed_from_u64(7);
         let options = options(Euclidean, 8, 4);
-        let mut written = Written::new(options);
-        churn(&mut written, &mut rng, 0, 300, None, true);
+        let mut written = Written::new(options)?;
+        churn(&mut written, &mut rng, 0, 300, None, true)?;
         let graph = written.writer.graph().clone();
         let entry_point = graph.entry_point().unwrap();
         let ids = RoaringTreemap::from_iter((0..400).step_by(7).chain([entry_point]));
@@ -1492,11 +1504,10 @@ mod tests {
             (None, false),
         ];
         assert!(all.iter().all(|kind| kinds.contains(kind)), "{kinds:?}");
-        let mut one_at_a_time = GraphWriter::new(graph.clone(), options, &[]).unwrap();
+        let mut one_at_a_time = GraphWriter::new(graph.clone(), options, &[])?;
         ids.iter()
-            .for_each(|id| one_at_a_time.insert_tombstone(id).unwrap());
-        written.writer =
-            GraphWriter::rewriting(graph, options, &[], &ids, &RoaringTreemap::new()).unwrap();
+            .try_for_each(|id| one_at_a_time.insert_tombstone(id))?;
+        written.writer = GraphWriter::rewriting(graph, options, &[], &ids, &RoaringTreemap::new())?;
         written.attributes.remove_all(&ids);
         written.vectors.retain(|id, _| !ids.contains(*id));
         written.tombstones.extend(&ids);
@@ -1509,18 +1520,19 @@ mod tests {
         let graph = written.writer.graph();
         assert_eq!(entries(graph), entries(one_at_a_time.graph()));
         assert_ne!(graph.entry_point(), Some(entry_point));
+        Ok(())
     }
 
     /// A newer graph decides a third of the live ids: deleted since, their vectors gone. Writes go
     /// on around them. None is scored, relinked or added to a list, their own lists stay as they
     /// were, and a search passes them in one hop.
     #[test]
-    fn ids_a_newer_graph_decides_are_passed_and_never_read() {
+    fn ids_a_newer_graph_decides_are_passed_and_never_read() -> TestResult {
         for m in [1, 2, 8] {
             let mut rng = StdRng::seed_from_u64(m as u64);
             let options = options(Euclidean, 8, m);
-            let mut written = Written::new(options);
-            churn(&mut written, &mut rng, 0, 600, None, false);
+            let mut written = Written::new(options)?;
+            churn(&mut written, &mut rng, 0, 600, None, false)?;
             let mut newer = VectorSearchGraph::new(m as u64);
             // The entry point among them: the writer moves it at open.
             let entry_point = written.writer.graph().entry_point();
@@ -1539,7 +1551,7 @@ mod tests {
                         .remove_all(&RoaringTreemap::from_iter([id]));
                 } else {
                     // Rewritten since: it has a vector, so a writer that scored it could link to it.
-                    newer.insert_record(id, &[]).unwrap();
+                    newer.insert_record(id, &[])?;
                 }
                 written.vectors.remove(&id);
                 written.decided.insert(id);
@@ -1561,7 +1573,7 @@ mod tests {
                     .collect::<Vec<_>>(),
             );
             written.writer =
-                GraphWriter::new(written.writer.into_graph(), options, &[Arc::new(newer)]).unwrap();
+                GraphWriter::new(written.writer.into_graph(), options, &[Arc::new(newer)])?;
             written.check();
             for _ in 0..600 {
                 let id = rng.random_range(0..300);
@@ -1569,9 +1581,9 @@ mod tests {
                     continue;
                 }
                 if rng.random_range(0..4) == 0 {
-                    written.delete(id);
+                    written.delete(id)?;
                 } else {
-                    written.insert(id, random_vector(&mut rng, 8));
+                    written.insert(id, random_vector(&mut rng, 8))?;
                 }
             }
             written.check();
@@ -1584,26 +1596,24 @@ mod tests {
                 lists
             );
             if m >= 8 {
-                assert_eq!(written.missed(), [], "M {m}");
+                assert_eq!(written.missed()?, [], "M {m}");
             }
             // Its record written as it is, links and all; an insert of it is refused.
             let id = decided[0];
-            written
-                .writer
-                .insert_as_is(id, &[decided[1], 1_000])
-                .unwrap();
+            written.writer.insert_as_is(id, &[decided[1], 1_000])?;
             assert_eq!(written.writer.links(id), [decided[1], 1_000]);
             assert_eq!(written.writer.graph().entry(id), Some(Entry::Record));
         }
+        Ok(())
     }
 
     /// Ids on a line, M 1: R is 2, and a list holds 3. A newer graph decides 5, 6 and 7, which have
     /// no vector. The prune of 0 scores 1 and 3, keeps 1, then takes the decided while there is
     /// room, the lowest first. 7 is cut, and 8, which only 7 led to, is linked again.
     #[test]
-    fn a_prune_keeps_ids_a_newer_graph_decides_while_there_is_room() {
+    fn a_prune_keeps_ids_a_newer_graph_decides_while_there_is_room() -> TestResult {
         let mut graph = VectorSearchGraph::new(1);
-        let mut written = Written::new(options(Euclidean, 1, 1));
+        let mut written = Written::new(options(Euclidean, 1, 1))?;
         for (id, links) in [
             (0, &[1, 5, 6][..]),
             (1, &[0]),
@@ -1613,67 +1623,66 @@ mod tests {
             (7, &[8]),
             (8, &[]),
         ] {
-            graph.insert_record(id, links).unwrap();
+            graph.insert_record(id, links)?;
             if !(5..=7).contains(&id) {
                 written.set_vector(id, vec![id as f32]);
             }
         }
-        graph.set_entry_point(0).unwrap();
+        graph.set_entry_point(0)?;
         let mut newer = VectorSearchGraph::new(1);
         for id in [5, 6, 7] {
             newer.insert_tombstone(id);
         }
-        let mut writer =
-            GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)]).unwrap();
+        let mut writer = GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)])?;
         let mut linker = Linker::new(&written.attributes, writer.options);
         let mut dropped = Vec::new();
-        writer
-            .set_or_prune(&mut linker, 0, &[7, 1, 6, 3, 5], &mut dropped)
-            .unwrap();
+        writer.set_or_prune(&mut linker, 0, &[7, 1, 6, 3, 5], &mut dropped)?;
         assert_eq!(writer.links(0), [1, 5, 6]);
         assert_eq!(dropped, [(3, 0), (8, 0)]);
-        writer.guard(&mut linker, dropped).unwrap();
+        writer.guard(&mut linker, dropped)?;
         assert_eq!(writer.linkers(8), [1]);
+        Ok(())
     }
 
     /// A writer that keeps counts opens with as many allocations over 8,000 live records as over
     /// 1,000: it reads the records where they are, and lists none of them.
     #[test]
-    fn a_counting_writer_opens_without_listing_the_live_ids() {
-        let allocations = |records: u64| {
+    fn a_counting_writer_opens_without_listing_the_live_ids() -> TestResult {
+        let allocations = |records: u64| -> TestResult<_> {
             let mut graph = VectorSearchGraph::new(4);
             for id in 0..records {
                 let links: Vec<u64> = (1..=4).map(|step| (id + step * 7) % records).collect();
-                graph.insert_record(id, &links).unwrap();
+                graph.insert_record(id, &links)?;
             }
-            graph.set_entry_point(0).unwrap();
+            graph.set_entry_point(0)?;
             let count = counting_allocator::start();
-            let writer = GraphWriter::over_main(graph, options(Euclidean, 8, 4), &[]).unwrap();
+            let writer = GraphWriter::over_main(graph, options(Euclidean, 8, 4), &[])?;
             let allocations = count.allocations();
             drop(writer);
-            allocations
+            Ok(allocations)
         };
-        assert_eq!(allocations(8_000), allocations(1_000));
+        assert_eq!(allocations(8_000)?, allocations(1_000)?);
+        Ok(())
     }
 
     /// CodeRabbit's case: 0 leads to 1 and 2, 1 and 4 link to each other, and so do 2 and 3. A
     /// newer graph decides 0, the entry point. 1 takes over, and links to 2 as it has room: 3
     /// links to 2, but nothing else leads to either. Both writers alike.
     #[test]
-    fn a_dead_entry_points_hand_over_keeps_a_closed_group_reachable() {
+    fn a_dead_entry_points_hand_over_keeps_a_closed_group_reachable() -> TestResult {
         for counts in [false, true] {
             let mut graph = VectorSearchGraph::new(8);
             for (id, links) in [(0, &[1, 2][..]), (1, &[4]), (4, &[1]), (2, &[3]), (3, &[2])] {
-                graph.insert_record(id, links).unwrap();
+                graph.insert_record(id, links)?;
             }
-            graph.set_entry_point(0).unwrap();
+            graph.set_entry_point(0)?;
             let mut newer = VectorSearchGraph::new(8);
             newer.insert_tombstone(0);
             let (options, newer) = (options(Euclidean, 1, 8), [Arc::new(newer)]);
             let writer = if counts {
-                GraphWriter::over_main(graph, options, &newer).unwrap()
+                GraphWriter::over_main(graph, options, &newer)?
             } else {
-                GraphWriter::new(graph, options, &newer).unwrap()
+                GraphWriter::new(graph, options, &newer)?
             };
             assert_eq!(writer.graph().entry_point(), Some(1));
             assert_eq!(writer.links(1), [4, 2], "counts {counts}");
@@ -1689,13 +1698,14 @@ mod tests {
             }
             assert_eq!(reached, BTreeSet::from([1, 2, 3, 4]));
         }
+        Ok(())
     }
 
     /// The entry point 0 and 1, a record it links to, are both dead: a newer graph decides them, or
     /// `rewriting`'s tombstones delete them. The new entry point links to what 1 led to too, as a
     /// search passes one dead record. All three writers alike.
     #[test]
-    fn a_dead_entry_points_hand_over_passes_a_dead_link() {
+    fn a_dead_entry_points_hand_over_passes_a_dead_link() -> TestResult {
         let graphs: [&[(u64, &[u64])]; 2] = [
             &[(0, &[1, 5]), (1, &[2]), (2, &[]), (5, &[])],
             &[(0, &[1]), (1, &[2, 3]), (2, &[]), (3, &[])],
@@ -1706,18 +1716,17 @@ mod tests {
         {
             let mut graph = VectorSearchGraph::new(8);
             for &(id, links) in lists {
-                graph.insert_record(id, links).unwrap();
+                graph.insert_record(id, links)?;
             }
-            graph.set_entry_point(0).unwrap();
+            graph.set_entry_point(0)?;
             let dead = RoaringTreemap::from_iter([0, 1]);
             let mut newer = VectorSearchGraph::new(8);
             newer.insert_tombstones(&dead);
             let (options, newer) = (options(Euclidean, 1, 8), [Arc::new(newer)]);
             let writer = match opening {
-                0 => GraphWriter::new(graph, options, &newer).unwrap(),
-                1 => GraphWriter::over_main(graph, options, &newer).unwrap(),
-                _ => GraphWriter::rewriting(graph, options, &[], &dead, &RoaringTreemap::new())
-                    .unwrap(),
+                0 => GraphWriter::new(graph, options, &newer)?,
+                1 => GraphWriter::over_main(graph, options, &newer)?,
+                _ => GraphWriter::rewriting(graph, options, &[], &dead, &RoaringTreemap::new())?,
             };
             let entry_point = writer.graph().entry_point().unwrap();
             let mut reached = BTreeSet::from([entry_point]);
@@ -1736,26 +1745,27 @@ mod tests {
                 .filter(|id| !dead.contains(*id));
             assert_eq!(reached, live.collect(), "{lists:?}, opening {opening}");
         }
+        Ok(())
     }
 
     /// 0 leads to 6 only through 5, which a newer graph decides and which has no vector. An insert's
     /// search passes 5 in one hop, as a query's does.
     #[test]
-    fn an_insert_searches_past_an_id_a_newer_graph_decides() {
+    fn an_insert_searches_past_an_id_a_newer_graph_decides() -> TestResult {
         let mut graph = VectorSearchGraph::new(1);
-        let mut written = Written::new(options(Euclidean, 1, 1));
+        let mut written = Written::new(options(Euclidean, 1, 1))?;
         for (id, links) in [(0, &[5][..]), (5, &[6]), (6, &[5])] {
-            graph.insert_record(id, links).unwrap();
+            graph.insert_record(id, links)?;
         }
-        graph.set_entry_point(0).unwrap();
+        graph.set_entry_point(0)?;
         let mut newer = VectorSearchGraph::new(1);
         newer.insert_tombstone(5);
-        written.writer =
-            GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)]).unwrap();
+        written.writer = GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)])?;
         written.set_vector(0, vec![0.0]);
         written.set_vector(6, vec![6.0]);
-        written.insert(7, vec![7.0]);
+        written.insert(7, vec![7.0])?;
         assert_eq!(written.writer.links(7), [6]);
+        Ok(())
     }
 
     /// 0 is the entry point, and a newer graph decides it. 2 only 0 links to, so 1, the next entry
@@ -1763,7 +1773,7 @@ mod tests {
     /// link to (5). With neither, 2 is left to the merge's walk (#4318), as a deleted entry point's
     /// hand-over leaves it. Both writers alike.
     #[test]
-    fn an_entry_point_a_newer_graph_decides_hands_over_while_it_can() {
+    fn an_entry_point_a_newer_graph_decides_hands_over_while_it_can() -> TestResult {
         let cases: [(&[u64], &[u64], usize); 3] = [
             (&[3], &[3, 2], 1),
             (&[3, 4, 5], &[3, 4, 2], 1),
@@ -1783,16 +1793,16 @@ mod tests {
                     (7, &[]),
                     (8, &[]),
                 ] {
-                    graph.insert_record(id, links).unwrap();
+                    graph.insert_record(id, links)?;
                 }
-                graph.set_entry_point(0).unwrap();
+                graph.set_entry_point(0)?;
                 let mut newer = VectorSearchGraph::new(1);
                 newer.insert_tombstone(0);
                 let (options, newer) = (options(Euclidean, 1, 1), [Arc::new(newer)]);
                 let writer = if counts {
-                    GraphWriter::over_main(graph, options, &newer).unwrap()
+                    GraphWriter::over_main(graph, options, &newer)?
                 } else {
-                    GraphWriter::new(graph, options, &newer).unwrap()
+                    GraphWriter::new(graph, options, &newer)?
                 };
                 assert_eq!(writer.graph().entry_point(), Some(1));
                 assert_eq!(writer.links(1), links, "{first:?}");
@@ -1803,19 +1813,20 @@ mod tests {
                 );
             }
         }
+        Ok(())
     }
 
     /// A writer that finds something wrong says what: 1 links to 2, whose linkers lack it, 3 has no
     /// record, and no id but 0 has a vector.
     #[test]
-    fn a_writer_that_cannot_go_on_says_why() {
+    fn a_writer_that_cannot_go_on_says_why() -> TestResult {
         let counts = |counts: &[(u64, u32)], lists: &[u64]| {
             let lists = lists.iter().map(|&id| (id, Vec::new()));
             InLinks::Counts(counts.iter().copied().collect(), lists.collect())
         };
         let lists = InLinks::Lists(FxHashMap::default());
         for in_links in [lists, counts(&[], &[]), counts(&[(2, 1)], &[2])] {
-            let mut written = line(1, &[(0, &[]), (1, &[2]), (2, &[])], &[]);
+            let mut written = line(1, &[(0, &[]), (1, &[2]), (2, &[])], &[])?;
             let gone = RoaringTreemap::from_iter([1, 2]);
             written.attributes.remove_all(&gone);
             let (mut writer, attributes) = (written.writer, written.attributes);
@@ -1832,33 +1843,35 @@ mod tests {
             let full = writer.set_or_prune(&mut linker, 1, &[2, 3, 4, 5], &mut Vec::new());
             assert_eq!(full, no_vector(1));
         }
+        Ok(())
     }
 
     /// A dimension that no vector has costs nothing, however large: main stays empty.
     #[test]
-    fn a_main_with_no_record_gets_no_entry_point() {
+    fn a_main_with_no_record_gets_no_entry_point() -> TestResult {
         let mut options = options(Euclidean, 1, 2);
         options.dimension = usize::MAX;
-        let mut main = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]).unwrap();
-        main.connect(&AttributeStore::new(), false).unwrap();
+        let mut main = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[])?;
+        main.connect(&AttributeStore::new(), false)?;
         assert_eq!(main.graph().entry_point(), None);
+        Ok(())
     }
 
     #[test]
-    fn an_id_no_newer_graph_decides_is_not_written_as_it_is() {
+    fn an_id_no_newer_graph_decides_is_not_written_as_it_is() -> TestResult {
         let mut writer = GraphWriter::new(
             VectorSearchGraph::new(1),
             options(Euclidean, 1, 1),
             &[Arc::new(VectorSearchGraph::new(1))],
-        )
-        .unwrap();
+        )?;
         let written = writer.insert_as_is(5, &[]);
         assert_eq!(written, Err(WriteError::NoNewerDecides(5)));
+        Ok(())
     }
 
     #[test]
-    fn an_id_a_newer_graph_decides_is_not_inserted() {
-        let mut written = Written::new(options(Euclidean, 1, 1));
+    fn an_id_a_newer_graph_decides_is_not_inserted() -> TestResult {
+        let mut written = Written::new(options(Euclidean, 1, 1))?;
         written.set_vector(5, vec![5.0]);
         let mut newer = VectorSearchGraph::new(1);
         newer.insert_tombstone(5);
@@ -1866,9 +1879,9 @@ mod tests {
             VectorSearchGraph::new(1),
             written.writer.options,
             &[Arc::new(newer)],
-        )
-        .unwrap();
+        )?;
         let inserted = writer.insert(&written.attributes, 5);
         assert_eq!(inserted, Err(WriteError::NewerDecides(5)));
+        Ok(())
     }
 }

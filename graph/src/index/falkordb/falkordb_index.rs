@@ -1369,6 +1369,7 @@ impl FalkorDbIndex {
 mod tests {
     use super::super::encode::encode_numeric;
     use super::super::pending_writes::IndexChanges;
+    use super::super::vector::error::TestResult;
     use super::super::versioned::IndexerBatch;
     use super::*;
     use crate::entity_type::EntityType::{Node, Relationship};
@@ -1613,7 +1614,7 @@ mod tests {
     /// Constraint 13: after DROP then CREATE the index is another one, which holds nothing of the
     /// old one and has its own options. A version made before the DROP keeps the old one.
     #[test]
-    fn a_vector_index_created_again_is_a_new_index() {
+    fn a_vector_index_created_again_is_a_new_index() -> TestResult {
         let key: IndexKey = ("L".into(), "v".into());
         let create = |idx: &mut FalkorDbIndex, m| {
             let options = VectorIndexOptions {
@@ -1630,7 +1631,7 @@ mod tests {
         let mut idx = FalkorDbIndex::new();
         create(&mut idx, 16);
         let entry = idx.vector_indexes.get_mut(&(Node, key.clone())).unwrap();
-        entry.index.main_mut().insert_record(1, &[]).unwrap();
+        entry.index.main_mut().insert_record(1, &[])?;
         let older = idx.clone();
 
         idx.drop_index(&IndexType::Vector, Node, &key.0, from_ref(&key.1));
@@ -1638,6 +1639,7 @@ mod tests {
         create(&mut idx, 8);
         assert_eq!(state(&idx), Some((2, 0, 8)));
         assert_eq!(state(&older), Some((1, 1, 16)));
+        Ok(())
     }
 
     /// A column reports its pages, at sizes from empty to several levels of branches.

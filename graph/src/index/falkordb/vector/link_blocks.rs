@@ -499,24 +499,25 @@ impl<L: LinkWidth> LinkBlocks<L> {
         &mut self,
         id: u64,
         links: &[u64],
-    ) {
+    ) -> Option<()> {
         let (page, block, slot) = locate(id);
-        let page = self.root[self.root_index(page)].as_ref().unwrap();
-        let block = Arc::as_ptr(page[block].as_ref().unwrap()).cast_mut();
+        let page = self.root[self.root_index(page)].as_ref()?;
+        let block = Arc::as_ptr(page[block].as_ref()?).cast_mut();
         // SAFETY: the test runs on one thread and holds no reference into the block.
-        unsafe { (*block).replace_row(self.offset_width, slot, Some(links)) }.unwrap();
+        unsafe { (*block).replace_row(self.offset_width, slot, Some(links)) }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::error::TestResult;
     use super::*;
 
     /// A block whose offsets do not lie in its links, as no edit leaves one: a list they do not
     /// give reads as no links, and each edit is refused. So is a row that ends past what the
     /// offsets reach.
     #[test]
-    fn a_broken_block_is_refused() {
+    fn a_broken_block_is_refused() -> TestResult {
         type Break = fn(&mut Vec<u32>);
         // What breaks the data, and the first id whose list cannot be read.
         let breaks: [(Break, Option<u64>); 4] = [
@@ -531,8 +532,9 @@ mod tests {
             for id in [1, 2] {
                 assert_eq!(blocks.set(id, &[3, 4]), Ok(true));
             }
-            let page = blocks.reach_page(0).as_mut().unwrap();
-            let block = Arc::make_mut(page)[0].as_mut().unwrap();
+            let no_block = WriteError::NoRecord(1);
+            let page = blocks.reach_page(0).as_mut().ok_or(no_block)?;
+            let block = Arc::make_mut(page)[0].as_mut().ok_or(no_block)?;
             break_block(&mut Arc::make_mut(block).data);
             let widened = blocks.widen().err();
             assert_eq!(widened, unread.map(WriteError::BrokenBlock));
@@ -543,5 +545,6 @@ mod tests {
         let too_long = blocks.set(1, &vec![0; 1 << 16]);
         assert_eq!(too_long, Err(WriteError::BrokenBlock(1)));
         assert_eq!(blocks.links(1), None);
+        Ok(())
     }
 }

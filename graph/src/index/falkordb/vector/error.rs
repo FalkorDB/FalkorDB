@@ -1,6 +1,9 @@
 //! Why the vector index's code cannot go on: something it keeps true does not hold. That is a bug,
 //! never a user's input.
 
+#[cfg(test)]
+use std::{error, fmt, panic::Location};
+
 use thiserror::Error;
 
 /// Why a graph cannot be written any further. The graph may be half written, so the caller drops
@@ -40,4 +43,30 @@ pub enum SearchError {
     DimensionMismatch { expected: usize, got: usize },
     #[error("id {0} has no score")]
     NoScore(u64),
+}
+
+/// What a test returns, so that it can use `?`.
+#[cfg(test)]
+pub type TestResult<T = ()> = Result<T, TestError>;
+
+/// An error in a test, and the line of the `?` that met it, which `?` alone does not report.
+#[cfg(test)]
+pub struct TestError(String);
+
+#[cfg(test)]
+impl fmt::Debug for TestError {
+    fn fmt(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+impl<E: error::Error> From<E> for TestError {
+    #[track_caller]
+    fn from(error: E) -> Self {
+        Self(format!("{}: {error:?}", Location::caller()))
+    }
 }

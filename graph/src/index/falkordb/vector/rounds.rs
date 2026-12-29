@@ -341,6 +341,7 @@ mod tests {
     use rand::{RngExt, SeedableRng};
     use rustc_hash::FxHashMap;
 
+    use super::super::error::TestResult;
     use super::super::search::{SearchOptions, search};
     use super::super::search_graph::Entry;
     use super::*;
@@ -413,18 +414,13 @@ mod tests {
     fn finish(
         spawn: Spawn,
         rounds: impl FnOnce(Spawn, Done) + Send + 'static,
-    ) -> GraphWriter {
+    ) -> TestResult<GraphWriter> {
         let (sender, receiver) = channel();
         let pool = Arc::clone(&spawn);
         pool(Box::new(move || {
-            rounds(
-                spawn,
-                Box::new(move |main| sender.send(main.unwrap()).unwrap()),
-            );
+            rounds(spawn, Box::new(move |main| _ = sender.send(main)));
         }));
-        receiver
-            .recv_timeout(Duration::from_secs(120))
-            .expect("the rounds end")
+        Ok(receiver.recv_timeout(Duration::from_secs(120))??)
     }
 
     fn build_on(
@@ -432,7 +428,7 @@ mod tests {
         options: WriteOptions,
         ids: &[u64],
         attributes: &AttributeStore,
-    ) -> GraphWriter {
+    ) -> TestResult<GraphWriter> {
         let (ids, attributes) = (ids.iter().copied().collect(), attributes.clone());
         finish(spawn, move |spawn, done| {
             build(options, &ids, attributes, spawn, done);
@@ -444,7 +440,7 @@ mod tests {
         main: GraphWriter,
         pending: &VectorSearchGraph,
         attributes: &AttributeStore,
-    ) -> GraphWriter {
+    ) -> TestResult<GraphWriter> {
         let (pending, attributes) = (pending.clone(), attributes.clone());
         finish(spawn, move |spawn, done| {
             main.insert_pending(pending, attributes, spawn, done);
@@ -456,17 +452,16 @@ mod tests {
         options: WriteOptions,
         ids: &[u64],
         attributes: &AttributeStore,
-    ) -> VectorSearchGraph {
+    ) -> TestResult<VectorSearchGraph> {
         let options = WriteOptions {
             l_build: 2 * options.m,
             ..options
         };
-        let mut writer =
-            GraphWriter::new(VectorSearchGraph::new(options.m as u64), options, &[]).unwrap();
+        let mut writer = GraphWriter::new(VectorSearchGraph::new(options.m as u64), options, &[])?;
         for &id in ids {
-            writer.insert(attributes, id).unwrap();
+            writer.insert(attributes, id)?;
         }
-        writer.into_graph()
+        Ok(writer.into_graph())
     }
 
     /// Every record's links, in order, and the entry point.
@@ -490,30 +485,31 @@ mod tests {
     /// same order on 1, 2 and 4 threads. The last rounds have 60 ids or more: 4 tasks at once. On
     /// one thread too, they end: no task waits for another.
     #[test]
-    fn the_lists_do_not_depend_on_the_threads() {
+    fn the_lists_do_not_depend_on_the_threads() -> TestResult {
         let vectors = subspace(&mut StdRng::seed_from_u64(18), 0, 3_500, 8, 0.0);
         let attributes = store(&vectors);
         let options = options(Euclidean, 8, 4, 20);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
-        let mut pending = pending(options, &ids[3_000..], &attributes);
+        let mut pending = pending(options, &ids[3_000..], &attributes)?;
         (3_000..3_500)
             .step_by(7)
             .for_each(|id| pending.insert_tombstone(id));
-        let run = |threads: usize| {
-            let main = build_on(test_spawn(threads), options, &ids[..3_000], &attributes);
+        let run = |threads: usize| -> TestResult<_> {
+            let main = build_on(test_spawn(threads), options, &ids[..3_000], &attributes)?;
             let built = lists(&main);
-            let merged = merge_on(test_spawn(threads), main, &pending, &attributes);
+            let merged = merge_on(test_spawn(threads), main, &pending, &attributes)?;
             assert_eq!(merged.graph().record_count(), 3_500 - 72);
-            (built, lists(&merged))
+            Ok((built, lists(&merged)))
         };
-        let one = run(1);
-        assert_eq!(run(2), one, "2 threads");
-        assert_eq!(run(4), one, "4 threads");
+        let one = run(1)?;
+        assert_eq!(run(2)?, one, "2 threads");
+        assert_eq!(run(4)?, one, "4 threads");
+        Ok(())
     }
 
     /// A round takes max(1, ⌊2% of main'⌋) ids, in tasks of 16, and every id goes in once.
     #[test]
-    fn a_round_takes_at_most_2_percent_of_main() {
+    fn a_round_takes_at_most_2_percent_of_main() -> TestResult {
         let vectors = subspace(&mut StdRng::seed_from_u64(2), 0, 3_000, 4, 0.0);
         let attributes = store(&vectors);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
@@ -523,7 +519,7 @@ mod tests {
             counted.fetch_add(1, Ordering::Relaxed);
             pool(task);
         });
-        let main = build_on(spawn, options(Euclidean, 4, 2, 8), &ids, &attributes);
+        let main = build_on(spawn, options(Euclidean, 4, 2, 8), &ids, &attributes)?;
         assert!(
             ids.iter()
                 .all(|&id| main.graph().entry(id) == Some(Entry::Record))
@@ -537,6 +533,7 @@ mod tests {
             count += size;
         }
         assert_eq!(tasks.load(Ordering::Relaxed) as u64, expected);
+        Ok(())
     }
 
     /// `clusters` clusters of `size` points, ids given cluster by cluster: centers anywhere in
@@ -578,7 +575,7 @@ mod tests {
     /// clusters in turn. In id order, a round would hold whole clusters, whose ids cannot find each
     /// other in the search.
     #[test]
-    fn ids_given_cluster_by_cluster_recall_as_well_as_dealt_ids() {
+    fn ids_given_cluster_by_cluster_recall_as_well_as_dealt_ids() -> TestResult {
         let (clusters, size) = (150, 20);
         let (by_cluster, queries) =
             clustered(&mut StdRng::seed_from_u64(3), clusters, size, 16, 0.1);
@@ -587,38 +584,41 @@ mod tests {
             .map(|(id, v)| (id % size * clusters + id / size, v.clone()))
             .collect();
         let options = options(Euclidean, 16, 8, 64);
-        let recalls = |vectors: &Vectors| {
+        let recalls = |vectors: &Vectors| -> TestResult<_> {
             let attributes = store(vectors);
             let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
-            let main = build_on(test_spawn(2), options, &ids, &attributes);
-            [10, 40].map(|ef| recall(&main, vectors, &queries, &attributes, ef))
+            let main = build_on(test_spawn(2), options, &ids, &attributes)?;
+            let recall = |ef| recall(&main, vectors, &queries, &attributes, ef);
+            Ok([recall(10)?, recall(40)?])
         };
-        let (by_cluster, dealt) = (recalls(&by_cluster), recalls(&dealt));
+        let (by_cluster, dealt) = (recalls(&by_cluster)?, recalls(&dealt)?);
         for at in 0..2 {
             assert!(
                 by_cluster[at] >= dealt[at] - 0.03,
                 "{by_cluster:?} {dealt:?}"
             );
         }
+        Ok(())
     }
 
     /// A pending graph of 30, far from main's 2,000, goes in as one round: its ids cannot find each
     /// other in the search, so only their links in P, the seeds, can link them to each other.
     #[test]
-    fn a_merge_keeps_the_links_an_id_has_in_p() {
+    fn a_merge_keeps_the_links_an_id_has_in_p() -> TestResult {
         let mut rng = StdRng::seed_from_u64(4);
         let mut vectors = subspace(&mut rng, 0, 2_000, 8, 0.0);
         vectors.extend(subspace(&mut rng, 2_000, 30, 8, 10.0));
         let attributes = store(&vectors);
         let options = options(Euclidean, 8, 4, 20);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
-        let main = build_on(test_spawn(2), options, &ids[..2_000], &attributes);
-        let pending = pending(options, &ids[2_000..], &attributes);
-        let merged = merge_on(test_spawn(2), main, &pending, &attributes);
+        let main = build_on(test_spawn(2), options, &ids[..2_000], &attributes)?;
+        let pending = pending(options, &ids[2_000..], &attributes)?;
+        let merged = merge_on(test_spawn(2), main, &pending, &attributes)?;
         for id in 2_000..2_030 {
             let links: Vec<u64> = merged.graph().links(id).unwrap().iter().collect();
             assert!(links.iter().any(|&link| link >= 2_000), "{id}: {links:?}");
         }
+        Ok(())
     }
 
     /// A newer graph updated a fifth of P's records and a ninth of main's since: their vectors now
@@ -626,13 +626,13 @@ mod tests {
     /// are, with their links in P to the records that go in; no other id's links name them, and
     /// main's keep their lists.
     #[test]
-    fn a_merge_passes_over_the_ids_a_newer_graph_decides() {
+    fn a_merge_passes_over_the_ids_a_newer_graph_decides() -> TestResult {
         let vectors = subspace(&mut StdRng::seed_from_u64(8), 0, 1_300, 8, 0.0);
         let options = options(Euclidean, 8, 4, 20);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
         let before = store(&vectors);
-        let main = build_on(test_spawn(2), options, &ids[..1_000], &before);
-        let mut pending = pending(options, &ids[1_000..], &before);
+        let main = build_on(test_spawn(2), options, &ids[..1_000], &before)?;
+        let mut pending = pending(options, &ids[1_000..], &before)?;
         (1_000..1_300)
             .step_by(7)
             .for_each(|id| pending.insert_tombstone(id));
@@ -642,15 +642,15 @@ mod tests {
             .chain((1_000..1_300).step_by(5))
             .collect();
         for &id in &decided {
-            newer.insert_record(id, &[]).unwrap();
+            newer.insert_record(id, &[])?;
         }
         let mut moved = vectors.clone();
         for (at, &id) in decided.iter().enumerate() {
             moved[usize::try_from(id).unwrap()].1 = vectors[1_001 + 3 * at % 299].1.clone();
         }
         let main_lists = lists(&main).0;
-        let main = GraphWriter::over_main(main.into_graph(), options, &[Arc::new(newer)]).unwrap();
-        let merged = merge_on(test_spawn(2), main, &pending, &store(&moved));
+        let main = GraphWriter::over_main(main.into_graph(), options, &[Arc::new(newer)])?;
+        let merged = merge_on(test_spawn(2), main, &pending, &store(&moved))?;
         let graph = merged.graph();
         assert_eq!(graph.record_count(), 1_300 - 43);
         for (id, links) in lists(&merged).0 {
@@ -669,6 +669,7 @@ mod tests {
                 );
             }
         }
+        Ok(())
     }
 
     /// [`GraphWriter::insert_pending`] with every task on this thread, whose allocations a count
@@ -693,32 +694,33 @@ mod tests {
     /// A task's ids share its buffers: 1,000 ids make 5,443 allocations, for their links, their
     /// tasks and what main' keeps. The bound leaves no room for one more an id.
     #[test]
-    fn a_rounds_ids_share_their_tasks_buffers() {
+    fn a_rounds_ids_share_their_tasks_buffers() -> TestResult {
         let vectors = subspace(&mut StdRng::seed_from_u64(11), 0, 3_000, 8, 0.0);
         let attributes = store(&vectors);
         let options = options(Euclidean, 8, 8, 40);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
-        let main = build_on(test_spawn(2), options, &ids[..2_000], &attributes);
-        let pending = pending(options, &ids[2_000..], &attributes);
+        let main = build_on(test_spawn(2), options, &ids[..2_000], &attributes)?;
+        let pending = pending(options, &ids[2_000..], &attributes)?;
         let count = counting_allocator::start();
         merge_here(main, pending, attributes, Box::new(drop));
         let allocations = count.allocations();
         assert!(allocations < 5_650, "1,000 ids: {allocations} allocations");
+        Ok(())
     }
 
     /// The order and P are freed before `done` runs: what follows the merge (#4318's walk) runs
     /// beside main' alone. P holds 3,000 records, all but 10 deleted, so main' gains little.
     #[test]
-    fn a_merge_frees_the_order_and_p_before_done() {
+    fn a_merge_frees_the_order_and_p_before_done() -> TestResult {
         const PROBE: isize = 4 << 20;
         let vectors = subspace(&mut StdRng::seed_from_u64(10), 0, 4_000, 4, 0.0);
         let attributes = store(&vectors);
         let options = options(Euclidean, 4, 2, 8);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
-        let main = build_on(test_spawn(2), options, &ids[..1_000], &attributes);
-        let mut pending = pending(options, &ids[1_000..], &attributes);
+        let main = build_on(test_spawn(2), options, &ids[..1_000], &attributes)?;
+        let mut pending = pending(options, &ids[1_000..], &attributes)?;
         (1_010..4_000).for_each(|id| pending.insert_tombstone(id));
-        let pending_bytes = isize::try_from(pending.memory_usage()).unwrap();
+        let pending_bytes = isize::try_from(pending.memory_usage())?;
         let done: Done = Box::new(|main| {
             // What the rounds still hold is live beside this.
             black_box(vec![1_u8; PROBE.unsigned_abs()]);
@@ -728,12 +730,13 @@ mod tests {
         merge_here(main, pending, attributes, done);
         let held = count.peak_bytes() - PROBE;
         assert!(held < -pending_bytes / 2, "{held} held, P {pending_bytes}");
+        Ok(())
     }
 
     /// Rounds that cannot go on give why, and no main': main' has an id of P already, one a newer
     /// graph decides included, an id of P has no vector, or a task still holds the round.
     #[test]
-    fn rounds_that_cannot_go_on_say_why() {
+    fn rounds_that_cannot_go_on_say_why() -> TestResult {
         let vectors = subspace(&mut StdRng::seed_from_u64(12), 0, 200, 4, 0.0);
         let options = options(Euclidean, 4, 2, 8);
         let ids: Vec<u64> = (0..200).collect();
@@ -751,19 +754,19 @@ mod tests {
                 Some(WriteError::AlreadyIn(7)),
             ),
         ] {
-            let main = pending(options, &ids[..in_main], &all);
+            let main = pending(options, &ids[..in_main], &all)?;
             let of_p = if newer.is_some() { 7..8 } else { 100..200 };
             let newer: Vec<_> = newer.into_iter().collect();
-            let main = GraphWriter::over_main(main, options, &newer).unwrap();
-            let pending = pending(options, &ids[of_p], &all);
+            let main = GraphWriter::over_main(main, options, &newer)?;
+            let pending = pending(options, &ids[of_p], &all)?;
             let (sender, receiver) = channel();
-            let done = move |main: Result<GraphWriter, _>| sender.send(main.err()).unwrap();
+            let done = move |main: Result<GraphWriter, _>| _ = sender.send(main.err());
             let attributes = store(&vectors[..with_vector]);
             merge_here(main, pending, attributes, Box::new(done));
             assert_eq!(receiver.try_iter().collect::<Vec<_>>(), [why]);
         }
         let run = Arc::new(Run {
-            main: GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]).unwrap(),
+            main: GraphWriter::over_main(VectorSearchGraph::new(2), options, &[])?,
             insert_order: vec![0],
             pending: None,
             attributes: all,
@@ -774,12 +777,13 @@ mod tests {
         assert_eq!(chosen, Err(WriteError::NoVector(200)));
         let held = Run::insert_round(Arc::clone(&run), 0, vec![Ok(vec![vec![]])]);
         assert_eq!(held.err(), Some(WriteError::RoundHeld));
+        Ok(())
     }
 
     /// A NaN or infinite element, another dimension, no vector: the id is left out. An index of
     /// dimension 0 holds nothing, though an empty vector is of its dimension.
     #[test]
-    fn an_id_with_no_valid_vector_is_left_out() {
+    fn an_id_with_no_valid_vector_is_left_out() -> TestResult {
         let mut vectors = subspace(&mut StdRng::seed_from_u64(5), 0, 100, 4, 0.0);
         vectors[3].1[1] = f32::NAN;
         vectors[4].1[2] = f32::INFINITY;
@@ -791,53 +795,48 @@ mod tests {
             options(Euclidean, 4, 2, 8),
             &ids,
             &attributes,
-        );
+        )?;
         let held: Vec<u64> = main.graph().record_ids().collect();
         let expected: Vec<u64> = (0..100).filter(|id| ![3, 4, 5].contains(id)).collect();
         assert_eq!(held, expected);
         let empty = store(&[(0, vec![])]);
-        let main = build_on(test_spawn(1), options(Euclidean, 0, 2, 8), &[0], &empty);
+        let main = build_on(test_spawn(1), options(Euclidean, 0, 2, 8), &[0], &empty)?;
         assert_eq!(main.graph().record_count(), 0);
+        Ok(())
     }
 
     /// An ip index links as a euclidean one: its search uses the metric links are chosen by.
     #[test]
-    fn ip_links_are_euclidean() {
+    fn ip_links_are_euclidean() -> TestResult {
         let vectors = subspace(&mut StdRng::seed_from_u64(6), 0, 1_000, 8, 0.0);
         let attributes = store(&vectors);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
-        let built = |metric| {
-            lists(&build_on(
-                test_spawn(2),
-                options(metric, 8, 4, 20),
-                &ids,
-                &attributes,
-            ))
+        let built = |metric| -> TestResult<_> {
+            let options = options(metric, 8, 4, 20);
+            Ok(lists(&build_on(test_spawn(2), options, &ids, &attributes)?))
         };
-        assert_eq!(built(Ip), built(Euclidean));
+        assert_eq!(built(Ip)?, built(Euclidean)?);
+        Ok(())
     }
 
     /// A round of ids whose searches found nothing: the first is the entry point, and the others
     /// are linked again. A round's own links go in once.
     #[test]
-    fn a_round_links_what_its_searches_missed_and_its_own_links_once() {
+    fn a_round_links_what_its_searches_missed_and_its_own_links_once() -> TestResult {
         let vectors = subspace(&mut StdRng::seed_from_u64(7), 1, 3, 4, 0.0);
         let attributes = store(&vectors);
         let options = options(Euclidean, 4, 2, 8);
-        let mut writer = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]).unwrap();
-        writer
-            .insert_round(&attributes, &[(1, vec![]), (2, vec![])])
-            .unwrap();
+        let mut writer = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[])?;
+        writer.insert_round(&attributes, &[(1, vec![]), (2, vec![])])?;
         assert_eq!(writer.graph().entry_point(), Some(1));
         assert_eq!(lists(&writer).0, [(1, vec![2]), (2, vec![])]);
-        let mut writer = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]).unwrap();
-        writer
-            .insert_round(&attributes, &[(1, vec![2, 3]), (2, vec![1]), (3, vec![1])])
-            .unwrap();
+        let mut writer = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[])?;
+        writer.insert_round(&attributes, &[(1, vec![2, 3]), (2, vec![1]), (3, vec![1])])?;
         assert_eq!(
             lists(&writer).0,
             [(1, vec![2, 3]), (2, vec![1]), (3, vec![1])]
         );
+        Ok(())
     }
 
     /// Recall@10 at efRuntime 10, 40 and 100 against exact search: of one insert at a time, of a
@@ -848,7 +847,7 @@ mod tests {
         m: usize,
         ef_construction: usize,
         threads: usize,
-    ) -> [[f64; 3]; 3] {
+    ) -> TestResult<[[f64; 3]; 3]> {
         let mut rng = StdRng::seed_from_u64(1);
         let vectors = subspace(&mut rng, 0, count, dimension, 0.0);
         let queries = subspace(&mut rng, count, 200, dimension, 0.0);
@@ -856,19 +855,26 @@ mod tests {
         let options = options(Euclidean, dimension, m, ef_construction);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
         let mut one_at_a_time =
-            GraphWriter::over_main(VectorSearchGraph::new(m as u64), options, &[]).unwrap();
+            GraphWriter::over_main(VectorSearchGraph::new(m as u64), options, &[])?;
         let mut order = ids.clone();
         order.sort_unstable_by_key(|&id| order_key(id));
         for &id in &order {
-            one_at_a_time.insert(&attributes, id).unwrap();
+            one_at_a_time.insert(&attributes, id)?;
         }
-        let built = build_on(test_spawn(threads), options, &ids, &attributes);
+        let built = build_on(test_spawn(threads), options, &ids, &attributes)?;
         let split = ids.len() * 4 / 5;
-        let main = build_on(test_spawn(threads), options, &ids[..split], &attributes);
-        let pending = pending(options, &ids[split..], &attributes);
-        let merged = merge_on(test_spawn(threads), main, &pending, &attributes);
-        [&one_at_a_time, &built, &merged]
-            .map(|main| [10, 40, 100].map(|ef| recall(main, &vectors, &queries, &attributes, ef)))
+        let main = build_on(test_spawn(threads), options, &ids[..split], &attributes)?;
+        let pending = pending(options, &ids[split..], &attributes)?;
+        let merged = merge_on(test_spawn(threads), main, &pending, &attributes)?;
+        let recalls = |main| -> TestResult<_> {
+            let recall = |ef| recall(main, &vectors, &queries, &attributes, ef);
+            Ok([recall(10)?, recall(40)?, recall(100)?])
+        };
+        Ok([
+            recalls(&one_at_a_time)?,
+            recalls(&built)?,
+            recalls(&merged)?,
+        ])
     }
 
     /// Recall@10 of `main`'s search at `ef_runtime` for `queries`, against exact search over
@@ -879,7 +885,7 @@ mod tests {
         queries: &[(u64, Vec<f32>)],
         attributes: &AttributeStore,
         ef_runtime: usize,
-    ) -> f64 {
+    ) -> TestResult<f64> {
         let search_options = SearchOptions {
             metric: Euclidean,
             dimension: main.options().dimension,
@@ -893,20 +899,20 @@ mod tests {
             let mut exact: Vec<(f32, u64)> =
                 vectors.iter().map(|(id, v)| (distance(v), *id)).collect();
             exact.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let found = search(&[main.graph()], attributes, search_options, query, 10).unwrap();
+            let found = search(&[main.graph()], attributes, search_options, query, 10)?;
             hits += exact[..10]
                 .iter()
                 .filter(|e| found.iter().any(|f| f.0 == e.1))
                 .count();
         }
-        hits as f64 / (10 * queries.len()) as f64
+        Ok(hits as f64 / (10 * queries.len()) as f64)
     }
 
     /// Target 1, on a small set: the CREATE build and the merge recall as one insert at a time does,
     /// within 0.03.
     #[test]
-    fn a_build_and_a_merge_recall_as_one_insert_at_a_time() {
-        let [one_at_a_time, built, merged] = recalls(3_000, 16, 8, 64, 2);
+    fn a_build_and_a_merge_recall_as_one_insert_at_a_time() -> TestResult {
+        let [one_at_a_time, built, merged] = recalls(3_000, 16, 8, 64, 2)?;
         for at in 0..3 {
             assert!(
                 built[at] >= one_at_a_time[at] - 0.03,
@@ -917,13 +923,14 @@ mod tests {
                 "{merged:?} {one_at_a_time:?}"
             );
         }
+        Ok(())
     }
 
     /// Target 1's report (a measurement): `cargo test --release -p graph target_1_report -- --ignored --nocapture`.
     #[test]
     #[ignore = "a measurement"]
-    fn target_1_report() {
-        let rows = recalls(20_000, 32, 16, 200, 4);
+    fn target_1_report() -> TestResult {
+        let rows = recalls(20_000, 32, 16, 200, 4)?;
         for (name, row) in ["one insert at a time", "CREATE build", "merge of a fifth"]
             .iter()
             .zip(rows)
@@ -933,5 +940,6 @@ mod tests {
                 row[0], row[1], row[2]
             );
         }
+        Ok(())
     }
 }
