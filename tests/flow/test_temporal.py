@@ -2,7 +2,6 @@ from common import *
 from datetime import datetime, date, time, timezone
 from dateutil.relativedelta import relativedelta
 
-from common import delete_graph, query_exception
 
 GRAPH_ID = "temporal_test"
 

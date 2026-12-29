@@ -5,7 +5,6 @@ from multiprocessing import Pool
 from common import *
 from redis import Redis
 
-from common import delete_graph
 
 GRAPH_ID = "test"
 

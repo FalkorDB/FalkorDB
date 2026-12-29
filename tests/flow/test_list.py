@@ -3,7 +3,6 @@ from common import *
 from redis.client import NEVER_DECODE
 from hypothesis import given, settings, strategies as st
 
-from common import delete_graph, query, query_exception, text_st, at_least_1_text_st
 
 GRAPH_ID = "graph_list"
 
@@ -54,6 +53,10 @@ class testGraphList(FlowTestsBase):
         con.execute_command("GRAPH.DELETE", "Z")
         graphs = self.db.list_graphs()
         assert graphs == []
+
+        # and the string key, which test_graph_list_random_names could
+        # otherwise draw as a graph name
+        con.delete("str")
 
     def test_graph_list_non_utf8_key(self):
         # A key is binary-safe, so a graph can live under bytes that are not UTF-8.

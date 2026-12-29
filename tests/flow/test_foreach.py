@@ -1,6 +1,5 @@
 from common import *
 from collections import Counter
-from common import delete_graph, query_exception
 
 GRAPH_ID = "foreach"
 

@@ -9,18 +9,8 @@ from enum import IntFlag
 from itertools import product
 from random import choice
 import string
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, strategies as st
 
-from common import (
-    query,
-    query_exception,
-    assert_result_set_equal_no_order,
-    assert_float_equal,
-    assert_nrm_rows,
-    delete_graph,
-    text_st,
-    at_least_1_text_st,
-)
 
 people = ["Roi", "Alon", "Ailon", "Boaz"]
 
@@ -3403,6 +3393,17 @@ class testFunctionCallsFlow(FlowTestsBase):
             [False],
             [False],
         ]
+
+    def test_toInteger_parameters(self):
+        # test23_toInteger passes these as literals; here they come in as
+        # parameters
+        for v in [None, ""]:
+            res = query(self.checked_graph, "RETURN toInteger($p)", params={"p": v})
+            assert res.result_set == [[None]]
+
+        for v in [True, False]:
+            res = query(self.checked_graph, "RETURN toInteger($p)", params={"p": v})
+            assert res.result_set == [[int(float(v))]]
 
     @given(st.integers(-100, 100)) # | st.decimals(-100, 100, places=13))
     def test_prop_toInteger(self, x):

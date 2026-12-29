@@ -1,7 +1,6 @@
 from common import *
 import itertools
 from hypothesis import given, strategies as st
-from common import query, query_exception, delete_graph, text_st, at_least_1_text_st
 
 GRAPH_ID = "value_comparison"
 values = ["str1", "str2", False, True, 5, 10.5]

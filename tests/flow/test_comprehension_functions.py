@@ -1,6 +1,5 @@
 from common import *
 from hypothesis import given, strategies as st
-from common import query, query_exception, delete_graph
 from execution_plan_util import locate_operation
 
 GRAPH_ID = "list_comprehension"

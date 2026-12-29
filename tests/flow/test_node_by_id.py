@@ -1,5 +1,4 @@
 from common import *
-from common import query, delete_graph
 from index_utils import wait_for_indices_to_sync
 
 GRAPH_ID = "node_by_id"

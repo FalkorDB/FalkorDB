@@ -1,5 +1,4 @@
 from common import *
-from common import query, delete_graph
 from index_utils import *
 
 GRAPH_ID = "multi_label"

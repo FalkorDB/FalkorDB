@@ -1,7 +1,6 @@
 from common import *
 from index_utils import *
 import re
-from common import delete_graph, query, query_exception
 
 GRAPH_ID = "TraversalConstruction"
 

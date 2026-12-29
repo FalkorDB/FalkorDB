@@ -18,10 +18,9 @@ import time
 
 from common import *
 from infra.env import uses_existing_service
-from infra.local import module_path, server_binary
+from infra.local import _child_env, module_path, server_binary
 
 import mvcc_history as mh
-from common import delete_graph
 
 LIVE = "mvcc"
 SHADOW = "mvcc_shadow"
@@ -172,7 +171,7 @@ class Server:
              "--dir", self.dir, "--save", "",
              "--enable-debug-command", "yes", "--logfile", "server.log",
              "--loadmodule", module_path(), *extra],
-            stdout=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, env=_child_env())
         self.conn = mh.no_retry_client("127.0.0.1", self.port)
         deadline = time.monotonic() + 30
         while True:

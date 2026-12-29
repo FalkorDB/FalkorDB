@@ -6,7 +6,6 @@ from index_utils import *
 from click.testing import CliRunner
 from falkordb_bulk_loader.bulk_insert import bulk_insert
 
-from common import delete_graph, query, query_exception
 
 GRAPH_ID = "identifier_limits"
 

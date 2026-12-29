@@ -1,5 +1,4 @@
 from common import *
-from common import delete_graph, query, query_exception
 
 GRAPH_ID = "parser"
 

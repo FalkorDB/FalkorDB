@@ -1,6 +1,5 @@
 from common import *
 from index_utils import wait_for_indices_to_sync
-from common import delete_graph, query, query_exception
 
 GRAPH_ID = "query_validation"
 

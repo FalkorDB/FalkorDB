@@ -1,7 +1,6 @@
 from common import *
 from index_utils import create_node_range_index
 import re
-from common import delete_graph, query, query_exception
 
 nodes = {}
 GRAPH_ID = "optional_match"

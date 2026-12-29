@@ -5,7 +5,6 @@ from common import *
 from infra.clients import db_handle
 from index_utils import *
 from constraint_utils import create_mandatory_node_constraint
-from common import delete_graph, query, query_exception
 
 GRAPH_ID = "G"
 labels = ["label_a", "label_b"]
@@ -748,12 +747,12 @@ class testIndexUpdatesFlow(FlowTestsBase):
             [Node(4, labels=["Node"], properties={"vi": 0, "vs": "5"})]
         ]
 
-        res = query(self.checked_graph, "MATCH (n:Node {vi: 0}) REMOVE n:Node", write=True)
+        query(self.checked_graph, "MATCH (n:Node {vi: 0}) REMOVE n:Node", write=True)
 
         res = query(self.checked_graph, "MATCH (n:Node {vi: 0}) RETURN n")
         assert res.result_set == []
 
-        res = query(self.checked_graph, "MATCH (n {vi: 0}) SET n:Node", write=True)
+        query(self.checked_graph, "MATCH (n {vi: 0}) SET n:Node", write=True)
 
         res = query(self.checked_graph, "MATCH (n:Node {vi: 0}) RETURN n")
         assert res.result_set == [

@@ -4,7 +4,7 @@ Every flow test does `from common import *`, so this module is the one
 import they all share. The orchestration itself lives in `tests/infra`
 (shared with the root TCK, LDBC and overflow-crash suites); this file re-exports it
 alongside the falkordb and redis-py names the tests expect, and holds the
-checked-query helpers (`query`, `delete_graph`, ...) that tests import by name.
+checked-query helpers (`query`, `delete_graph`, ...).
 """
 
 import math
@@ -214,9 +214,7 @@ def wait_for_indices_to_sync(graph):
 
 
 # --------------------------------------------------------------------------
-# Checked queries. Not in __all__: a test imports what it uses by name, as in
-# `from common import query, delete_graph`, so `query` does not reach the
-# many tests that name a local variable `query`.
+# Checked queries.
 #
 # - a read goes through GRAPH.RECORD, then through GRAPH.QUERY and
 #   GRAPH.RO_QUERY, and the two result sets must be equal;
@@ -312,4 +310,7 @@ __all__ = [
     "mountable_mkdtemp", "mountable_mkstemp", "skip",
     "start_local_server", "wait_for_exit", "read_log", "assert_error_reply",
     "os", "sys", "time", "tempfile",
+    "query", "query_exception", "delete_graph",
+    "assert_result_set_equal_no_order", "assert_float_equal", "assert_nrm_rows",
+    "text_st", "at_least_1_text_st",
 ]

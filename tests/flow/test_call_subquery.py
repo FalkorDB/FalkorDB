@@ -2,7 +2,6 @@ from common import *
 from collections import OrderedDict
 from index_utils import create_node_range_index
 from execution_plan_util import locate_operation, count_operation
-from common import delete_graph, query, query_exception
 
 GRAPH_ID = "call_subquery"
 

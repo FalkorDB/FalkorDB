@@ -1,5 +1,4 @@
 from common import *
-from common import query, delete_graph
 
 GRAPH_ID = "filters"
 
