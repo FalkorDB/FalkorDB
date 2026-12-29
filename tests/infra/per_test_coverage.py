@@ -35,8 +35,13 @@ killed, or shut itself down), a server it started on its own stopped and wrote
 no profile, a server other than a replica did not take the dump, or its body
 (or that of one of its parametrized cases) did not run to its end: it was
 skipped before or during its body, or xfailed. Its folder then holds
-`incomplete`, with the reason; it gets no coverage report, so Auryn records it
-as failed and every pull request runs it.
+`incomplete`, with the reason. Every test of a class is incomplete when part
+of the class's shared part may be missing: a server stopped outside a test's
+body and wrote no profile, or did not take the dump before a body (its
+counters then go to that body, and the class's shared part, which is every
+test's, lacks them). Then `_shared/` holds `incomplete`. An incomplete test
+gets no coverage report, so Auryn records it as failed and every pull request
+runs it.
 
 Each batch of profiles is merged into one sparse .profdata right away
 (LLVM_PROFDATA, default llvm-profdata-23): a raw profile holds every counter,
@@ -66,7 +71,7 @@ INCOMPLETE = "incomplete"
 
 _seq = itertools.count()
 _clients = {}       # server pid -> client
-_body = {}          # what before_call saw: {"nodeid", "pids"}
+_seen = {}          # server pid -> name: the servers up at the last look
 _ran = set()        # node ids whose body ran
 _refused = set()    # pids of servers that refused the dump: their profiles are the class's
 _filed = set()      # pids that have had a profile filed
@@ -173,17 +178,32 @@ def shared_folder(nodeid):
     return os.path.join(unit_folder(nodeid), SHARED)
 
 
+def _lost(live, profile_dir):
+    """The names of the servers up at the last look that are gone now and wrote no
+    profile since (killed, or crashed): what they ran since their last dump is
+    missing. Called before the profiles are filed, while a stopped server's last
+    profile is still in `profile_dir`."""
+    up = {s.pid for s in live}
+    lost = [name for pid, name in sorted(_seen.items()) if pid not in up
+            and not glob.glob(os.path.join(profile_dir, f"falkordb-{pid}-*.profraw"))]
+    _seen.clear()
+    _seen.update((s.pid, s.name) for s in live)
+    return lost
+
+
 def before_call(nodeid, servers, profile_dir, client):
     """Right before a test's body: what the servers ran so far is its class's."""
     if not _on(profile_dir):
         return
     live = _live(servers)
-    for server in live:
-        _dump(server, client)  # a failure leaves the counters to the body: more, not less
+    why = [f"{name} stopped outside a test's body and wrote no profile"
+           for name in _lost(live, profile_dir)]
+    # a failed dump leaves the counters to the body: the test gets more, its class less
+    why += [f"before the body of {nodeid}: {w}" for s in live if (w := _dump(s, client))]
     _file(profile_dir, shared_folder(nodeid), shared_folder(nodeid))
     _write(unit_folder(nodeid), "id", unit(nodeid))
-    _body.clear()
-    _body.update(nodeid=nodeid, pids={s.pid: s.name for s in live})
+    if why:
+        _mark(shared_folder(nodeid), why)
 
 
 def after_call(nodeid, servers, profile_dir, client, self_started=(), cut_short=None):
@@ -193,14 +213,12 @@ def after_call(nodeid, servers, profile_dir, client, self_started=(), cut_short=
         return
     _ran.add(nodeid)
     live = _live(servers)
-    why = [w for s in live if (w := _dump(s, client))]
+    why = [f"{name} stopped during the test and wrote no profile"
+           for name in _lost(live, profile_dir)]
+    why += [w for s in live if (w := _dump(s, client))]
     folder = test_folder(nodeid)
-    written = _file(profile_dir, folder, shared_folder(nodeid))
+    _file(profile_dir, folder, shared_folder(nodeid))
     _write(folder, "id", test_id(nodeid))
-    if _body.get("nodeid") == nodeid:
-        gone = set(_body["pids"]) - {s.pid for s in live} - written
-        why += [f"{_body['pids'][pid]} stopped during the test and wrote no profile"
-                for pid in sorted(gone)]
     if cut_short:
         why.append(f"{nodeid}: {cut_short}")
     why += _self_started_lost(self_started, profile_dir)
@@ -210,20 +228,22 @@ def after_call(nodeid, servers, profile_dir, client, self_started=(), cut_short=
         _clients.pop(pid).close()
 
 
-def after_test(nodeid, profile_dir, self_started=()):
+def after_test(nodeid, servers, profile_dir, self_started=()):
     """After a test's tear-down: what the servers ran since its body is its
     class's, the profiles of the servers the class stopped included."""
     if not _on(profile_dir):
         return
+    why = [f"{name} stopped outside a test's body and wrote no profile"
+           for name in _lost(_live(servers), profile_dir)]
     _file(profile_dir, shared_folder(nodeid), shared_folder(nodeid))
     _write(unit_folder(nodeid), "id", unit(nodeid))
-    folder = test_folder(nodeid)
-    why = _self_started_lost(self_started, profile_dir)
-    if nodeid not in _ran:
-        _write(folder, "id", test_id(nodeid))
-        why.append(f"{nodeid} did not run its body in the coverage run")
+    why += _self_started_lost(self_started, profile_dir)
     if why:
-        _mark(folder, why)
+        _mark(shared_folder(nodeid), why)
+    if nodeid not in _ran:
+        folder = test_folder(nodeid)
+        _write(folder, "id", test_id(nodeid))
+        _mark(folder, [f"{nodeid} did not run its body in the coverage run"])
 
 
 def _self_started_lost(self_started, profile_dir):

@@ -15,9 +15,10 @@ Run it only after a run that passed: a file whose run failed keeps no per-test
 coverage, and Auryn then records the whole file as one failed test
 (tests/flow/auryn_runner.py), which pull requests run.
 
-A test marked incomplete, or with no coverage at all (its class's servers wrote
-no profile), is listed after the others but gets no .info: Auryn records it as
-failed, so every pull request runs it, rather than none.
+A test marked incomplete, or of a class whose shared part is, or with no
+coverage at all (its class's servers wrote no profile), is listed after the
+others but gets no .info: Auryn records it as failed, so every pull request
+runs it, rather than none.
 
 LLVM_PROFDATA and LLVM_COV name the tools (default: llvm-profdata-23,
 llvm-cov-23, as CI's build image has them).
@@ -88,16 +89,17 @@ def read_id(folder):
 
 
 def tests(per_test_dir):
-    """[(test id, its folder, the profiles of its class's shared part)], every test
-    of every class, in no particular order."""
+    """[(test id, its folder, the profiles of its class's shared part, whether that
+    part is complete)], every test of every class, in no particular order."""
     out = []
     for unit in os.scandir(per_test_dir):
         if not unit.is_dir():
             continue
         shared = profiles(os.path.join(unit.path, SHARED))
+        whole = not os.path.exists(os.path.join(unit.path, SHARED, INCOMPLETE))
         for entry in os.scandir(unit.path):
             if entry.is_dir() and entry.name != SHARED:
-                out.append((read_id(entry.path), entry.path, shared))
+                out.append((read_id(entry.path), entry.path, shared, whole))
     return out
 
 
@@ -105,9 +107,9 @@ def listed(per_test_dir):
     """(every test's id, [(id, profiles to export)]): the covered tests in the
     order they ran, then the others, by id."""
     covered, uncovered = [], []
-    for test, folder, shared in tests(per_test_dir):
+    for test, folder, shared, whole in tests(per_test_dir):
         own = profiles(folder)
-        if os.path.exists(os.path.join(folder, INCOMPLETE)) or not (own or shared):
+        if os.path.exists(os.path.join(folder, INCOMPLETE)) or not whole or not (own or shared):
             uncovered.append(test)
         else:
             covered.append((min(map(sequence, own or shared)), test, own + shared))

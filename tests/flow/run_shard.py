@@ -53,11 +53,13 @@ Results:
   shows as "skipped" in the table and the JSON, with no annotation: several
   files skip on purpose (in a release build, or under a sanitizer), and a
   warning on every run would be read as noise;
-- the logs of each failed file in --logs/<file>/: flow.sh empties
-  tests/flow/logs at every start, so they are moved out before the next file.
+- the logs of each failed file in --logs/<file>/ (--logs/<file>--<class or
+  test>/ for a run of part of it): flow.sh empties tests/flow/logs at every
+  start, so they are moved out before the next file.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -74,6 +76,11 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 NEEDS_CLASS = "needs its class"
 
 FLOW_LOGS = os.path.join(REPO_ROOT, "tests", "flow", "logs")
+
+# A failed run's log folder name is cut past this many bytes, with a hash of the whole
+# name after the cut: a run of many classes of one file names them all, and a file
+# system takes at most 255 bytes.
+LOG_NAME_BYTES = 128
 
 # How long a restarted server and its replica get to answer and link again.
 SERVER_WAIT_SECONDS = 90
@@ -432,8 +439,12 @@ def stop_group(proc, grace):
 
 def keep_logs(path, logs_dir, part=None):
     """Move this file's tests/flow/logs out before the next flow.sh empties it;
-    `part` names the class or test the run was, when it was not the whole file."""
+    `part` names the classes or test the run was, when it was not the whole file
+    (the results JSON names them in full)."""
     name = os.path.basename(path)[:-3] + (f"--{part.replace('::', '--')}" if part else "")
+    if len(name.encode()) > LOG_NAME_BYTES:
+        digest = hashlib.sha1(name.encode()).hexdigest()[:12]
+        name = name.encode()[:LOG_NAME_BYTES - 14].decode(errors="ignore") + "--" + digest
     dest = os.path.join(logs_dir, name)
     os.makedirs(dest, exist_ok=True)
     if os.path.isdir(FLOW_LOGS):
@@ -552,7 +563,10 @@ def main():
                           "alone": False, "rerun_of": first})
 
         if r["result"] in ("failed", "timeout"):
-            dest = keep_logs(path, args.logs, ", ".join(r["classes"]) if r["classes"] else None)
+            part = ", ".join(r["classes"]) if r["classes"] else None
+            if part and run.get("again"):
+                part += "::again"  # the second run alone: its logs beside the first's, not over them
+            dest = keep_logs(path, args.logs, part)
             if services:
                 try:
                     services.logs_since(since, dest)

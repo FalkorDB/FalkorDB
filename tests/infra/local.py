@@ -84,7 +84,7 @@ def coverage_after_call(nodeid, cut_short=None):
 
 def coverage_after_test(nodeid):
     """After a test's tear-down: file what the servers ran since its body under its class."""
-    per_test_coverage.after_test(nodeid, _profile_dir(), list(_SELF_STARTED))
+    per_test_coverage.after_test(nodeid, list(_LIVE_PROCS), _profile_dir(), list(_SELF_STARTED))
     _SELF_STARTED[:] = [p for p in _SELF_STARTED if p.poll() is None]
 
 

@@ -532,7 +532,7 @@ def run_alone_and_class(tmp_path, monkeypatch, class_passes, entries=("tests/flo
     passes a class run if it is one of `passing_classes` and `class_passes`. A
     class run writes JUnit as pytest does: test01, then each picked test of the
     class, skipped if in `skipped_in_class`; (exit status, runs, results)."""
-    seen = tmp_path / "seen.jsonl"
+    seen, flow_logs = tmp_path / "seen.jsonl", tmp_path / "flow-logs"
     fake_flow_sh(
         tmp_path,
         f"""
@@ -541,6 +541,8 @@ tests = open(os.environ["TESTS_FILE"]).read().split() if "TESTS_FILE" in os.envi
 before = open({str(seen)!r}).read().count(json.dumps(tests)) if os.path.exists({str(seen)!r}) else 0
 with open({str(seen)!r}, "a") as f:
     f.write(json.dumps(tests) + "\\n")
+os.makedirs({str(flow_logs)!r}, exist_ok=True)
+open(os.path.join({str(flow_logs)!r}, "server.log"), "w").write(f"{{tests}} run {{before}}")
 whole = "::" not in tests[0]
 ok_class = tests[0].count("::") == 1 and tests[0] in {list(passing_classes)!r} and {class_passes!r}
 ok_flaky = tests[0] in {list(flaky)!r} and before > 0
@@ -561,6 +563,7 @@ sys.exit(0 if whole or ok_class or ok_flaky else 1)
 """,
     )
     monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(shard_runner, "FLOW_LOGS", str(flow_logs))
     monkeypatch.setattr(shard_runner, "Services", lambda args: None)
     monkeypatch.setenv("SHARD_FILES", json.dumps(list(entries)))
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
@@ -589,6 +592,37 @@ def test_a_test_that_fails_alone_and_passes_with_its_class_does_not_fail_the_sha
     assert "::warning title=testA%3A%3Atest03::tests/flow/a.py::testA::test03 fails alone, twice" in out
     assert "::error" not in out
     assert "(testA::test03, alone again)" in out
+
+
+def test_both_runs_alone_of_a_failing_test_keep_their_own_logs(tmp_path, monkeypatch):
+    run_alone_and_class(tmp_path, monkeypatch, class_passes=True)
+    kept = {d.name: (d / "server.log").read_text() for d in (tmp_path / "logs").iterdir()}
+    assert kept == {"a--testA--test03": "['tests/flow/a.py::testA::test03'] run 0",
+                    "a--testA--test03--again": "['tests/flow/a.py::testA::test03'] run 1"}
+
+
+def test_a_failed_runs_log_folder_name_is_bounded_and_its_own(tmp_path, monkeypatch):
+    # The first nine classes of test_constraint.py, as one run names them: 276 bytes
+    # in all, past the 255 a file system takes.
+    classes = ["testConstraintNodes", "testConstraintEdges", "testCompositeUniqueConstraintNulls",
+               "testUniqueConstraintBulkWrites", "testConstraintReplication",
+               "testConstraintSchemaRegistration", "testUniqueConstraintLookup",
+               "testConstraintWriteLock", "testConstraintWriteLockStateChanges"]
+    flow_logs, kept = tmp_path / "flow-logs", tmp_path / "kept"
+    monkeypatch.setattr(shard_runner, "FLOW_LOGS", str(flow_logs))
+    names = []
+    for picked in (classes, classes[:-1] + ["testConstraintSettleRace"]):
+        flow_logs.mkdir(exist_ok=True)
+        (flow_logs / "server.log").write_text(", ".join(picked))
+        dest = shard_runner.keep_logs("tests/flow/test_constraint.py", str(kept), ", ".join(picked))
+        names.append(os.path.basename(dest))
+        assert len(names[-1].encode()) <= shard_runner.LOG_NAME_BYTES
+        assert names[-1].startswith("test_constraint--testConstraintNodes, testConstraintEdges")
+        assert (kept / names[-1] / "server.log").read_text() == ", ".join(picked)
+    assert names[0] != names[1]
+    flow_logs.mkdir(exist_ok=True)
+    assert os.path.basename(shard_runner.keep_logs("tests/flow/a.py", str(kept), "testA::test03")) \
+        == "a--testA--test03"
 
 
 def test_a_class_that_passes_without_the_test_passing_does_not_clear_it(tmp_path, monkeypatch, capsys):
@@ -732,6 +766,7 @@ class FakeServer:
     def __init__(self, name, pid, profile_dir, replica=False):
         self.name, self.pid, self.host, self.port = name, pid, "127.0.0.1", pid
         self.profile_dir, self.replica, self.alive, self.dumps = profile_dir, replica, True, 0
+        self.failing_dumps = 0  # how many dumps to come fail, as a dropped connection does
 
     def poll(self):
         return None if self.alive else 0
@@ -763,6 +798,9 @@ def fake_client(servers):
                 raise ReadOnlyError("You can't write against a read only replica.")
             if not self.server.alive:
                 raise ConnectionError("Connection refused")
+            if self.server.failing_dumps:
+                self.server.failing_dumps -= 1
+                raise ConnectionError("Connection reset by peer")
             self.server.write_profile()
 
         def close(self):
@@ -777,7 +815,7 @@ def harness(tmp_path, monkeypatch, servers):
     out = tmp_path / "per-test"
     monkeypatch.setattr(coverage, "PER_TEST_DIR", str(out))
     monkeypatch.setattr(coverage, "_ran", set())
-    monkeypatch.setattr(coverage, "_body", {})
+    monkeypatch.setattr(coverage, "_seen", {})
     monkeypatch.setattr(coverage, "_clients", {})
     monkeypatch.setattr(coverage, "_seq", itertools.count())
     monkeypatch.setattr(coverage, "_refused", set())
@@ -788,7 +826,7 @@ def harness(tmp_path, monkeypatch, servers):
     return out, {
         "before": lambda n: coverage.before_call(n, servers, str(profiles), client),
         "after": lambda n: coverage.after_call(n, servers, str(profiles), client),
-        "finish": lambda n: coverage.after_test(n, str(profiles)),
+        "finish": lambda n: coverage.after_test(n, servers, str(profiles)),
     }
 
 
@@ -845,6 +883,58 @@ def test_a_test_whose_coverage_may_be_missing_is_marked_incomplete(tmp_path, mon
     assert "killed stopped during the test and wrote no profile" in (unit / "test01" / "incomplete").read_text()
     assert "did not run its body" in (unit / "test02" / "incomplete").read_text()
     assert not (unit / "test03" / "incomplete").exists()
+
+
+@pytest.mark.parametrize("when", ["set-up", "tear-down"])
+def test_a_server_killed_outside_a_body_leaves_every_test_of_its_class_incomplete(tmp_path, monkeypatch, when):
+    profiles = tmp_path / "profraw"
+    profiles.mkdir()
+    primary, clean = FakeServer("primary", 81, profiles), FakeServer("clean", 82, profiles)
+    clean.alive = False  # the next class's server: not started yet
+    out, hook = harness(tmp_path, monkeypatch, [primary, clean])
+    t1, t2 = "tests/flow/test_k.py::testK::test01", "tests/flow/test_k.py::testK::test02"
+    for t in (t1, t2):
+        if t == t2 and when == "set-up":
+            primary.stop(writes_profile=False)  # killed in test02's set-up
+        hook["before"](t)
+        hook["after"](t)
+        if t == t2 and when == "tear-down":
+            primary.stop(writes_profile=False)  # killed in its class's tear-down
+        hook["finish"](t)
+    clean.alive = True  # the next class, whose server stops as it should
+    u = "tests/flow/test_l.py::testL::test01"
+    hook["before"](u)
+    hook["after"](u)
+    clean.stop()
+    hook["finish"](u)
+    unit = out / "tests_flow_test_k.py--testK"
+    assert (unit / "_shared" / "incomplete").read_text() == \
+        "primary stopped outside a test's body and wrote no profile\n"
+    assert not list(unit.glob("test0*/incomplete")), "the tests' own parts are whole"
+    assert not (out / "tests_flow_test_l.py--testL" / "_shared" / "incomplete").exists()
+    ids, covered = per_test_lcov.listed(str(out))
+    assert [t for t, _ in covered] == [u]
+    assert ids == [u, t1, t2]
+
+
+def test_a_dump_that_fails_before_a_body_leaves_every_test_of_its_class_incomplete(tmp_path, monkeypatch):
+    profiles = tmp_path / "profraw"
+    profiles.mkdir()
+    primary = FakeServer("primary", 91, profiles)
+    out, hook = harness(tmp_path, monkeypatch, [primary])
+    t1, t2 = "tests/flow/test_m.py::testM::test01", "tests/flow/test_m.py::testM::test02"
+    primary.failing_dumps = 1  # before test01's body; the dumps after it work
+    for t in (t1, t2):
+        hook["before"](t)
+        hook["after"](t)
+        hook["finish"](t)
+    unit = out / "tests_flow_test_m.py--testM"
+    # the class's set-up went to test01 with its body: test02's report would lack it
+    assert (unit / "_shared" / "incomplete").read_text() == \
+        f"before the body of {t1}: primary: Connection reset by peer\n"
+    assert [n.split("-", 1)[1] for n in merged(unit / "test01")] == ["falkordb-91-0.profraw"]
+    ids, covered = per_test_lcov.listed(str(out))
+    assert covered == [] and ids == [t1, t2]
 
 
 def test_a_server_stopped_during_a_body_that_wrote_its_profile_is_the_tests(tmp_path, monkeypatch):
