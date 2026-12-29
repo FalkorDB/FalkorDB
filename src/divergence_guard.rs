@@ -173,6 +173,7 @@ fn log_payload(
     let Some(buf) = payload else {
         return;
     };
+    let graph_name = clip(graph_name, GRAPH_NAME_BUDGET);
     for line in EffectsPayload::describe(buf) {
         // One message per line rather than one per payload: `RM_LogRaw`
         // formats into a fixed `char msg[LOG_MAX_LEN]`, so a single message
@@ -180,30 +181,45 @@ fn log_payload(
         // to say it had been.
         log_warning(log_text(&format!(
             "Diverged payload on '{graph_name}': {}",
-            clip(&line)
+            clip(&line, LOG_LINE_BUDGET)
         )));
     }
 }
 
-/// One log line's worth of `s`, cut on a character boundary.
+/// The start of `s` that takes at most `budget` bytes in the log, and how much
+/// was cut when that is not all of it.
 ///
 /// A record's description is as long as the record: one `CREATE_NODE` can carry
 /// ten thousand rows. Redis truncates for us, but silently and at a byte — this
 /// says that it happened.
-fn clip(s: &str) -> String {
-    if s.len() <= LOG_LINE_BUDGET {
-        return s.to_string();
+fn clip(
+    s: &str,
+    budget: usize,
+) -> String {
+    let mut logged = 0;
+    for (start, c) in s.char_indices() {
+        // As `log_text` leaves it: a control character is logged as its escape,
+        // and the `%` it doubles as one `%`.
+        logged += if c.is_control() {
+            c.escape_debug().len()
+        } else {
+            c.len_utf8()
+        };
+        if logged > budget {
+            return format!("{}… ({} bytes cut)", &s[..start], s.len() - start);
+        }
     }
-    let end = (0..=LOG_LINE_BUDGET)
-        .rev()
-        .find(|&i| s.is_char_boundary(i))
-        .unwrap_or_default();
-    format!("{}… ({} bytes cut)", &s[..end], s.len() - end)
+    s.to_string()
 }
 
 /// How much of one description line reaches the log.
 ///
 /// `RM_LogRaw` in Redis formats into `char msg[LOG_MAX_LEN]`, `LOG_MAX_LEN`
 /// being 1024, and that budget also has to cover the module name Redis
-/// prepends and the prefix above. This leaves room for both.
+/// prepends, the prefix above with its graph name, and what [`clip`] adds to
+/// both. This leaves room for them.
 const LOG_LINE_BUDGET: usize = 880;
+
+/// How much of the graph name each line of the report repeats. The message
+/// before the report has the name at more length.
+const GRAPH_NAME_BUDGET: usize = 56;

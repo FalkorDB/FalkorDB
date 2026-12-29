@@ -1,3 +1,5 @@
+import struct
+
 from common import *
 from time import sleep
 
@@ -106,25 +108,54 @@ class testAOFReplay():
             "CALL db.propertyKeys() YIELD propertyKey RETURN collect(propertyKey)")
         assert result.result_set == [[["p", "q"]]]
 
-    def test03_refused_payload_names_the_graph_verbatim(self):
-        # A payload refused while loading stops the server, and the log is all
-        # that is left of it. Its lines name the graph, and the logger reads each
-        # message as a printf format: a `%` in the name is written as a `%`.
+    @staticmethod
+    def _log_of_refused_load(name, payload):
+        """The log of a server that loads an AOF holding `payload`, which it must refuse.
+
+           A payload refused while loading stops the server, and the log is all
+           that is left of it.
+        """
         if os.getenv("FALKORDB_TEST_IMAGE"):
             pytest.skip("starts a server of its own on a local AOF file")
 
-        name = b"refused_50%d"
-        command = [b"GRAPH.EFFECT", name, b"\x03\x00\xff\xff\xff\xff"]  # no such opcode
         with tempfile.TemporaryDirectory() as workdir:
             # A single AOF file, which the server converts to its current layout.
             with open(os.path.join(workdir, "appendonly.aof"), "wb") as f:
-                for args in ([b"SELECT", b"0"], command):
+                for args in ([b"SELECT", b"0"], [b"GRAPH.EFFECT", name, payload]):
                     f.write(b"*%d\r\n" % len(args))
                     f.writelines(b"$%d\r\n%s\r\n" % (len(arg), arg) for arg in args)
 
             proc, log = start_local_server(workdir, "--appendonly", "yes", listen=True)
             assert wait_for_exit(proc, 30) not in (None, 0)
-            log = read_log(log)
+            return read_log(log)
+
+    def test03_refused_payload_names_the_graph_verbatim(self):
+        # Its lines name the graph, and the logger reads each message as a printf
+        # format: a `%` in the name is written as a `%`.
+        payload = b"\x03\x00\xff\xff\xff\xff"  # no such opcode
+        log = self._log_of_refused_load(b"refused_50%d", payload)
 
         assert "Diverged applying GRAPH.EFFECT on graph 'refused_50%d' while loading from disk" in log
         assert "Diverged payload on 'refused_50%d': 6 bytes on the wire" in log
+
+    @pytest.mark.parametrize("name, shown", [
+        (b"n" * 1000, "n" * 56 + "… (944 bytes cut)"),
+        # Logged as `\u{1}`, five bytes each.
+        (b"\x01" * 200, "\\u{1}" * 11 + "… (189 bytes cut)"),
+    ], ids=["long", "control_characters"])
+    def test04_a_long_graph_name_leaves_room_for_the_payload(self, name, shown):
+        # The server cuts a log message at 1024 bytes without saying so. Each line
+        # of the report repeats the graph name, which must not push out the bytes
+        # of the payload, or the note that a long record was cut.
+        #
+        # ADD_ATTRIBUTE, u16 id, u64 length, name: an id this graph would not give.
+        payload = b"\x03\x00" + struct.pack("<IHQ", 10, 7, 1201) + b"x" * 1200 + b"\0"
+        log = self._log_of_refused_load(name, payload)
+
+        prefix = f"Diverged payload on '{shown}': "
+        lines = [line.split(prefix, 1)[1] for line in log.splitlines() if prefix in line]
+        assert lines, f"no line of the report starts with: {prefix}"
+        records = [line for line in lines if line.startswith("record[0] AddAttribute")]
+        assert len(records) == 1 and records[0].endswith(" bytes cut)")
+        rows = [line.split("] ", 1)[1] for line in lines if line.startswith("bytes[0x")]
+        assert bytes.fromhex("".join(rows)) == payload
