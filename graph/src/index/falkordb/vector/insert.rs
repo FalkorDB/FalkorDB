@@ -813,7 +813,8 @@ mod tests {
     impl Written {
         fn new(options: WriteOptions) -> Self {
             Self {
-                writer: GraphWriter::new(VectorSearchGraph::new(options.m as u64), options, &[]),
+                writer: GraphWriter::new(VectorSearchGraph::new(options.m as u64), options, &[])
+                    .unwrap(),
                 attributes: AttributeStore::new(),
                 vectors: BTreeMap::new(),
                 tombstones: BTreeSet::new(),
@@ -839,7 +840,7 @@ mod tests {
             vector: Vec<f32>,
         ) {
             self.set_vector(id, vector);
-            self.writer.insert(&self.attributes, id);
+            self.writer.insert(&self.attributes, id).unwrap();
         }
 
         fn delete(
@@ -847,7 +848,7 @@ mod tests {
             id: u64,
         ) {
             self.attributes.remove_all(&RoaringTreemap::from_iter([id]));
-            self.writer.insert_tombstone(id);
+            self.writer.insert_tombstone(id).unwrap();
             self.vectors.remove(&id);
             self.tombstones.insert(id);
         }
@@ -868,7 +869,7 @@ mod tests {
             let newer = self.writer.newer().iter().map(AsRef::as_ref);
             let graphs: Vec<&VectorSearchGraph> = newer.chain([self.writer.graph()]).collect();
             let rows = search(&graphs, &self.attributes, options, query, k);
-            rows.into_iter().map(|row| row.0).collect()
+            rows.unwrap().into_iter().map(|row| row.0).collect()
         }
 
         /// The live ids no search finds, whatever its list's size.
@@ -980,7 +981,7 @@ mod tests {
                 let mut rng = StdRng::seed_from_u64(m as u64);
                 let options = options(metric, 8, m);
                 let mut written = Written::new(options);
-                written.writer = open(written.writer.into_graph(), options, &[]);
+                written.writer = open(written.writer.into_graph(), options, &[]).unwrap();
                 for _ in 0..100 {
                     churn(&mut written, &mut rng, first, 20, distinct, true);
                     written.check();
@@ -1050,7 +1051,8 @@ mod tests {
                     &newer,
                     &tombstones,
                     &rewritten,
-                );
+                )
+                .unwrap();
                 for id in &rewritten {
                     written.insert(id, vector(&mut random));
                 }
@@ -1072,7 +1074,7 @@ mod tests {
                             .into_graph(),
                     );
                     let (step, linkers) =
-                        DeleteStep::new(&main, options, deleted.clone(), decided.clone());
+                        DeleteStep::new(&main, options, deleted.clone(), decided.clone()).unwrap();
                     let (newer, pending) = (newer.clone(), pending.clone());
                     let (vectors, pool) = (attributes.clone(), Arc::clone(&spawn));
                     let insert = move |next: Result<_, _>| {
@@ -1081,7 +1083,7 @@ mod tests {
                     };
                     step.run(linkers, &spawn, main, attributes.clone(), 100, insert);
                     let mut main = receiver.recv_timeout(Duration::from_secs(120)).unwrap();
-                    main.connect(attributes, true);
+                    main.connect(attributes, true).unwrap();
                     fingerprint(main.graph())
                 });
                 assert_eq!(merged, [merged[0]; 3], "1, 2 and 4 threads");
@@ -1133,17 +1135,17 @@ mod tests {
             (0..1_500).for_each(|id| written.set_vector(id, random_vector(&mut rng, 8)));
             let insert = |writer: &mut GraphWriter, ids: Range<u64>| -> usize {
                 let count = counting_allocator::start();
-                ids.for_each(|id| writer.insert(&written.attributes, id));
+                ids.for_each(|id| writer.insert(&written.attributes, id).unwrap());
                 count.allocations()
             };
             let mut writer = written.writer;
             // The commonest write: its page's slot, page, block and links, and the vector's read.
             assert_eq!(insert(&mut writer, 0..1), 5, "one record");
             insert(&mut writer, 1..1_000);
-            let mut writer = open(writer.into_graph(), options, &newer);
+            let mut writer = open(writer.into_graph(), options, &newer).unwrap();
             insert(&mut writer, 0..500);
             // Their linkers' next prunes read the dead ones' lists.
-            (500..750).for_each(|id| writer.insert_tombstone(id));
+            (500..750).for_each(|id| writer.insert_tombstone(id).unwrap());
             let new = insert(&mut writer, 1_000..1_500);
             assert!(new < most, "500 new records: {new} allocations");
             (0..4).for_each(|_| _ = insert(&mut writer, 0..500));
@@ -1207,14 +1209,14 @@ mod tests {
         let mut written = Written::new(options(Euclidean, 1, m));
         let mut graph = VectorSearchGraph::new(m as u64);
         for &(id, links) in lists {
-            graph.insert_record(id, links);
+            graph.insert_record(id, links).unwrap();
             written.set_vector(id, vec![id as f32]);
         }
         for &id in dead {
             graph.insert_tombstone(id);
         }
-        graph.set_entry_point(0);
-        written.writer = GraphWriter::new(graph, written.writer.options, &[]);
+        graph.set_entry_point(0).unwrap();
+        written.writer = GraphWriter::new(graph, written.writer.options, &[]).unwrap();
         written
     }
 
@@ -1285,7 +1287,7 @@ mod tests {
                 churn(&mut written, &mut rng, 0, 200, Some(60), true);
                 written.check();
                 if let Some(open) = open {
-                    written.writer = open(written.writer.into_graph(), options, &[]);
+                    written.writer = open(written.writer.into_graph(), options, &[]).unwrap();
                 }
             }
             let ids = written.writer.graph().record_ids();
@@ -1343,7 +1345,9 @@ mod tests {
         }
         let mut linker = Linker::new(&written.attributes, written.writer.options);
         let (writer, twelve) = (&mut written.writer, Vec::from_iter(1..=12));
-        writer.set_or_prune(&mut linker, 0, &twelve, &mut Vec::new());
+        writer
+            .set_or_prune(&mut linker, 0, &twelve, &mut Vec::new())
+            .unwrap();
         assert_eq!(writer.links(0).len(), 10);
     }
 
@@ -1356,11 +1360,13 @@ mod tests {
         let (mut writer, attributes) = (written.writer, written.attributes);
         let mut linker = Linker::new(&attributes, writer.options);
         let mut dropped = Vec::new();
-        writer.set_or_prune(&mut linker, 0, &[1, 2, 3, 5], &mut dropped);
+        writer
+            .set_or_prune(&mut linker, 0, &[1, 2, 3, 5], &mut dropped)
+            .unwrap();
         assert_eq!(writer.links(0), [1], "1 covers the rest");
         assert_eq!(dropped, [2, 3, 6, 7].map(|id| (id, 0)));
         // 1 is closer to 2 and 3 than their host 0 is.
-        writer.guard(&mut linker, dropped);
+        writer.guard(&mut linker, dropped).unwrap();
         assert_eq!(writer.links(1), [0, 2, 3]);
         // Then 0 is the closest to 6, and 6, on its list by now, to 7.
         assert_eq!(writer.links(0), [1, 6]);
@@ -1378,7 +1384,7 @@ mod tests {
             let written = line(1, &all, &[]);
             let (mut writer, attributes) = (written.writer, written.attributes);
             let mut linker = Linker::new(&attributes, writer.options);
-            writer.relink(&mut linker, 9, near);
+            writer.relink(&mut linker, 9, near).unwrap();
             assert_ne!(linker.buffers.take_candidates().capacity(), 0, "given back");
             [1, 2, 3, 6].map(|id| writer.links(id)).to_vec()
         };
@@ -1409,10 +1415,10 @@ mod tests {
         let written = line(1, &lists, &dead);
         let (mut writer, attributes) = (written.writer, written.attributes);
         let mut linker = Linker::new(&attributes, writer.options);
-        writer.relink(&mut linker, 6000, &[]);
+        writer.relink(&mut linker, 6000, &[]).unwrap();
         assert!(writer.is_stranded(6000));
-        writer.insert_tombstone(1);
-        writer.relink(&mut linker, 6000, &[]);
+        writer.insert_tombstone(1).unwrap();
+        writer.relink(&mut linker, 6000, &[]).unwrap();
         assert_eq!(writer.links(5000), [6000]);
     }
 
@@ -1452,7 +1458,9 @@ mod tests {
         let written = line(2, &lists, &[]);
         let (mut writer, attributes) = (written.writer, written.attributes);
         assert_eq!(writer.in_links.count(0), 0);
-        writer.choose_entry_point(&mut Linker::new(&attributes, writer.options));
+        writer
+            .choose_entry_point(&mut Linker::new(&attributes, writer.options))
+            .unwrap();
         // The mean is 31.5: 31 and 32 are as close, and the lower id wins.
         assert_eq!(writer.graph().entry_point(), Some(31));
         assert_eq!(writer.links(1), [2, 0]);
@@ -1484,9 +1492,11 @@ mod tests {
             (None, false),
         ];
         assert!(all.iter().all(|kind| kinds.contains(kind)), "{kinds:?}");
-        let mut one_at_a_time = GraphWriter::new(graph.clone(), options, &[]);
-        ids.iter().for_each(|id| one_at_a_time.insert_tombstone(id));
-        written.writer = GraphWriter::rewriting(graph, options, &[], &ids, &RoaringTreemap::new());
+        let mut one_at_a_time = GraphWriter::new(graph.clone(), options, &[]).unwrap();
+        ids.iter()
+            .for_each(|id| one_at_a_time.insert_tombstone(id).unwrap());
+        written.writer =
+            GraphWriter::rewriting(graph, options, &[], &ids, &RoaringTreemap::new()).unwrap();
         written.attributes.remove_all(&ids);
         written.vectors.retain(|id, _| !ids.contains(*id));
         written.tombstones.extend(&ids);
@@ -1529,7 +1539,7 @@ mod tests {
                         .remove_all(&RoaringTreemap::from_iter([id]));
                 } else {
                     // Rewritten since: it has a vector, so a writer that scored it could link to it.
-                    newer.insert_record(id, &[]);
+                    newer.insert_record(id, &[]).unwrap();
                 }
                 written.vectors.remove(&id);
                 written.decided.insert(id);
@@ -1551,7 +1561,7 @@ mod tests {
                     .collect::<Vec<_>>(),
             );
             written.writer =
-                GraphWriter::new(written.writer.into_graph(), options, &[Arc::new(newer)]);
+                GraphWriter::new(written.writer.into_graph(), options, &[Arc::new(newer)]).unwrap();
             written.check();
             for _ in 0..600 {
                 let id = rng.random_range(0..300);
@@ -1578,7 +1588,10 @@ mod tests {
             }
             // Its record written as it is, links and all; an insert of it is refused.
             let id = decided[0];
-            written.writer.insert_as_is(id, &[decided[1], 1_000]);
+            written
+                .writer
+                .insert_as_is(id, &[decided[1], 1_000])
+                .unwrap();
             assert_eq!(written.writer.links(id), [decided[1], 1_000]);
             assert_eq!(written.writer.graph().entry(id), Some(Entry::Record));
         }
@@ -1600,23 +1613,26 @@ mod tests {
             (7, &[8]),
             (8, &[]),
         ] {
-            graph.insert_record(id, links);
+            graph.insert_record(id, links).unwrap();
             if !(5..=7).contains(&id) {
                 written.set_vector(id, vec![id as f32]);
             }
         }
-        graph.set_entry_point(0);
+        graph.set_entry_point(0).unwrap();
         let mut newer = VectorSearchGraph::new(1);
         for id in [5, 6, 7] {
             newer.insert_tombstone(id);
         }
-        let mut writer = GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)]);
+        let mut writer =
+            GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)]).unwrap();
         let mut linker = Linker::new(&written.attributes, writer.options);
         let mut dropped = Vec::new();
-        writer.set_or_prune(&mut linker, 0, &[7, 1, 6, 3, 5], &mut dropped);
+        writer
+            .set_or_prune(&mut linker, 0, &[7, 1, 6, 3, 5], &mut dropped)
+            .unwrap();
         assert_eq!(writer.links(0), [1, 5, 6]);
         assert_eq!(dropped, [(3, 0), (8, 0)]);
-        writer.guard(&mut linker, dropped);
+        writer.guard(&mut linker, dropped).unwrap();
         assert_eq!(writer.linkers(8), [1]);
     }
 
@@ -1628,11 +1644,11 @@ mod tests {
             let mut graph = VectorSearchGraph::new(4);
             for id in 0..records {
                 let links: Vec<u64> = (1..=4).map(|step| (id + step * 7) % records).collect();
-                graph.insert_record(id, &links);
+                graph.insert_record(id, &links).unwrap();
             }
-            graph.set_entry_point(0);
+            graph.set_entry_point(0).unwrap();
             let count = counting_allocator::start();
-            let writer = GraphWriter::over_main(graph, options(Euclidean, 8, 4), &[]);
+            let writer = GraphWriter::over_main(graph, options(Euclidean, 8, 4), &[]).unwrap();
             let allocations = count.allocations();
             drop(writer);
             allocations
@@ -1648,16 +1664,16 @@ mod tests {
         for counts in [false, true] {
             let mut graph = VectorSearchGraph::new(8);
             for (id, links) in [(0, &[1, 2][..]), (1, &[4]), (4, &[1]), (2, &[3]), (3, &[2])] {
-                graph.insert_record(id, links);
+                graph.insert_record(id, links).unwrap();
             }
-            graph.set_entry_point(0);
+            graph.set_entry_point(0).unwrap();
             let mut newer = VectorSearchGraph::new(8);
             newer.insert_tombstone(0);
             let (options, newer) = (options(Euclidean, 1, 8), [Arc::new(newer)]);
             let writer = if counts {
-                GraphWriter::over_main(graph, options, &newer)
+                GraphWriter::over_main(graph, options, &newer).unwrap()
             } else {
-                GraphWriter::new(graph, options, &newer)
+                GraphWriter::new(graph, options, &newer).unwrap()
             };
             assert_eq!(writer.graph().entry_point(), Some(1));
             assert_eq!(writer.links(1), [4, 2], "counts {counts}");
@@ -1690,17 +1706,18 @@ mod tests {
         {
             let mut graph = VectorSearchGraph::new(8);
             for &(id, links) in lists {
-                graph.insert_record(id, links);
+                graph.insert_record(id, links).unwrap();
             }
-            graph.set_entry_point(0);
+            graph.set_entry_point(0).unwrap();
             let dead = RoaringTreemap::from_iter([0, 1]);
             let mut newer = VectorSearchGraph::new(8);
             newer.insert_tombstones(&dead);
             let (options, newer) = (options(Euclidean, 1, 8), [Arc::new(newer)]);
             let writer = match opening {
-                0 => GraphWriter::new(graph, options, &newer),
-                1 => GraphWriter::over_main(graph, options, &newer),
-                _ => GraphWriter::rewriting(graph, options, &[], &dead, &RoaringTreemap::new()),
+                0 => GraphWriter::new(graph, options, &newer).unwrap(),
+                1 => GraphWriter::over_main(graph, options, &newer).unwrap(),
+                _ => GraphWriter::rewriting(graph, options, &[], &dead, &RoaringTreemap::new())
+                    .unwrap(),
             };
             let entry_point = writer.graph().entry_point().unwrap();
             let mut reached = BTreeSet::from([entry_point]);
@@ -1728,12 +1745,13 @@ mod tests {
         let mut graph = VectorSearchGraph::new(1);
         let mut written = Written::new(options(Euclidean, 1, 1));
         for (id, links) in [(0, &[5][..]), (5, &[6]), (6, &[5])] {
-            graph.insert_record(id, links);
+            graph.insert_record(id, links).unwrap();
         }
-        graph.set_entry_point(0);
+        graph.set_entry_point(0).unwrap();
         let mut newer = VectorSearchGraph::new(1);
         newer.insert_tombstone(5);
-        written.writer = GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)]);
+        written.writer =
+            GraphWriter::new(graph, written.writer.options, &[Arc::new(newer)]).unwrap();
         written.set_vector(0, vec![0.0]);
         written.set_vector(6, vec![6.0]);
         written.insert(7, vec![7.0]);
@@ -1765,16 +1783,16 @@ mod tests {
                     (7, &[]),
                     (8, &[]),
                 ] {
-                    graph.insert_record(id, links);
+                    graph.insert_record(id, links).unwrap();
                 }
-                graph.set_entry_point(0);
+                graph.set_entry_point(0).unwrap();
                 let mut newer = VectorSearchGraph::new(1);
                 newer.insert_tombstone(0);
                 let (options, newer) = (options(Euclidean, 1, 1), [Arc::new(newer)]);
                 let writer = if counts {
-                    GraphWriter::over_main(graph, options, &newer)
+                    GraphWriter::over_main(graph, options, &newer).unwrap()
                 } else {
-                    GraphWriter::new(graph, options, &newer)
+                    GraphWriter::new(graph, options, &newer).unwrap()
                 };
                 assert_eq!(writer.graph().entry_point(), Some(1));
                 assert_eq!(writer.links(1), links, "{first:?}");

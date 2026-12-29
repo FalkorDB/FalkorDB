@@ -417,7 +417,10 @@ mod tests {
         let (sender, receiver) = channel();
         let pool = Arc::clone(&spawn);
         pool(Box::new(move || {
-            rounds(spawn, Box::new(move |main| sender.send(main).unwrap()));
+            rounds(
+                spawn,
+                Box::new(move |main| sender.send(main.unwrap()).unwrap()),
+            );
         }));
         receiver
             .recv_timeout(Duration::from_secs(120))
@@ -458,9 +461,10 @@ mod tests {
             l_build: 2 * options.m,
             ..options
         };
-        let mut writer = GraphWriter::new(VectorSearchGraph::new(options.m as u64), options, &[]);
+        let mut writer =
+            GraphWriter::new(VectorSearchGraph::new(options.m as u64), options, &[]).unwrap();
         for &id in ids {
-            writer.insert(attributes, id);
+            writer.insert(attributes, id).unwrap();
         }
         writer.into_graph()
     }
@@ -638,14 +642,14 @@ mod tests {
             .chain((1_000..1_300).step_by(5))
             .collect();
         for &id in &decided {
-            newer.insert_record(id, &[]);
+            newer.insert_record(id, &[]).unwrap();
         }
         let mut moved = vectors.clone();
         for (at, &id) in decided.iter().enumerate() {
             moved[usize::try_from(id).unwrap()].1 = vectors[1_001 + 3 * at % 299].1.clone();
         }
         let main_lists = lists(&main).0;
-        let main = GraphWriter::over_main(main.into_graph(), options, &[Arc::new(newer)]);
+        let main = GraphWriter::over_main(main.into_graph(), options, &[Arc::new(newer)]).unwrap();
         let merged = merge_on(test_spawn(2), main, &pending, &store(&moved));
         let graph = merged.graph();
         assert_eq!(graph.record_count(), 1_300 - 43);
@@ -820,12 +824,16 @@ mod tests {
         let vectors = subspace(&mut StdRng::seed_from_u64(7), 1, 3, 4, 0.0);
         let attributes = store(&vectors);
         let options = options(Euclidean, 4, 2, 8);
-        let mut writer = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]);
-        writer.insert_round(&attributes, &[(1, vec![]), (2, vec![])]);
+        let mut writer = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]).unwrap();
+        writer
+            .insert_round(&attributes, &[(1, vec![]), (2, vec![])])
+            .unwrap();
         assert_eq!(writer.graph().entry_point(), Some(1));
         assert_eq!(lists(&writer).0, [(1, vec![2]), (2, vec![])]);
-        let mut writer = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]);
-        writer.insert_round(&attributes, &[(1, vec![2, 3]), (2, vec![1]), (3, vec![1])]);
+        let mut writer = GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]).unwrap();
+        writer
+            .insert_round(&attributes, &[(1, vec![2, 3]), (2, vec![1]), (3, vec![1])])
+            .unwrap();
         assert_eq!(
             lists(&writer).0,
             [(1, vec![2, 3]), (2, vec![1]), (3, vec![1])]
@@ -848,11 +856,11 @@ mod tests {
         let options = options(Euclidean, dimension, m, ef_construction);
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
         let mut one_at_a_time =
-            GraphWriter::over_main(VectorSearchGraph::new(m as u64), options, &[]);
+            GraphWriter::over_main(VectorSearchGraph::new(m as u64), options, &[]).unwrap();
         let mut order = ids.clone();
         order.sort_unstable_by_key(|&id| order_key(id));
         for &id in &order {
-            one_at_a_time.insert(&attributes, id);
+            one_at_a_time.insert(&attributes, id).unwrap();
         }
         let built = build_on(test_spawn(threads), options, &ids, &attributes);
         let split = ids.len() * 4 / 5;
@@ -885,7 +893,7 @@ mod tests {
             let mut exact: Vec<(f32, u64)> =
                 vectors.iter().map(|(id, v)| (distance(v), *id)).collect();
             exact.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let found = search(&[main.graph()], attributes, search_options, query, 10);
+            let found = search(&[main.graph()], attributes, search_options, query, 10).unwrap();
             hits += exact[..10]
                 .iter()
                 .filter(|e| found.iter().any(|f| f.0 == e.1))

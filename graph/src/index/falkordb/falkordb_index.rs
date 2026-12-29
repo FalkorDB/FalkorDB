@@ -1630,7 +1630,7 @@ mod tests {
         let mut idx = FalkorDbIndex::new();
         create(&mut idx, 16);
         let entry = idx.vector_indexes.get_mut(&(Node, key.clone())).unwrap();
-        entry.index.main_mut().insert_record(1, &[]);
+        entry.index.main_mut().insert_record(1, &[]).unwrap();
         let older = idx.clone();
 
         idx.drop_index(&IndexType::Vector, Node, &key.0, from_ref(&key.1));

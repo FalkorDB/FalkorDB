@@ -329,7 +329,7 @@ mod tests {
             ef_runtime: all,
         };
         let rows = search(&graphs, attributes, options, &vec![1.0; dimension], all);
-        let found: BTreeSet<u64> = rows.into_iter().map(|row| row.0).collect();
+        let found: BTreeSet<u64> = rows.unwrap().into_iter().map(|row| row.0).collect();
         writer.live_ids().filter(|id| !found.contains(id)).collect()
     }
 
@@ -342,10 +342,10 @@ mod tests {
     ) -> (GraphWriter, AttributeStore) {
         let mut graph = VectorSearchGraph::new(1);
         for &(id, links) in lists {
-            graph.insert_record(id, links);
+            graph.insert_record(id, links).unwrap();
         }
         if let Some(entry_point) = entry_point {
-            graph.set_entry_point(entry_point);
+            graph.set_entry_point(entry_point).unwrap();
         }
         let mut newer = VectorSearchGraph::new(1);
         for &id in dead {
@@ -356,7 +356,7 @@ mod tests {
             .filter(|id| !dead.contains(id))
             .map(|id| (id, vec![id as f32]));
         let attributes = store(&vectors.collect());
-        let writer = GraphWriter::over_main(graph, options(1, 1), &[Arc::new(newer)]);
+        let writer = GraphWriter::over_main(graph, options(1, 1), &[Arc::new(newer)]).unwrap();
         (writer, attributes)
     }
 
@@ -406,13 +406,13 @@ mod tests {
                     links.swap_remove(rng.random_range(0..links.len()));
                 }
                 let id = first + id;
-                graph.insert_record(id, &links);
+                graph.insert_record(id, &links).unwrap();
                 if one_in > 0 && rng.random_range(0..one_in) == 0 {
                     // Deleted, or rewritten.
                     if id % 2 == 0 {
                         newer.insert_tombstone(id);
                     } else {
-                        newer.insert_record(id, &[]);
+                        newer.insert_record(id, &[]).unwrap();
                     }
                 } else {
                     // Copies among them.
@@ -421,14 +421,16 @@ mod tests {
                 }
             }
             if rng.random_range(0..4) > 0 {
-                graph.set_entry_point(first + rng.random_range(0..count));
+                graph
+                    .set_entry_point(first + rng.random_range(0..count))
+                    .unwrap();
             }
             let (attributes, newer) = (store(&vectors), [Arc::new(newer)]);
-            let open = || GraphWriter::over_main(graph.clone(), options(2, 1), &newer);
+            let open = || GraphWriter::over_main(graph.clone(), options(2, 1), &newer).unwrap();
             let deleted = rng.random_range(0..2) > 0;
             let mut writer = open();
             stranded += missed(&writer, &attributes).len();
-            writer.connect(&attributes, deleted);
+            writer.connect(&attributes, deleted).unwrap();
             assert_eq!(missed(&writer, &attributes), [], "seed {seed}");
             let live = |writer: &GraphWriter| {
                 let entry_point = writer.graph().entry_point();
@@ -452,10 +454,10 @@ mod tests {
             }
             gave_up += evicted(&before, &after);
             let mut again = open();
-            again.connect(&attributes, deleted);
+            again.connect(&attributes, deleted).unwrap();
             assert_eq!(lists(&again), after, "seed {seed}: another run");
             // Nothing is left to do: a second walk changes nothing.
-            writer.connect(&attributes, deleted);
+            writer.connect(&attributes, deleted).unwrap();
             assert_eq!(lists(&writer), after, "seed {seed}: a second walk");
         }
         assert!(stranded > 1_000 && gave_up > 1_000, "{stranded}, {gave_up}");
@@ -482,12 +484,12 @@ mod tests {
                 (0..4_000).zip(copied.iter().cycle().cloned()).collect();
             let attributes = store(&vectors);
             let graph = VectorSearchGraph::new(m as u64);
-            let mut writer = GraphWriter::over_main(graph, options(32, m), &[]);
+            let mut writer = GraphWriter::over_main(graph, options(32, m), &[]).unwrap();
             for id in 0..4_000 {
-                writer.insert(&attributes, id);
+                writer.insert(&attributes, id).unwrap();
             }
             stranded.push(missed(&writer, &attributes).len());
-            writer.connect(&attributes, false);
+            writer.connect(&attributes, false).unwrap();
             assert_eq!(missed(&writer, &attributes), [], "M {m}, {distinct:?}");
         }
         println!("unreachable before the walk, by shape: {stranded:?}");
@@ -510,12 +512,12 @@ mod tests {
             let (all, options) = (store(&vectors), options(32, m));
             let write = |ids: &mut dyn Iterator<Item = u64>| {
                 let graph = VectorSearchGraph::new(m as u64);
-                let mut writer = GraphWriter::over_main(graph, options, &[]);
-                ids.for_each(|id| writer.insert(&all, id));
+                let mut writer = GraphWriter::over_main(graph, options, &[]).unwrap();
+                ids.for_each(|id| writer.insert(&all, id).unwrap());
                 writer
             };
             let mut main = write(&mut (0..3_000));
-            main.connect(&all, false);
+            main.connect(&all, false).unwrap();
             let main = main.graph().clone();
             let entry_point = main.entry_point().unwrap();
             // P rewrote 1, 11, 21 and so on up to 591, and added 3,000 to 3,199.
@@ -532,7 +534,7 @@ mod tests {
             let attributes = store(&vectors);
 
             deleted |= pending.record_set();
-            let (step, linkers) = DeleteStep::new(&main, options, deleted, newer_ids);
+            let (step, linkers) = DeleteStep::new(&main, options, deleted, newer_ids).unwrap();
             let (sender, receiver) = channel();
             let (spawn, merge_attributes) = (test_spawn(4), attributes.clone());
             let rounds_spawn = Arc::clone(&spawn);
@@ -544,11 +546,11 @@ mod tests {
             };
             let main = Arc::new(main);
             step.run(linkers, &spawn, main, attributes.clone(), CHUNK, insert);
-            let mut main = receiver.recv().unwrap();
+            let mut main = receiver.recv().unwrap().unwrap();
 
             assert!(main.live_ids().eq(vectors.keys().copied()));
             stranded += missed(&main, &attributes).len();
-            main.connect(&attributes, true);
+            main.connect(&attributes, true).unwrap();
             assert_eq!(missed(&main, &attributes), [], "M {m}");
             assert_eq!(main.graph().entry_point(), middle(&main, &vectors));
         }
@@ -592,7 +594,7 @@ mod tests {
         ];
         let (mut writer, _) = line(&graph, &[], Some(0));
         let mut walk = Walk::new(&writer, 0);
-        walk.link(&mut writer, 9, &[8, 1, 2, 3]);
+        walk.link(&mut writer, 9, &[8, 1, 2, 3]).unwrap();
         assert_eq!(writer.links(8), [7]);
         assert_eq!(writer.links(1), [0, 2, 3]);
         assert_eq!(writer.links(2), [0, 9]);
@@ -612,7 +614,7 @@ mod tests {
         // 2 is the next closest: its last link is replaced.
         let (mut writer, attributes) = line(&graph, &[], Some(0));
         let mut walk = Walk::new(&writer, 0);
-        walk.link(&mut writer, 9, &[0, 2, 1]);
+        walk.link(&mut writer, 9, &[0, 2, 1]).unwrap();
         assert_eq!(writer.links(0), [1, 2, 3]);
         assert_eq!(writer.links(2), [1, 3, 9]);
         assert_eq!(missed(&writer, &attributes), []);
@@ -623,14 +625,14 @@ mod tests {
         let (mut writer, attributes) = line(&roomy, &[], Some(0));
         let mut walk = Walk::new(&writer, 0);
         assert_eq!(walk.last, 3);
-        walk.link(&mut writer, 9, &[1]);
+        walk.link(&mut writer, 9, &[1]).unwrap();
         assert_eq!([writer.links(1), writer.links(3)], [vec![2, 3, 9], vec![0]]);
         assert_eq!(missed(&writer, &attributes), []);
         // If the search met only 0, or nothing, the last record marked gets the link.
         for near in [&[0][..], &[]] {
             let (mut writer, attributes) = line(&graph, &[], Some(0));
             let mut walk = Walk::new(&writer, 0);
-            walk.link(&mut writer, 9, near);
+            walk.link(&mut writer, 9, near).unwrap();
             assert_eq!(writer.links(0), [1, 2, 3]);
             assert_eq!(writer.links(3), [1, 2, 9]);
             assert_eq!(missed(&writer, &attributes), []);
@@ -649,7 +651,7 @@ mod tests {
             let (mut writer, attributes) = line(&graph(of_0), &[7, 8], Some(0));
             assert_eq!(missed(&writer, &attributes), [9]);
             let mut walk = Walk::new(&writer, 0);
-            walk.link(&mut writer, 9, &[0]);
+            walk.link(&mut writer, 9, &[0]).unwrap();
             assert_eq!(writer.links(0), after);
             assert_eq!(missed(&writer, &attributes), []);
         }
@@ -664,16 +666,20 @@ mod tests {
         let attributes = store(&ids.clone().map(|id| (id, vec![id as f32])).collect());
         let mut graph = VectorSearchGraph::new(1);
         for id in ids {
-            graph.insert_record(id, &[(id + 1) % 40_000, id * 7 % 40_000]);
+            graph
+                .insert_record(id, &[(id + 1) % 40_000, id * 7 % 40_000])
+                .unwrap();
         }
-        let mut writer = GraphWriter::over_main(graph, options(1, 1), &[]);
+        let mut writer = GraphWriter::over_main(graph, options(1, 1), &[]).unwrap();
         let count = counting_allocator::start();
         let walk = Walk::new(&writer, 0);
         assert_eq!(walk.marked.len(), 40_000);
         assert!(count.peak_bytes() < 80_000, "{}", count.peak_bytes());
         drop((walk, count));
         let count = counting_allocator::start();
-        writer.choose_entry_point(&mut Linker::new(&attributes, writer.options()));
+        writer
+            .choose_entry_point(&mut Linker::new(&attributes, writer.options()))
+            .unwrap();
         assert!(count.peak_bytes() < 160_000, "{}", count.peak_bytes());
         // The mean is 19,999.5. 19,999 and 20,000 are as close, and the lower id is chosen.
         assert_eq!(writer.graph().entry_point(), Some(19_999));
@@ -694,9 +700,9 @@ mod tests {
             (6, &[]),
         ];
         let (mut writer, attributes) = line(&graph, &[], Some(2));
-        writer.insert_tombstone(6);
+        writer.insert_tombstone(6).unwrap();
         let before: usize = lists(&writer).values().map(Vec::len).sum();
-        writer.connect(&attributes, false);
+        writer.connect(&attributes, false).unwrap();
         assert_eq!(missed(&writer, &attributes), []);
         // Nothing links to 0 either. Each of the two gets one link, from the closest marked record.
         assert_eq!(writer.graph().entry_point(), Some(2));
@@ -711,29 +717,29 @@ mod tests {
         let links: Vec<Vec<u64>> = (0..9).map(|id| vec![(id + 1) % 9, (id + 8) % 9]).collect();
         let graph: Vec<(u64, &[u64])> = (0..).zip(links.iter().map(|links| &links[..])).collect();
         let (mut writer, attributes) = line(&graph, &[], Some(0));
-        writer.connect(&attributes, false);
+        writer.connect(&attributes, false).unwrap();
         assert_eq!(writer.graph().entry_point(), Some(0));
 
         // Deleting 0 moves the entry point to 0's first link, 1. Then `connect` chooses 4, the
         // lower of the two closest to the mean of 1 to 8.
         let (mut writer, attributes) = line(&graph, &[], Some(0));
-        writer.insert_tombstone(0);
+        writer.insert_tombstone(0).unwrap();
         assert_eq!(writer.graph().entry_point(), Some(1));
-        writer.connect(&attributes, true);
+        writer.connect(&attributes, true).unwrap();
         assert_eq!(writer.graph().entry_point(), Some(4));
         assert_eq!(missed(&writer, &attributes), []);
 
         // Deleted, then written again: 0 is live, but `connect` still chooses.
         let (mut writer, attributes) = line(&graph, &[], Some(0));
-        writer.insert_tombstone(0);
-        writer.insert(&attributes, 0);
-        writer.connect(&attributes, true);
+        writer.insert_tombstone(0).unwrap();
+        writer.insert(&attributes, 0).unwrap();
+        writer.connect(&attributes, true).unwrap();
         assert_eq!(writer.graph().entry_point(), Some(4));
         assert_eq!(missed(&writer, &attributes), []);
 
         // Main has no entry point: `connect` chooses one.
         let (mut writer, attributes) = line(&graph, &[], None);
-        writer.connect(&attributes, false);
+        writer.connect(&attributes, false).unwrap();
         assert_eq!(writer.graph().entry_point(), Some(4));
     }
 
@@ -745,16 +751,16 @@ mod tests {
         let attributes = store(&vectors);
         let mut graph = VectorSearchGraph::new(i64::MAX as u64);
         for id in 0..9 {
-            graph.insert_record(id, &[(id + 3) % 9]);
+            graph.insert_record(id, &[(id + 3) % 9]).unwrap();
         }
-        graph.set_entry_point(4);
+        graph.set_entry_point(4).unwrap();
         let options = WriteOptions {
             m: i64::MAX as usize,
             ..options(1, 1)
         };
-        let mut writer = GraphWriter::over_main(graph, options, &[]);
+        let mut writer = GraphWriter::over_main(graph, options, &[]).unwrap();
         assert_eq!(missed(&writer, &attributes), [0, 2, 3, 5, 6, 8]);
-        writer.connect(&attributes, false);
+        writer.connect(&attributes, false).unwrap();
         assert_eq!(missed(&writer, &attributes), []);
     }
 
@@ -764,7 +770,7 @@ mod tests {
         for (graph, dead) in [(&[][..], &[][..]), (&[(1, &[2][..]), (2, &[])], &[1, 2])] {
             let (mut writer, attributes) = line(graph, dead, None);
             let before = lists(&writer);
-            writer.connect(&attributes, false);
+            writer.connect(&attributes, false).unwrap();
             assert_eq!(lists(&writer), before);
             assert_eq!(writer.graph().entry_point(), None);
         }

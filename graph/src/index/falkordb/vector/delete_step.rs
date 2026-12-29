@@ -450,10 +450,10 @@ mod tests {
         let mut main = VectorSearchGraph::new(m);
         let mut attributes = AttributeStore::new();
         for &(id, at, links) in lists {
-            main.insert_record(id, links);
+            main.insert_record(id, links).unwrap();
             set_vectors(&mut attributes, &[(id, vec![at])]);
         }
-        main.set_entry_point(entry_point);
+        main.set_entry_point(entry_point).unwrap();
         (main, attributes)
     }
 
@@ -485,7 +485,8 @@ mod tests {
         newer: &RoaringTreemap,
         chunk: usize,
     ) -> VectorSearchGraph {
-        let (step, linkers) = DeleteStep::new(main, options, deleted.clone(), newer.clone());
+        let (step, linkers) =
+            DeleteStep::new(main, options, deleted.clone(), newer.clone()).unwrap();
         let (sender, receiver) = channel();
         let (main, attributes) = (Arc::new(main.clone()), attributes.clone());
         let done = move |next: Result<_, _>| sender.send(next.unwrap()).unwrap();
@@ -517,7 +518,7 @@ mod tests {
         }
         let mut next = main.clone();
         for &id in &dead {
-            next.remove_record(id);
+            next.remove_record(id).unwrap();
         }
         for &owner in &kept {
             let old = list(main, owner);
@@ -550,13 +551,13 @@ mod tests {
                 links.extend(unscored);
                 new = links;
             }
-            next.set_links(owner, &new);
+            next.set_links(owner, &new).unwrap();
         }
         if let Some(old) = main.entry_point().filter(|&id| deleted.contains(id)) {
             let near = main.iter_links(old).find(|&id| scored(id));
             let any = kept.iter().copied().find(|&id| scored(id));
             if let Some(id) = near.or(any).or_else(|| kept.first().copied()) {
-                next.set_entry_point(id);
+                next.set_entry_point(id).unwrap();
             }
         }
         next
@@ -802,9 +803,10 @@ mod tests {
                 .collect();
             let mut attributes = AttributeStore::new();
             set_vectors(&mut attributes, &vectors);
-            let mut writer = GraphWriter::over_main(VectorSearchGraph::new(m as u64), options, &[]);
+            let mut writer =
+                GraphWriter::over_main(VectorSearchGraph::new(m as u64), options, &[]).unwrap();
             for id in 0..3_000 {
-                writer.insert(&attributes, id);
+                writer.insert(&attributes, id).unwrap();
             }
             let main = writer.into_graph();
             // Ids past main's are P's new records.
@@ -862,9 +864,9 @@ mod tests {
                     links.push(link);
                 }
             }
-            main.insert_record(id, &links);
+            main.insert_record(id, &links).unwrap();
         }
-        main.set_entry_point(0);
+        main.set_entry_point(0).unwrap();
         let deleted: RoaringTreemap = (0..RECORDS)
             .filter(|_| rng.random_range(0..20) == 0)
             .collect();
@@ -874,18 +876,18 @@ mod tests {
             let started = Instant::now();
             let count = counting_allocator::start();
             let (step, linkers) =
-                DeleteStep::new(&main, options, deleted.clone(), RoaringTreemap::new());
+                DeleteStep::new(&main, options, deleted.clone(), RoaringTreemap::new()).unwrap();
             let (after_scan, scan_peak) = (count.live_bytes(), count.peak_bytes());
             let joins = step.joins(&linkers, &main, &attributes, 0..step.dead.len());
             let joins = joins.unwrap();
             let table = count.live_bytes() - after_scan;
             drop(linkers);
-            let mut next = step.start(&main);
+            let mut next = step.start(&main).unwrap();
             let (mut chunk_peak, affected) = (0, step.affected.len());
             for owners in &step.affected.iter().chunks(chunk) {
                 let before = count.live_bytes();
                 let owners: Vec<u64> = owners.collect();
-                let lists = step.lists(&joins, &main, &attributes, &owners);
+                let lists = step.lists(&joins, &main, &attributes, &owners).unwrap();
                 chunk_peak = chunk_peak.max(count.live_bytes() - before);
                 next.set_lists(&owners, lists.into_iter().map(Ok)).unwrap();
             }

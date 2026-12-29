@@ -390,7 +390,7 @@ mod tests {
             let has_record = reference.records.contains_key(&id);
             match rng.random_range(0..10) {
                 0..2 => {
-                    assert_eq!(graph.remove_record(id), has_record);
+                    assert_eq!(graph.remove_record(id).unwrap(), has_record);
                     reference.records.remove(&id);
                     reference.entry_point = reference.entry_point.filter(|&entry| entry != id);
                 }
@@ -404,15 +404,15 @@ mod tests {
                     reference.tombstones.extend(ids);
                 }
                 3 if has_record => {
-                    graph.set_entry_point(id);
+                    graph.set_entry_point(id).unwrap();
                     reference.entry_point = Some(id);
                 }
                 4..7 if has_record => {
-                    graph.set_links(id, &links);
+                    graph.set_links(id, &links).unwrap();
                     reference.records.insert(id, links);
                 }
                 _ => {
-                    graph.insert_record(id, &links);
+                    graph.insert_record(id, &links).unwrap();
                     reference.tombstones.remove(&id);
                     reference.records.insert(id, links);
                 }
@@ -479,7 +479,7 @@ mod tests {
             }
             assert_eq!(is_wide(graph), first > 0);
             for id in reference.records.into_keys() {
-                assert!(graph.remove_record(id));
+                assert!(graph.remove_record(id).unwrap());
             }
             assert_eq!(graph.record_ids().count(), 0);
             assert_eq!(graph.entry_point(), None, "its record went");
@@ -517,9 +517,9 @@ mod tests {
     #[test]
     fn an_edit_of_a_shared_block_in_place_is_caught() {
         let mut old = VectorSearchGraph::new(16);
-        old.insert_record(7, &[1, 2, 3]);
-        old.insert_record(8, &[4]);
-        assert!(survives(&old, |new| new.set_links(7, &[9, 9])));
+        old.insert_record(7, &[1, 2, 3]).unwrap();
+        old.insert_record(8, &[4]).unwrap();
+        assert!(survives(&old, |new| new.set_links(7, &[9, 9]).unwrap()));
         assert!(!survives(&old, |new| {
             let Records::Narrow(blocks) = &mut new.records else {
                 panic!("small ids make a narrow graph");
@@ -537,13 +537,13 @@ mod tests {
     fn an_edit_of_a_clone_copies_only_its_own_block() {
         let mut old = VectorSearchGraph::new(32);
         for id in 0..10_000 {
-            old.insert_record(id, &[id + 1; 32]);
+            old.insert_record(id, &[id + 1; 32]).unwrap();
         }
         old.shrink_to_fit();
         let count = counting_allocator::start();
         let mut new = old.clone();
         let root = live_bytes(&count);
-        new.set_links(5_000, &[1; 33]);
+        new.set_links(5_000, &[1; 33]).unwrap();
         let copied = live_bytes(&count) - root;
         // A page is 64 pointers. A block's 32 rows of 32 links are 4 KiB, plus its offsets, and
         // the block grows by an eighth to take the new link.
@@ -586,7 +586,7 @@ mod tests {
             let count = counting_allocator::start();
             let mut graph = VectorSearchGraph::new(16);
             for index in 0..RECORDS {
-                graph.insert_record(index * stride, &[index; 36]);
+                graph.insert_record(index * stride, &[index; 36]).unwrap();
             }
             // Exact with the spare room the inserts left, too.
             assert_eq!(graph.memory_usage(), live_bytes(&count));
@@ -614,7 +614,7 @@ mod tests {
                     "M {m}"
                 );
                 let row = |id: u64| -> Vec<u64> { (id..id + full).collect() };
-                (first..first + 32).for_each(|id| graph.insert_record(id, &row(id)));
+                (first..first + 32).for_each(|id| graph.insert_record(id, &row(id)).unwrap());
                 for id in first..first + 32 {
                     assert_eq!(links_of(&graph, id), Some(row(id)), "M {m}, id {id}");
                 }
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn the_highest_id_reads_back() {
         let mut graph = VectorSearchGraph::new(16);
-        graph.insert_record(u64::MAX, &[0]);
+        graph.insert_record(u64::MAX, &[0]).unwrap();
         assert!(graph.record_ids().eq([u64::MAX]));
     }
 
@@ -665,7 +665,7 @@ mod tests {
         ] {
             let mut graph = VectorSearchGraph::new(16);
             for &id in ids {
-                graph.insert_record(id, &[]);
+                graph.insert_record(id, &[]).unwrap();
             }
             graph.insert_tombstone(ids[1]);
             assert!(graph.record_set().iter().eq(ids.iter().copied()));
@@ -679,9 +679,9 @@ mod tests {
         let last = u64::from(u32::MAX);
         let mut narrow = VectorSearchGraph::new(16);
         for id in [3, 50, last] {
-            narrow.insert_record(id, &[id, last]);
+            narrow.insert_record(id, &[id, last]).unwrap();
         }
-        narrow.set_entry_point(50);
+        narrow.set_entry_point(50).unwrap();
         // A tombstone is not a link.
         narrow.insert_tombstone(last + 5);
         assert!(!is_wide(&narrow));
@@ -689,7 +689,7 @@ mod tests {
 
         for (id, links) in [(last + 1, vec![0]), (3, vec![last + 1])] {
             let mut wide = narrow.clone();
-            wide.insert_record(id, &links);
+            wide.insert_record(id, &links).unwrap();
             assert!(is_wide(&wide) && !is_wide(&narrow));
             let mut expected = before.clone();
             expected.records.insert(id, links);
@@ -701,7 +701,7 @@ mod tests {
     #[test]
     fn a_tombstone_hides_a_record_and_keeps_its_links() {
         let mut graph = VectorSearchGraph::new(16);
-        graph.insert_record(1, &[2, 3]);
+        graph.insert_record(1, &[2, 3]).unwrap();
         graph.insert_tombstone(1);
         assert_eq!(graph.entry(1), Some(Entry::Tombstone));
         assert_eq!(links_of(&graph, 1), Some(vec![2, 3]));
@@ -709,9 +709,9 @@ mod tests {
         assert_eq!((graph.record_count(), graph.tombstone_count()), (0, 1));
 
         // Repairing a deleted record's links does not bring it back; inserting it again does.
-        graph.set_links(1, &[3]);
+        graph.set_links(1, &[3]).unwrap();
         assert_eq!(graph.entry(1), Some(Entry::Tombstone));
-        graph.insert_record(1, &[]);
+        graph.insert_record(1, &[]).unwrap();
         assert_eq!(graph.entry(1), Some(Entry::Record));
         assert_eq!(links_of(&graph, 1), Some(vec![]));
 

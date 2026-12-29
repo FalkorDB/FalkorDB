@@ -247,7 +247,7 @@ mod tests {
     ) -> Arc<VectorSearchGraph> {
         let mut graph = VectorSearchGraph::new(4);
         for &id in records {
-            graph.insert_record(id, &[]);
+            graph.insert_record(id, &[]).unwrap();
         }
         for &id in tombstones {
             graph.insert_tombstone(id);
@@ -335,7 +335,7 @@ mod tests {
         let graphs = [1, 2, 3, 4].map(|size| {
             let count = counting_allocator::start();
             let mut graph = VectorSearchGraph::new(16);
-            (0..size * 1_000).for_each(|id| graph.insert_record(id, &[id; 32]));
+            (0..size * 1_000).for_each(|id| graph.insert_record(id, &[id; 32]).unwrap());
             graph.shrink_to_fit();
             let held = usize::try_from(count.live_bytes()).unwrap();
             (Arc::new(graph), size_of::<VectorSearchGraph>() + held)

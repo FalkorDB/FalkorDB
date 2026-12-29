@@ -641,7 +641,7 @@ mod tests {
                 attribute: ATTRIBUTE,
                 ef_runtime,
             };
-            search(&graphs, &self.store, options, query, k)
+            search(&graphs, &self.store, options, query, k).unwrap()
         }
 
         /// Whether `id` is live in graph `g`: a record there, and no newer graph has an entry.
@@ -796,10 +796,10 @@ mod tests {
                 .collect();
             others.sort_by(|&a, &b| squared(id, a).total_cmp(&squared(id, b)).then(a.cmp(&b)));
             links.extend(others.into_iter().take(nearest));
-            graph.insert_record(id, &links);
+            graph.insert_record(id, &links).unwrap();
         }
         if let Some(&first) = ids.first() {
-            graph.set_entry_point(first);
+            graph.set_entry_point(first).unwrap();
         }
         graph
     }
@@ -952,9 +952,9 @@ mod tests {
                 .into_iter()
                 .filter(|&o| o < n)
                 .collect();
-            graph.insert_record(id, &links);
+            graph.insert_record(id, &links).unwrap();
         }
-        graph.set_entry_point(0);
+        graph.set_entry_point(0).unwrap();
         (graph, vectors)
     }
 
@@ -986,8 +986,8 @@ mod tests {
     fn a_newer_record_hides_an_older_one() {
         let (main, vectors) = line_of(6);
         let mut newer = VectorSearchGraph::new(16);
-        newer.insert_record(3, &[]);
-        newer.set_entry_point(3);
+        newer.insert_record(3, &[]).unwrap();
+        newer.set_entry_point(3).unwrap();
         assert_eq!(line_rows(vec![newer, main], &vectors), [3, 2, 4, 1, 5, 0]);
     }
 
@@ -1105,7 +1105,7 @@ mod tests {
                     let distance = kernel.one(&query, 0.0, &version.vectors[&found.id], 0.0);
                     assert_eq!(found.distance.to_bits(), distance.to_bits());
                 }
-                let rows = search(&[main], &version.store, options, &query, ef_runtime);
+                let rows = search(&[main], &version.store, options, &query, ef_runtime).unwrap();
                 assert_eq!(rows.len(), ef_runtime);
                 assert!(ids_of(&rows).iter().all(|id| ids.contains(id)));
                 evicted += expanded.len() - rows.len();
@@ -1181,14 +1181,14 @@ mod tests {
     fn ids_are_met_afresh_in_each_graph() {
         let vectors = (0..4).map(|i| (i, vec![i as f32, 0.0])).collect();
         let mut newer = VectorSearchGraph::new(16);
-        newer.insert_record(0, &[1]);
+        newer.insert_record(0, &[1]).unwrap();
         newer.insert_tombstone(1);
-        newer.set_entry_point(0);
+        newer.set_entry_point(0).unwrap();
         let mut main = VectorSearchGraph::new(16);
-        main.insert_record(2, &[1]);
-        main.insert_record(1, &[3]);
-        main.insert_record(3, &[]);
-        main.set_entry_point(2);
+        main.insert_record(2, &[1]).unwrap();
+        main.insert_record(1, &[3]).unwrap();
+        main.insert_record(3, &[]).unwrap();
+        main.set_entry_point(2).unwrap();
         let version = Version::new(vec![newer, main, VectorSearchGraph::new(16)], vectors);
         let rows = version.search(Metric::Euclidean, 10, &[0.0, 0.0], 10);
         version.check_sound(&rows, Metric::Euclidean, &[0.0, 0.0], 10);

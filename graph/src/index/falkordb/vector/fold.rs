@@ -247,7 +247,7 @@ mod tests {
             freeze: usize,
         ) {
             let empty = VectorSearchGraph::new(self.options.m as u64);
-            let new_w = || GraphWriter::new(empty.clone(), self.options, &[]);
+            let new_w = || GraphWriter::new(empty.clone(), self.options, &[]).unwrap();
             let mut w = new_w();
             for (count, write) in (1..).zip(writes) {
                 match write {
@@ -256,12 +256,12 @@ mod tests {
                         let row = FxHashMap::from_iter([(id, vec![(ATTRIBUTE, value)])]);
                         self.attributes.insert_attrs(&row).unwrap();
                         self.vectors.insert(id, vector);
-                        w.insert(&self.attributes, id);
+                        w.insert(&self.attributes, id).unwrap();
                     }
                     Write::Delete(id) => {
                         self.attributes.remove_all(&RoaringTreemap::from_iter([id]));
                         self.vectors.remove(&id);
-                        w.insert_tombstone(id);
+                        w.insert_tombstone(id).unwrap();
                     }
                 }
                 if count % freeze == 0 {
@@ -281,6 +281,7 @@ mod tests {
             self.open
                 .clone()
                 .fold(unfolded, &[], &self.attributes, self.options)
+                .unwrap()
         }
 
         fn fold_next(
@@ -358,7 +359,7 @@ mod tests {
                 ef_runtime,
             };
             let rows = search(&self.stack(), &self.attributes, options, query, k);
-            rows.into_iter().map(|row| row.0).collect()
+            rows.unwrap().into_iter().map(|row| row.0).collect()
         }
 
         /// The live ids no search finds, whatever its list's size.
@@ -543,14 +544,15 @@ mod tests {
             };
             open.clone()
                 .fold(slice::from_ref(next), &[], &version.attributes, options)
+                .unwrap()
         };
         let mut deleted = open.clone();
         deleted.insert_tombstones(next.tombstones());
-        let mut writer = GraphWriter::new(deleted.clone(), version.options, &[]);
+        let mut writer = GraphWriter::new(deleted.clone(), version.options, &[]).unwrap();
         let live = next
             .record_ids()
             .filter(|&id| next.entry(id) == Some(Entry::Record));
-        live.for_each(|id| writer.insert(&version.attributes, id));
+        live.for_each(|id| writer.insert(&version.attributes, id).unwrap());
         let expected = lists(writer.graph());
         assert_eq!(lists(&folded(8)), expected);
         assert_eq!(
@@ -566,11 +568,12 @@ mod tests {
                 ..version.options
             },
             &[],
-        );
+        )
+        .unwrap();
         let live = next
             .record_ids()
             .filter(|&id| next.entry(id) == Some(Entry::Record));
-        live.for_each(|id| wide.insert(&version.attributes, id));
+        live.for_each(|id| wide.insert(&version.attributes, id).unwrap());
         assert_ne!(lists(wide.graph()), expected);
     }
 
@@ -648,12 +651,14 @@ mod tests {
     ) -> VectorSearchGraph {
         let mut open = version.open.clone();
         for graph in graphs {
-            open = open.fold(
-                slice::from_ref(graph),
-                &[],
-                &version.attributes,
-                version.options,
-            );
+            open = open
+                .fold(
+                    slice::from_ref(graph),
+                    &[],
+                    &version.attributes,
+                    version.options,
+                )
+                .unwrap();
         }
         open
     }
@@ -672,28 +677,29 @@ mod tests {
     fn a_decided_record_keeps_the_links_p_has_for_it() {
         let mut open = VectorSearchGraph::new(8);
         for (id, links) in [(1, &[2][..]), (2, &[1]), (100, &[2])] {
-            open.insert_record(id, links);
+            open.insert_record(id, links).unwrap();
         }
         open.insert_tombstone(1);
-        open.set_entry_point(2);
+        open.set_entry_point(2).unwrap();
         let one = |id, tombstone| {
             let mut graph = VectorSearchGraph::new(8);
             if tombstone {
                 graph.insert_tombstone(id);
             } else {
-                graph.insert_record(id, &[]);
+                graph.insert_record(id, &[]).unwrap();
             }
             [Arc::new(graph)]
         };
         let (attributes, options, published) = (AttributeStore::new(), options(8, 4), open.clone());
         let folded = open
             .clone()
-            .fold(&one(1, false), &one(1, true), &attributes, options);
+            .fold(&one(1, false), &one(1, true), &attributes, options)
+            .unwrap();
         assert_eq!(folded.entry(1), Some(Entry::Record));
         assert_eq!(folded.links(1), Some(Links::Narrow(&[2])));
         let (prefix, newer) = (one(100, false), one(100, true));
         let count = counting_allocator::start();
-        let folded = open.fold(&prefix, &newer, &attributes, options);
+        let folded = open.fold(&prefix, &newer, &attributes, options).unwrap();
         assert_eq!(count.live_bytes(), 0, "P's record of 100 is written again");
         assert_eq!(folded.links(100), Some(Links::Narrow(&[2])));
         drop(published);
@@ -711,9 +717,9 @@ mod tests {
             let row = FxHashMap::from_iter([(id, vec![(ATTRIBUTE, value)])]);
             version.attributes.insert_attrs(&row).unwrap();
             version.vectors.insert(id, vector);
-            version.open.insert_record(id, links);
+            version.open.insert_record(id, links).unwrap();
         }
-        version.open.set_entry_point(0);
+        version.open.set_entry_point(0).unwrap();
         version
     }
 
@@ -868,8 +874,8 @@ mod tests {
     #[test]
     fn entries_count_each_id_once() {
         let mut graph = VectorSearchGraph::new(4);
-        graph.insert_record(1, &[]);
-        graph.insert_record(2, &[1]);
+        graph.insert_record(1, &[]).unwrap();
+        graph.insert_record(2, &[1]).unwrap();
         graph.insert_tombstone(2);
         graph.insert_tombstone(3);
         assert_eq!(graph.entry_count(), 3);
