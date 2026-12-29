@@ -34,7 +34,7 @@ What it leaves out:
   prunes, the guard and the entry point), which change no entry (`applyAll_entry`).
 - The threads, and the pool. `fan_out`'s row is in `FanOut.lean`.
 - The record count. `schedule` adds each round's ids to it by definition. That holds because main'
-  holds none of the order's ids (`run_rounds`' assert), so each insert adds one record.
+  holds none of the order's ids (`run_rounds` returns an error if it does), so each insert adds one record.
 - `insert_order`'s sort: `build_entry` reads the order only for which ids it holds.
 -/
 
@@ -158,7 +158,7 @@ theorem insertRound_entry (edits : Stored → List Edit) (g : Stored)
   rw [insertRound, applyAll_entry, writeAll_entry]
 
 -- RUST graph/src/index/falkordb/vector/rounds.rs `run_round` [CONDITIONAL] Rounds.schedule: schedule_flatten, schedule_bound; Rounds.gather: gather_eq, gather_order (the tasks' slots, read in task order, do not depend on the order the tasks finish in; that `rounds` takes each id's links from them is not modelled); Rounds.rounds: rounds_entry; tested by a_round_takes_at_most_2_percent_of_main and the_lists_do_not_depend_on_the_threads
--- RUST graph/src/index/falkordb/vector/rounds.rs `GraphWriter::insert_pending` [CONDITIONAL] Rounds.rounds: rounds_entry (P's live ids that no newer graph decides, which main' holds none of, become records, and no other id's entry changes); the decided ones go in first through `insert_as_is`, Insert.lean's row; tested by the_lists_do_not_depend_on_the_threads and a_merge_passes_over_the_ids_a_newer_graph_decides
+-- RUST graph/src/index/falkordb/vector/rounds.rs `GraphWriter::insert_pending` [CONDITIONAL] Rounds.rounds: rounds_entry (P's live ids that no newer graph decides, which main' holds none of, become records, and no other id's entry changes); the decided ones go in first (GraphWriter::insert_decided's row); tested by the_lists_do_not_depend_on_the_threads and a_merge_passes_over_the_ids_a_newer_graph_decides
 /-- The rounds over main': a round's links are `choose`'s, from the graph before the round. -/
 def rounds (choose : Stored → EntityId → List EntityId) (edits : Stored → List Edit) :
     Stored → List (List EntityId) → Stored
@@ -199,6 +199,8 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/rounds.rs `position_in_order` [NOT COVERED] an id's position in the insert order, by a binary search on `order_key`, which sorts it: whether a seed or a decided record's link goes in, and by which round; tested by a_merge_keeps_the_links_an_id_has_in_p and a_merge_passes_over_the_ids_a_newer_graph_decides
 -- RUST graph/src/index/falkordb/vector/rounds.rs `order_key` [NOT COVERED] a bijection of the ids (splitmix64's finalizer), which only orders them; tested by ids_given_cluster_by_cluster_recall_as_well_as_dealt_ids
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::options` [NOT COVERED] a field read
--- RUST graph/src/index/falkordb/vector/rounds.rs `run_rounds` [NOT COVERED] asserts that main' holds none of the order's ids, which `schedule`'s count assumes, and starts the first round; tested by a_round_takes_at_most_2_percent_of_main
+-- RUST graph/src/index/falkordb/vector/rounds.rs `GraphWriter::insert_decided` [NOT COVERED] P's live ids that a newer graph decides go in through `insert_as_is`, Insert.lean's row, and the others are what `rounds` inserts; tested by a_merge_passes_over_the_ids_a_newer_graph_decides and rounds_that_cannot_go_on_say_why
+-- RUST graph/src/index/falkordb/vector/rounds.rs `Run::insert_round` [NOT COVERED] each id of the round with the links the tasks chose for it, in task order, into `GraphWriter::insert_round`; tested by the_lists_do_not_depend_on_the_threads and rounds_that_cannot_go_on_say_why
+-- RUST graph/src/index/falkordb/vector/rounds.rs `run_rounds` [NOT COVERED] refuses a main' that holds one of the order's ids, as `schedule`'s count assumes it holds none, and starts the first round; tested by a_round_takes_at_most_2_percent_of_main and rounds_that_cannot_go_on_say_why
 
 end VectorIndex.Rounds

@@ -158,7 +158,7 @@ def searchAll (w : Nat) (score : EntityId → Float) (k : Nat) : Stack → Stack
   | _, [] => []
   | newer, g :: gs => searchGraph w score k newer g ++ searchAll w score k (newer ++ [g]) gs
 
--- RUST graph/src/index/falkordb/vector/search.rs `search` [CONDITIONAL] Search.search, Search.searchAll: search_sound (#4314's SearchSound), search_complete (#4314's SearchComplete), for any kernel distance and any rescore; on `Searcher::search_graph`'s conditions
+-- RUST graph/src/index/falkordb/vector/search.rs `search` [CONDITIONAL] Search.search, Search.searchAll: search_sound (#4314's SearchSound), search_complete (#4314's SearchComplete), for any kernel distance and any rescore; on `Searcher::search_graph`'s conditions; its refusal of a query of another dimension is tested by a_query_of_another_dimension_is_refused
 def search (ef : Nat) (score rescore : Array Float → EntityId → Float) (s : Stack)
     (q : Array Float) (k : Nat) : List EntityId :=
   if k = 0 then [] else

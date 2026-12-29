@@ -24,6 +24,7 @@ use std::mem;
 
 use rustc_hash::FxHashSet;
 
+use super::error::SearchError;
 use super::search_graph::{Entry, Links, VectorSearchGraph};
 use crate::graph::attribute_store::AttributeStore;
 use crate::graph::shared_vector::SharedVector;
@@ -47,20 +48,26 @@ pub struct SearchOptions {
 /// each with its score, `vec_distance::distance` from `query` to its vector. In Lean's `rowBefore`
 /// order: by score, a NaN last, −0.0 equal to +0.0, and equal scores by ascending id.
 ///
-/// # Panics
-/// If `query` is not `options.dimension` floats long.
+/// # Errors
+/// If `query` is not `options.dimension` floats long, or an id found has no score: every vector read
+/// is as long as `query`, so each has one.
 pub fn search(
     graphs: &[&VectorSearchGraph],
     attributes: &AttributeStore,
     options: SearchOptions,
     query: &[f32],
     k: usize,
-) -> Vec<(u64, f64)> {
-    assert_eq!(query.len(), options.dimension, "the query's dimension");
-    if k == 0 {
-        return Vec::new();
-    }
+) -> Result<Vec<(u64, f64)>, SearchError> {
     let (metric, dimension) = (options.metric, options.dimension);
+    if query.len() != dimension {
+        return Err(SearchError::DimensionMismatch {
+            expected: dimension,
+            got: query.len(),
+        });
+    }
+    if k == 0 {
+        return Ok(Vec::new());
+    }
     let scorer = Scorer::new(attributes, metric, options.attribute, dimension);
     let mut buffers = Buffers::default();
     let mut searcher = Searcher::new(scorer, query, options.ef_runtime.max(k), &mut buffers);
@@ -73,16 +80,15 @@ pub fn search(
     found.sort_unstable_by(Candidate::order);
     found.truncate(k);
     let metric = Some(metric_name(options.metric));
-    let mut rows: Vec<(u64, f64)> = found
-        .iter()
-        .map(|candidate| {
-            let vector = &candidate.vector[..options.dimension];
-            let score = vec_distance::distance(metric, query, vector).expect("as long");
-            (candidate.id, score)
-        })
-        .collect();
+    let mut rows = Vec::with_capacity(found.len());
+    for candidate in &found {
+        let vector = candidate.vector.get(..dimension);
+        let score = vector.and_then(|vector| vec_distance::distance(metric, query, vector));
+        let score = score.ok_or(SearchError::NoScore(candidate.id))?;
+        rows.push((candidate.id, score));
+    }
     rows.sort_unstable_by(|a, b| row_order((a.1, a.0), (b.1, b.0)));
-    rows
+    Ok(rows)
 }
 
 impl VectorSearchGraph {
@@ -90,10 +96,7 @@ impl VectorSearchGraph {
     /// finds, and those expanded on the way and evicted since. `newer` are the graphs newer than
     /// this one, whose entries hide its own. An insert picks its links among them
     /// ([`super::linker`]). The list is the buffers' own, to give back with
-    /// [`Buffers::keep_candidates`].
-    ///
-    /// # Panics
-    /// If `query` is not of the index's dimension.
+    /// [`Buffers::keep_candidates`]. `query` is a vector `scorer` read, so of the index's dimension.
     pub(super) fn expanded<'version>(
         &self,
         newer: &[impl Borrow<Self>],
@@ -102,7 +105,6 @@ impl VectorSearchGraph {
         query: &[f32],
         buffers: &mut Buffers<'version>,
     ) -> Vec<Candidate<'version>> {
-        assert_eq!(query.len(), scorer.dimension, "the query's dimension");
         let mut expanded = buffers.take_candidates();
         let mut searcher = Searcher::new(scorer, query, width, buffers);
         searcher.search_graph(self, newer, Some(&mut expanded));
@@ -448,7 +450,7 @@ impl<'version> Scorer<'version> {
         scoring: &mut Scoring<'version>,
     ) -> Option<&'version SharedVector> {
         self.read(&[id], scoring);
-        scoring.vectors[0]
+        scoring.vectors.first().copied().flatten()
     }
 
     /// The vectors of `ids`, in order, into `scoring`.
@@ -466,9 +468,9 @@ impl<'version> Scorer<'version> {
         );
     }
 
-    /// Gives `take` each of `ids`, in order, with its distance from `from`, whose squared norm is
-    /// `norm`. One with no vector of the index's dimension is left out. The vectors are prefetched,
-    /// then read.
+    /// Gives `take` each of `ids`, in order, with its distance from `from`, which is of the index's
+    /// dimension and whose squared norm is `norm`. One with no vector of the index's dimension is
+    /// left out. The vectors are prefetched, then read.
     pub(super) fn score(
         self,
         (from, norm): (&[f32], f32),
@@ -490,9 +492,11 @@ impl<'version> Scorer<'version> {
         floats.clear();
         norms.clear();
         for (&id, &vector) in ids.iter().zip(&*vectors) {
-            if let Some(vector) = vector {
+            if let Some(vector) = vector
+                && let Some(of_dimension) = vector.get(..self.dimension)
+            {
                 scored.push((id, vector));
-                floats.push(&vector[..self.dimension]);
+                floats.push(of_dimension);
                 norms.push(vector.squared_norm());
             }
         }
@@ -577,8 +581,7 @@ impl<'version> Buffers<'version> {
 /// reuses its allocation when the two items are as large, and one type with two lifetimes is.
 fn recycle<T, U>(mut buffer: Vec<T>) -> Vec<U> {
     buffer.clear();
-    let none = buffer.into_iter().map(|_| unreachable!("it is empty"));
-    none.collect()
+    buffer.into_iter().filter_map(|_| None).collect()
 }
 
 #[cfg(test)]
@@ -1190,6 +1193,21 @@ mod tests {
         let rows = version.search(Metric::Euclidean, 10, &[0.0, 0.0], 10);
         version.check_sound(&rows, Metric::Euclidean, &[0.0, 0.0], 10);
         assert_eq!(ids_of(&rows), [0, 2, 3]);
+    }
+
+    #[test]
+    fn a_query_of_another_dimension_is_refused() {
+        let (main, vectors) = line_of(6);
+        let version = Version::new(vec![main], vectors);
+        let options = SearchOptions {
+            metric: Metric::Euclidean,
+            dimension: 2,
+            attribute: ATTRIBUTE,
+            ef_runtime: 10,
+        };
+        let rows = search(&[&version.graphs[0]], &version.store, options, &[3.0], 10);
+        let (expected, got) = (2, 1);
+        assert_eq!(rows, Err(SearchError::DimensionMismatch { expected, got }));
     }
 
     /// efRuntime and k come from the query: a huge one sizes no allocation, and k 0 finds nothing.

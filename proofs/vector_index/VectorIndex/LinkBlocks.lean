@@ -258,7 +258,7 @@ theorem links_spec {b : Block} {f : Lists} (h : Represents b f) (slot : Nat) (hs
 
 /-- `replace_row`: `none` drops the slot's row. The offsets up to the row stay; those past it
     are the old ones of the same rows, moved by the change in the row's length. -/
--- RUST graph/src/index/falkordb/vector/link_blocks.rs `Block::replace_row` [PROVEN] replaceRow_spec for the rows and their offsets, splices_spec and storedOffset_header for the header in front of them; offsets_fit is the debug assert
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `Block::replace_row` [PROVEN] replaceRow_spec for the rows and their offsets, splices_spec and storedOffset_header for the header in front of them; offsets_fit says that its refusal of offsets past the width is never met; that refusal, and `Block::offsets`' of a block no edit leaves, are tested by a_broken_block_is_refused
 def Block.replaceRow (b : Block) (slot : Nat) (links : Option (List Nat)) : Block :=
   let row := b.rowOf slot
   let rowsOut := (b.contains slot).toNat
@@ -361,15 +361,17 @@ theorem locate_injective (a b : Nat) (h : locate a = locate b) : a = b := by
 Each row names the test that checks it.
 -/
 
--- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkWidth::pack` [NOT COVERED] a checked integer conversion; tested by a_graph_widens_at_its_first_id_past_u32
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkWidth::pack` [NOT COVERED] the declaration; each width's is below
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `<u32 as LinkWidth>::pack` [NOT COVERED] an integer conversion that keeps the value, as `write_links` widens the graph first; tested by a_graph_widens_at_its_first_id_past_u32
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `<u64 as LinkWidth>::pack` [NOT COVERED] the value itself; tested by a_graph_widens_at_its_first_id_past_u32
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `Block::reserve` [NOT COVERED] allocated bytes are outside the model; tested by an_edit_of_a_clone_copies_only_its_own_block
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::new` [NOT COVERED] an empty root; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::root_index` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::block` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::contains` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::links` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
--- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::set` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote and an_edit_of_a_clone_changes_nothing_the_older_graph_reaches
--- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::remove` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote and an_edit_of_a_clone_changes_nothing_the_older_graph_reaches
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::set` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote and an_edit_of_a_clone_changes_nothing_the_older_graph_reaches, its error by a_broken_block_is_refused
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::remove` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote and an_edit_of_a_clone_changes_nothing_the_older_graph_reaches, its error by a_broken_block_is_refused
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::reach_page` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::blocks` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::ids` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote

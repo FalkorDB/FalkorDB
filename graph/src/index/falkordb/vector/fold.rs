@@ -18,11 +18,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::insert::GraphWriter;
-use super::linker::WriteOptions;
 use roaring::RoaringTreemap;
 
-use super::search_graph::{VectorSearchGraph, for_each_id};
+use super::error::WriteError;
+use super::insert::GraphWriter;
+use super::linker::WriteOptions;
+use super::search_graph::{VectorSearchGraph, try_for_each_id};
 use crate::graph::attribute_store::AttributeStore;
 
 /// P is sealed at this many entries, whether the merger is free or not.
@@ -49,16 +50,16 @@ impl VectorSearchGraph {
     /// folded: a record that a newer graph of the prefix deletes or rewrites is passed, never
     /// inserted.
     ///
-    /// # Panics
-    /// May panic if a live record of this graph or `unfolded` that no graph of `newer` has an entry
-    /// for has no vector in `attributes`. In a version, L1 says it has one.
+    /// # Errors
+    /// If the writer cannot go on: for one, when a record it inserts has no vector in `attributes`.
+    /// In a version, L1 says it has one.
     pub fn fold(
         self,
         unfolded: &[Arc<Self>],
         newer: &[Arc<Self>],
         attributes: &AttributeStore,
         options: WriteOptions,
-    ) -> Self {
+    ) -> Result<Self, WriteError> {
         let options = WriteOptions {
             l_build: options.m.saturating_mul(2),
             ..options
@@ -97,18 +98,18 @@ impl VectorSearchGraph {
         }
         // A record P has is the one P would be given: it stays, block and all.
         as_is -= in_p - self.tombstones();
-        let mut writer = GraphWriter::rewriting(self, options, newer, &tombstones, &rewritten);
+        let mut writer = GraphWriter::rewriting(self, options, newer, &tombstones, &rewritten)?;
         // No insert scores, links or edits these, and each keeps the links P has for it.
-        for_each_id(&as_is, |id| {
+        try_for_each_id(&as_is, |id| {
             let links: Vec<u64> =
                 (writer.graph().links(id)).map_or_default(|links| links.iter().collect());
-            writer.insert_as_is(id, &links);
-        });
+            writer.insert_as_is(id, &links)
+        })?;
         // The oldest graph's records first.
         for fresh in records.iter().rev() {
-            for_each_id(fresh, |id| writer.insert(attributes, id));
+            try_for_each_id(fresh, |id| writer.insert(attributes, id))?;
         }
-        writer.into_graph()
+        Ok(writer.into_graph())
     }
 }
 
@@ -300,6 +301,7 @@ mod tests {
             let prefix: Vec<Arc<VectorSearchGraph>> = self.unfolded.drain(..count).collect();
             let open = self.open.clone();
             let folded = open.fold(&prefix, &self.unfolded, &self.attributes, self.options);
+            let folded = folded.unwrap();
             let links = |graph: &VectorSearchGraph, id| -> Vec<u64> {
                 graph
                     .links(id)
@@ -627,6 +629,18 @@ mod tests {
         version
     }
 
+    /// A fold whose attribute store lacks a record's vector gives no graph, and says which record.
+    #[test]
+    fn a_fold_without_a_records_vector_says_so() {
+        let mut version = two_commits(12, 0..20, 20..40);
+        version
+            .attributes
+            .remove_all(&RoaringTreemap::from_iter([25]));
+        let (open, unfolded) = (version.open.clone(), &version.unfolded);
+        let folded = open.fold(unfolded, &[], &version.attributes, version.options);
+        assert_eq!(folded.err(), Some(WriteError::NoVector(25)));
+    }
+
     /// Folds `graphs` into the version's P one at a time, in the order given, with no newer graph.
     fn fold_one_at_a_time(
         version: &Version,
@@ -767,7 +781,8 @@ mod tests {
             let newer = version.unfolded.split_off(1);
             let (open, attributes) = (version.open.clone(), &version.attributes);
             let count = counting_allocator::start();
-            drop(open.fold(&version.unfolded, &newer, attributes, version.options));
+            let folded = open.fold(&version.unfolded, &newer, attributes, version.options);
+            drop(folded.unwrap());
             count.allocations()
         };
         let (small, large) = (allocations(1_000, 0), allocations(8_000, 0));

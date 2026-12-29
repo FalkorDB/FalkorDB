@@ -22,6 +22,8 @@ use std::sync::Arc;
 
 use roaring::{RoaringBitmap, RoaringTreemap};
 
+use super::error::WriteError;
+
 /// Consecutive ids in a block.
 const BLOCK_IDS: u64 = 32;
 /// Blocks in a page.
@@ -34,20 +36,25 @@ const MAX_OFFSETS: usize = BLOCK_IDS as usize + 1;
 const ARC_HEADER_BYTES: usize = 2 * size_of::<usize>();
 
 /// The integer a graph stores its ids in: `u32` while every id fits, else `u64`.
-pub trait LinkWidth: Copy + Into<u64> + TryFrom<u64> {
+pub trait LinkWidth: Copy + Into<u64> {
     const LOG2_BITS: u32 = size_of::<Self>().ilog2() + 3;
 
-    /// `value` in a link-sized word.
-    ///
-    /// # Panics
-    /// If it does not fit: the graph should have been widened first.
+    /// `value` in a link-sized word. It fits: a graph is widened before it is given an id that would
+    /// not, and a word of offsets is as wide as a link.
+    fn pack(value: u64) -> Self;
+}
+
+impl LinkWidth for u32 {
     fn pack(value: u64) -> Self {
-        Self::try_from(value).unwrap_or_else(|_| panic!("{value} needs wider links"))
+        value as Self
     }
 }
 
-impl LinkWidth for u32 {}
-impl LinkWidth for u64 {}
+impl LinkWidth for u64 {
+    fn pack(value: u64) -> Self {
+        value
+    }
+}
 
 /// The bits of a block's row offsets, the same for every block of a graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,15 +96,16 @@ impl OffsetWidth {
         }
     }
 
+    /// Offset `index` of the block whose data is `data`; `None` if it is past the data's end.
     fn read<L: LinkWidth>(
         self,
-        header: &[L],
+        data: &[L],
         index: usize,
-    ) -> usize {
+    ) -> Option<usize> {
         let log2_per_word = self.log2_per_word::<L>();
         let position = index & ((1 << log2_per_word) - 1);
-        let word: u64 = header[index >> log2_per_word].into();
-        ((word >> (position << self.log2_bits)) & self.max_offset()) as usize
+        let word: u64 = (*data.get(index >> log2_per_word)?).into();
+        Some(((word >> (position << self.log2_bits)) & self.max_offset()) as usize)
     }
 
     /// Header word `word` of a block whose offsets are `offsets`.
@@ -107,8 +115,9 @@ impl OffsetWidth {
         word: usize,
     ) -> L {
         let per_word = 1 << self.log2_per_word::<L>();
-        let packed = offsets[word * per_word..]
+        let packed = offsets
             .iter()
+            .skip(word * per_word)
             .take(per_word)
             .enumerate()
             .fold(0, |packed, (position, &offset)| {
@@ -153,6 +162,8 @@ impl<L: LinkWidth> Block<L> {
         (self.present & ((1 << slot) - 1)).count_ones() as usize
     }
 
+    /// The links of `slot`, if it has a record. `None` too if the offsets do not lie in `data`,
+    /// which no edit leaves behind.
     fn links(
         &self,
         offset_width: OffsetWidth,
@@ -163,34 +174,38 @@ impl<L: LinkWidth> Block<L> {
         }
         let row = self.row_of(slot);
         let header = offset_width.header_words::<L>(self.rows());
-        let start = header + offset_width.read(&self.data, row);
-        let end = header + offset_width.read(&self.data, row + 1);
-        Some(&self.data[start..end])
+        let start = header + offset_width.read(&self.data, row)?;
+        let end = header + offset_width.read(&self.data, row + 1)?;
+        self.data.get(start..end)
     }
 
-    /// The `rows + 1` offsets, unpacked.
+    /// The `rows + 1` offsets, unpacked: ascending, the last at the end of `data`. `None` if they
+    /// are not, which no edit leaves behind.
     fn offsets(
         &self,
         offset_width: OffsetWidth,
-    ) -> [usize; MAX_OFFSETS] {
+    ) -> Option<[usize; MAX_OFFSETS]> {
         let rows = self.rows();
-        from_fn(|index| {
-            if rows > 0 && index <= rows {
-                offset_width.read(&self.data, index)
-            } else {
-                0
+        let mut offsets = [0; MAX_OFFSETS];
+        if rows > 0 {
+            for (index, offset) in offsets.iter_mut().enumerate().take(rows + 1) {
+                *offset = offset_width.read(&self.data, index)?;
             }
-        })
+        }
+        let end = offset_width.header_words::<L>(rows) + offsets[rows];
+        (offsets[..=rows].is_sorted() && end == self.data.len()).then_some(offsets)
     }
 
-    /// Gives `slot` the row `links`, or no row, and rewrites the offsets.
+    /// Gives `slot` the row `links`, or no row, and rewrites the offsets. `None`, and nothing
+    /// changes, if the block's offsets are wrong or do not reach the new end.
     fn replace_row(
         &mut self,
         offset_width: OffsetWidth,
         slot: u32,
         links: Option<&[u64]>,
-    ) {
-        let old = self.offsets(offset_width);
+    ) -> Option<()> {
+        // At most 32 rows, before and after, so no index below is past the last offset.
+        let old = self.offsets(offset_width)?;
         let old_rows = self.rows();
         let row = self.row_of(slot);
         let rows_out = usize::from(self.contains(slot));
@@ -209,7 +224,9 @@ impl<L: LinkWidth> Block<L> {
                 0
             }
         });
-        debug_assert!(new[rows] as u64 <= offset_width.max_offset());
+        if new[rows] as u64 > offset_width.max_offset() {
+            return None;
+        }
 
         let old_header = offset_width.header_words::<L>(old_rows);
         let new_header = offset_width.header_words::<L>(rows);
@@ -223,6 +240,7 @@ impl<L: LinkWidth> Block<L> {
             (0..new_header).map(|word| offset_width.header_word(&new[..=rows], word)),
         );
         self.present = self.present & !(1 << slot) | ((rows_in as u32) << slot);
+        Some(())
     }
 
     /// Room for `additional` more words, with an eighth of the block to spare when it must grow.
@@ -325,43 +343,51 @@ impl<L: LinkWidth> LinkBlocks<L> {
         &mut self,
         id: u64,
         links: &[u64],
-    ) -> bool {
+    ) -> Result<bool, WriteError> {
         let (page, block, slot) = locate(id);
-        self.reach_page(page);
-        let index = self.root_index(page);
-        let page = self.root[index].get_or_insert_with(|| Arc::new(from_fn(|_| None)));
+        let offset_width = self.offset_width;
+        let page = self
+            .reach_page(page)
+            .get_or_insert_with(|| Arc::new(from_fn(|_| None)));
         let block = Arc::make_mut(page)[block].get_or_insert_with(|| Arc::new(Block::EMPTY));
         let is_new = !block.contains(slot);
-        Arc::make_mut(block).replace_row(self.offset_width, slot, Some(links));
-        is_new
+        let replaced = Arc::make_mut(block).replace_row(offset_width, slot, Some(links));
+        replaced.ok_or(WriteError::BrokenBlock(id))?;
+        Ok(is_new)
     }
 
     /// Drops `id`'s record, and its block once that holds none. Whether it had one.
     pub fn remove(
         &mut self,
         id: u64,
-    ) -> bool {
-        let (page, block, slot) = locate(id);
+    ) -> Result<bool, WriteError> {
+        // Nothing is copied for an id with no record.
         if !self.contains(id) {
-            return false;
+            return Ok(false);
         }
+        let (page, block, slot) = locate(id);
         let index = self.root_index(page);
-        let page = self.root[index].as_mut().map(Arc::make_mut);
-        let entry = &mut page.expect("the page of a record")[block];
-        let block = entry.as_mut().expect("the block of a record");
+        let Some(Some(page)) = self.root.get_mut(index) else {
+            return Ok(false);
+        };
+        let entry = &mut Arc::make_mut(page)[block];
+        let Some(block) = entry else {
+            return Ok(false);
+        };
         if block.rows() == 1 {
             *entry = None;
         } else {
-            Arc::make_mut(block).replace_row(self.offset_width, slot, None);
+            let replaced = Arc::make_mut(block).replace_row(self.offset_width, slot, None);
+            replaced.ok_or(WriteError::BrokenBlock(id))?;
         }
-        true
+        Ok(true)
     }
 
-    /// Extends the root, on either side, to span `page`.
+    /// Extends the root, on either side, to span `page`, and gives its place there.
     fn reach_page(
         &mut self,
         page: u64,
-    ) {
+    ) -> &mut Option<Arc<Page<L>>> {
         if self.root.is_empty() {
             self.first_page = page;
         }
@@ -374,6 +400,7 @@ impl<L: LinkWidth> LinkBlocks<L> {
         if index >= self.root.len() {
             self.root.resize(index + 1, None);
         }
+        &mut self.root[index]
     }
 
     /// Every block, with its first id, ascending.
@@ -428,13 +455,13 @@ impl<L: LinkWidth> LinkBlocks<L> {
 
     /// The same records with 8-byte links. Shares nothing with `self`. A graph does this at most
     /// once, so it writes one record at a time.
-    pub fn widen(&self) -> LinkBlocks<u64> {
+    pub fn widen(&self) -> Result<LinkBlocks<u64>, WriteError> {
         let mut wide = LinkBlocks::new(self.offset_width);
         for id in self.ids() {
-            let links = self.links(id).into_iter().flatten();
-            wide.set(id, &links.map(|&link| link.into()).collect::<Vec<_>>());
+            let links = self.links(id).ok_or(WriteError::BrokenBlock(id))?.iter();
+            wide.set(id, &links.map(|&link| link.into()).collect::<Vec<_>>())?;
         }
-        wide
+        Ok(wide)
     }
 
     /// Frees the spare room edits left, in the root and in the blocks no other clone shares.
@@ -477,6 +504,44 @@ impl<L: LinkWidth> LinkBlocks<L> {
         let page = self.root[self.root_index(page)].as_ref().unwrap();
         let block = Arc::as_ptr(page[block].as_ref().unwrap()).cast_mut();
         // SAFETY: the test runs on one thread and holds no reference into the block.
-        unsafe { (*block).replace_row(self.offset_width, slot, Some(links)) };
+        unsafe { (*block).replace_row(self.offset_width, slot, Some(links)) }.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A block whose offsets do not lie in its links, as no edit leaves one: a list they do not
+    /// give reads as no links, and each edit is refused. So is a row that ends past what the
+    /// offsets reach.
+    #[test]
+    fn a_broken_block_is_refused() {
+        type Break = fn(&mut Vec<u32>);
+        // What breaks the data, and the first id whose list cannot be read.
+        let breaks: [(Break, Option<u64>); 4] = [
+            (|data| _ = data.pop(), Some(2)),
+            (|data| data.push(0), None),
+            (Vec::clear, Some(1)),
+            // The offsets 0, 2, 4, two to a word, become 2, 0, 4.
+            (|data| data[0] = 2, Some(1)),
+        ];
+        for (break_block, unread) in breaks {
+            let mut blocks = LinkBlocks::<u32>::new(OffsetWidth::BITS_16);
+            for id in [1, 2] {
+                assert_eq!(blocks.set(id, &[3, 4]), Ok(true));
+            }
+            let page = blocks.reach_page(0).as_mut().unwrap();
+            let block = Arc::make_mut(page)[0].as_mut().unwrap();
+            break_block(&mut Arc::make_mut(block).data);
+            let widened = blocks.widen().err();
+            assert_eq!(widened, unread.map(WriteError::BrokenBlock));
+            assert_eq!(blocks.set(2, &[5]), Err(WriteError::BrokenBlock(2)));
+            assert_eq!(blocks.remove(2), Err(WriteError::BrokenBlock(2)));
+        }
+        let mut blocks = LinkBlocks::<u32>::new(OffsetWidth::BITS_16);
+        let too_long = blocks.set(1, &vec![0; 1 << 16]);
+        assert_eq!(too_long, Err(WriteError::BrokenBlock(1)));
+        assert_eq!(blocks.links(1), None);
     }
 }

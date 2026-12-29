@@ -182,13 +182,17 @@ impl<'version> Linker<'version> {
                 if links.len() == pruned_links {
                     break;
                 }
-                let vector = &candidate.vector[..dimension];
+                // Every candidate's vector is of the dimension: `Scorer::score` leaves out others.
+                let Some(vector) = candidate.vector.get(..dimension) else {
+                    continue;
+                };
                 let norm = candidate.vector.squared_norm();
                 let groups = floats.chunks(COMPARED_AT_ONCE);
                 for (floats, norms) in groups.zip(norms.chunks(COMPARED_AT_ONCE)) {
                     if *cover > alpha {
                         break;
                     }
+                    // A group holds at most COMPARED_AT_ONCE.
                     let mut distances = [0.0; COMPARED_AT_ONCE];
                     let distances = &mut distances[..floats.len()];
                     kernel.many(vector, norm, floats, norms, distances);

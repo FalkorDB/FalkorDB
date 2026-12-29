@@ -25,19 +25,22 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use itertools::Itertools;
 use roaring::RoaringTreemap;
 
+use super::error::WriteError;
 use super::insert::GraphWriter;
 use super::linker::{Linker, List, WriteOptions};
 use super::search_graph::{Links, VectorSearchGraph};
 use crate::graph::attribute_store::AttributeStore;
 use crate::index::falkordb::online_build::{Spawn, fan_out};
 
-/// What runs once every id is in: main', and its writer, for the merge's next steps (#4318).
+/// What runs once every id is in: main', and its writer, for the merge's next steps (#4318). Or, as
+/// soon as the rounds cannot go on, why.
 ///
 /// It runs on the thread of the task that ends the last round, or at once on the caller's when no
 /// id goes in. A task that panics stops the rounds: `done` is dropped, never run.
-pub type Done = Box<dyn FnOnce(GraphWriter) + Send>;
+pub type Done = Box<dyn FnOnce(Result<GraphWriter, WriteError>) + Send>;
 
 /// A round takes at most this percent of the records of main'.
 const ROUND_PERCENT: u64 = 2;
@@ -64,7 +67,14 @@ pub fn build(
     spawn: Spawn,
     done: Done,
 ) {
-    let main = GraphWriter::over_main(VectorSearchGraph::new(options.m as u64), options, &[]);
+    let empty = VectorSearchGraph::new(options.m as u64);
+    let main = match GraphWriter::over_main(empty, options, &[]) {
+        Ok(main) => main,
+        Err(error) => {
+            done(Err(error));
+            return;
+        }
+    };
     let mut with_vector: Vec<u64> = ids.iter().collect();
     options.retain_valid_vectors(&attributes, &mut with_vector);
     let insert_order = insert_order(with_vector);
@@ -86,6 +96,21 @@ impl GraphWriter {
         spawn: Spawn,
         done: Done,
     ) {
+        match self.insert_decided(&pending) {
+            Ok(undecided) => {
+                let insert_order = insert_order(undecided.iter().collect());
+                run_rounds(self, insert_order, Some(pending), attributes, spawn, done);
+            }
+            Err(error) => done(Err(error)),
+        }
+    }
+
+    /// The first part of [`Self::insert_pending`]: P's live records that a newer graph decides go
+    /// in as they are. Gives P's other live records.
+    fn insert_decided(
+        &mut self,
+        pending: &VectorSearchGraph,
+    ) -> Result<RoaringTreemap, WriteError> {
         let mut live = pending.record_set();
         live -= pending.tombstones();
         let mut decided = RoaringTreemap::new();
@@ -95,14 +120,15 @@ impl GraphWriter {
         }
         decided &= &live;
         for id in &decided {
-            assert!(self.graph().entry(id).is_none(), "{id} is in main' already");
+            if self.graph().entry(id).is_some() {
+                return Err(WriteError::AlreadyIn(id));
+            }
             let links = pending.links(id).into_iter().flat_map(Links::iter);
             let links: Vec<u64> = links.filter(|&link| live.contains(link)).collect();
-            self.insert_as_is(id, &links);
+            self.insert_as_is(id, &links)?;
         }
         live -= &decided;
-        let insert_order = insert_order(live.iter().collect());
-        run_rounds(self, insert_order, Some(pending), attributes, spawn, done);
+        Ok(live)
     }
 }
 
@@ -140,7 +166,8 @@ impl WriteOptions {
                 &mut vectors,
             );
             for (at, vector) in batch.zip(vectors.iter().copied()) {
-                if vector.is_some_and(|v| v[..dimension].iter().all(|x| x.is_finite())) {
+                let elements = vector.and_then(|vector| vector.get(..dimension));
+                if elements.is_some_and(|elements| elements.iter().all(|x| x.is_finite())) {
                     ids[kept] = ids[at];
                     kept += 1;
                 }
@@ -200,8 +227,10 @@ fn run_rounds(
     spawn: Spawn,
     done: Done,
 ) {
-    for &id in &insert_order {
-        assert!(main.graph().entry(id).is_none(), "{id} is in main' already");
+    let mut ids = insert_order.iter().copied();
+    if let Some(id) = ids.find(|&id| main.graph().entry(id).is_some()) {
+        done(Err(WriteError::AlreadyIn(id)));
+        return;
     }
     let run = Run {
         main,
@@ -230,7 +259,7 @@ fn run_round(
         } = run;
         // The order and P are freed before `done` runs.
         drop((insert_order, pending));
-        done(main);
+        done(Ok(main));
         return;
     }
     let most = (run.main.graph().record_count() * ROUND_PERCENT / 100).max(1);
@@ -242,39 +271,53 @@ fn run_round(
     // A task returns the links of its ids, in their order.
     let choose = move |range: Range<usize>| {
         let mut linker = Linker::new(&task_run.attributes, task_run.main.options());
-        let links = |at| task_run.choose_links(&mut linker, task_round.start + at, &task_round);
-        range.map(links).collect::<Vec<Vec<u64>>>()
+        let first = task_round.start + range.start;
+        let ids = task_run.insert_order.iter().skip(first).take(range.len());
+        let links = |&id| task_run.choose_links(&mut linker, id, task_round.end);
+        ids.map(links).collect()
     };
     fan_out(&spawn, size, choose, move |links_per_task| {
-        let mut run = Arc::into_inner(run).expect("fan_out frees the tasks' work before this runs");
-        // The tasks' links in task order: each id's, in the insert order.
-        let links = links_per_task.into_iter().flatten();
-        let ids = run.insert_order[round.clone()].iter().copied();
-        let records: Vec<(u64, Vec<u64>)> = ids.zip(links).collect();
-        run.main.insert_round(&run.attributes, &records);
-        drop(records);
-        run_round(run, round.end, done);
+        let inserted = Run::insert_round(run, round.start, links_per_task);
+        match inserted {
+            Ok(run) => run_round(run, round.end, done),
+            Err(error) => done(Err(error)),
+        }
     });
 }
 
 impl Run {
-    /// The links of the id at `position` of the insert order, in `round`: from what its search of
-    /// main' expands, and its seeds, pruned. A newer graph decides none of the order's ids: the
-    /// search meets those it decides in main' dead, as the writer does.
+    /// Inserts the round that starts at position `first` of the insert order. The tasks chose its
+    /// links: each task's, in task order, hold each id's, in the insert order. `run` is held by no
+    /// task any more: [`fan_out`] frees their work first.
+    fn insert_round(
+        run: Arc<Self>,
+        first: usize,
+        links_per_task: Vec<Result<Vec<Vec<u64>>, WriteError>>,
+    ) -> Result<Self, WriteError> {
+        let mut run = Arc::into_inner(run).ok_or(WriteError::RoundHeld)?;
+        let ids = run.insert_order.iter().skip(first);
+        let records = ids.zip(links_per_task.into_iter().flatten_ok());
+        let records = records.map(|(&id, links)| Ok((id, links?)));
+        let records: Vec<(u64, Vec<u64>)> = records.collect::<Result<_, _>>()?;
+        run.main.insert_round(&run.attributes, &records)?;
+        Ok(run)
+    }
+
+    /// The links of `id`, one of a round that ends at position `round_end` of the insert order:
+    /// from what its search of main' expands, and its seeds, pruned. A newer graph decides none of
+    /// the order's ids: the search meets those it decides in main' dead, as the writer does.
     fn choose_links(
         &self,
         linker: &mut Linker,
-        position: usize,
-        round: &Range<usize>,
-    ) -> Vec<u64> {
-        let id = self.insert_order[position];
-        let vector = linker
-            .vector(id)
-            .expect("the build keeps ids with a vector; L1 gives P's");
+        id: u64,
+        round_end: usize,
+    ) -> Result<Vec<u64>, WriteError> {
+        // The build keeps only ids with a vector, and L1 gives P's.
+        let vector = linker.vector(id).ok_or(WriteError::NoVector(id))?;
         let mut candidates = linker.expanded(self.main.graph(), self.main.newer(), vector);
         if let Some(pending) = &self.pending {
             let goes_in_by_round_end =
-                |seed| position_in_order(&self.insert_order, seed).is_some_and(|at| at < round.end);
+                |seed| position_in_order(&self.insert_order, seed).is_some_and(|at| at < round_end);
             let links = pending.links(id).into_iter().flat_map(Links::iter);
             let seeds: List = links
                 .filter(|&seed| seed != id && goes_in_by_round_end(seed))
@@ -282,7 +325,7 @@ impl Run {
                 .collect();
             linker.add_candidates(vector, &seeds, &mut candidates);
         }
-        linker.prune(id, candidates).into_vec()
+        Ok(linker.prune(id, candidates).into_vec())
     }
 }
 
@@ -643,7 +686,7 @@ mod tests {
         }
     }
 
-    /// A task's ids share its buffers: 1,000 ids make 5,271 allocations, for their links, their
+    /// A task's ids share its buffers: 1,000 ids make 5,443 allocations, for their links, their
     /// tasks and what main' keeps. The bound leaves no room for one more an id.
     #[test]
     fn a_rounds_ids_share_their_tasks_buffers() {
@@ -681,6 +724,52 @@ mod tests {
         merge_here(main, pending, attributes, done);
         let held = count.peak_bytes() - PROBE;
         assert!(held < -pending_bytes / 2, "{held} held, P {pending_bytes}");
+    }
+
+    /// Rounds that cannot go on give why, and no main': main' has an id of P already, one a newer
+    /// graph decides included, an id of P has no vector, or a task still holds the round.
+    #[test]
+    fn rounds_that_cannot_go_on_say_why() {
+        let vectors = subspace(&mut StdRng::seed_from_u64(12), 0, 200, 4, 0.0);
+        let options = options(Euclidean, 4, 2, 8);
+        let ids: Vec<u64> = (0..200).collect();
+        let all = store(&vectors);
+        let mut newer = VectorSearchGraph::new(2);
+        newer.insert_tombstone(7);
+        for (in_main, newer, with_vector, why) in [
+            (101, None, 200, Some(WriteError::AlreadyIn(100))),
+            (100, None, 199, Some(WriteError::NoVector(199))),
+            (100, None, 200, None),
+            (
+                10,
+                Some(Arc::new(newer)),
+                200,
+                Some(WriteError::AlreadyIn(7)),
+            ),
+        ] {
+            let main = pending(options, &ids[..in_main], &all);
+            let of_p = if newer.is_some() { 7..8 } else { 100..200 };
+            let newer: Vec<_> = newer.into_iter().collect();
+            let main = GraphWriter::over_main(main, options, &newer).unwrap();
+            let pending = pending(options, &ids[of_p], &all);
+            let (sender, receiver) = channel();
+            let done = move |main: Result<GraphWriter, _>| sender.send(main.err()).unwrap();
+            let attributes = store(&vectors[..with_vector]);
+            merge_here(main, pending, attributes, Box::new(done));
+            assert_eq!(receiver.try_iter().collect::<Vec<_>>(), [why]);
+        }
+        let run = Arc::new(Run {
+            main: GraphWriter::over_main(VectorSearchGraph::new(2), options, &[]).unwrap(),
+            insert_order: vec![0],
+            pending: None,
+            attributes: all,
+            spawn: test_spawn(1),
+        });
+        let mut linker = Linker::new(&run.attributes, options);
+        let chosen = run.choose_links(&mut linker, 200, 1);
+        assert_eq!(chosen, Err(WriteError::NoVector(200)));
+        let held = Run::insert_round(Arc::clone(&run), 0, vec![Ok(vec![vec![]])]);
+        assert_eq!(held.err(), Some(WriteError::RoundHeld));
     }
 
     /// A NaN or infinite element, another dimension, no vector: the id is left out. An index of

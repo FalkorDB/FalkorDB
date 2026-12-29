@@ -9,6 +9,7 @@
 
 use roaring::RoaringTreemap;
 
+use super::error::WriteError;
 use super::link_blocks::{LinkBlocks, OffsetWidth};
 
 /// What one graph says of an id.
@@ -87,6 +88,21 @@ pub fn for_each_id(
             .iter()
             .for_each(|low| f(u64::from(high) << 32 | u64::from(low)));
     }
+}
+
+/// [`for_each_id`] for an `f` that can fail: after its first error, which is returned, it gets no
+/// more ids.
+pub fn try_for_each_id<E>(
+    ids: &RoaringTreemap,
+    mut f: impl FnMut(u64) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut result = Ok(());
+    for_each_id(ids, |id| {
+        if result.is_ok() {
+            result = f(id);
+        }
+    });
+    result
 }
 
 /// One Vamana graph: records and their links, tombstones, and the entry point of a search. No
@@ -169,29 +185,36 @@ impl VectorSearchGraph {
 
     /// Makes `id`'s entry a record with these links: any tombstone of it goes, and so do the
     /// links of a record it had.
+    ///
+    /// # Errors
+    /// If there are more than [`Self::max_links`].
     pub fn insert_record(
         &mut self,
         id: u64,
         links: &[u64],
-    ) {
-        let is_new = self.write_links(id, links);
+    ) -> Result<(), WriteError> {
+        let is_new = self.write_links(id, links)?;
         let was_hidden = self.tombstones.remove(id);
         if is_new || was_hidden {
             self.record_count += 1;
         }
+        Ok(())
     }
 
     /// Replaces the links of `id`'s record. A tombstone of `id` stays.
     ///
-    /// # Panics
-    /// If `id` has no record.
+    /// # Errors
+    /// If `id` has no record, or there are more than [`Self::max_links`].
     pub fn set_links(
         &mut self,
         id: u64,
         links: &[u64],
-    ) {
-        assert!(self.has_record(id), "{id} has no record");
-        self.write_links(id, links);
+    ) -> Result<(), WriteError> {
+        if !self.has_record(id) {
+            return Err(WriteError::NoRecord(id));
+        }
+        self.write_links(id, links)?;
+        Ok(())
     }
 
     /// Whether the record is new.
@@ -199,20 +222,18 @@ impl VectorSearchGraph {
         &mut self,
         id: u64,
         links: &[u64],
-    ) -> bool {
-        assert!(
-            links.len() <= self.max_links,
-            "{} links, over 1.1R = {}",
-            links.len(),
-            self.max_links
-        );
+    ) -> Result<bool, WriteError> {
+        if links.len() > self.max_links {
+            let links = links.len();
+            return Err(WriteError::TooManyLinks { id, links });
+        }
         if let Records::Narrow(blocks) = &self.records
             && links
                 .iter()
                 .chain([&id])
                 .any(|&id| u32::try_from(id).is_err())
         {
-            self.records = Records::Wide(blocks.widen());
+            self.records = Records::Wide(blocks.widen()?);
         }
         either_width!(&mut self.records, blocks => blocks.set(id, links))
     }
@@ -222,15 +243,15 @@ impl VectorSearchGraph {
     pub fn remove_record(
         &mut self,
         id: u64,
-    ) -> bool {
-        let removed = either_width!(&mut self.records, blocks => blocks.remove(id));
+    ) -> Result<bool, WriteError> {
+        let removed = either_width!(&mut self.records, blocks => blocks.remove(id))?;
         if removed {
             self.record_count -= u64::from(!self.tombstones.contains(id));
             if self.entry_point == Some(id) {
                 self.entry_point = None;
             }
         }
-        removed
+        Ok(removed)
     }
 
     /// Makes `id`'s entry a tombstone. A record it has keeps its links.
@@ -302,14 +323,17 @@ impl VectorSearchGraph {
         self.entry_point
     }
 
-    /// # Panics
+    /// # Errors
     /// If `id` has no record.
     pub fn set_entry_point(
         &mut self,
         id: u64,
-    ) {
-        assert!(self.has_record(id), "{id} has no record");
+    ) -> Result<(), WriteError> {
+        if !self.has_record(id) {
+            return Err(WriteError::NoRecord(id));
+        }
         self.entry_point = Some(id);
+        Ok(())
     }
 
     /// Frees the spare room edits left, for a graph about to be published. Blocks shared with
@@ -599,21 +623,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "37 links, over 1.1R = 36")]
     fn a_list_past_its_room_is_refused() {
-        VectorSearchGraph::new(16).insert_record(1, &[0; 37]);
+        let mut graph = VectorSearchGraph::new(16);
+        let refused = Err(WriteError::TooManyLinks { id: 1, links: 37 });
+        assert_eq!(graph.insert_record(1, &[0; 37]), refused);
+        assert_eq!((graph.entry(1), graph.record_count()), (None, 0));
+        graph.insert_record(1, &[0; 36]).unwrap();
+        assert_eq!(graph.set_links(1, &[2; 37]), refused);
+        assert_eq!(links_of(&graph, 1), Some(vec![0; 36]));
     }
 
     #[test]
-    #[should_panic(expected = "1 has no record")]
-    fn links_are_set_only_on_a_record() {
-        VectorSearchGraph::new(16).set_links(1, &[]);
-    }
-
-    #[test]
-    #[should_panic(expected = "1 has no record")]
-    fn the_entry_point_must_have_a_record() {
-        VectorSearchGraph::new(16).set_entry_point(1);
+    fn links_and_the_entry_point_are_set_only_on_a_record() {
+        let mut graph = VectorSearchGraph::new(16);
+        assert_eq!(graph.set_links(1, &[]), Err(WriteError::NoRecord(1)));
+        assert_eq!(graph.set_entry_point(1), Err(WriteError::NoRecord(1)));
+        assert_eq!((graph.entry(1), graph.entry_point()), (None, None));
     }
 
     #[test]

@@ -48,6 +48,7 @@ use std::mem::take;
 
 use roaring::RoaringTreemap;
 
+use super::error::WriteError;
 use super::insert::GraphWriter;
 use super::linker::Linker;
 use super::search::Candidate;
@@ -66,18 +67,18 @@ impl GraphWriter {
         &mut self,
         attributes: &AttributeStore,
         entry_point_deleted: bool,
-    ) {
+    ) -> Result<(), WriteError> {
         let mut linker = Linker::new(attributes, self.options());
         let live = |writer: &Self| {
             let entry_point = writer.graph().entry_point();
             entry_point.filter(|&id| writer.is_live(id))
         };
         if entry_point_deleted || live(self).is_none() {
-            self.choose_entry_point(&mut linker);
+            self.choose_entry_point(&mut linker)?;
         }
         let Some(entry_point) = live(self) else {
             // No live record: nothing to enter by, nothing to link.
-            return;
+            return Ok(());
         };
         let mut walk = Walk::new(self, entry_point);
         let unmarked = &walk.live - &walk.marked;
@@ -86,11 +87,12 @@ impl GraphWriter {
         for only_stranded in [true, false] {
             for id in &unmarked {
                 if !walk.marked.contains(id) && (!only_stranded || self.is_stranded(id)) {
-                    let met = self.near(&mut linker, id);
-                    walk.link(self, id, &met);
+                    let met = self.near(&mut linker, id)?;
+                    walk.link(self, id, &met)?;
                 }
             }
         }
+        Ok(())
     }
 
     /// The live records a search of main' for `id`'s vector expands, the closest first.
@@ -98,11 +100,11 @@ impl GraphWriter {
         &self,
         linker: &mut Linker,
         id: u64,
-    ) -> Vec<u64> {
-        let vector = linker.vector(id).expect("a live record has a vector");
+    ) -> Result<Vec<u64>, WriteError> {
+        let vector = linker.vector(id).ok_or(WriteError::NoVector(id))?;
         let mut near = linker.expanded(self.graph(), self.newer(), vector);
         near.sort_unstable_by(Candidate::order);
-        near.iter().map(|candidate| candidate.id).collect()
+        Ok(near.iter().map(|candidate| candidate.id).collect())
     }
 
     /// The number that stands for the link at `place` in `host`'s list, as a bit of
@@ -212,7 +214,7 @@ impl Walk {
         writer: &mut GraphWriter,
         id: u64,
         near: &[u64],
-    ) {
+    ) -> Result<(), WriteError> {
         let met = || near.iter().copied().filter(|&id| self.marked.contains(id));
         let max_links = writer.graph().max_links();
         let host = met()
@@ -221,15 +223,17 @@ impl Walk {
             .unwrap_or(self.last);
         let mut links = writer.links(host);
         let mut place = links.len();
-        if !writer.link_if_room(host, id) {
-            place = self
-                .spare(writer, host)
-                .expect("the last one marked led to no other");
-            links[place] = id;
-            writer.set_links(host, &links);
+        if !writer.link_if_room(host, id)? {
+            // The last one marked led to no other, so all its links are spare.
+            let spare = self.spare(writer, host);
+            let link = spare.and_then(|at| Some((at, links.get_mut(at)?)));
+            let (at, link) = link.ok_or(WriteError::NoSpareLink(id))?;
+            (place, *link) = (at, id);
+            writer.set_links(host, &links)?;
         }
         self.mark(id, writer.link_bit(host, place));
         self.mark_from(writer, id);
+        Ok(())
     }
 
     /// The place in `host`'s list of its last spare link, if it has one.
@@ -532,8 +536,9 @@ mod tests {
             let (sender, receiver) = channel();
             let (spawn, merge_attributes) = (test_spawn(4), attributes.clone());
             let rounds_spawn = Arc::clone(&spawn);
-            let insert = move |next| {
-                let main = GraphWriter::over_main(next, options, &[Arc::new(newer)]);
+            let insert = move |next: Result<_, _>| {
+                let newer = [Arc::new(newer)];
+                let main = GraphWriter::over_main(next.unwrap(), options, &newer).unwrap();
                 let done = Box::new(move |main| sender.send(main).unwrap());
                 main.insert_pending(pending, merge_attributes, rounds_spawn, done);
             };
@@ -549,6 +554,27 @@ mod tests {
         }
         println!("unreachable before the walk that ends a merge: {stranded}");
         assert!(stranded > 0);
+    }
+
+    /// A walk that cannot go on says why: 9 has no vector to search for, or no link of the last
+    /// record marked, whose list is full, is spare.
+    #[test]
+    fn a_walk_that_cannot_go_on_says_why() {
+        let graph: [(u64, &[u64]); 5] = [
+            (0, &[1, 2, 3]),
+            (1, &[]),
+            (2, &[]),
+            (3, &[0, 1, 2]),
+            (9, &[]),
+        ];
+        let (mut writer, mut attributes) = line(&graph, &[], Some(0));
+        let mut walk = Walk::new(&writer, 0);
+        walk.through.insert_range(0..100);
+        let linked = walk.link(&mut writer, 9, &[]);
+        assert_eq!(linked, Err(WriteError::NoSpareLink(9)));
+        attributes.remove_all(&RoaringTreemap::from_iter([9]));
+        let connected = writer.connect(&attributes, false);
+        assert_eq!(connected, Err(WriteError::NoVector(9)));
     }
 
     /// The search met 8, 1, 2 and 3, in that order. 8 is not marked and 1 is full, so 2 gets the
