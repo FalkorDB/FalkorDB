@@ -225,7 +225,8 @@ class Services:
         return True
 
     def containers(self):
-        """{alias: container id} for the server's and the replica's containers."""
+        """{alias: container id} for the server's and the replica's containers;
+        raises when one of them is not found."""
         ids = subprocess.run(["docker", "ps", "-aq"], check=True,
                              capture_output=True, text=True).stdout.split()
         found = {}
@@ -241,30 +242,30 @@ class Services:
             for alias in self.aliases:
                 if alias in aliases:
                     found[alias] = cid
+        missing = [a for a in self.aliases if a not in found]
+        if missing:
+            raise RuntimeError(f"no container has the network alias {', '.join(missing)}")
         return found
 
     def docker_each(self, command):
-        """`docker stop` or `docker restart` the server, then its replica;
-        None, or why not."""
+        """`docker stop` or `docker restart` the server, then its replica."""
         found = self.containers()
-        missing = [a for a in self.aliases if a not in found]
-        if missing:
-            return f"no container has the network alias {', '.join(missing)}"
         # The server first, so the replica links to the new one. A graceful
         # stop lets a coverage build write its profile and a sanitizer its
         # report.
         for alias in self.aliases:
             subprocess.run(["docker", command, "--time", "30", found[alias]],
                            check=True, capture_output=True)
-        return None
 
     def restart(self):
-        return self.docker_each("restart") or self.wait_healthy()
+        self.docker_each("restart")
+        return self.wait_healthy()
 
     def stop(self):
         """Stop both servers for good; None, or why not. Never raises, as check()."""
         try:
-            return self.docker_each("stop")
+            self.docker_each("stop")
+            return None
         except Exception as e:  # noqa: BLE001 - e.g. docker refusing the stop
             return f"{e.__class__.__name__}: {e}"
 

@@ -288,6 +288,9 @@ def run_main(
     one that passes, and `services`; (exit status, results JSON)."""
     fake_flow_sh(tmp_path, body)
     monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
+    # A failed file's logs are moved out of here: never the checkout's own.
+    (tmp_path / "flow-logs").mkdir()
+    monkeypatch.setattr(shard_runner, "FLOW_LOGS", str(tmp_path / "flow-logs"))
     monkeypatch.setattr(shard_runner, "Services", lambda args: services)
     monkeypatch.setenv("SHARD_FILES", json.dumps(list(files)))
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
@@ -481,6 +484,22 @@ def test_servers_that_cannot_be_stopped_after_the_last_file_fail_the_shard(tmp_p
     assert "could not be stopped after tests/flow/b.py" in out["broken"]
 
 
+def test_a_server_whose_container_is_not_found_is_not_read_as_clean(monkeypatch):
+    # `docker inspect` fails for the replica's container, or it is gone.
+    networks = {"0123": '{"net": {"Aliases": ["falkordb"]}}', "4567": ""}
+
+    def docker(command, **kwargs):
+        out = "\n".join(networks) if command[1] == "ps" else networks[command[-1]]
+        return subprocess.CompletedProcess(command, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(shard_runner.subprocess, "run", docker)
+    services = shard_runner.Services.__new__(shard_runner.Services)
+    services.aliases = ("falkordb", "replica")
+    with pytest.raises(RuntimeError, match="network alias replica"):
+        services.reports_since("0")
+    assert "network alias replica" in services.stop()
+
+
 def test_servers_whose_output_cannot_be_read_fail_the_shard(tmp_path, monkeypatch):
     services = FakeServices({"reports": [subprocess.CalledProcessError(1, "docker logs")]})
     options = ("--services", "--restart-each-file")
@@ -491,10 +510,8 @@ def test_servers_whose_output_cannot_be_read_fail_the_shard(tmp_path, monkeypatc
 
 def test_a_sanitizer_report_of_a_spawned_server_fails_the_file(tmp_path, monkeypatch):
     # tests/infra/docker.py saves the output of each server a file spawned.
-    logs = tmp_path / "flow-logs"
-    logs.mkdir()
-    monkeypatch.setattr(shard_runner, "FLOW_LOGS", str(logs))
-    body = f"open({str(logs / 'spawned-0123456789ab.log')!r}, 'w').write({LEAK!r})\n"
+    saved = tmp_path / "flow-logs" / "spawned-0123456789ab.log"
+    body = f"open({str(saved)!r}, 'w').write({LEAK!r})\n"
     code, out = run_main(
         tmp_path, monkeypatch, None, files=("tests/flow/a.py",), options=(), body=body
     )
