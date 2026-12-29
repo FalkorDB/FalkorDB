@@ -1422,10 +1422,10 @@ def guardReplica (f : Guard.Flags) : Option Replica :=
   if !Guard.isReplayed f then none else if f.loading then some .halted else some .resync
 
 /-- `guardReplica` is exactly what `onFailure`'s effect list encodes. -/
-theorem guardReplica_spec (c) (f : Guard.Flags) (g m1 m2 l) :
-    (guardReplica f = none ↔ Guard.onFailure c f g m1 m2 l = []) ∧
-    (guardReplica f = some .halted ↔ (Guard.onFailure c f g m1 m2 l).getLast? = some .exit) ∧
-    (guardReplica f = some .resync ↔ (Guard.onFailure c f g m1 m2 l).getLast? = some (.timer g)) := by
+theorem guardReplica_spec (c lt) (f : Guard.Flags) (g m1 m2 l) :
+    (guardReplica f = none ↔ Guard.onFailure c lt f g m1 m2 l = []) ∧
+    (guardReplica f = some .halted ↔ (Guard.onFailure c lt f g m1 m2 l).getLast? = some .exit) ∧
+    (guardReplica f = some .resync ↔ (Guard.onFailure c lt f g m1 m2 l).getLast? = some (.timer g)) := by
   cases f with
   | mk r ld =>
     cases r <;> cases ld <;>

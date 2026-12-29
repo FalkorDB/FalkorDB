@@ -73,7 +73,7 @@ def refuses (g : Given) : Bool :=
 def Index.new (g : Given) (building : Bool) : Index :=
   { given := g, building := building, main := Listed.empty, newer := [] }
 
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::create_vector_index` [CONDITIONAL] createDrop; `has_entities` is whether the label's matrix (the type's tensor) has an entry, GraphBLAS's count; the `Indexer` refuses before it (`v.index.isSome`, `refuses`); the generation is not modelled, tested by a_vector_index_created_again_is_a_new_index and vector_ddl_takes_the_range_route
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::create_vector_index` [CONDITIONAL] createDrop; `has_entities` is whether the label's matrix (the type's tensor) has an entry, GraphBLAS's count; the `Indexer` refuses before it (`v.index.isSome`, `refuses`); the generation is not modelled, tested by a_vector_index_created_again_is_a_new_index and vector_ddl_takes_the_range_route, nor is the label's count, tested by a_label_is_indexed_while_it_has_a_vector_index
 def create (v : Version) (g : Given) : Except String Version :=
   if v.index.isSome then .error "already indexed"
   else if refuses g then .error "refused options"

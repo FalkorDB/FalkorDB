@@ -41,6 +41,7 @@
 use crate::commands::config_cmd::{
     ConfigValue, UNKNOWN_FIELD, apply_config_set, check_timeout_constraints, validate_config_set,
 };
+use crate::redis_type::log_text;
 use std::fs::{self, File};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -316,10 +317,10 @@ fn apply_load_arg(
         } => {
             apply_config_set(ctx, &name, &parsed);
             if IGNORED_CONFIGS.contains(&name.as_str()) {
-                ctx.log_warning(&format!(
+                ctx.log_warning(&log_text(&format!(
                     "FalkorDB: configuration field '{name}' is deprecated and has no effect in \
                      this version; the value '{value}' is accepted and ignored"
-                ));
+                )));
             }
         }
     }

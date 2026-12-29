@@ -165,7 +165,7 @@ jobs:
         continue-on-error: true
         uses: FalkorDB/auryn-test-impact@73802441b60f94bba402fc6da5930df55cd0af6a # v1.14.1
         with:
-          auryn-version: "1.13.0"
+          auryn-version: "1.15.1"
           runners: flow
           run-all-above: "100000"
           comment: "false"
@@ -419,9 +419,8 @@ jobs:
   # tests/flow/durations.json (without them its shards are packed by the
   # median).
   #
-  # The sanitizer restarts the services before every file
-  # (restart_each_file), so whatever a crash reports is about the file that
-  # ran.
+  # The sanitizer restarts the services after every file (restart_each_file),
+  # and any report, a leak found as the server stops included, fails the file.
   flow-asan:
     needs: [build-rc-asan-image, flow-test-matrix]
     if: ${{ inputs.use_image && (!cancelled() && needs.build-rc-asan-image.result == 'success' && needs.flow-test-matrix.result == 'success') }}

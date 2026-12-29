@@ -4641,6 +4641,420 @@ fn vector_ddl_takes_the_range_route() {
     }
 }
 
+/// What each write path stages for the graph's vector indexes, on a graph with no other index.
+///
+/// Labels `:Person` and `:City` and type `KNOWS` have a vector index on `v`; `:Other` and `LIKES`
+/// have none. Each test makes its writes as `Pending::commit`, `GRAPH.BULK` or the replica does.
+#[cfg(feature = "vector-index")]
+mod staged_vectors {
+    use super::*;
+    use crate::graph::graph::{LabelId, TypeId};
+    use crate::graph::shared_vector::SharedVector;
+    use std::iter::once;
+
+    const PERSON: u64 = 0;
+    const CITY: u64 = 1;
+    const OTHER: u64 = 2;
+    const KNOWS: TypeId = TypeId(0);
+    /// The attribute ids of `v` and `name`.
+    const V: u16 = 0;
+    const NAME: u16 = 1;
+
+    type Attributes = Vec<(u16, Value)>;
+
+    fn vector(elements: &[f32]) -> Value {
+        Value::VecF32(SharedVector::new(elements))
+    }
+
+    fn name() -> Value {
+        Value::String(ArcStr::from("Ann"))
+    }
+
+    fn only(
+        id: u64,
+        attributes: Attributes,
+    ) -> FxHashMap<u64, Attributes> {
+        once((id, attributes)).collect()
+    }
+
+    fn set_of(id: u64) -> RoaringTreemap {
+        once(id).collect()
+    }
+
+    /// The entities `write` stages in one unit of work, as "label ids" for each index with any, in
+    /// order. Applying the unit leaves nothing staged.
+    fn staged(
+        g: &mut Graph,
+        write: impl FnOnce(&mut Graph, &mut IndexDocs),
+    ) -> String {
+        let mut docs = IndexDocs::default();
+        write(g, &mut docs);
+        let mut indexes: Vec<String> = docs
+            .native
+            .vectors
+            .iter()
+            .map(|((_, (label, _)), ids)| format!("{label} {:?}", ids.iter().collect::<Vec<_>>()))
+            .collect();
+        indexes.sort();
+        g.apply_index_writes(&mut docs);
+        assert!(docs.native.is_empty(), "applied once");
+        indexes.join(", ")
+    }
+
+    fn set(
+        g: &mut Graph,
+        id: u64,
+        attributes: Attributes,
+    ) -> String {
+        staged(g, |g, docs| {
+            g.set_nodes_attributes(&only(id, attributes), docs).unwrap();
+        })
+    }
+
+    fn set_edge(
+        g: &mut Graph,
+        id: u64,
+        attributes: Attributes,
+    ) -> String {
+        staged(g, |g, docs| {
+            g.set_relationships_attributes(&only(id, attributes), docs)
+                .unwrap();
+        })
+    }
+
+    /// DELETE of a node without relationships.
+    fn delete_node(
+        g: &mut Graph,
+        id: u64,
+    ) -> String {
+        staged(g, |g, docs| {
+            g.delete_nodes(&set_of(id), docs).unwrap();
+        })
+    }
+
+    /// CREATE one node per `(labels, attributes)`.
+    fn create_nodes(
+        g: &mut Graph,
+        docs: &mut IndexDocs,
+        nodes: &[(&[u64], Attributes)],
+    ) {
+        let ids = reserve_nodes(g, nodes.len());
+        g.create_nodes(&ids.iter().copied().collect()).unwrap();
+        let (mut rows, mut columns) = (Vec::new(), Vec::new());
+        for (&id, (labels, _)) in ids.iter().zip(nodes) {
+            rows.extend(labels.iter().map(|_| id));
+            columns.extend_from_slice(labels);
+        }
+        g.set_nodes_labels_bulk(&rows, &columns, docs, true);
+        let created = || ids.iter().copied().zip(nodes);
+        let labels = created().map(|(id, node)| (id, node.0.to_vec())).collect();
+        let attributes = created().map(|(id, node)| (id, node.1.clone())).collect();
+        g.import_node_attrs(&attributes, &labels, docs);
+    }
+
+    /// Edges of `ty` from node 0 to node 1, without attributes.
+    fn new_edges(
+        g: &mut Graph,
+        ty: &str,
+        count: usize,
+    ) -> Vec<u64> {
+        g.begin_query_ids();
+        let held = RoaringTreemap::new();
+        let ids = g.relationship_id_space().reserve(count, &held).unwrap();
+        let ends = |node: u64| vec![node; count];
+        g.create_relationships_bulk(&ArcStr::from(ty), &ends(0), &ends(1), &ids)
+            .unwrap();
+        ids
+    }
+
+    /// The nodes `0 (:Person)`, `1 (:Person:City)` and `2 (:Other)`, each with a vector and a name,
+    /// and `3 (:Person)` with a name only; the edges `0 KNOWS` and `2 LIKES`, each with a vector,
+    /// and `1 KNOWS` without one. With what creating them staged.
+    fn graph() -> (Graph, String) {
+        ensure_graphblas();
+        let mut g = Graph::new(64, 64, 10, 1, "t");
+        let labels = ["Person", "City", "Other"].map(|label| g.get_label_id_mut(label).0 as u64);
+        assert_eq!(labels, [PERSON, CITY, OTHER]);
+        assert_eq!(["KNOWS", "LIKES"].map(|ty| g.get_type_id_mut(ty).0), [0, 1]);
+        let attributes = ["v", "name"].map(|a| g.get_or_create_node_attr_id(&ArcStr::from(a)));
+        assert_eq!(attributes, [V, NAME]);
+        for (entity, label) in [
+            (EntityType::Node, "Person"),
+            (EntityType::Node, "City"),
+            (EntityType::Relationship, "KNOWS"),
+        ] {
+            let key = (ArcStr::from(label), ArcStr::from("v"));
+            let options = VectorIndexOptions::default();
+            g.falkordb_index
+                .create_vector_index(entity, key, &options, false);
+        }
+        let created = staged(&mut g, |g, docs| {
+            let both = |x| vec![(V, vector(&[x, 0.0])), (NAME, name())];
+            create_nodes(
+                g,
+                docs,
+                &[
+                    (&[PERSON], both(0.0)),
+                    (&[PERSON, CITY], both(1.0)),
+                    (&[OTHER], both(2.0)),
+                    (&[PERSON], vec![(NAME, name())]),
+                ],
+            );
+            assert_eq!(new_edges(g, "KNOWS", 2), [0, 1]);
+            assert_eq!(new_edges(g, "LIKES", 1), [2]);
+            let attributes = [0, 2].map(|id| (id, both(id as f32)));
+            g.import_relationship_attrs(&attributes.into_iter().collect(), docs);
+        });
+        (g, created)
+    }
+
+    #[test]
+    fn create() {
+        let (_, created) = graph();
+        assert_eq!(created, "City [1], KNOWS [0], Person [0, 1]");
+    }
+
+    /// Every way a SET changes a vector: over none, over another vector or value, and by another
+    /// value. The dimension is not checked here: applying the change does.
+    #[test]
+    fn set_vector() {
+        let (mut g, _) = graph();
+        let (a, b) = (vector(&[5.0, 6.0]), vector(&[5.0, 6.0, 7.0]));
+        for value in [a, b, Value::Int(1), vector(&[f32::NAN])] {
+            assert_eq!(set(&mut g, 3, vec![(V, value.clone())]), "Person [3]");
+            let both = "City [1], Person [1]";
+            assert_eq!(set(&mut g, 1, vec![(V, value.clone())]), both);
+            assert_eq!(set(&mut g, 2, vec![(V, value.clone())]), "");
+            assert_eq!(set_edge(&mut g, 1, vec![(V, value.clone())]), "KNOWS [1]");
+            assert_eq!(set_edge(&mut g, 2, vec![(V, value)]), "");
+        }
+        assert_eq!(set(&mut g, 0, vec![(NAME, vector(&[1.0]))]), "");
+        set(&mut g, 0, vec![(V, Value::Int(1))]);
+        assert_eq!(set(&mut g, 0, vec![(V, name())]), "", "neither is a vector");
+    }
+
+    /// Constraint 10: a SET of the vector the entity has in the write, bit for bit, stages nothing.
+    #[test]
+    fn set_unchanged_vector() {
+        let (mut g, _) = graph();
+        let elements = [0.0, 1.5, f32::NAN, f32::INFINITY];
+        set(&mut g, 0, vec![(V, vector(&elements))]);
+        set_edge(&mut g, 0, vec![(V, vector(&elements))]);
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&elements))]), "");
+        assert_eq!(set_edge(&mut g, 0, vec![(V, vector(&elements))]), "");
+        // -0.0 equals 0.0, but its bits differ.
+        let negative = [-0.0, 1.5, f32::NAN, f32::INFINITY];
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&negative))]), "Person [0]");
+        let edge = set_edge(&mut g, 0, vec![(V, vector(&negative))]);
+        assert_eq!(edge, "KNOWS [0]");
+        // A longer or a shorter vector with the same first elements is another vector.
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&[-0.0]))]), "Person [0]");
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&negative))]), "Person [0]");
+    }
+
+    /// `SET n.v = w`, then `SET n.v = v` with the vector n had before the query, in a later commit
+    /// of it: the second SET changes the write's own value, so it stages n too.
+    #[test]
+    fn set_back_in_a_later_commit() {
+        let (mut g, _) = graph();
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&[9.0, 9.0]))]), "Person [0]");
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&[0.0, 0.0]))]), "Person [0]");
+    }
+
+    #[test]
+    fn set_label() {
+        let (mut g, _) = graph();
+        let mut label = |id| {
+            staged(&mut g, |g, docs| {
+                g.set_nodes_labels_bulk(&[id], &[CITY], docs, false);
+            })
+        };
+        assert_eq!(label(0), "City [0]", "not :Person, which node 0 had");
+        assert_eq!(label(3), "", "no vector");
+        // Constraint 10: `SET n:City, n.v = v` with the vector n has.
+        let unchanged = staged(&mut g, |g, docs| {
+            g.set_nodes_labels_bulk(&[2], &[CITY], docs, false);
+            let v = vec![(V, vector(&[2.0, 0.0]))];
+            g.set_nodes_attributes(&only(2, v), docs).unwrap();
+        });
+        assert_eq!(unchanged, "City [2]");
+    }
+
+    #[test]
+    fn remove_label() {
+        let (mut g, _) = graph();
+        let mut remove = |id, label| {
+            staged(&mut g, |g, docs| {
+                g.remove_nodes_labels(&[id], &[label], docs);
+            })
+        };
+        assert_eq!(remove(1, CITY), "City [1]");
+        assert_eq!(remove(2, OTHER), "");
+        assert_eq!(remove(3, PERSON), "", "no vector");
+    }
+
+    /// REMOVE n.v, which sets it to null.
+    #[test]
+    fn remove_attribute() {
+        let (mut g, _) = graph();
+        let null = || vec![(V, Value::Null)];
+        assert_eq!(set(&mut g, 1, null()), "City [1], Person [1]");
+        assert_eq!(set(&mut g, 1, null()), "", "it is gone already");
+        assert_eq!(set_edge(&mut g, 0, null()), "KNOWS [0]");
+        assert_eq!(set(&mut g, 0, vec![(NAME, Value::Null)]), "");
+    }
+
+    /// SET n = {...}: the attributes the map leaves out are set to null.
+    #[test]
+    fn replace_attributes() {
+        let (mut g, _) = graph();
+        let v = vector(&[0.0, 0.0]);
+        assert_eq!(set(&mut g, 0, vec![(V, v), (NAME, Value::Null)]), "");
+        let without = vec![(V, Value::Null), (NAME, name())];
+        assert_eq!(set(&mut g, 0, without), "Person [0]");
+    }
+
+    #[test]
+    fn delete() {
+        let (mut g, _) = graph();
+        assert_eq!([2, 3].map(|id| delete_node(&mut g, id)), ["", ""]);
+        let mut edge = |id| {
+            staged(&mut g, |g, docs| {
+                g.delete_relationships(&set_of(id), docs).unwrap();
+            })
+        };
+        assert_eq!([0, 1, 2].map(&mut edge), ["KNOWS [0]", "", ""]);
+        assert_eq!(delete_node(&mut g, 1), "City [1], Person [1]");
+    }
+
+    /// DETACH DELETE of node 0 deletes its relationships, which the query does not name.
+    #[test]
+    fn detach_delete() {
+        let (mut g, _) = graph();
+        let deleted = staged(&mut g, |g, docs| {
+            g.delete_nodes(&set_of(0), docs).unwrap();
+            let named = RoaringTreemap::new();
+            g.delete_implicit_edges(&set_of(0), &named, docs).unwrap();
+        });
+        assert_eq!(deleted, "KNOWS [0], Person [0]");
+    }
+
+    /// A CREATE that reuses a deleted id stages it, even with the vector the id had.
+    #[test]
+    fn create_with_a_reused_id() {
+        let (mut g, _) = graph();
+        let v = || vec![(V, vector(&[0.0, 0.0]))];
+        let deleted = staged(&mut g, |g, docs| {
+            g.delete_implicit_edges(&set_of(0), &RoaringTreemap::new(), docs)
+                .unwrap();
+            g.delete_nodes(&set_of(0), docs).unwrap();
+        });
+        assert_eq!(deleted, "KNOWS [0], Person [0]");
+        let created = staged(&mut g, |g, docs| create_nodes(g, docs, &[(&[PERSON], v())]));
+        assert_eq!(created, "Person [0]");
+        let created = staged(&mut g, |g, docs| {
+            assert_eq!(new_edges(g, "KNOWS", 1), [0]);
+            g.import_relationship_attrs(&only(0, v()), docs);
+        });
+        assert_eq!(created, "KNOWS [0]");
+    }
+
+    #[test]
+    fn bulk_insert() {
+        let (mut g, _) = graph();
+        let rows = |ids: &[u64]| -> Vec<(u64, Attributes)> {
+            let v = |id| vec![(V, vector(&[id as f32]))];
+            ids.iter()
+                .map(|&id| (id, v(id)))
+                .chain([(9, vec![(NAME, name())])])
+                .collect()
+        };
+        let mut nodes = |labels: &[u64]| {
+            let labels: Vec<LabelId> = labels.iter().map(|&id| LabelId(id as usize)).collect();
+            staged(&mut g, |g, docs| {
+                g.import_node_attrs_resolved(&mut rows(&[7, 8]), &labels, docs);
+            })
+        };
+        assert_eq!(nodes(&[PERSON, CITY]), "City [7, 8], Person [7, 8]");
+        assert_eq!(nodes(&[OTHER]), "");
+        let mut edges = |ty| {
+            staged(&mut g, |g, docs| {
+                g.import_relationship_attrs_resolved(&mut rows(&[7, 8]), ty, docs);
+            })
+        };
+        assert_eq!([KNOWS, TypeId(1)].map(&mut edges), ["KNOWS [7, 8]", ""]);
+    }
+
+    /// The effects a replica applies, by the calls `effects::v3::apply` makes for each record.
+    /// Every DELETE and REMOVE makes the calls tested above.
+    #[test]
+    fn replica() {
+        let (mut g, _) = graph();
+        let mut rows = |id, labels: &[u64], v: Value| {
+            staged(&mut g, |g, docs| {
+                g.set_nodes_attributes_rows_of_labels(
+                    &[id],
+                    labels,
+                    &[V, NAME],
+                    &[v, name()],
+                    docs,
+                )
+                .unwrap();
+            })
+        };
+        // UPDATE_NODE.
+        let (same, other) = (|| vector(&[1.0, 0.0]), || vector(&[-1.0, 0.0]));
+        assert_eq!(rows(1, &[PERSON, CITY], same()), "");
+        assert_eq!(rows(1, &[PERSON, CITY], other()), "City [1], Person [1]");
+        assert_eq!(
+            rows(1, &[PERSON, CITY], Value::Null),
+            "City [1], Person [1]"
+        );
+        assert_eq!(rows(2, &[OTHER], other()), "");
+        // SET_LABELS.
+        let mut labels = |ids: &[u64]| {
+            staged(&mut g, |g, docs| {
+                g.set_node_labels_product(ids, &[CITY, OTHER], docs, false);
+            })
+        };
+        assert_eq!(labels(&[0, 3]), "City [0]");
+        // CREATE_NODE, over the id of a deleted node with the same vector.
+        g.open_id_batches().unwrap();
+        assert_eq!(delete_node(&mut g, 2), "");
+        let created = staged(&mut g, |g, docs| {
+            g.create_nodes(&set_of(2)).unwrap();
+            g.set_node_labels_product(&[2], &[PERSON], docs, true);
+            g.set_nodes_attributes_rows_of_labels(
+                &[2],
+                &[PERSON],
+                &[V],
+                &[vector(&[-1.0, 0.0])],
+                docs,
+            )
+            .unwrap();
+        });
+        assert_eq!(created, "Person [2]");
+        // UPDATE_EDGE.
+        let mut edge = |id, ty, v: Value| {
+            staged(&mut g, |g, docs| {
+                g.set_relationships_attributes_of_type(ty, &only(id, vec![(V, v)]), docs)
+                    .unwrap();
+            })
+        };
+        assert_eq!(edge(0, KNOWS, vector(&[0.0, 0.0])), "");
+        assert_eq!(edge(0, KNOWS, vector(&[-0.0, 0.0])), "KNOWS [0]");
+        assert_eq!(edge(2, TypeId(1), vector(&[0.0, 0.0])), "");
+        // CREATE_EDGE, over the id of a deleted edge with the same vector.
+        let deleted = staged(&mut g, |g, docs| {
+            g.delete_relationships(&set_of(0), docs).unwrap();
+        });
+        assert_eq!(deleted, "KNOWS [0]");
+        assert_eq!(new_edges(&mut g, "KNOWS", 1), [0]);
+        let created = set_edge(&mut g, 0, vec![(V, vector(&[-0.0, 0.0]))]);
+        assert_eq!(created, "KNOWS [0]");
+    }
+}
+
 // --- List values: the array tree ---
 
 fn ints(xs: &[i64]) -> Value {

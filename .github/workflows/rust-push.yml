@@ -387,6 +387,6 @@ jobs:
         env:
           FLOW_LCOV_DIR: ${{ runner.temp }}/flow-lcov
         with:
-          auryn-version: "1.13.0"
+          auryn-version: "1.15.1"
           runners: flow
           run-all-above: "0"
