@@ -364,7 +364,6 @@ theorem runDeleteStep (r : Rule) (m : Stored) (i : Input) (dead : List EntityId)
 Each row names the test that checks it.
 -/
 
--- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::iter_links` [NOT COVERED] an iterator over a stored list; every test reads through it
 -- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::new` [NOT COVERED] the scan that lists the dead and the affected records, which runChunks_toGraph takes as its hypotheses `hdead` and `hchunks`, and the linkers, any lists here; tested by chunks_and_threads_change_nothing against a scan of every list, and its tombstone refusal by main_holds_no_tombstone
 
 end VectorIndex.DeleteStep

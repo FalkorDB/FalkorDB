@@ -114,8 +114,8 @@ impl<'version> Linker<'version> {
         self.scorer.vector(id, &mut self.buffers.scoring)
     }
 
-    /// What a new record at `vector` can link to: what the search of `graph` expands at
-    /// L_build, by the metric links are chosen by.
+    /// What a new record at `vector` can link to: what the search of `graph`
+    /// [expands](VectorSearchGraph::expanded) at L_build, by the metric links are chosen by.
     pub(super) fn expanded(
         &mut self,
         graph: &VectorSearchGraph,

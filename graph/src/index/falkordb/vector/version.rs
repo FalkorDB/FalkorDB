@@ -24,8 +24,7 @@ impl VectorIndexOptions {
     /// Whether CREATE refuses these options: at a dimension above 0, an M of 1 or above [`MAX_M`],
     /// and a dimension whose vectors' size in bytes is a multiple of 2⁶⁴. At dimension 0 the index
     /// holds nothing, and any M goes. These are the limits of the RediSearch vector index.
-    #[must_use]
-    pub fn is_refused(&self) -> bool {
+    pub(crate) fn is_refused(&self) -> bool {
         let m = self.m.unwrap_or(DEFAULT_M);
         let vector_bytes = self.dimension.wrapping_mul(size_of::<f32>() as u64);
         self.dimension > 0 && (m == 1 || m > MAX_M || vector_bytes == 0)
