@@ -314,3 +314,20 @@ class testOrderBy(FlowTestsBase):
                     assert top == full[7:7 + k]
         finally:
             g.delete()
+
+    def test12_order_by_rand(self):
+        """rand() is one fresh draw for each row, over [0, 1), so any row can
+        be the one ORDER BY rand() LIMIT 1 picks."""
+        res = self.graph.query(
+            """UNWIND range(1, 5000) AS i WITH rand() AS r
+               RETURN count(DISTINCT r), min(r), max(r), avg(r)""").result_set
+        distinct, low, high, mean = res[0]
+        assert distinct == 5000
+        assert 0 <= low < 0.05 and 0.95 < high < 1
+        assert math.isclose(mean, 0.5, abs_tol=0.05)
+
+        picked = {self.graph.query(
+            "UNWIND range(1, 1000) AS i WITH i ORDER BY rand() LIMIT 1 RETURN i"
+        ).result_set[0][0] for _ in range(20)}
+        assert len(picked) > 10
+        assert picked <= set(range(1, 1001))
