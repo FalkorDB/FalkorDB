@@ -567,6 +567,7 @@ def main():
         if why:
             broken = f"the servers were not ready before the first file: {why}"
     tmp = tempfile.mkdtemp(prefix="shard-")
+    stopped = False  # after what looked like the last run
     i = -1
     while i + 1 < len(files):
         i += 1
@@ -583,6 +584,12 @@ def main():
         results.append(r)
         if broken:
             continue
+        if stopped:
+            stopped = False
+            why = services.recover()
+            if why:
+                broken = f"the servers did not come back before {path}: {why}"
+                continue
         # To the microsecond: the report of the server stopped after the file
         # before may be less than a second old.
         since = f"{time.time():.6f}"
@@ -614,8 +621,10 @@ def main():
                     broken = f"the servers did not come back after {path}: {failed}"
             elif args.restart_each_file:
                 # No file needs them again, and starting them would load what
-                # the last file left.
+                # the last file left. A rerun of this test, decided below once
+                # its reports are read, starts them again first.
                 failed = services.stop()
+                stopped = True
                 if failed:
                     broken = f"the servers could not be stopped after {path}: {failed}"
 

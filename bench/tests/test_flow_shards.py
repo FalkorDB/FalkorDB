@@ -542,12 +542,14 @@ with open({str(seen)!r}, "a") as f:
 
 
 def run_alone_and_class(tmp_path, monkeypatch, class_passes, entries=("tests/flow/a.py::testA::test03",),
-                        passing_classes=("tests/flow/a.py::testA",), flaky=(), skipped_in_class=()):
+                        passing_classes=("tests/flow/a.py::testA",), flaky=(), skipped_in_class=(),
+                        services=None, options=()):
     """run_shard.main() on `entries`, with a flow.sh that fails every test run
     alone (a test in `flaky` only the first time), passes a whole file, and
     passes a class run if it is one of `passing_classes` and `class_passes`. A
     class run writes JUnit as pytest does: test01, then each picked test of the
-    class, skipped if in `skipped_in_class`; (exit status, runs, results)."""
+    class, skipped if in `skipped_in_class`; `services` and `options` as in
+    run_main; (exit status, runs, results)."""
     seen, flow_logs = tmp_path / "seen.jsonl", tmp_path / "flow-logs"
     fake_flow_sh(
         tmp_path,
@@ -580,11 +582,11 @@ sys.exit(0 if whole or ok_class or ok_flaky else 1)
     )
     monkeypatch.setattr(shard_runner, "REPO_ROOT", str(tmp_path))
     monkeypatch.setattr(shard_runner, "FLOW_LOGS", str(flow_logs))
-    monkeypatch.setattr(shard_runner, "Services", lambda args: None)
+    monkeypatch.setattr(shard_runner, "Services", lambda args: services)
     monkeypatch.setenv("SHARD_FILES", json.dumps(list(entries)))
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     results = tmp_path / "results.json"
-    monkeypatch.setattr(sys, "argv", ["run_shard.py", "--name", "shard", "--results",
+    monkeypatch.setattr(sys, "argv", ["run_shard.py", "--name", "shard", *options, "--results",
                                       str(results), "--logs", str(tmp_path / "logs")])
     with pytest.raises(SystemExit) as exit_:
         shard_runner.main()
@@ -608,6 +610,22 @@ def test_a_test_that_fails_alone_and_passes_with_its_class_does_not_fail_the_sha
     assert "::warning title=testA%3A%3Atest03::tests/flow/a.py::testA::test03 fails alone, twice" in out
     assert "::error" not in out
     assert "(testA::test03, alone again)" in out
+
+
+def test_a_test_that_fails_alone_last_in_a_sanitizer_shard_reruns_on_started_servers(
+    tmp_path, monkeypatch
+):
+    # The servers are stopped after what looks like the last run, so its
+    # reports print; the reruns that failure adds start them again first.
+    services = FakeServices({})
+    code, runs, files = run_alone_and_class(
+        tmp_path, monkeypatch, class_passes=True, services=services,
+        options=("--services", "--restart-each-file"))
+    assert len(runs) == 3
+    assert [f["result"] for f in files] == [shard_runner.NEEDS_CLASS] * 2 + ["passed"]
+    order = [call for call in services.calls if call in ("restart", "stop", "reports")]
+    assert order == ["stop", "reports", "restart"] * 2 + ["stop", "reports"]
+    assert code == 0
 
 
 def test_both_runs_alone_of_a_failing_test_keep_their_own_logs(tmp_path, monkeypatch):
