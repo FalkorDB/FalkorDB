@@ -26,16 +26,24 @@ library flushed; if that fails, the settings cannot be read, or a server is
 down or the replica unlinked, both containers are restarted (through the
 docker socket the job mounts) and checked again. A shard whose servers cannot
 be brought back fails the files it did not get to run, and fails even when
-that happens after its last file. --restart-each-file restarts them before
-every file instead, so whatever a crash or a sanitizer report says, it is
-about the file that ran.
+that happens after its last file. --restart-each-file restarts them after
+every file, and stops them after the last one.
+
+A sanitizer build of the server prints a report to stderr for each error, and
+one for the leaks it finds when it stops. The server's exit status does not
+show either (halt_on_error=0), so a file fails if a server it used printed a
+report: the shared servers, read after --restart-each-file stopped them, or the
+servers the file spawned, read from the logs tests/infra/docker.py saves. A
+restarted shared server first loads the graphs the file before left, so a leak
+in loading a graph is reported for the file after the one that made it.
 
 Results:
 - a table in $GITHUB_STEP_SUMMARY: each file's result, its passed, failed and
   skipped tests, and its seconds, then the restarts and, if the servers broke,
   why the shard failed;
 - the same as JSON in --results, which CI uploads as an artifact;
-- an error annotation for each failed file. A file whose tests all skipped
+- an error annotation for each failed file, and the sanitizer reports in the
+  job's log. A file whose tests all skipped
   shows as "skipped" in the table and the JSON, with no annotation: several
   files skip on purpose (in a release build, or under a sanitizer), and a
   warning on every run would be read as noise;
@@ -44,8 +52,10 @@ Results:
 """
 
 import argparse
+import glob
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -62,15 +72,37 @@ SERVER_WAIT_SECONDS = 90
 
 # How long a file that timed out gets to stop after SIGINT before whatever is
 # left of it is killed: its exit hook stops each container it spawned (up to
-# 10 seconds each) and saves their logs.
+# 30 seconds each) and saves their logs.
 STOP_GRACE_SECONDS = 120
 
 # How long the processes SIGKILL was sent to get to be gone.
 KILL_WAIT_SECONDS = 10
 
 
+# A sanitizer's report, from its headline to its summary. The second form is
+# LeakSanitizer failing to run at all, which would otherwise pass for no leaks.
+SANITIZER_REPORT = re.compile(
+    r"^==\d+==ERROR: \w+Sanitizer.*?(?:^SUMMARY: [^\n]*|\Z)"
+    r"|^==\d+==LeakSanitizer has encountered a fatal error[^\n]*",
+    re.MULTILINE | re.DOTALL)
+
+
 def log(msg):
     print(msg, flush=True)
+
+
+def sanitizer_reports(output):
+    """The sanitizer reports in a server's output."""
+    return SANITIZER_REPORT.findall(output)
+
+
+def spawned_reports():
+    """The sanitizer reports of the servers the last file spawned."""
+    reports = []
+    for path in sorted(glob.glob(os.path.join(FLOW_LOGS, "spawned-*.log"))):
+        with open(path, errors="replace") as f:
+            reports += sanitizer_reports(f.read())
+    return reports
 
 
 # ── the shared service ──────────────────────────────────────────────────────
@@ -193,7 +225,8 @@ class Services:
         return True
 
     def containers(self):
-        """{alias: container id} for the server's and the replica's containers."""
+        """{alias: container id} for the server's and the replica's containers;
+        raises when one of them is not found."""
         ids = subprocess.run(["docker", "ps", "-aq"], check=True,
                              capture_output=True, text=True).stdout.split()
         found = {}
@@ -209,20 +242,32 @@ class Services:
             for alias in self.aliases:
                 if alias in aliases:
                     found[alias] = cid
-        return found
-
-    def restart(self):
-        found = self.containers()
         missing = [a for a in self.aliases if a not in found]
         if missing:
-            return f"no container has the network alias {', '.join(missing)}"
+            raise RuntimeError(f"no container has the network alias {', '.join(missing)}")
+        return found
+
+    def docker_each(self, command):
+        """`docker stop` or `docker restart` the server, then its replica."""
+        found = self.containers()
         # The server first, so the replica links to the new one. A graceful
         # stop lets a coverage build write its profile and a sanitizer its
         # report.
         for alias in self.aliases:
-            subprocess.run(["docker", "restart", "--time", "30", found[alias]],
+            subprocess.run(["docker", command, "--time", "30", found[alias]],
                            check=True, capture_output=True)
+
+    def restart(self):
+        self.docker_each("restart")
         return self.wait_healthy()
+
+    def stop(self):
+        """Stop both servers for good; None, or why not. Never raises, as check()."""
+        try:
+            self.docker_each("stop")
+            return None
+        except Exception as e:  # noqa: BLE001 - e.g. docker refusing the stop
+            return f"{e.__class__.__name__}: {e}"
 
     def check(self, path):
         """None when both servers answer, the replica is linked and the settings
@@ -255,6 +300,18 @@ class Services:
             return why
         except Exception as e:  # noqa: BLE001 - e.g. docker refusing the restart
             return f"{e.__class__.__name__}: {e}"
+
+    def reports_since(self, since):
+        """The sanitizer reports both servers printed since `since`."""
+        reports = []
+        for cid in self.containers().values():
+            # stderr only: the server's own log goes to stdout, and the two
+            # come out of `docker logs` interleaved when they are merged
+            reports += sanitizer_reports(subprocess.run(
+                ["docker", "logs", "--since", since, cid], check=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                text=True, errors="replace").stderr)
+        return reports
 
     def logs_since(self, since, directory):
         for alias, cid in self.containers().items():
@@ -369,7 +426,11 @@ def summary(name, results, restarts, broken):
              "|---|---|---:|---:|---:|---:|"]
     for r in results:
         failed = (r["failed"] or 0) + (r["errors"] or 0)
-        lines.append(f"| `{r['file']}` | {icon.get(r['result'], '')} {r['result']} | "
+        # Without this a file whose tests all passed would show as failed, with
+        # no failure in the table.
+        reports = (f", sanitizer reports: {r['sanitizer_reports']}"
+                   if r["sanitizer_reports"] else "")
+        lines.append(f"| `{r['file']}` | {icon.get(r['result'], '')} {r['result']}{reports} | "
                      f"{r['passed'] if r['passed'] is not None else ''} | "
                      f"{failed if r['passed'] is not None else ''} | "
                      f"{r['skipped'] if r['passed'] is not None else ''} | {r['seconds']} |")
@@ -390,7 +451,8 @@ def main():
     p.add_argument("--services", action="store_true",
                    help="the files share the job's service containers")
     p.add_argument("--restart-each-file", action="store_true",
-                   help="restart the service containers before every file but the first")
+                   help="restart the service containers after every file (stop them after the "
+                        "last), and fail the file if one of them printed a sanitizer report")
     p.add_argument("--file-timeout", type=int, default=900, help="seconds one file may take")
     p.add_argument("--results", required=True, help="where to write the results JSON")
     p.add_argument("--logs", required=True, help="where failed files' logs go")
@@ -411,16 +473,14 @@ def main():
     tmp = tempfile.mkdtemp(prefix="shard-")
     for i, path in enumerate(files):
         r = {"file": path, "result": "not run", "exit_code": None, "passed": None,
-             "failed": None, "errors": None, "skipped": None, "seconds": 0}
+             "failed": None, "errors": None, "skipped": None, "sanitizer_reports": 0,
+             "seconds": 0}
         results.append(r)
         if broken:
             continue
-        if services and args.restart_each_file and i > 0:
-            why = services.recover()
-            if why:
-                broken = f"the servers did not come back before {path}: {why}"
-                continue
-        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        # To the microsecond: the report of the server stopped after the file
+        # before may be less than a second old.
+        since = f"{time.time():.6f}"
         log(f"::group::{path}")
         junit = os.path.join(tmp, f"{i}.xml")
         code, r["seconds"] = run_file(path, args.file_timeout, junit, args.name)
@@ -438,6 +498,40 @@ def main():
         else:
             r["result"] = "passed"
 
+        if services:
+            why = services.check(path)
+            if why:
+                log(f"{path}: {why}; restarting the servers")
+                restarts.append((path, why.split(":")[0]))
+            if why or (args.restart_each_file and i < len(files) - 1):
+                failed = services.recover()
+                if failed:
+                    broken = f"the servers did not come back after {path}: {failed}"
+            elif args.restart_each_file:
+                # No file needs them again, and starting them would load what
+                # the last file left.
+                failed = services.stop()
+                if failed:
+                    broken = f"the servers could not be stopped after {path}: {failed}"
+
+        reports = []
+        if not services:
+            reports = spawned_reports()
+        elif args.restart_each_file:
+            try:
+                reports = services.reports_since(since)
+            except Exception as e:  # noqa: BLE001 - unread output is not a clean one
+                broken = broken or f"the servers' output could not be read after {path}: {e}"
+        if reports:
+            r["sanitizer_reports"] = len(reports)
+            if r["result"] != "timeout":
+                r["result"] = "failed"
+            log(f"::group::{path}: sanitizer reports")
+            log("\n\n".join(reports))
+            log("::endgroup::")
+            log(f"::error title={path}::{path}: a server printed {len(reports)} sanitizer "
+                f"report(s) in {args.name}: {reports[0].splitlines()[-1]}")
+
         if r["result"] in ("failed", "timeout"):
             dest = keep_logs(path, args.logs)
             if services:
@@ -445,17 +539,8 @@ def main():
                     services.logs_since(since, dest)
                 except Exception as e:  # noqa: BLE001 - the logs are extra; the result is not
                     log(f"{path}: the servers' logs could not be saved: {e}")
-            if code is not None:  # a timeout was annotated when it happened
+            if code:  # a timeout was annotated when it happened, a report just above
                 log(f"::error title={path}::{path} failed (exit {code}) in {args.name}")
-
-        if services:
-            why = services.check(path)
-            if why:
-                log(f"{path}: {why}; restarting the servers")
-                restarts.append((path, why.split(":")[0]))
-                failed = services.recover()
-                if failed:
-                    broken = f"the servers did not come back after {path}: {failed}"
 
     if broken:
         log(f"::error title={args.name}::{broken}")

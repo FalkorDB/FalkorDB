@@ -413,9 +413,8 @@ jobs:
   # tests/flow/durations.json (without them its shards are packed by the
   # median).
   #
-  # The sanitizer restarts the services before every file
-  # (restart_each_file), so whatever a crash reports is about the file that
-  # ran.
+  # The sanitizer restarts the services after every file (restart_each_file),
+  # and any report, a leak found as the server stops included, fails the file.
   flow-asan:
     needs: [build-rc-asan-image, flow-test-matrix]
     if: ${{ inputs.use_image && (!cancelled() && needs.build-rc-asan-image.result == 'success' && needs.flow-test-matrix.result == 'success') }}
