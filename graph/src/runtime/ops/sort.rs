@@ -50,8 +50,9 @@ use crate::runtime::{
     },
     runtime::Runtime,
     value::{Value, sort_cmp_f64},
+    vector_expr::{ExprColumn, VectorEval},
 };
-use orx_tree::{Dyn, NodeIdx, NodeRef};
+use orx_tree::{Dyn, NodeIdx};
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -82,6 +83,40 @@ impl OrderedKey {
             ordering.reverse()
         } else {
             ordering
+        }
+    }
+
+    /// The first position of `column`, this key's column, at or past `from`
+    /// whose value does not sort strictly after this key; its length when every
+    /// one does. A numeric column is compared in its own lane.
+    fn skip_after(
+        &self,
+        column: &ExprColumn,
+        from: usize,
+        len: usize,
+    ) -> usize {
+        let after = if self.desc {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+        match (&self.value, column) {
+            (Value::Int(key), ExprColumn::Ints(data, nulls)) if !nulls.any_null() => data[from..]
+                .iter()
+                .position(|v| key.cmp(v) != after)
+                .map_or(len, |i| from + i),
+            (Value::Float(key), ExprColumn::Floats(data, nulls)) if !nulls.any_null() => data
+                [from..]
+                .iter()
+                .position(|v| sort_cmp_f64(*key, *v) != after)
+                .map_or(len, |i| from + i),
+            (key, ExprColumn::Values(data)) => data[from..]
+                .iter()
+                .position(|v| key.sort_cmp(v) != after)
+                .map_or(len, |i| from + i),
+            (key, column) => (from..len)
+                .find(|&i| key.sort_cmp(&column.get(i)) != after)
+                .unwrap_or(len),
         }
     }
 }
@@ -421,33 +456,37 @@ impl<'a> SortOp<'a> {
         let mut seq: u64 = 0;
         for batch_result in child {
             let batch = batch_result?;
-            // A `var.attr` key over a node column is fetched for the whole
-            // batch in one bulk property read, instead of one interpreter call
-            // and one attribute lookup per row. Any other key shape stays on
-            // per-row eval below: `eval_batch` would only run that same per-row
-            // eval and then add a classify pass and a second `Value` rebuild.
+            // Every key as one column over the batch. A full heap then turns a
+            // row away on its primary key alone, read in place from that
+            // column: no key is built for it, let alone a row.
             let active: Vec<usize> = batch.active_indices().collect();
-            let eval = ExprEval::from_runtime(runtime);
-            let mut key_columns: SmallVec<[Option<(Column, NullBitmap)>; 2]> =
-                SmallVec::with_capacity(num_keys);
+            let eval = VectorEval::new(runtime);
+            let mut key_columns: SmallVec<[ExprColumn; 2]> = SmallVec::with_capacity(num_keys);
             for (tree, _desc) in trees {
-                key_columns.push(eval.try_eval_batch_property(tree, &batch, &active)?);
+                key_columns.push(eval.eval(&tree.root(), &batch, &active)?);
             }
-            for (pos, &row) in active.iter().enumerate() {
-                let view = BatchRow::new(&batch, row);
-                // Evaluate the keys first; the row is only materialised if it
-                // actually survives the limit (the common case rejects it).
-                let mut keys: SmallVec<[OrderedKey; 2]> = SmallVec::with_capacity(num_keys);
-                for ((tree, desc), column) in trees.iter().zip(&key_columns) {
-                    let value = match column {
-                        Some((_, nulls)) if nulls.is_null(pos) => Value::Null,
-                        Some((col, _)) => col.get(pos),
-                        None => eval.eval(tree, tree.root().idx(), Some(&view), None)?,
-                    };
-                    keys.push(OrderedKey { value, desc: *desc });
+            let base = seq;
+            seq += active.len() as u64;
+            let mut pos = 0;
+            loop {
+                if heap.len() == cap {
+                    let worst = heap.peek().expect("heap is full, so non-empty");
+                    pos = worst.keys[0].skip_after(&key_columns[0], pos, active.len());
                 }
-                let cur_seq = seq;
-                seq += 1;
+                let Some(&row) = active.get(pos) else {
+                    break;
+                };
+                let cur_seq = base + pos as u64;
+                let view = BatchRow::new(&batch, row);
+                let keys: SmallVec<[OrderedKey; 2]> = trees
+                    .iter()
+                    .zip(&key_columns)
+                    .map(|((_tree, desc), column)| OrderedKey {
+                        value: column.get(pos),
+                        desc: *desc,
+                    })
+                    .collect();
+                pos += 1;
 
                 if heap.len() < cap {
                     let row = view.to_owned_row();

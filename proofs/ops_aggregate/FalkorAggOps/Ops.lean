@@ -245,7 +245,7 @@ theorem take_ins_ge_last (x : Nat) (h : List Nat) (hs : Sorted h) (hne : h ≠ [
   rw [ins_all_le x h (fun y hy => Nat.le_trans (sorted_le_last h hne hs y hy) hx)]
   simp
 
--- RUST graph/src/runtime/ops/sort.rs `SortOp::build_top_k` [PROVEN] rustStep_eq_sem, topk_eq_take_sort; #4012 bulk key fetch: TopKKeys.newKey_eq_oldKey, keys_unchanged, topk_bulk_eq_take_sort (one bulk property fetch per batch gives the same keys as per-row eval)
+-- RUST graph/src/runtime/ops/sort.rs `SortOp::build_top_k` [PROVEN] rustStep_eq_sem, topk_eq_take_sort; #4382 keys as VectorEval columns + primary-key skip: TopKKeys.newKey_eq_oldKey, keys_unchanged (column = per-row eval: proofs/columnar VecEval.vec_sound), TopKKeys.topkLoop_eq_foldl, topk_skip_eq_take_sort, topk_bulk_eq_take_sort (the skip only passes over rows the heap rejects: primary_after_rejects)
 /-- The Rust heap step is the semantic step on every reachable heap
 (sorted, at most `c` rows). -/
 theorem rustStep_eq_sem (c : Nat) (h : List Nat) (x : Nat) (hs : Sorted h)

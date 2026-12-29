@@ -314,3 +314,29 @@ class testOrderBy(FlowTestsBase):
                     assert top == full[7:7 + k]
         finally:
             g.delete()
+
+    def test11_top_k_expression_keys_match_full_sort(self):
+        """ORDER BY ... LIMIT k keeps the first k rows of the full sort when its
+        keys are expressions, evaluated a column at a time: ties, nulls, NaN,
+        mixed types and lists, on the first key and after it."""
+        # each key has many ties, and the last ones mix types and nulls
+        keys = [
+            "i % 100",
+            "toFloat(i % 100) / 3",
+            "toString(i % 100)",
+            "CASE WHEN i % 5 = 0 THEN null ELSE i % 50 END",
+            "CASE WHEN i % 2 = 0 THEN i % 50 ELSE toFloat(i % 50) + 0.5 END",
+            "CASE i % 4 WHEN 0 THEN i % 9 WHEN 1 THEN 'a' WHEN 2 THEN true ELSE null END",
+            "CASE WHEN i % 10 = 0 THEN 0.0 / 0.0 ELSE toFloat(i % 30) END",
+            "[i % 10, i % 3]",
+        ]
+        for key in keys:
+            for order in (f"{key} ASC", f"{key} DESC", f"{key} DESC, i % 7", f"i % 3, {key} DESC"):
+                q = f"UNWIND range(0, 4999) AS i WITH (i * 7919) % 5000 AS i RETURN i ORDER BY {order}"
+                full = self.graph.query(q).result_set
+                assert len(full) == 5000
+                for limit in (1, 10, 1500):
+                    assert self.graph.query(
+                        f"{q} LIMIT {limit}").result_set == full[:limit], (order, limit)
+                assert self.graph.query(
+                    f"{q} SKIP 20 LIMIT 10").result_set == full[20:30], order
