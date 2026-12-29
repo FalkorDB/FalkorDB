@@ -14,10 +14,11 @@ request's change can reach. The classes of one file run together, as one
 A test that fails alone runs alone once more, right after. If it passes then,
 it is flaky, which may be the change's doing: its first row stays failed, and
 fails the shard. If it fails again, its whole class runs, right after. If the
-class passes, the test needs an earlier test of its class (it passes after
-them, and fails without them every time): the change did not break it, so its
-two rows show "needs its class", with a warning, and do not fail the shard. If
-the class fails too, all three rows fail.
+class passes, and so does each of the test's cases in it, the test needs an
+earlier test of its class (it passes after them, and fails without them every
+time): the change did not break it, so its two rows show "needs its class",
+with a warning, and do not fail the shard. Otherwise (the class fails, or the
+test is skipped or missing in it) the test's rows stay failed.
 
 Each file keeps what it had as a job of its own: its own `./flow.sh` run with
 FAIL_FAST, its own exit status and its own timeout (--file-timeout). A failed
@@ -306,6 +307,22 @@ def counts(junit):
     return total - failures - errors - skipped, failures, errors, skipped
 
 
+def passed_in(junit, test):
+    """Whether `test` (`file::Class::test`) passed in the run whose JUnit XML is `junit`: it
+    reported, each of its parametrized cases too, and none failed, erred or skipped. pytest names
+    a case's class by its node id: the file's dotted path, then its classes."""
+    path, *rest = test.split("::")
+    classname = ".".join([path.removesuffix(".py").replace("/", "."), *rest[:-1]])
+    try:
+        cases = [c for c in ET.parse(junit).getroot().iter("testcase")
+                 if c.get("classname") == classname
+                 and (c.get("name") or "").split("[", 1)[0] == rest[-1]]
+    except (OSError, ET.ParseError):
+        return False
+    return bool(cases) and all(c.find(bad) is None for c in cases
+                               for bad in ("failure", "error", "skipped"))
+
+
 def runs(entries):
     """$SHARD_FILES' entries as `./flow.sh` runs, in the order their files first
     come: [{"file", "nodeids": None to run the whole file, "alone": a test run
@@ -518,7 +535,7 @@ def main():
 
         first = run.get("rerun_of", len(results) - 1)  # the test's first run alone
         if run.get("rerun_of") is not None and not run["alone"]:
-            if r["result"] in ("passed", "skipped"):
+            if r["result"] == "passed" and passed_in(junit, f"{path}::{results[first]['classes'][0]}"):
                 for alone in (x for x in results if x is results[first] or
                               (x.get("rerun_of") == first and x["alone"])):
                     alone["result"] = NEEDS_CLASS
@@ -583,9 +600,13 @@ def main():
                 what = "then passed alone: it is flaky"
             else:
                 did = {"failed": "failed", "timeout": "timed out"}[again["result"]]
-                what = (f"then {did} alone again, and its class did not run"
-                        if whole is None or whole["result"] == "not run" else
-                        f"then {did} alone again, and its class {whole['result']}")
+                if whole is None or whole["result"] == "not run":
+                    what = f"then {did} alone again, and its class did not run"
+                elif whole["result"] in ("passed", "skipped"):
+                    what = (f"then {did} alone again, and its class {whole['result']}, "
+                            f"but the test did not pass in it")
+                else:
+                    what = f"then {did} alone again, and its class {whole['result']}"
             log(f"::error title={r['file']}::{r['file']}::{r['classes'][0]} failed alone, "
                 f"{what}, in {args.name}")
     log(f"{len(results) - len(bad)} of {len(results)} runs passed or skipped"

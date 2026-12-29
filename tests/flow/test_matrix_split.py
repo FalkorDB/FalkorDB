@@ -190,7 +190,7 @@ def collected_units(path):
     return units
 
 
-def test_count(tests):
+def count_tests(tests):
     """A class's test functions for its share of its file's time: at least one."""
     return max(len(tests), 1)
 
@@ -214,17 +214,17 @@ def share(entry):
     if unit is None:
         return 1
     units = collected_units(path)
-    total = sum(test_count(tests) for _, tests in units.values())
+    total = sum(count_tests(tests) for _, tests in units.values())
     if entry_test(entry) is not None:
         return 1 / total
-    return test_count(units[unit][1]) / total
+    return count_tests(units[unit][1]) / total
 
 
 def alone_is_cheaper(picked, tests, file_seconds, file_tests):
     """Whether running `picked` tests of a class alone, each with its own
     servers and set-up, costs less than running the class's `tests` whole."""
     each = file_seconds / file_tests
-    return len(picked) * (each + ALONE_SECONDS) < test_count(tests) * each + ALONE_SECONDS
+    return len(picked) * (each + ALONE_SECONDS) < count_tests(tests) * each + ALONE_SECONDS
 
 
 def selected(lines, seconds=None):
@@ -267,7 +267,7 @@ def selected(lines, seconds=None):
         if units is None or not units.keys() <= here.keys():
             out[path] = [path]
             continue
-        file_tests = sum(test_count(tests) for _, tests in here.values())
+        file_tests = sum(count_tests(tests) for _, tests in here.values())
         entries = []
         for unit, tests in units.items():
             own = here[unit][1]

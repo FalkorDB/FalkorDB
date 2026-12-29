@@ -182,7 +182,7 @@ def test_a_file_named_whole_runs_whole_with_its_classes_named_too(tmp_path):
 
 def test_a_class_costs_its_share_of_its_files_seconds():
     path, units = a_file_with_classes()
-    tests = {name: split.test_count(split.collected_units(path)[name][1]) for name in units}
+    tests = {name: split.count_tests(split.collected_units(path)[name][1]) for name in units}
     seconds = {path: 1000}
     for name in units:
         [shard] = split.pack([f"{path}::{name}"], seconds, 10_000)
@@ -217,7 +217,7 @@ def test_the_selection_uses_the_release_durations(tmp_path):
     release = split.durations()["release"]
     for path in outputs()["test_files"]:
         units = split.collected_units(path)
-        file_tests = sum(split.test_count(t) for _, t in units.values())
+        file_tests = sum(split.count_tests(t) for _, t in units.values())
         for cls, (_, tests) in units.items():
             if (len(tests) >= 4 and release.get(path)
                     and split.alone_is_cheaper(tests[:2], tests, release[path], file_tests)
@@ -237,7 +237,7 @@ def test_the_selection_uses_the_release_durations(tmp_path):
 def test_a_class_runs_whole_when_that_costs_less_than_its_picked_tests_alone():
     path, cls, tests = a_class_with_tests()
     n = len(split.collected_units(path)[cls][1])
-    file_tests = sum(split.test_count(t) for _, t in split.collected_units(path).values())
+    file_tests = sum(split.count_tests(t) for _, t in split.collected_units(path).values())
     lines = [f"{path}::{cls}::{t}" for t in tests[:-1]]  # all but one
     # Fast tests: starting each alone costs more than the class whole.
     fast = {path: file_tests * 0.1}
@@ -276,7 +276,7 @@ def test_a_class_named_whole_runs_whole_with_its_tests_named_too():
 
 def test_a_test_alone_costs_its_share_and_its_start():
     path, cls, tests = a_class_with_tests()
-    file_tests = sum(split.test_count(t) for _, t in split.collected_units(path).values())
+    file_tests = sum(split.count_tests(t) for _, t in split.collected_units(path).values())
     [shard] = split.pack([f"{path}::{cls}::{tests[0]}"], {path: 1000}, 10_000)
     assert shard["seconds"] == round(1000 / file_tests + split.ALONE_SECONDS)
 
@@ -526,16 +526,17 @@ with open({str(seen)!r}, "a") as f:
 
 
 def run_alone_and_class(tmp_path, monkeypatch, class_passes, entries=("tests/flow/a.py::testA::test03",),
-                        passing_classes=("tests/flow/a.py::testA",), flaky=()):
+                        passing_classes=("tests/flow/a.py::testA",), flaky=(), skipped_in_class=()):
     """run_shard.main() on `entries`, with a flow.sh that fails every test run
     alone (a test in `flaky` only the first time), passes a whole file, and
-    passes a class run if it is one of `passing_classes` and `class_passes`;
-    (exit status, runs, results)."""
+    passes a class run if it is one of `passing_classes` and `class_passes`. A
+    class run writes JUnit as pytest does: test01, then each picked test of the
+    class, skipped if in `skipped_in_class`; (exit status, runs, results)."""
     seen = tmp_path / "seen.jsonl"
     fake_flow_sh(
         tmp_path,
         f"""
-import json, os, sys
+import json, os, re, sys
 tests = open(os.environ["TESTS_FILE"]).read().split() if "TESTS_FILE" in os.environ else [os.environ["TEST"]]
 before = open({str(seen)!r}).read().count(json.dumps(tests)) if os.path.exists({str(seen)!r}) else 0
 with open({str(seen)!r}, "a") as f:
@@ -543,6 +544,19 @@ with open({str(seen)!r}, "a") as f:
 whole = "::" not in tests[0]
 ok_class = tests[0].count("::") == 1 and tests[0] in {list(passing_classes)!r} and {class_passes!r}
 ok_flaky = tests[0] in {list(flaky)!r} and before > 0
+junit = re.search(r"--junitxml=(\\S+)", os.environ.get("PYTEST_ADDOPTS", ""))
+if junit and tests[0].count("::") == 1:
+    path, cls = tests[0].split("::")
+    names = ["test01"] + [e.rsplit("::", 1)[1] for e in {list(entries)!r} if e.startswith(tests[0] + "::")]
+    skipped = [n for n in names if f"{{tests[0]}}::{{n}}" in {list(skipped_in_class)!r}]
+    failed = [] if ok_class else names[1:]
+    cases = "".join(
+        f'<testcase classname="{{path[:-3].replace("/", ".")}}.{{cls}}" name="{{n}}">'
+        + ("<skipped/>" if n in skipped else "<failure message='x'/>" if n in failed else "")
+        + "</testcase>" for n in names)
+    open(junit.group(1), "w").write(
+        f'<testsuite tests="{{len(names)}}" failures="{{len(failed)}}" skipped="{{len(skipped)}}">'
+        + cases + "</testsuite>")
 sys.exit(0 if whole or ok_class or ok_flaky else 1)
 """,
     )
@@ -575,6 +589,26 @@ def test_a_test_that_fails_alone_and_passes_with_its_class_does_not_fail_the_sha
     assert "::warning title=testA%3A%3Atest03::tests/flow/a.py::testA::test03 fails alone, twice" in out
     assert "::error" not in out
     assert "(testA::test03, alone again)" in out
+
+
+def test_a_class_that_passes_without_the_test_passing_does_not_clear_it(tmp_path, monkeypatch, capsys):
+    # The class passes, but skips the test that failed alone twice: nothing shows it passes.
+    code, runs, files = run_alone_and_class(tmp_path, monkeypatch, class_passes=True,
+                                            skipped_in_class=("tests/flow/a.py::testA::test03",))
+    assert runs == [["tests/flow/a.py::testA::test03"], ["tests/flow/a.py::testA::test03"],
+                    ["tests/flow/a.py::testA"]]
+    assert [f["result"] for f in files] == ["failed", "failed", "passed"]
+    assert code == 1
+    out = capsys.readouterr().out
+    assert ("test03 failed alone, then failed alone again, and its class passed, "
+            "but the test did not pass in it") in out
+    assert "::warning" not in out
+
+
+def test_the_split_script_defines_nothing_pytest_collects_as_a_test():
+    # tests/flow/test_matrix_split.py sits among the flow tests: `pytest tests/flow` would
+    # collect a module-level function named test* and fail it for its missing fixtures.
+    assert [n for n, v in vars(split).items() if n.startswith("test") and callable(v)] == []
 
 
 def test_a_test_that_fails_alone_once_is_flaky_and_fails_the_shard(tmp_path, monkeypatch, capsys):
