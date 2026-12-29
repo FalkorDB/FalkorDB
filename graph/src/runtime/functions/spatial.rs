@@ -77,6 +77,24 @@ const fn numeric(value: &Value) -> Option<f64> {
     }
 }
 
+/// Build a vecf32 from numeric elements. A finite element past the f32
+/// range errors instead of silently narrowing to infinity; an element
+/// that is already infinite or NaN passes through, as in C.
+fn vecf32_from_elements(elements: &[Value]) -> Result<Value, String> {
+    for v in elements {
+        let Some(n) = numeric(v) else {
+            return Err("vecf32 expects an array of numbers".to_string());
+        };
+        if n.is_finite() && (n as f32).is_infinite() {
+            return Err(format!("vecf32 element {n:e} is outside the f32 range"));
+        }
+    }
+    let Ok(vector) = SharedVector::try_from_fn(elements.len(), |i| {
+        Ok::<_, Infallible>(elements[i].get_numeric() as f32)
+    });
+    Ok(Value::VecF32(vector))
+}
+
 pub fn register(funcs: &mut Functions) {
     cypher_fn!(funcs, "vecf32",
         args: [Type::union([
@@ -86,17 +104,7 @@ pub fn register(funcs: &mut Functions) {
         ret: Type::union([Type::VecF32, Type::Null]),
         fn vecf32(_, args) {
             match args.first() {
-                Some(Value::List(vec)) => {
-                    for v in vec.iter() {
-                        if !matches!(v, Value::Int(_) | Value::Float(_)) {
-                            return Err("vecf32 expects an array of numbers".to_string());
-                        }
-                    }
-                    let Ok(vector) = SharedVector::try_from_fn(vec.len(), |i| {
-                        Ok::<_, Infallible>(vec[i].get_numeric() as f32)
-                    });
-                    Ok(Value::VecF32(vector))
-                }
+                Some(Value::List(vec)) => vecf32_from_elements(vec),
                 Some(Value::Null) => Ok(Value::Null),
                 _ => unreachable!(),
             }
@@ -189,4 +197,34 @@ pub fn register(funcs: &mut Functions) {
             }
         }
     );
+}
+
+#[cfg(test)]
+mod vecf32_range_tests {
+    use super::*;
+
+    fn elements(values: &[f64]) -> Vec<Value> {
+        values.iter().map(|v| Value::Float(*v)).collect()
+    }
+
+    #[test]
+    fn finite_past_f32_range_errors() {
+        for v in [1e39, -1e39, 3.5e38] {
+            let err = vecf32_from_elements(&elements(&[1.0, v])).unwrap_err();
+            assert!(err.contains("outside the f32 range"), "{err}");
+        }
+    }
+
+    #[test]
+    fn in_range_and_non_finite_pass() {
+        for v in [
+            3.4e38,
+            3.4028235e38,
+            f64::from(f32::MAX),
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            assert!(vecf32_from_elements(&elements(&[v])).is_ok(), "{v}");
+        }
+    }
 }
