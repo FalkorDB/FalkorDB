@@ -24,6 +24,7 @@ use std::mem;
 
 use rustc_hash::FxHashSet;
 
+use super::error::SearchError;
 use super::search_graph::{Entry, Links, VectorSearchGraph};
 use crate::graph::attribute_store::AttributeStore;
 use crate::graph::shared_vector::SharedVector;
@@ -47,20 +48,26 @@ pub struct SearchOptions {
 /// each with its score, `vec_distance::distance` from `query` to its vector. In Lean's `rowBefore`
 /// order: by score, a NaN last, −0.0 equal to +0.0, and equal scores by ascending id.
 ///
-/// # Panics
-/// If `query` is not `options.dimension` floats long.
+/// # Errors
+/// If `query` is not `options.dimension` floats long, or an id found has no score: every vector read
+/// is as long as `query`, so each has one.
 pub fn search(
     graphs: &[&VectorSearchGraph],
     attributes: &AttributeStore,
     options: SearchOptions,
     query: &[f32],
     k: usize,
-) -> Vec<(u64, f64)> {
-    assert_eq!(query.len(), options.dimension, "the query's dimension");
-    if k == 0 {
-        return Vec::new();
-    }
+) -> Result<Vec<(u64, f64)>, SearchError> {
     let (metric, dimension) = (options.metric, options.dimension);
+    if query.len() != dimension {
+        return Err(SearchError::DimensionMismatch {
+            expected: dimension,
+            got: query.len(),
+        });
+    }
+    if k == 0 {
+        return Ok(Vec::new());
+    }
     let scorer = Scorer::new(attributes, metric, options.attribute, dimension);
     let mut buffers = Buffers::default();
     let mut searcher = Searcher::new(scorer, query, options.ef_runtime.max(k), &mut buffers);
@@ -73,16 +80,15 @@ pub fn search(
     found.sort_unstable_by(Candidate::order);
     found.truncate(k);
     let metric = Some(metric_name(options.metric));
-    let mut rows: Vec<(u64, f64)> = found
-        .iter()
-        .map(|candidate| {
-            let vector = &candidate.vector[..options.dimension];
-            let score = vec_distance::distance(metric, query, vector).expect("as long");
-            (candidate.id, score)
-        })
-        .collect();
+    let mut rows = Vec::with_capacity(found.len());
+    for candidate in &found {
+        let vector = candidate.vector.get(..dimension);
+        let score = vector.and_then(|vector| vec_distance::distance(metric, query, vector));
+        let score = score.ok_or(SearchError::NoScore(candidate.id))?;
+        rows.push((candidate.id, score));
+    }
     rows.sort_unstable_by(|a, b| row_order((a.1, a.0), (b.1, b.0)));
-    rows
+    Ok(rows)
 }
 
 impl VectorSearchGraph {
@@ -90,10 +96,7 @@ impl VectorSearchGraph {
     /// finds, and those expanded on the way and evicted since. `newer` are the graphs newer than
     /// this one, whose entries hide its own. An insert picks its links among them
     /// ([`super::linker`]). The list is the buffers' own, to give back with
-    /// [`Buffers::keep_candidates`].
-    ///
-    /// # Panics
-    /// If `query` is not of the index's dimension.
+    /// [`Buffers::keep_candidates`]. `query` is a vector `scorer` read, so of the index's dimension.
     pub(super) fn expanded<'version>(
         &self,
         newer: &[impl Borrow<Self>],
@@ -102,7 +105,6 @@ impl VectorSearchGraph {
         query: &[f32],
         buffers: &mut Buffers<'version>,
     ) -> Vec<Candidate<'version>> {
-        assert_eq!(query.len(), scorer.dimension, "the query's dimension");
         let mut expanded = buffers.take_candidates();
         let mut searcher = Searcher::new(scorer, query, width, buffers);
         searcher.search_graph(self, newer, Some(&mut expanded));
@@ -448,7 +450,7 @@ impl<'version> Scorer<'version> {
         scoring: &mut Scoring<'version>,
     ) -> Option<&'version SharedVector> {
         self.read(&[id], scoring);
-        scoring.vectors[0]
+        scoring.vectors.first().copied().flatten()
     }
 
     /// The vectors of `ids`, in order, into `scoring`.
@@ -466,9 +468,9 @@ impl<'version> Scorer<'version> {
         );
     }
 
-    /// Gives `take` each of `ids`, in order, with its distance from `from`, whose squared norm is
-    /// `norm`. One with no vector of the index's dimension is left out. The vectors are prefetched,
-    /// then read.
+    /// Gives `take` each of `ids`, in order, with its distance from `from`, which is of the index's
+    /// dimension and whose squared norm is `norm`. One with no vector of the index's dimension is
+    /// left out. The vectors are prefetched, then read.
     pub(super) fn score(
         self,
         (from, norm): (&[f32], f32),
@@ -490,9 +492,11 @@ impl<'version> Scorer<'version> {
         floats.clear();
         norms.clear();
         for (&id, &vector) in ids.iter().zip(&*vectors) {
-            if let Some(vector) = vector {
+            if let Some(vector) = vector
+                && let Some(of_dimension) = vector.get(..self.dimension)
+            {
                 scored.push((id, vector));
-                floats.push(&vector[..self.dimension]);
+                floats.push(of_dimension);
                 norms.push(vector.squared_norm());
             }
         }
@@ -577,8 +581,7 @@ impl<'version> Buffers<'version> {
 /// reuses its allocation when the two items are as large, and one type with two lifetimes is.
 fn recycle<T, U>(mut buffer: Vec<T>) -> Vec<U> {
     buffer.clear();
-    let none = buffer.into_iter().map(|_| unreachable!("it is empty"));
-    none.collect()
+    buffer.into_iter().filter_map(|_| None).collect()
 }
 
 #[cfg(test)]
@@ -590,6 +593,7 @@ mod tests {
     use rand::{RngExt, SeedableRng};
     use rustc_hash::FxHashMap;
 
+    use super::super::error::TestResult;
     use super::*;
     use crate::runtime::value::Value;
 
@@ -630,7 +634,7 @@ mod tests {
             ef_runtime: usize,
             query: &[f32],
             k: usize,
-        ) -> Vec<(u64, f64)> {
+        ) -> TestResult<Vec<(u64, f64)>> {
             let graphs: Vec<&VectorSearchGraph> = self.graphs.iter().collect();
             let options = SearchOptions {
                 metric,
@@ -638,7 +642,7 @@ mod tests {
                 attribute: ATTRIBUTE,
                 ef_runtime,
             };
-            search(&graphs, &self.store, options, query, k)
+            Ok(search(&graphs, &self.store, options, query, k)?)
         }
 
         /// Whether `id` is live in graph `g`: a record there, and no newer graph has an entry.
@@ -772,7 +776,7 @@ mod tests {
         ids: &[u64],
         vectors: &BTreeMap<u64, Vec<f32>>,
         nearest: usize,
-    ) -> VectorSearchGraph {
+    ) -> TestResult<VectorSearchGraph> {
         let squared = |a: u64, b: u64| -> f32 {
             vectors[&a]
                 .iter()
@@ -793,12 +797,12 @@ mod tests {
                 .collect();
             others.sort_by(|&a, &b| squared(id, a).total_cmp(&squared(id, b)).then(a.cmp(&b)));
             links.extend(others.into_iter().take(nearest));
-            graph.insert_record(id, &links);
+            graph.insert_record(id, &links)?;
         }
         if let Some(&first) = ids.first() {
-            graph.set_entry_point(first);
+            graph.set_entry_point(first)?;
         }
-        graph
+        Ok(graph)
     }
 
     /// Main over 400 ids, then three newer graphs, each rewriting held ids with new vectors,
@@ -810,13 +814,13 @@ mod tests {
         seed: u64,
         dimension: usize,
         vector: fn(&mut StdRng, usize) -> Vec<f32>,
-    ) -> Version {
+    ) -> TestResult<Version> {
         let mut rng = StdRng::seed_from_u64(seed);
         let mut vectors: BTreeMap<u64, Vec<f32>> = (0..400)
             .map(|id| (id, vector(&mut rng, dimension)))
             .collect();
         let main_ids: Vec<u64> = (0..400).collect();
-        let main = connected_graph(&main_ids, &vectors, 2);
+        let main = connected_graph(&main_ids, &vectors, 2)?;
         // The ids of main that link to one of `targets`.
         let into = |targets: &BTreeSet<u64>| -> BTreeSet<u64> {
             let links_in = |id: &&u64| {
@@ -844,7 +848,7 @@ mod tests {
                 vectors.insert(id, vector(&mut rng, dimension));
             }
             let ids: Vec<u64> = ids.into_iter().collect();
-            let mut graph = connected_graph(&ids, &vectors, 2);
+            let mut graph = connected_graph(&ids, &vectors, 2)?;
             for _ in 0..12 {
                 graph.insert_tombstone(held[rng.random_range(0..held.len())]);
             }
@@ -860,20 +864,20 @@ mod tests {
             graphs.push(graph);
         }
         graphs.reverse();
-        Version::new(graphs, vectors)
+        Ok(Version::new(graphs, vectors))
     }
 
     /// Constraints 15 and 16 against exact search, with deletes and rewrites over four graphs:
     /// the rows are min(k, n′), n′ the held ids less those only two dead in a row lead to; and
     /// with a list that never drops a candidate, the rows are exact search's over those ids.
     #[test]
-    fn rows_are_exact_search_but_for_constraint_15s_misses() {
+    fn rows_are_exact_search_but_for_constraint_15s_misses() -> TestResult {
         for (seed, metric) in [
             (1, Metric::Euclidean),
             (2, Metric::Ip),
             (3, Metric::Euclidean),
         ] {
-            let version = version_with_deletes(seed, 8, integer_vector);
+            let version = version_with_deletes(seed, 8, integer_vector)?;
             let reachable = version.reachable();
             // The id hidden behind two dead in a row, at least: the comparison covers a miss.
             assert!(reachable.len() < version.held().len());
@@ -882,7 +886,7 @@ mod tests {
                 let query = integer_vector(&mut rng, 8);
                 for k in [1, 10, 50, 1_000] {
                     for ef in [1, 10, 64, 1_000] {
-                        let rows = version.search(metric, ef, &query, k);
+                        let rows = version.search(metric, ef, &query, k)?;
                         version.check_sound(&rows, metric, &query, k);
                         assert_eq!(rows.len(), k.min(reachable.len()), "k {k}, ef {ef}");
                         if ef == 1_000 {
@@ -892,12 +896,13 @@ mod tests {
                 }
             }
         }
+        Ok(())
     }
 
     /// Constraint 16 over several graphs: with unique vectors and no deletes or rewrites, the rows
     /// are exactly min(k, n); and the greedy search finds the true nearest (recall@10 over 0.95).
     #[test]
-    fn with_no_deletes_the_rows_are_min_k_n() {
+    fn with_no_deletes_the_rows_are_min_k_n() -> TestResult {
         let mut rng = StdRng::seed_from_u64(7);
         let vectors: BTreeMap<u64, Vec<f32>> = (0..1_500)
             .map(|id| (id, float_vector(&mut rng, 16)))
@@ -911,7 +916,7 @@ mod tests {
         let graphs = parts
             .iter()
             .map(|ids| connected_graph(ids, &vectors, 20))
-            .collect();
+            .collect::<TestResult<_>>()?;
         let version = Version::new(graphs, vectors);
         let all = version.held();
         assert_eq!(all.len(), 1_500);
@@ -920,7 +925,7 @@ mod tests {
             for _ in 0..40 {
                 let query = float_vector(&mut rng, 16);
                 for (k, ef) in [(1, 10), (10, 10), (10, 40), (1_500, 10), (2_000, 10)] {
-                    let rows = version.search(metric, ef, &query, k);
+                    let rows = version.search(metric, ef, &query, k)?;
                     version.check_sound(&rows, metric, &query, k);
                     assert_eq!(rows.len(), k.min(1_500));
                     if (k, ef) == (10, 40) {
@@ -938,10 +943,11 @@ mod tests {
                 "{metric:?}: recall {hits} of {total}"
             );
         }
+        Ok(())
     }
 
     /// Ids 0..n on a line at [id, 0], each linked to its neighbours: main, entry point 0.
-    fn line_of(n: u64) -> (VectorSearchGraph, BTreeMap<u64, Vec<f32>>) {
+    fn line_of(n: u64) -> TestResult<(VectorSearchGraph, BTreeMap<u64, Vec<f32>>)> {
         let vectors = (0..n).map(|id| (id, vec![id as f32, 0.0])).collect();
         let mut graph = VectorSearchGraph::new(16);
         for id in 0..n {
@@ -949,10 +955,10 @@ mod tests {
                 .into_iter()
                 .filter(|&o| o < n)
                 .collect();
-            graph.insert_record(id, &links);
+            graph.insert_record(id, &links)?;
         }
-        graph.set_entry_point(0);
-        (graph, vectors)
+        graph.set_entry_point(0)?;
+        Ok((graph, vectors))
     }
 
     fn ids_of(rows: &[(u64, f64)]) -> Vec<u64> {
@@ -963,61 +969,65 @@ mod tests {
     fn line_rows(
         graphs: Vec<VectorSearchGraph>,
         vectors: &BTreeMap<u64, Vec<f32>>,
-    ) -> Vec<u64> {
+    ) -> TestResult<Vec<u64>> {
         let version = Version::new(graphs, vectors.clone());
-        let rows = version.search(Metric::Euclidean, 10, &[3.0, 0.0], 10);
+        let rows = version.search(Metric::Euclidean, 10, &[3.0, 0.0], 10)?;
         version.check_sound(&rows, Metric::Euclidean, &[3.0, 0.0], 10);
-        ids_of(&rows)
+        Ok(ids_of(&rows))
     }
 
     /// A tombstone in the same graph: 3 is not returned, and 4 and 5, past it, are.
     #[test]
-    fn a_tombstone_in_the_same_graph_is_passed_not_returned() {
-        let (mut main, vectors) = line_of(6);
+    fn a_tombstone_in_the_same_graph_is_passed_not_returned() -> TestResult {
+        let (mut main, vectors) = line_of(6)?;
         main.insert_tombstone(3);
-        assert_eq!(line_rows(vec![main], &vectors), [2, 4, 1, 5, 0]);
+        assert_eq!(line_rows(vec![main], &vectors)?, [2, 4, 1, 5, 0]);
+        Ok(())
     }
 
     /// A newer record: 3 comes back once, from the newer graph, and main's 3 is passed to 4.
     #[test]
-    fn a_newer_record_hides_an_older_one() {
-        let (main, vectors) = line_of(6);
+    fn a_newer_record_hides_an_older_one() -> TestResult {
+        let (main, vectors) = line_of(6)?;
         let mut newer = VectorSearchGraph::new(16);
-        newer.insert_record(3, &[]);
-        newer.set_entry_point(3);
-        assert_eq!(line_rows(vec![newer, main], &vectors), [3, 2, 4, 1, 5, 0]);
+        newer.insert_record(3, &[])?;
+        newer.set_entry_point(3)?;
+        assert_eq!(line_rows(vec![newer, main], &vectors)?, [3, 2, 4, 1, 5, 0]);
+        Ok(())
     }
 
     /// A newer tombstone, with no record there: 3 is not returned, and main's 3 is passed to 4.
     #[test]
-    fn a_newer_tombstone_hides_an_older_record() {
-        let (main, vectors) = line_of(6);
+    fn a_newer_tombstone_hides_an_older_record() -> TestResult {
+        let (main, vectors) = line_of(6)?;
         let mut newer = VectorSearchGraph::new(16);
         newer.insert_tombstone(3);
-        assert_eq!(line_rows(vec![newer, main], &vectors), [2, 4, 1, 5, 0]);
+        assert_eq!(line_rows(vec![newer, main], &vectors)?, [2, 4, 1, 5, 0]);
+        Ok(())
     }
 
     /// One hop, no deeper: past one dead record the search goes on, past two in a row it stops,
     /// whichever rule makes them dead; a dead entry point is passed like any other.
     #[test]
-    fn a_dead_candidate_is_passed_one_hop_no_deeper() {
-        let (main, vectors) = line_of(6);
+    fn a_dead_candidate_is_passed_one_hop_no_deeper() -> TestResult {
+        let (main, vectors) = line_of(6)?;
         let mut two = main.clone();
         two.insert_tombstone(2);
         let mut newer = VectorSearchGraph::new(16);
         newer.insert_tombstone(3);
-        assert_eq!(line_rows(vec![newer, two], &vectors), [1, 0]);
+        assert_eq!(line_rows(vec![newer, two], &vectors)?, [1, 0]);
         let mut one = main.clone();
         one.insert_tombstone(2);
-        assert_eq!(line_rows(vec![one], &vectors), [3, 4, 1, 5, 0]);
+        assert_eq!(line_rows(vec![one], &vectors)?, [3, 4, 1, 5, 0]);
         let mut dead_entry = main;
         dead_entry.insert_tombstone(0);
         assert_eq!(
-            line_rows(vec![dead_entry.clone()], &vectors),
+            line_rows(vec![dead_entry.clone()], &vectors)?,
             [3, 2, 4, 1, 5]
         );
         dead_entry.insert_tombstone(1);
-        assert_eq!(line_rows(vec![dead_entry], &vectors), Vec::<u64>::new());
+        assert_eq!(line_rows(vec![dead_entry], &vectors)?, Vec::<u64>::new());
+        Ok(())
     }
 
     /// The heaps stand for a list in `row_order` on (kernel distance, id), cut to its width, that
@@ -1076,8 +1086,8 @@ mod tests {
     /// [`VectorSearchGraph::expanded`] is every id the search expands: the closest L live ones
     /// among them, each once, each at the kernel's distance.
     #[test]
-    fn the_expanded_ids_hold_the_closest_found() {
-        let version = version_with_deletes(9, 8, integer_vector);
+    fn the_expanded_ids_hold_the_closest_found() -> TestResult {
+        let version = version_with_deletes(9, 8, integer_vector)?;
         let main = version.graphs.last().unwrap();
         let mut rng = StdRng::seed_from_u64(10);
         let mut evicted = 0;
@@ -1102,43 +1112,44 @@ mod tests {
                     let distance = kernel.one(&query, 0.0, &version.vectors[&found.id], 0.0);
                     assert_eq!(found.distance.to_bits(), distance.to_bits());
                 }
-                let rows = search(&[main], &version.store, options, &query, ef_runtime);
+                let rows = search(&[main], &version.store, options, &query, ef_runtime)?;
                 assert_eq!(rows.len(), ef_runtime);
                 assert!(ids_of(&rows).iter().all(|id| ids.contains(id)));
                 evicted += expanded.len() - rows.len();
             }
         }
         assert!(evicted > 0, "some were expanded and left the list");
+        Ok(())
     }
 
     /// Constraint 18: the same graphs and query give the same rows, bit for bit, on any number of
     /// threads at once.
     #[test]
-    fn the_rows_are_the_same_on_any_number_of_threads() {
-        let version = version_with_deletes(11, 24, float_vector);
+    fn the_rows_are_the_same_on_any_number_of_threads() -> TestResult {
+        let version = version_with_deletes(11, 24, float_vector)?;
         let mut rng = StdRng::seed_from_u64(12);
         let queries: Vec<Vec<f32>> = (0..40).map(|_| float_vector(&mut rng, 24)).collect();
-        let run = || -> Vec<Vec<(u64, u64)>> {
+        let run = || -> TestResult<Vec<Vec<(u64, u64)>>> {
             [Metric::Euclidean, Metric::Cosine, Metric::Ip]
                 .into_iter()
                 .flat_map(|metric| queries.iter().map(move |query| (metric, query)))
                 .map(|(metric, query)| {
-                    let rows = version.search(metric, 10, query, 10);
-                    rows.into_iter()
-                        .map(|(id, score)| (id, score.to_bits()))
-                        .collect()
+                    let rows = version.search(metric, 10, query, 10)?.into_iter();
+                    Ok(rows.map(|(id, score)| (id, score.to_bits())).collect())
                 })
                 .collect()
         };
-        let expected = run();
+        let expected = run()?;
         for threads in [1, 2, 4, 8] {
-            thread::scope(|scope| {
+            thread::scope(|scope| -> TestResult {
                 let runs: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
                 for handle in runs {
-                    assert_eq!(handle.join().unwrap(), expected, "{threads} threads");
+                    assert_eq!(handle.join().unwrap()?, expected, "{threads} threads");
                 }
-            });
+                Ok(())
+            })?;
         }
+        Ok(())
     }
 
     /// The rows' order, Lean's `rowBefore`: a NaN last, −0.0 equal to +0.0, then by id.
@@ -1159,59 +1170,79 @@ mod tests {
 
     /// Ids past 2³² (the graph's 8-byte links) are met, scored and returned.
     #[test]
-    fn ids_past_u32_are_searched() {
-        let (_, line_vectors) = line_of(6);
+    fn ids_past_u32_are_searched() -> TestResult {
+        let (_, line_vectors) = line_of(6)?;
         let vectors: BTreeMap<u64, Vec<f32>> = line_vectors
             .into_iter()
             .map(|(id, v)| (PAST_U32 + id, v))
             .collect();
         let ids: Vec<u64> = vectors.keys().copied().collect();
-        let version = Version::new(vec![connected_graph(&ids, &vectors, 2)], vectors);
-        let rows = version.search(Metric::Euclidean, 10, &[3.0, 0.0], 10);
+        let version = Version::new(vec![connected_graph(&ids, &vectors, 2)?], vectors);
+        let rows = version.search(Metric::Euclidean, 10, &[3.0, 0.0], 10)?;
         version.check_sound(&rows, Metric::Euclidean, &[3.0, 0.0], 10);
         assert_eq!(ids_of(&rows), [3, 2, 4, 1, 5, 0].map(|id| PAST_U32 + id));
+        Ok(())
     }
 
     /// The ids met start empty in each graph: 1, met dead in the newer graph, is met again in
     /// main and passed to 3. A graph with no entry point after them adds no row again.
     #[test]
-    fn ids_are_met_afresh_in_each_graph() {
+    fn ids_are_met_afresh_in_each_graph() -> TestResult {
         let vectors = (0..4).map(|i| (i, vec![i as f32, 0.0])).collect();
         let mut newer = VectorSearchGraph::new(16);
-        newer.insert_record(0, &[1]);
+        newer.insert_record(0, &[1])?;
         newer.insert_tombstone(1);
-        newer.set_entry_point(0);
+        newer.set_entry_point(0)?;
         let mut main = VectorSearchGraph::new(16);
-        main.insert_record(2, &[1]);
-        main.insert_record(1, &[3]);
-        main.insert_record(3, &[]);
-        main.set_entry_point(2);
+        main.insert_record(2, &[1])?;
+        main.insert_record(1, &[3])?;
+        main.insert_record(3, &[])?;
+        main.set_entry_point(2)?;
         let version = Version::new(vec![newer, main, VectorSearchGraph::new(16)], vectors);
-        let rows = version.search(Metric::Euclidean, 10, &[0.0, 0.0], 10);
+        let rows = version.search(Metric::Euclidean, 10, &[0.0, 0.0], 10)?;
         version.check_sound(&rows, Metric::Euclidean, &[0.0, 0.0], 10);
         assert_eq!(ids_of(&rows), [0, 2, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_query_of_another_dimension_is_refused() -> TestResult {
+        let (main, vectors) = line_of(6)?;
+        let version = Version::new(vec![main], vectors);
+        let options = SearchOptions {
+            metric: Metric::Euclidean,
+            dimension: 2,
+            attribute: ATTRIBUTE,
+            ef_runtime: 10,
+        };
+        let rows = search(&[&version.graphs[0]], &version.store, options, &[3.0], 10);
+        let (expected, got) = (2, 1);
+        assert_eq!(rows, Err(SearchError::DimensionMismatch { expected, got }));
+        Ok(())
     }
 
     /// efRuntime and k come from the query: a huge one sizes no allocation, and k 0 finds nothing.
     #[test]
-    fn any_ef_runtime_and_k_are_searched() {
-        let (main, vectors) = line_of(6);
+    fn any_ef_runtime_and_k_are_searched() -> TestResult {
+        let (main, vectors) = line_of(6)?;
         let version = Version::new(vec![main], vectors);
         for (ef, k, n) in [(usize::MAX >> 1, 10, 6), (10, usize::MAX, 6), (10, 0, 0)] {
             assert_eq!(
-                version.search(Metric::Euclidean, ef, &[3.0, 0.0], k).len(),
+                version.search(Metric::Euclidean, ef, &[3.0, 0.0], k)?.len(),
                 n
             );
         }
+        Ok(())
     }
 
     /// A record with no vector of the index's dimension (L1 rules it out) is skipped: not scored,
     /// not expanded, and no panic. Here 3 has none and 4 has three floats, so 4 and 5 are cut off.
     #[test]
-    fn a_record_without_a_vector_is_skipped() {
-        let (main, mut vectors) = line_of(6);
+    fn a_record_without_a_vector_is_skipped() -> TestResult {
+        let (main, mut vectors) = line_of(6)?;
         vectors.remove(&3);
         vectors.insert(4, vec![4.0, 0.0, 0.0]);
-        assert_eq!(line_rows(vec![main], &vectors), [2, 1, 0]);
+        assert_eq!(line_rows(vec![main], &vectors)?, [2, 1, 0]);
+        Ok(())
     }
 }

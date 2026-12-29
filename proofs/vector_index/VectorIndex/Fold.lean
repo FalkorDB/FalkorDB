@@ -29,7 +29,7 @@ What the model leaves out:
   graph they start from; the claim holds whatever they are. So is the entry point.
 - The vectors, and which graphs are newer: an insert and an insert as it is both make a record,
   and the step that leaves P's record as it is keeps one.
-- A panic on a missing vector. In a version, L1 rules it out.
+- The error of a missing vector, which ends the fold with no P. In a version, L1 rules it out.
 -/
 
 namespace VectorIndex4030

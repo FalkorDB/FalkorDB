@@ -30,10 +30,10 @@ What the model leaves out:
 - The linkers a dead record offers its links to (`Linkers`): any lists at all.
 - The pool's tasks and threads: each list is computed from main alone, in whichever task.
 - The entry point, which the claim does not constrain: `next` takes it as given; it is tested.
-- The panics. `DeleteStep::new` refuses a main that holds a tombstone, so `runChunks_toGraph`
-  assumes none. `DeleteStep::list` expects every link of main to be to one of its records, and an
-  owner that gains links to have a vector; `DeleteStep::start` expects the same of the entry
-  point it picks. Each merge leaves main that way; the model has no panics.
+- The errors, each of which ends the step with no main'. `DeleteStep::new` refuses a main that
+  holds a tombstone, so `runChunks_toGraph` assumes none. `DeleteStep::list` returns an error if a
+  deleted link of main has no record, or an owner that gains links has no vector; `DeleteStep::start`
+  if the entry point it picks has no record. Each merge leaves main with none of these.
 -/
 
 namespace VectorIndex4030
@@ -84,7 +84,7 @@ def sideTwo (r : Rule) (g : Graph) (i : Input) (owner d : EntityId) : List Entit
 def addNew (list links : List EntityId) : List EntityId :=
   links.foldl (fun l y => if y ∈ l then l else l ++ [y]) list
 
--- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::list` [CONDITIONAL] DeleteStep.newList: newList_kept (no link to a deleted id), whatever Linker::closest and Linker::prune choose among what they are given; LinkBlocks is a map and RoaringTreemap a set; every link of main is to one of its records (its `expect`s); the order is tested by a_dead_record_gives_each_linker_its_closest_links_and_each_link_its_closest_linkers
+-- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::list` [CONDITIONAL] DeleteStep.newList: newList_kept (no link to a deleted id), whatever Linker::closest and Linker::prune choose among what they are given; LinkBlocks is a map and RoaringTreemap a set; every link of main is to one of its records (an error if a deleted one is not: a_step_that_cannot_go_on_says_why); the order is tested by a_dead_record_gives_each_linker_its_closest_links_and_each_link_its_closest_linkers
 -- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::lists` [CONDITIONAL] DeleteStep.newList, for each of `owners`; as DeleteStep::list
 def newList (r : Rule) (g : Graph) (i : Input) (owner : EntityId) : List EntityId :=
   let kept := (g.links owner).filter fun y => !i.del y
@@ -364,6 +364,7 @@ theorem runDeleteStep (r : Rule) (m : Stored) (i : Input) (dead : List EntityId)
 Each row names the test that checks it.
 -/
 
+-- RUST graph/src/index/falkordb/vector/delete_step.rs `Linkers::of` [NOT COVERED] one dead record's linkers, any lists here; tested by chunks_and_threads_change_nothing and a_step_that_cannot_go_on_says_why
 -- RUST graph/src/index/falkordb/vector/delete_step.rs `DeleteStep::new` [NOT COVERED] the scan that lists the dead and the affected records, which runChunks_toGraph takes as its hypotheses `hdead` and `hchunks`, and the linkers, any lists here; tested by chunks_and_threads_change_nothing against a scan of every list, and its tombstone refusal by main_holds_no_tombstone
 
 end VectorIndex.DeleteStep

@@ -25,7 +25,8 @@ What the model leaves out:
 - Which links are chosen. `Choice` holds the edits, any at all, as a function of the graph they
   start from. So the claim holds whatever the search, the prune, the repair and the guard pick.
 - The in-links `GraphWriter` keeps, which only the choices read.
-- A panic. `set_links` and `set_entry_point` panic on an id with no record; here they change nothing.
+- An error. A writer that returns one is dropped, and its graph with it. `set_links` and
+  `set_entry_point` return one for an id with no record; here they change nothing.
 -/
 
 namespace VectorIndex4030
@@ -176,7 +177,8 @@ The links a write picks, which the claim does not depend on. Each row names the 
 -- RUST graph/src/index/falkordb/vector/insert.rs `InLinks::add` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it and the_same_writes_give_the_same_lists, whose rewriting writer lists half the ids
 -- RUST graph/src/index/falkordb/vector/insert.rs `InLinks::remove` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it and the_same_writes_give_the_same_lists, whose rewriting writer lists half the ids
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::over_main` [NOT COVERED] as GraphWriter::rewriting, with no id; tested by the_same_writes_give_the_same_lists
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::with` [NOT COVERED] reads the in-links (the_same_writes_give_the_same_lists); an entry point that is not live (a newer graph decides it, or rewriting's tombstones delete it) moves, and the new one links to what the old one led to, through one more dead record (led_to): what no live record links to first, in its room or in place of a spare link, then the rest while it has room: entry-point and list edits, which change no entry (apply_entry); tested by an_entry_point_a_newer_graph_decides_hands_over_while_it_can, a_dead_entry_points_hand_over_keeps_a_closed_group_reachable and a_dead_entry_points_hand_over_passes_a_dead_link, with every writer, and ids_a_newer_graph_decides_are_passed_and_never_read
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::with` [NOT COVERED] reads the in-links (the_same_writes_give_the_same_lists); an entry point that is not live (a newer graph decides it, or rewriting's tombstones delete it) moves, and the new one links to what the old one led to, through one more dead record (led_to): what no live record links to first, in its room or in place of a spare link, then the rest while it has room (hand_over): entry-point and list edits, which change no entry (apply_entry); tested by an_entry_point_a_newer_graph_decides_hands_over_while_it_can, a_dead_entry_points_hand_over_keeps_a_closed_group_reachable and a_dead_entry_points_hand_over_passes_a_dead_link, with every writer, and ids_a_newer_graph_decides_are_passed_and_never_read
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::hand_over` [NOT COVERED] the end of GraphWriter::with: the new entry point's links to what the old one led to, list edits, which change no entry (apply_entry); tested as GraphWriter::with
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::newer` [NOT COVERED] a field read; tested by ids_a_newer_graph_decides_are_passed_and_never_read
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::newer_has` [NOT COVERED] `VectorSearchGraph::entry` in each newer graph, as the search's `met` reads it; tested by ids_a_newer_graph_decides_are_passed_and_never_read
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::linkers` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it and the_same_writes_give_the_same_lists, whose rewriting writer lists half the ids

@@ -31,8 +31,10 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use itertools::Itertools;
 use roaring::RoaringTreemap;
 
+use super::error::WriteError;
 use super::linker::{Linker, WriteOptions};
 use super::search_graph::VectorSearchGraph;
 use crate::graph::attribute_store::AttributeStore;
@@ -61,6 +63,18 @@ pub struct Linkers {
     ids: Vec<u64>,
 }
 
+impl Linkers {
+    /// The linkers of the dead record at position `dead_index`; `None` past the last one.
+    fn of(
+        &self,
+        dead_index: usize,
+    ) -> Option<&[u64]> {
+        let start = *self.starts.get(dead_index)?;
+        let end = *self.starts.get(dead_index + 1)?;
+        self.ids.get(start..end)
+    }
+}
+
 /// Side 2's choices for one dead record d: for each of d's scored links, in d's order, the linkers
 /// whose lists it joins, up to 3, closest first. `counts[k]` says how many the k-th link joins, and
 /// `linkers` holds them all, link after link.
@@ -75,15 +89,17 @@ impl DeleteStep {
     /// `newer` the newer ids. `options.m` must be main's M, and each link in main must point at one
     /// of its records, as each merge leaves main.
     ///
-    /// # Panics
+    /// # Errors
     /// If `main` holds a tombstone: a merge leaves main with none.
     pub fn new(
         main: &VectorSearchGraph,
         options: WriteOptions,
         deleted: RoaringTreemap,
         newer: RoaringTreemap,
-    ) -> (Self, Linkers) {
-        assert_eq!(main.tombstone_count(), 0, "main carries no tombstone");
+    ) -> Result<(Self, Linkers), WriteError> {
+        if main.tombstone_count() > 0 {
+            return Err(WriteError::MainHasTombstone);
+        }
         let records = main.record_set();
         // A list: `list` finds a dead record's position by binary search, once per dead link.
         let dead: Vec<u64> = (&records & &deleted).iter().collect();
@@ -123,7 +139,7 @@ impl DeleteStep {
             dead,
             affected,
         };
-        (step, linkers)
+        Ok((step, linkers))
     }
 
     /// Whether the step may measure a distance to `id`: whether it is scored, kept and not newer.
@@ -153,23 +169,27 @@ impl DeleteStep {
         main: &VectorSearchGraph,
         attributes: &AttributeStore,
         range: Range<usize>,
-    ) -> Vec<Joins> {
+    ) -> Result<Vec<Joins>, WriteError> {
         let mut linker = Linker::new(attributes, self.options);
-        let choose = |dead_index: usize| {
-            let (start, end) = (linkers.starts[dead_index], linkers.starts[dead_index + 1]);
-            let its_linkers = &linkers.ids[start..end];
+        let choose = |(dead_index, &dead): (usize, &u64)| {
+            let its_linkers = linkers.of(dead_index);
+            let its_linkers = its_linkers.ok_or(WriteError::OtherLinkers(dead))?;
             let (mut counts, mut chosen) = (Vec::new(), Vec::new());
-            for link in self.scored_links(main, self.dead[dead_index]) {
-                let closest = linker.closest(link, its_linkers);
-                counts.push(u8::try_from(closest.len()).expect("a repair offers a few links"));
-                chosen.extend(closest);
+            for link in self.scored_links(main, dead) {
+                let mut count = 0;
+                for joined in linker.closest(link, its_linkers) {
+                    chosen.push(joined);
+                    count += 1;
+                }
+                counts.push(count);
             }
-            Joins {
+            Ok(Joins {
                 counts: counts.into(),
                 linkers: chosen.into(),
-            }
+            })
         };
-        range.map(choose).collect()
+        let dead = self.dead.iter().enumerate().skip(range.start);
+        dead.take(range.len()).map(choose).collect()
     }
 
     /// The second pass, for the affected records `owners`: their new lists, in order. `joins`
@@ -180,7 +200,7 @@ impl DeleteStep {
         main: &VectorSearchGraph,
         attributes: &AttributeStore,
         owners: &[u64],
-    ) -> Vec<Vec<u64>> {
+    ) -> Result<Vec<Vec<u64>>, WriteError> {
         let mut linker = Linker::new(attributes, self.options);
         owners
             .iter()
@@ -196,12 +216,12 @@ impl DeleteStep {
         joins: &[Joins],
         main: &VectorSearchGraph,
         owner: u64,
-    ) -> Vec<u64> {
+    ) -> Result<Vec<u64>, WriteError> {
         let (dead_links, mut list): (Vec<u64>, Vec<u64>) = main
             .iter_links(owner)
             .partition(|&id| self.deleted.contains(id));
         if self.newer.contains(owner) {
-            return list;
+            return Ok(list);
         }
         // Appends `link` unless the list holds it; `closest` never offers `owner` itself.
         let mut add = |link: u64| {
@@ -210,15 +230,16 @@ impl DeleteStep {
             }
         };
         for dead in dead_links {
-            let dead_index = self.dead.binary_search(&dead).expect("a link has a record");
+            let dead_index = self.dead.binary_search(&dead).ok();
+            let joins = dead_index.and_then(|index| joins.get(index));
+            let Joins { counts, linkers } = joins.ok_or(WriteError::NoRecord(dead))?;
             let links = self.scored_links(main, dead);
             // Side 1: the dead record's scored links closest to `owner`.
             linker.closest(owner, &links).into_iter().for_each(&mut add);
             // Side 2: each of its scored links that chose `owner` among its 3 closest linkers.
-            let Joins { counts, linkers } = &joins[dead_index];
             let mut rest = &linkers[..];
             for (&link, &count) in links.iter().zip(counts) {
-                let (these, after) = rest.split_at(count.into());
+                let (these, after) = rest.split_at(rest.len().min(count.into()));
                 rest = after;
                 if these.contains(&owner) {
                     add(link);
@@ -226,23 +247,21 @@ impl DeleteStep {
             }
         }
         if list.len() <= main.max_links() {
-            return list;
+            return Ok(list);
         }
         // The prune weighs scored links only. The list never holds `owner`, so neither do the
         // prune's candidates, as `Linker::prune` requires.
         let (mut unscored, scored): (Vec<u64>, Vec<u64>) =
             list.into_iter().partition(|&id| self.newer.contains(id));
         // The list overflowed, so it gained links, which only an owner with a vector does.
-        let vector = linker
-            .vector(owner)
-            .expect("an owner that gains links has a vector");
+        let vector = linker.vector(owner).ok_or(WriteError::NoVector(owner))?;
         let candidates = linker.candidates(vector, &scored);
         let mut links = linker.prune(owner, candidates).into_vec();
         // The newer links follow, while there is room, lowest id first; the rest are dropped.
         unscored.sort_unstable();
-        let room = main.max_links() - links.len();
+        let room = main.max_links().saturating_sub(links.len());
         links.extend(unscored.into_iter().take(room));
-        links
+        Ok(links)
     }
 
     /// Main' before any list is written: a copy of main, sharing its blocks until one is edited,
@@ -251,10 +270,10 @@ impl DeleteStep {
     fn start(
         &self,
         main: &VectorSearchGraph,
-    ) -> VectorSearchGraph {
+    ) -> Result<VectorSearchGraph, WriteError> {
         let mut next = main.clone();
         for &id in &self.dead {
-            next.remove_record(id);
+            next.remove_record(id)?;
         }
         if next.entry_point().is_none()
             && let Some(old) = main.entry_point()
@@ -265,16 +284,17 @@ impl DeleteStep {
                 .or_else(|| next.record_ids().find(|&id| self.can_measure(id)))
                 .or_else(|| next.record_ids().next());
             if let Some(entry_point) = entry_point {
-                next.set_entry_point(entry_point);
+                next.set_entry_point(entry_point)?;
             }
         }
-        next
+        Ok(next)
     }
 
     /// Runs the step on the build pool: side 2's choices for every dead record, then the affected
     /// lists `chunk` at a time, each chunk written into main' before the next starts. `done` gets
-    /// main', on the thread of the last task. `attributes` is the store at the merge's version (a
-    /// clone shares it). If a task panics, `done` is dropped without being called.
+    /// main', on the thread of the last task, or why the step could not go on. `attributes` is the
+    /// store at the merge's version (a clone shares it). If a task panics, `done` is dropped without
+    /// being called.
     pub fn run(
         self,
         linkers: Linkers,
@@ -282,7 +302,7 @@ impl DeleteStep {
         main: Arc<VectorSearchGraph>,
         attributes: AttributeStore,
         chunk: usize,
-        done: impl FnOnce(VectorSearchGraph) + Send + 'static,
+        done: impl FnOnce(Result<VectorSearchGraph, WriteError>) + Send + 'static,
     ) {
         let dead = self.dead.len();
         let run = Arc::new(Run {
@@ -303,9 +323,11 @@ impl DeleteStep {
             step.joins(&linkers, main, attributes, range)
         };
         fan_out(spawn, dead, joins, move |joins| {
-            let joins: Vec<Joins> = joins.into_iter().flatten().collect();
-            let next = run.step.start(&run.main);
-            Run::chunk(run, Arc::new(joins), next, 0, done);
+            let joins = joins.into_iter().flatten_ok().collect::<Result<_, _>>();
+            match joins.and_then(|joins| Ok((joins, run.step.start(&run.main)?))) {
+                Ok((joins, next)) => Run::chunk(run, Arc::new(joins), next, 0, done),
+                Err(error) => done(Err(error)),
+            }
         });
     }
 }
@@ -315,11 +337,12 @@ impl VectorSearchGraph {
     fn set_lists(
         &mut self,
         owners: &[u64],
-        lists: impl IntoIterator<Item = Vec<u64>>,
-    ) {
+        lists: impl IntoIterator<Item = Result<Vec<u64>, WriteError>>,
+    ) -> Result<(), WriteError> {
         for (&id, list) in owners.iter().zip(lists) {
-            self.set_links(id, &list);
+            self.set_links(id, &list?)?;
         }
+        Ok(())
     }
 }
 
@@ -340,10 +363,10 @@ impl Run {
         joins: Arc<Vec<Joins>>,
         mut next: VectorSearchGraph,
         first: u64,
-        done: impl FnOnce(VectorSearchGraph) + Send + 'static,
+        done: impl FnOnce(Result<VectorSearchGraph, WriteError>) + Send + 'static,
     ) {
         let Some(start) = run.step.affected.select(first) else {
-            done(next);
+            done(Ok(next));
             return;
         };
         let mut owners = run.step.affected.iter();
@@ -362,8 +385,10 @@ impl Run {
         };
         let spawn = Arc::clone(&run.spawn);
         fan_out(&spawn, owners.len(), lists, move |lists| {
-            next.set_lists(&owners, lists.into_iter().flatten());
-            Self::chunk(run, joins, next, first + owners.len() as u64, done);
+            match next.set_lists(&owners, lists.into_iter().flatten_ok()) {
+                Ok(()) => Self::chunk(run, joins, next, first + owners.len() as u64, done),
+                Err(error) => done(Err(error)),
+            }
         });
     }
 }
@@ -374,10 +399,10 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::{Duration, Instant};
 
-    use itertools::Itertools;
     use rand::rngs::StdRng;
     use rand::{RngExt, SeedableRng};
 
+    use super::super::error::TestResult;
     use super::super::insert::GraphWriter;
     use super::*;
     use crate::graph::shared_vector::SharedVector;
@@ -422,15 +447,15 @@ mod tests {
         m: u64,
         lists: &[(u64, f32, &[u64])],
         entry_point: u64,
-    ) -> (VectorSearchGraph, AttributeStore) {
+    ) -> TestResult<(VectorSearchGraph, AttributeStore)> {
         let mut main = VectorSearchGraph::new(m);
         let mut attributes = AttributeStore::new();
         for &(id, at, links) in lists {
-            main.insert_record(id, links);
+            main.insert_record(id, links)?;
             set_vectors(&mut attributes, &[(id, vec![at])]);
         }
-        main.set_entry_point(entry_point);
-        (main, attributes)
+        main.set_entry_point(entry_point)?;
+        Ok((main, attributes))
     }
 
     fn ids(ids: &[u64]) -> RoaringTreemap {
@@ -460,16 +485,16 @@ mod tests {
         deleted: &RoaringTreemap,
         newer: &RoaringTreemap,
         chunk: usize,
-    ) -> VectorSearchGraph {
-        let (step, linkers) = DeleteStep::new(main, options, deleted.clone(), newer.clone());
+    ) -> TestResult<VectorSearchGraph> {
+        let (step, linkers) = DeleteStep::new(main, options, deleted.clone(), newer.clone())?;
         let (sender, receiver) = channel();
         let (main, attributes) = (Arc::new(main.clone()), attributes.clone());
-        let done = move |next| sender.send(next).unwrap();
+        let done = move |next: Result<_, _>| _ = sender.send(next);
         let first = Arc::clone(spawn);
         spawn(Box::new(move || {
             step.run(linkers, &first, main, attributes, chunk, done);
         }));
-        receiver.recv_timeout(Duration::from_secs(60)).unwrap()
+        Ok(receiver.recv_timeout(Duration::from_secs(60))??)
     }
 
     /// The step as #4030 states it: `repair_links` per dead record, all lists at once.
@@ -479,7 +504,7 @@ mod tests {
         options: WriteOptions,
         deleted: &RoaringTreemap,
         newer: &RoaringTreemap,
-    ) -> VectorSearchGraph {
+    ) -> TestResult<VectorSearchGraph> {
         let mut linker = Linker::new(attributes, options);
         let scored = |id: u64| !deleted.contains(id) && !newer.contains(id);
         let (dead, kept): (Vec<u64>, Vec<u64>) =
@@ -493,7 +518,7 @@ mod tests {
         }
         let mut next = main.clone();
         for &id in &dead {
-            next.remove_record(id);
+            next.remove_record(id)?;
         }
         for &owner in &kept {
             let old = list(main, owner);
@@ -526,16 +551,16 @@ mod tests {
                 links.extend(unscored);
                 new = links;
             }
-            next.set_links(owner, &new);
+            next.set_links(owner, &new)?;
         }
         if let Some(old) = main.entry_point().filter(|&id| deleted.contains(id)) {
             let near = main.iter_links(old).find(|&id| scored(id));
             let any = kept.iter().copied().find(|&id| scored(id));
             if let Some(id) = near.or(any).or_else(|| kept.first().copied()) {
-                next.set_entry_point(id);
+                next.set_entry_point(id)?;
             }
         }
-        next
+        Ok(next)
     }
 
     /// Checks main' `next` against `main`: #4316's `DeleteStep` claim, and the list invariants.
@@ -581,7 +606,8 @@ mod tests {
     /// line. Each affected list keeps its kept links, then takes the 3 of 5's links closest to it
     /// (side 1), then each of 5's links that chose it among its 3 closest linkers (side 2).
     #[test]
-    fn a_dead_record_gives_each_linker_its_closest_links_and_each_link_its_closest_linkers() {
+    fn a_dead_record_gives_each_linker_its_closest_links_and_each_link_its_closest_linkers()
+    -> TestResult {
         let lists: [(u64, f32, &[u64]); 10] = [
             (0, 0.0, &[5]),
             (1, 1.0, &[5, 0]),
@@ -594,7 +620,7 @@ mod tests {
             (20, 20.0, &[]),
             (30, 30.0, &[20]),
         ];
-        let (main, mut attributes) = line(4, &lists, 5);
+        let (main, mut attributes) = line(4, &lists, 5)?;
         attributes.remove_all(&ids(&[5]));
         let (deleted, newer) = (ids(&[5]), ids(&[]));
         let options = options(Euclidean, 1, 4);
@@ -606,7 +632,7 @@ mod tests {
             &deleted,
             &newer,
             2,
-        );
+        )?;
         check(&main, &next, &deleted, &newer);
         let expected: [(u64, &[u64]); 9] = [
             // Side 2 brings 6 too, already there.
@@ -629,15 +655,16 @@ mod tests {
             "5's first link takes over"
         );
         assert_eq!(
-            shape(&reference(&main, &attributes, options, &deleted, &newer)),
+            shape(&reference(&main, &attributes, options, &deleted, &newer)?),
             shape(&next)
         );
+        Ok(())
     }
 
     /// M 1, so R is 2 and a list holds at most 3. 40, 41 and 42 are newer: 40's vector is gone,
     /// 41's is rewritten next to 0, and 42 links to the dead 5.
     #[test]
-    fn ids_a_newer_graph_decides_are_never_scored() {
+    fn ids_a_newer_graph_decides_are_never_scored() -> TestResult {
         let lists: [(u64, f32, &[u64]); 7] = [
             (0, 0.0, &[5, 41, 40]),
             (1, 1.0, &[]),
@@ -647,7 +674,7 @@ mod tests {
             (41, 0.1, &[]),
             (42, 0.5, &[5, 1]),
         ];
-        let (main, mut attributes) = line(1, &lists, 0);
+        let (main, mut attributes) = line(1, &lists, 0)?;
         attributes.remove_all(&ids(&[5, 40]));
         let (deleted, newer) = (ids(&[5]), ids(&[40, 41, 42]));
         let options = options(Euclidean, 1, 1);
@@ -659,7 +686,7 @@ mod tests {
             &deleted,
             &newer,
             1,
-        );
+        )?;
         check(&main, &next, &deleted, &newer);
         // 0 keeps 41 and 40 and gains 1 and 2, one past its room. The prune keeps 1 and 2 (neither
         // covers the other), the lowest newer id, 40, takes the place left, and 41 is dropped.
@@ -669,38 +696,95 @@ mod tests {
         assert_eq!(zero, [1, 2]);
         assert_eq!(list(&next, 42), [1], "it drops 5 and gains nothing");
         assert_eq!(
-            shape(&reference(&main, &attributes, options, &deleted, &newer)),
+            shape(&reference(&main, &attributes, options, &deleted, &newer)?),
             shape(&next)
         );
+        Ok(())
     }
 
     /// The dead entry point 5 links only to dead or newer records: the first scored record takes
     /// over, or else, if none is scored, the first record.
     #[test]
-    fn the_entry_point_moves_to_a_kept_record() {
+    fn the_entry_point_moves_to_a_kept_record() -> TestResult {
         let lists: [(u64, f32, &[u64]); 4] = [
             (5, 5.0, &[6, 7]),
             (6, 6.0, &[5]),
             (7, 7.0, &[8]),
             (8, 8.0, &[7]),
         ];
-        let (main, attributes) = line(2, &lists, 5);
+        let (main, attributes) = line(2, &lists, 5)?;
         let options = options(Euclidean, 1, 2);
         let spawn = test_spawn(1);
         for (newer, entry_point) in [(&[7][..], 8), (&[7, 8], 7)] {
             let (deleted, newer) = (ids(&[5, 6]), ids(newer));
-            let next = run(&spawn, &main, &attributes, options, &deleted, &newer, CHUNK);
+            let next = run(&spawn, &main, &attributes, options, &deleted, &newer, CHUNK)?;
             assert_eq!(next.entry_point(), Some(entry_point));
             check(&main, &next, &deleted, &newer);
         }
+        Ok(())
     }
 
     #[test]
-    #[should_panic = "main carries no tombstone"]
-    fn main_holds_no_tombstone() {
-        let (mut main, _) = line(2, &[(1, 1.0, &[])], 1);
+    fn main_holds_no_tombstone() -> TestResult {
+        let (mut main, _) = line(2, &[(1, 1.0, &[])], 1)?;
         main.insert_tombstone(1);
-        let _ = DeleteStep::new(&main, options(Euclidean, 1, 2), ids(&[1]), ids(&[]));
+        let step = DeleteStep::new(&main, options(Euclidean, 1, 2), ids(&[1]), ids(&[]));
+        assert_eq!(step.err(), Some(WriteError::MainHasTombstone));
+        Ok(())
+    }
+
+    /// A step that cannot go on gives why, and no main': 1 links to 9, which has no record, or the
+    /// linkers are those of another step.
+    #[test]
+    fn a_step_that_cannot_go_on_says_why() -> TestResult {
+        let (main, attributes) = line(2, &[(1, 1.0, &[9]), (2, 2.0, &[1])], 1)?;
+        let new = |deleted| {
+            let options = options(Euclidean, 1, 2);
+            DeleteStep::new(&main, options, ids(&[deleted]), ids(&[]))
+        };
+        let (no_record, linkers) = new(9)?;
+        let (other, _) = new(1)?;
+        let none = Linkers {
+            starts: vec![0],
+            ids: vec![],
+        };
+        for (step, linkers, why) in [
+            (no_record, linkers, WriteError::NoRecord(9)),
+            (other, none, WriteError::OtherLinkers(1)),
+        ] {
+            let (sender, receiver) = channel();
+            let done = move |next: Result<_, _>| _ = sender.send(next.err());
+            let (spawn, main) = (test_spawn(1), Arc::new(main.clone()));
+            step.run(linkers, &spawn, main, attributes.clone(), CHUNK, done);
+            let error = receiver.recv_timeout(Duration::from_secs(60));
+            assert_eq!(error, Ok(Some(why)));
+        }
+        Ok(())
+    }
+
+    /// 1 has no vector, yet a table no step makes gives it both links of the deleted 9: its list of
+    /// 4 has room for 3, and cannot be pruned.
+    #[test]
+    fn a_full_list_with_no_vector_is_refused() -> TestResult {
+        let lists: [(u64, f32, &[u64]); 6] = [
+            (1, 1.0, &[2, 3, 9]),
+            (2, 2.0, &[]),
+            (3, 3.0, &[]),
+            (4, 4.0, &[]),
+            (5, 5.0, &[]),
+            (9, 9.0, &[4, 5]),
+        ];
+        let (main, mut attributes) = line(1, &lists, 1)?;
+        attributes.remove_all(&ids(&[1]));
+        let options = options(Euclidean, 1, 1);
+        let (step, _) = DeleteStep::new(&main, options, ids(&[9]), ids(&[]))?;
+        let joins = Joins {
+            counts: [1, 1].into(),
+            linkers: [1, 1].into(),
+        };
+        let lists = step.lists(&[joins], &main, &attributes, &[1]);
+        assert_eq!(lists, Err(WriteError::NoVector(1)));
+        Ok(())
     }
 
     fn random_vector(
@@ -716,7 +800,7 @@ mod tests {
     /// at once, the step makes the reference's main'. A fifth of a 3,000-record main is deleted and
     /// 3% of the rest is newer; in both, even ids get new vectors and odd ones lose theirs.
     #[test]
-    fn chunks_and_threads_change_nothing() {
+    fn chunks_and_threads_change_nothing() -> TestResult {
         let pools = [1, 2, 4].map(test_spawn);
         for (m, metric) in [(4, Euclidean), (8, Cosine)] {
             let mut rng = StdRng::seed_from_u64(m as u64);
@@ -726,9 +810,10 @@ mod tests {
                 .collect();
             let mut attributes = AttributeStore::new();
             set_vectors(&mut attributes, &vectors);
-            let mut writer = GraphWriter::over_main(VectorSearchGraph::new(m as u64), options, &[]);
+            let mut writer =
+                GraphWriter::over_main(VectorSearchGraph::new(m as u64), options, &[])?;
             for id in 0..3_000 {
-                writer.insert(&attributes, id);
+                writer.insert(&attributes, id)?;
             }
             let main = writer.into_graph();
             // Ids past main's are P's new records.
@@ -749,15 +834,16 @@ mod tests {
                 set_vectors(&mut attributes, &new);
                 attributes.remove_all(&gone.into_iter().collect());
             }
-            let expected = reference(&main, &attributes, options, &deleted, &newer);
+            let expected = reference(&main, &attributes, options, &deleted, &newer)?;
             check(&main, &expected, &deleted, &newer);
             for spawn in &pools {
                 for chunk in [1, 7, 40, CHUNK, usize::MAX] {
-                    let next = run(spawn, &main, &attributes, options, &deleted, &newer, chunk);
+                    let next = run(spawn, &main, &attributes, options, &deleted, &newer, chunk)?;
                     assert_eq!(shape(&next), shape(&expected), "M {m}, chunk {chunk}");
                 }
             }
         }
+        Ok(())
     }
 
     /// Target 4: the step's peak live bytes over its start (the allocator's high-water mark), at 1M
@@ -765,7 +851,7 @@ mod tests {
     /// 32 links over 128-float vectors, M 16. Run with `--ignored --nocapture`, in release.
     #[test]
     #[ignore = "a measurement: about 2 GB and a minute"]
-    fn peak_bytes_at_1m_with_5_percent_deleted() {
+    fn peak_bytes_at_1m_with_5_percent_deleted() -> TestResult {
         const RECORDS: u64 = 1_000_000;
         const DIMENSION: usize = 128;
         let mut rng = StdRng::seed_from_u64(4);
@@ -786,9 +872,9 @@ mod tests {
                     links.push(link);
                 }
             }
-            main.insert_record(id, &links);
+            main.insert_record(id, &links)?;
         }
-        main.set_entry_point(0);
+        main.set_entry_point(0)?;
         let deleted: RoaringTreemap = (0..RECORDS)
             .filter(|_| rng.random_range(0..20) == 0)
             .collect();
@@ -798,19 +884,20 @@ mod tests {
             let started = Instant::now();
             let count = counting_allocator::start();
             let (step, linkers) =
-                DeleteStep::new(&main, options, deleted.clone(), RoaringTreemap::new());
+                DeleteStep::new(&main, options, deleted.clone(), RoaringTreemap::new())?;
             let (after_scan, scan_peak) = (count.live_bytes(), count.peak_bytes());
             let joins = step.joins(&linkers, &main, &attributes, 0..step.dead.len());
+            let joins = joins?;
             let table = count.live_bytes() - after_scan;
             drop(linkers);
-            let mut next = step.start(&main);
+            let mut next = step.start(&main)?;
             let (mut chunk_peak, affected) = (0, step.affected.len());
             for owners in &step.affected.iter().chunks(chunk) {
                 let before = count.live_bytes();
                 let owners: Vec<u64> = owners.collect();
-                let lists = step.lists(&joins, &main, &attributes, &owners);
+                let lists = step.lists(&joins, &main, &attributes, &owners)?;
                 chunk_peak = chunk_peak.max(count.live_bytes() - before);
-                next.set_lists(&owners, lists);
+                next.set_lists(&owners, lists.into_iter().map(Ok))?;
             }
             let (end, peak) = (count.live_bytes(), count.peak_bytes());
             drop((joins, step));
@@ -836,5 +923,6 @@ mod tests {
             fingerprints[0] == fingerprints[1],
             "chunked and unchunked main' differ"
         );
+        Ok(())
     }
 }
