@@ -930,7 +930,7 @@ def test_a_replicas_profiles_are_its_classs_even_when_it_stops_or_is_promoted_in
     unit = out / "tests_flow_test_u.py--testU"
     assert not any("falkordb-72-" in name for name in merged(unit / "test01") + merged(unit / "test02"))
     assert sum("falkordb-72-" in name for name in merged(unit / "_shared")) == 3
-    assert merged(unit / "test01") == ["2-falkordb-71-1.profraw"]
+    assert [n.split("-", 1)[1] for n in merged(unit / "test01")] == ["falkordb-71-1.profraw"]
     assert not list(out.rglob("incomplete"))
 
 

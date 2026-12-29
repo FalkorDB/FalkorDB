@@ -119,7 +119,7 @@ def _file(profile_dir, folder, shared):
     `shared`, the class's shared part, for a server that refused the dump;
     each folder's batch merged into one sparse .profdata. Returns the pids that
     wrote them."""
-    paths = glob.glob(os.path.join(profile_dir, "*.profraw"))
+    paths = sorted(glob.glob(os.path.join(profile_dir, "*.profraw")))  # the same batches on any system
     pids = {_pid(p) for p in paths} - {None}
     _filed.update(pids)
     batches = {}
