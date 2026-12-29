@@ -64,7 +64,7 @@ structure Version where
   prop : EntityId → Option Val
   index : Option Index
 
--- RUST graph/src/index/falkordb/vector/version.rs `refuses` [CONDITIONAL] refuses_zero, refuses_defaults; which values the released engine refuses is measured, not proved: tested by create_refuses_what_the_released_engine_does and tests/flow/test_index_create.py's test29_vector_option_limits
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexOptions::is_refused` [CONDITIONAL] refuses_zero, refuses_defaults; which values the released engine refuses is measured, not proved: tested by create_refuses_what_the_released_engine_does and tests/flow/test_index_create.py's test29_vector_option_limits
 def refuses (g : Given) : Bool :=
   decide (0 < g.dim) &&
     (g.m.getD 16 == 1 || decide (32767 < g.m.getD 16) || g.dim * 4 % 2 ^ 64 == 0)
@@ -91,7 +91,7 @@ def heldFrom (decided : EntityId → Bool) : List Listed → List EntityId
     g.ids.filter (fun x => !decided x && g.graph.toGraph.entry x == some .record) ++
       heldFrom (fun x => decided x || (g.graph.toGraph.entry x).isSome) gs
 
--- RUST graph/src/index/falkordb/vector/version.rs `entry_count` [MODELLED] g.ids.length: `Listed.once` and `Listed.complete` say that each id with an entry counts once, a record its own graph's tombstone hides included; tested by held_ids_and_the_counts_follow_the_newest_entry
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::entry_count` [MODELLED] g.ids.length: `Listed.once` and `Listed.complete` say that each id with an entry counts once, a record its own graph's tombstone hides included; tested by held_ids_and_the_counts_follow_the_newest_entry and entries_count_each_id_once
 def Listed.hasEntry (g : Listed) : Bool := !g.ids.isEmpty
 
 /-- The graphs a query searches, newest first. -/

@@ -74,7 +74,7 @@ def insertLive (c : FoldChoice) (p : Stored) (ids : EntityId → Bool) : Stored 
     tombstones := fun x => if ids x then false else p.tombstones x
     entryPoint := c.entryPoint p }
 
--- RUST graph/src/index/falkordb/vector/fold.rs `fold` [CONDITIONAL] Fold.loops: loopsKeepMany (a prefix at once: `unfolded` reversed is `gs`, newest first), loopsKeep (one graph: #4319's FoldKeeps for the loops as they run), for any links, any open edits and any ids a newer graph decides, from P (hq); Fold.foldMany: foldManyKeeps (#4319's FoldManyKeeps as stated), and Fold.fold: foldKeeps (#4319's FoldKeeps as stated), over unbounded graphs; the sets that pick each id's newest entry in the prefix are not modelled, ht and hr state what they give, checked against the prefix's newest entry by a_fold_keeps_every_ids_newest_entry over random prefixes; nor are the sets that part the records a newer graph decides from the rest, recordStep's `decided`, whose writes as they are come first and change no list an insert reads; GraphWriter's rewriting (its open), insert and insert_as_is are Insert.lean's (their CONDITIONAL rows); VectorSearchGraph's edits are `Stored`'s; tested by a_fold_keeps_every_ids_newest_entry, a_fold_passes_over_what_a_newer_graph_of_the_same_commit_deleted, a_decided_record_keeps_the_links_p_has_for_it and entry_points_deleted_in_turn_leave_every_record_findable
+-- RUST graph/src/index/falkordb/vector/fold.rs `VectorSearchGraph::fold` [CONDITIONAL] Fold.loops: loopsKeepMany (a prefix at once: `unfolded` reversed is `gs`, newest first), loopsKeep (one graph: #4319's FoldKeeps for the loops as they run), for any links, any open edits and any ids a newer graph decides, from P (hq); Fold.foldMany: foldManyKeeps (#4319's FoldManyKeeps as stated), and Fold.fold: foldKeeps (#4319's FoldKeeps as stated), over unbounded graphs; the sets that pick each id's newest entry in the prefix are not modelled, ht and hr state what they give, checked against the prefix's newest entry by a_fold_keeps_every_ids_newest_entry over random prefixes; nor are the sets that part the records a newer graph decides from the rest, recordStep's `decided`, whose writes as they are come first and change no list an insert reads; GraphWriter's rewriting (its open), insert and insert_as_is are Insert.lean's (their CONDITIONAL rows); VectorSearchGraph's edits are `Stored`'s; tested by a_fold_keeps_every_ids_newest_entry, a_fold_passes_over_what_a_newer_graph_of_the_same_commit_deleted, a_decided_record_keeps_the_links_p_has_for_it and entry_points_deleted_in_turn_leave_every_record_findable
 def fold (c : FoldChoice) (p : Stored) (g : Graph) : Stored :=
   insertLive c (tombstoneAll p (isTombstone g)) (isRecord g)
 
@@ -226,7 +226,7 @@ inductive Seal where
 deriving DecidableEq
 
 /-- `mergerFree`: no merge running and no sealed P waiting. The time is in nanoseconds. -/
--- RUST graph/src/index/falkordb/vector/fold.rs `seal` [PROVEN] Fold.sealRule: seal_iff (sealed exactly when P holds an entry and a trigger holds), seal_building, seal_trigger; in Nat, `open * 50` cannot overflow, and the Rust's saturating_mul gives the same comparison; tested by each_seal_trigger_fires_at_its_boundary
+-- RUST graph/src/index/falkordb/vector/fold.rs `SealInputs::seal` [PROVEN] Fold.sealRule: seal_iff (sealed exactly when P holds an entry and a trigger holds), seal_building, seal_trigger; in Nat, `open * 50` cannot overflow, and the Rust's saturating_mul gives the same comparison; tested by each_seal_trigger_fires_at_its_boundary
 def sealRule (opened main : Nat) (mergerFree building : Bool) (idle : Nat) : Option Seal :=
   if building || opened == 0 then none
   else if mergerFree && 4096 ≤ opened && main ≤ opened * 50 then some .mergerFree
@@ -266,9 +266,5 @@ theorem seal_trigger (opened main idle : Nat) (mergerFree : Bool) (h : opened �
       else if 1000000000 ≤ idle then some .idle
       else none := by
   simp [sealRule, h, Bool.and_assoc]
-
-/-! ## Not covered -/
-
--- RUST graph/src/index/falkordb/vector/fold.rs `entries` [NOT COVERED] VectorSearchGraph's record and tombstone counters are not modelled; tested by entries_count_each_id_once
 
 end VectorIndex.Fold

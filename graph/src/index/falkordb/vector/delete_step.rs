@@ -271,17 +271,6 @@ impl DeleteStep {
         next
     }
 
-    /// Writes into `next` (main') the lists [`Self::lists`] gave for `owners`, in order.
-    fn set_lists(
-        next: &mut VectorSearchGraph,
-        owners: &[u64],
-        lists: impl IntoIterator<Item = Vec<u64>>,
-    ) {
-        for (&id, list) in owners.iter().zip(lists) {
-            next.set_links(id, &list);
-        }
-    }
-
     /// Runs the step on the build pool: side 2's choices for every dead record, then the affected
     /// lists `chunk` at a time, each chunk written into main' before the next starts. `done` gets
     /// main', on the thread of the last task. `attributes` is the store at the merge's version (a
@@ -318,6 +307,19 @@ impl DeleteStep {
             let next = run.step.start(&run.main);
             Run::chunk(run, Arc::new(joins), next, 0, done);
         });
+    }
+}
+
+impl VectorSearchGraph {
+    /// Writes into this graph, main', the lists [`DeleteStep::lists`] gave for `owners`, in order.
+    fn set_lists(
+        &mut self,
+        owners: &[u64],
+        lists: impl IntoIterator<Item = Vec<u64>>,
+    ) {
+        for (&id, list) in owners.iter().zip(lists) {
+            self.set_links(id, &list);
+        }
     }
 }
 
@@ -360,7 +362,7 @@ impl Run {
         };
         let spawn = Arc::clone(&run.spawn);
         fan_out(&spawn, owners.len(), lists, move |lists| {
-            DeleteStep::set_lists(&mut next, &owners, lists.into_iter().flatten());
+            next.set_lists(&owners, lists.into_iter().flatten());
             Self::chunk(run, joins, next, first + owners.len() as u64, done);
         });
     }
@@ -808,7 +810,7 @@ mod tests {
                 let owners: Vec<u64> = owners.collect();
                 let lists = step.lists(&joins, &main, &attributes, &owners);
                 chunk_peak = chunk_peak.max(count.live_bytes() - before);
-                DeleteStep::set_lists(&mut next, &owners, lists);
+                next.set_lists(&owners, lists);
             }
             let (end, peak) = (count.live_bytes(), count.peak_bytes());
             drop((joins, step));

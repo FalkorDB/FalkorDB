@@ -1073,8 +1073,8 @@ mod tests {
         }
     }
 
-    /// [`VectorSearchGraph::expanded`] is every id the search expands: the closest L live ones among
-    /// them, each once, each at the kernel's distance.
+    /// [`VectorSearchGraph::expanded`] is every id the search expands: the closest L live ones
+    /// among them, each once, each at the kernel's distance.
     #[test]
     fn the_expanded_ids_hold_the_closest_found() {
         let version = version_with_deletes(9, 8, integer_vector);

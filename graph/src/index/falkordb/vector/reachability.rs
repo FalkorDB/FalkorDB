@@ -81,8 +81,8 @@ impl GraphWriter {
         };
         let mut walk = Walk::new(self, entry_point);
         let unmarked = &walk.live - &walk.marked;
-        // First those no live record links to: each needs a link anyway, and may lead to others. Then
-        // the closed groups.
+        // First those no live record links to: each needs a link anyway, and may lead to others.
+        // Then the closed groups.
         for only_stranded in [true, false] {
             for id in &unmarked {
                 if !walk.marked.contains(id) && (!only_stranded || self.is_stranded(id)) {

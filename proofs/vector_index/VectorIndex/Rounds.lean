@@ -158,7 +158,7 @@ theorem insertRound_entry (edits : Stored → List Edit) (g : Stored)
   rw [insertRound, applyAll_entry, writeAll_entry]
 
 -- RUST graph/src/index/falkordb/vector/rounds.rs `run_round` [CONDITIONAL] Rounds.schedule: schedule_flatten, schedule_bound; Rounds.gather: gather_eq, gather_order (the tasks' slots, read in task order, do not depend on the order the tasks finish in; that `rounds` takes each id's links from them is not modelled); Rounds.rounds: rounds_entry; tested by a_round_takes_at_most_2_percent_of_main and the_lists_do_not_depend_on_the_threads
--- RUST graph/src/index/falkordb/vector/rounds.rs `insert_pending` [CONDITIONAL] Rounds.rounds: rounds_entry (P's live ids that no newer graph decides, which main' holds none of, become records, and no other id's entry changes); the decided ones go in first through `insert_as_is`, Insert.lean's row; tested by the_lists_do_not_depend_on_the_threads and a_merge_passes_over_the_ids_a_newer_graph_decides
+-- RUST graph/src/index/falkordb/vector/rounds.rs `GraphWriter::insert_pending` [CONDITIONAL] Rounds.rounds: rounds_entry (P's live ids that no newer graph decides, which main' holds none of, become records, and no other id's entry changes); the decided ones go in first through `insert_as_is`, Insert.lean's row; tested by the_lists_do_not_depend_on_the_threads and a_merge_passes_over_the_ids_a_newer_graph_decides
 /-- The rounds over main': a round's links are `choose`'s, from the graph before the round. -/
 def rounds (choose : Stored → EntityId → List EntityId) (edits : Stored → List Edit) :
     Stored → List (List EntityId) → Stored
@@ -178,7 +178,7 @@ theorem rounds_entry (choose : Stored → EntityId → List EntityId) (edits : S
     by_cases hr : y ∈ rest.flatten <;> by_cases hi : y ∈ r <;> simp [hr, hi]
 
 -- RUST graph/src/index/falkordb/vector/rounds.rs `build` [CONDITIONAL] Rounds.build_entry: from an empty graph, exactly the ids given with a valid vector are records, whatever links are chosen; VectorSearchGraph's edits are `Stored`'s; tested by an_id_with_no_valid_vector_is_left_out
--- RUST graph/src/index/falkordb/vector/rounds.rs `retain_valid_vectors` [CONDITIONAL] Rounds.build_entry's hypothesis `h`: it keeps exactly the ids given that have a valid vector; tested by an_id_with_no_valid_vector_is_left_out
+-- RUST graph/src/index/falkordb/vector/rounds.rs `WriteOptions::retain_valid_vectors` [CONDITIONAL] Rounds.build_entry's hypothesis `h`: it keeps exactly the ids given that have a valid vector; tested by an_id_with_no_valid_vector_is_left_out
 -- RUST graph/src/index/falkordb/vector/rounds.rs `insert_order` [CONDITIONAL] Rounds.build_entry's hypothesis `h`: a sort, which keeps the ids it gets, a set's, each once; that it sorts them by `order_key` is not modelled; tested by ids_given_cluster_by_cluster_recall_as_well_as_dealt_ids
 /-- L1's part for the CREATE build: main holds exactly the ids given that have a valid vector. -/
 theorem build_entry (choose : Stored → EntityId → List EntityId) (edits : Stored → List Edit)

@@ -182,10 +182,10 @@ The links a write picks, which the claim does not depend on. Each row names the 
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::linkers` [NOT COVERED] the in-links are not modelled; compared with a recount by an_id_is_what_its_last_write_made_it and the_same_writes_give_the_same_lists, whose rewriting writer lists half the ids
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::graph` [NOT COVERED] a field read; every test reads through it
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::into_graph` [NOT COVERED] a field moved out
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::is_live` [NOT COVERED] `is_live_in` over the writer's graph and newer graphs
--- RUST graph/src/index/falkordb/vector/insert.rs `is_live_in` [NOT COVERED] `VectorSearchGraph::entry` is a record and no newer graph has an entry; tested by an_id_is_what_its_last_write_made_it and ids_a_newer_graph_decides_are_passed_and_never_read
--- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::live_ids` [NOT COVERED] `live_ids_in` over the writer's graph and newer graphs
--- RUST graph/src/index/falkordb/vector/insert.rs `live_ids_in` [NOT COVERED] an iterator over the records `is_live_in` keeps, borrowing the graphs alone so the open counts in-links as it reads; tested by the_entry_point_moves_to_the_middle_and_the_old_one_stays_findable and a_counting_writer_opens_without_listing_the_live_ids
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::is_live` [NOT COVERED] `VectorSearchGraph::is_live` over the writer's graph and newer graphs
+-- RUST graph/src/index/falkordb/vector/insert.rs `VectorSearchGraph::is_live` [NOT COVERED] `VectorSearchGraph::entry` is a record and no newer graph has an entry; tested by an_id_is_what_its_last_write_made_it and ids_a_newer_graph_decides_are_passed_and_never_read
+-- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::live_ids` [NOT COVERED] `VectorSearchGraph::live_ids` over the writer's graph and newer graphs
+-- RUST graph/src/index/falkordb/vector/insert.rs `VectorSearchGraph::live_ids` [NOT COVERED] an iterator over the records `VectorSearchGraph::is_live` keeps, borrowing the graphs alone so the open counts in-links as it reads; tested by the_entry_point_moves_to_the_middle_and_the_old_one_stays_findable and a_counting_writer_opens_without_listing_the_live_ids
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::iter_links` [NOT COVERED] an iterator over the stored list; every test of the walk reads through it
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::links` [NOT COVERED] a copy of the stored list; tested by an_id_is_what_its_last_write_made_it
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::list` [NOT COVERED] as GraphWriter::links, on the stack; tested by an_id_is_what_its_last_write_made_it and an_insert_allocates_only_for_what_is_kept

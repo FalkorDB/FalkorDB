@@ -64,8 +64,8 @@ impl VectorSearchGraph {
             ..options
         };
         // Each id's newest entry among `unfolded`, newest graph first, as sets. A tombstone hides a
-        // record of its own graph. One set of records a graph, the newest first, as the oldest graph's
-        // records go in first.
+        // record of its own graph. One set of records a graph, the newest first, as the oldest
+        // graph's records go in first.
         let mut met = RoaringTreemap::new();
         let mut tombstones = RoaringTreemap::new();
         let mut records: Vec<RoaringTreemap> = Vec::with_capacity(unfolded.len());

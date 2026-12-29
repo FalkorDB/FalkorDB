@@ -624,7 +624,8 @@ mod tests {
         }
     }
 
-    /// [`GraphWriter::insert_pending`] with every task on this thread, whose allocations a count sees.
+    /// [`GraphWriter::insert_pending`] with every task on this thread, whose allocations a count
+    /// sees.
     fn merge_here(
         main: GraphWriter,
         pending: VectorSearchGraph,
