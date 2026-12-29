@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "check": "soak-s11",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); 1 pass/fail check(s) broken on the candidate: s11 CLIENT KILLed query is cancelled (CPU idle within 5s of the kill) (baseline too: yes, #4051)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:4db8fb672e135a607532048a85600ff476c5a1282b11f172af49fea20f56b0e9",
+    "commit": "a4614c04e1fed116b6cdcb16a9efe51b00d01e60",
+    "label": "main@a4614c0"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:cb5d1343400c7f1e1241e62f9c7c77a44ed7e7b5a142fd31cee3adbb648c4f7f",
+    "commit": "7e1ebd3cad02d110a27dd6d2d197a9bef347f0c9",
+    "label": "6.4.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-29T00:34:13Z",
+  "finished": "2026-12-29T01:07:12Z",
+  "findings": [
+    {
+      "name": "s11 CLIENT KILLed query is cancelled (CPU idle within 5s of the kill)",
+      "metric": "invariant",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [
+    {
+      "name": "s11 CLIENT KILLed query is cancelled (CPU idle within 5s of the kill)",
+      "baseline_too": true,
+      "issue": 4051,
+      "introduced": false
+    }
+  ],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s11_client_chaos",
+    "raw/servers.json"
+  ]
+}
