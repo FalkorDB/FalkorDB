@@ -434,12 +434,14 @@ theorem indexBuildRead_spec (en : Option EN) (r : Nat) :
     | building n w => simp [EN.buildingRead, hs]
 
 /-- `IndexEntry<VectorIndexVersion>` as the builder reads it (#4544): its generation, whether it is
-    `Building` (its cursor is `()`) and the `read` of `BuildState::Building { read, .. }`. The vector
+    `Building`, the `read` of `BuildState::Building { read, .. }`, and its
+    commit count, which each batch's publish raises (#4321). The vector
     index's graphs are proofs/vector_index. -/
 structure VEN where
   generation : Nat
   building : Bool
   read : Nat
+  commits : Nat := 0
 
 /-- `Building { read, .. }` gives `Some(read)`, `Ready` gives `None`. -/
 def VEN.buildingRead (v : VEN) : Option Nat := if v.building then some v.read else none
@@ -978,7 +980,7 @@ theorem columnNames_mem (x : FalkorDbIndex) (e : EntityType) (k : IndexKey) :
     (e, k) ∈ x.columnNames ↔ k ∈ (x.columns e).map (·.1) := by
   cases e <;> simp [FalkorDbIndex.columnNames, List.mem_flatMap, List.mem_map]
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::rebase_onto_indexer_batches` [PROVEN] Rebase.rebaseAll: rebaseAll_keys, rebaseAll_entry (each column slot is its own, or rebase_index's with the published copy)
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::rebase_onto_indexer_batches` [PROVEN] Rebase.rebaseAll: rebaseAll_keys, rebaseAll_entry (each column slot is its own, or rebase_index's with the published copy); #4321 a vector index: VEN.rebase, vectorRebase_built (one built since stays built), vectorRebase_other (one that is another generation, or that no job published, keeps the fork's)
 /-- `Graph::rebase_onto_indexer_batches` (`versioned.rs`): `rebase_index` on every column of the fork;
     `pub k` is the published version's entry under `k`. A column with no published counterpart, or one no batch
     moved on, keeps the fork's entry. -/
@@ -999,9 +1001,27 @@ theorem rebaseAll_entry (fork : List (IndexKey × EN)) (pub : IndexKey → Optio
   unfold rebaseAll
   exact List.mem_map.2 ⟨(k, e), h, rfl⟩
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::overtaken_by_indexer_batches` [PROVEN] Rebase.overtakenAny: overtakenAny_iff (a batch published since and a column overtaken), overtakenAny_no_batch
+/-- `rebase_index` on a vector index (#4321): overtaken, as for a column, it becomes the published
+    copy, since `writer_rebase` re-applies nothing: no write reaches a vector index before #4324. -/
+def VEN.rebase (ours : VEN) : Option VEN → VEN
+  | none => ours
+  | some t =>
+    if ours.building && t.generation == ours.generation && t.commits != ours.commits then t else ours
+
+/-- A build published since the fork was made: the fork takes the built index. -/
+theorem vectorRebase_built (ours t : VEN) (hb : ours.building = true)
+    (hg : t.generation = ours.generation) (hc : t.commits = ours.commits + 1) :
+    ours.rebase (some t) = t := by
+  simp [VEN.rebase, hb, hg, hc]
+
+/-- Another index under the name, or one no job published on: the fork's copy stays. -/
+theorem vectorRebase_other (ours t : VEN)
+    (h : t.generation ≠ ours.generation ∨ t.commits = ours.commits) : ours.rebase (some t) = ours := by
+  rcases h with h | h <;> simp [VEN.rebase, h]
+
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::overtaken_by_indexer_batches` [PROVEN] Rebase.overtakenAny: overtakenAny_iff (a batch published since and an index overtaken; `cols` is each column's answer and, since #4321, each vector index's), overtakenAny_no_batch
 /-- `Graph::overtaken_by_indexer_batches` (`versioned.rs`): a batch was published since this version
-    was made (`batch_published_since`) and one of its columns was overtaken. The batch count gate is the cheap
+    was made (`batch_published_since`) and one of its columns or vector indexes was overtaken. The batch count gate is the cheap
     test every escalating write pays. -/
 def overtakenAny (batchPublished : Bool) (cols : List Bool) : Bool := batchPublished && cols.any id
 

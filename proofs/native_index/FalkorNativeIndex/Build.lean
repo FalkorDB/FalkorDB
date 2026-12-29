@@ -84,7 +84,7 @@ theorem foldPush_array (col : IndexColumn) (attrOf : Nat → Option Value) (ids 
 /-- The node ids `lm.iter(from, u64::MAX)` yields: rows from `from` on, ascending. -/
 def nodesFrom (lm : List Nat) (from_ : Nat) : List Nat := lm.filter (fun n => decide (from_ ≤ n))
 
--- RUST graph/src/index/falkordb/graph_writes.rs `scan_nodes` [PROVEN] scanNodes: scanNodes_tuples, scanNodes_missing, scanNodes_below_cursor (read nodes = those that precede the returned cursor), scanNodes_all
+-- RUST graph/src/index/falkordb/graph_writes.rs `scan_nodes` [PROVEN] scanNodes, `visit` being the column's push (`pushAttr`), after `scan`'s lookup of the attribute: scanNodes_tuples, scanNodes_missing, scanNodes_below_cursor (read nodes = those that precede the returned cursor), scanNodes_all
 /-- `scan_nodes`: up to `budget` `label` nodes from node `from` on, their tuples appended to `out`
     (unsorted), and the node to resume from (`nodes.peek()`), or `none` when no `label` node is left
     (also when the label or attribute does not exist). -/
@@ -194,7 +194,7 @@ def skipP (fromSrc fromDst : Nat) (e : Nat × Nat × Nat) : Bool := decide (e.1 
 def skipEdges (t : List (Nat × Nat × Nat)) (fromSrc fromDst : Nat) : List (Nat × Nat × Nat) :=
   (t.filter (fun e => decide (fromSrc ≤ e.1))).dropWhile (skipP fromSrc fromDst)
 
--- RUST graph/src/index/falkordb/graph_writes.rs `scan_edges` [PROVEN] scanEdges/edgeLoop: edgeLoop_spec (prefix read, a multi-edge pair never split), scanEdges_below_cursor, scanEdges_missing, scanEdges_all, edgeLoop_all
+-- RUST graph/src/index/falkordb/graph_writes.rs `scan_edges` [PROVEN] scanEdges/edgeLoop, `visit` being the column's push (`pushAttr`), after `scan`'s lookup of the attribute: edgeLoop_spec (prefix read, a multi-edge pair never split), scanEdges_below_cursor, scanEdges_missing, scanEdges_all, edgeLoop_all
 /-- `scan_edges`: up to `budget` `label`-typed edges from pair `(from_src, from_dst)` on, in
     `(src, dst)` order, plus the rest of the pair the batch stops in; edges of `from_src` with a
     destination below `from_dst` are skipped (an earlier batch indexed them). Returns the pair to
@@ -395,8 +395,9 @@ theorem scanEdges_below_cursor (g : G) (label attr : String) (fromSrc fromDst bu
     rw [hr] at hein
     simpa using hein
 
-/-! ## `scan` and the batch (`graph_writes.rs`; `versioned.rs`: `indexer_prepare`, `prepare_batch`) -/
+/-! ## `scan` and the batch (`graph_writes.rs`; `versioned.rs`: `indexer_prepare_with`, `prepare_batch`) -/
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `scan_entities` [PROVEN] scan's match on the cursor's kind, before its sort: scan_kind (cursor kind kept); each kind is scan_nodes' or scan_edges' row. A vector index's batch visits with a push of the id (proofs/vector_index's insertBatch)
 -- RUST graph/src/index/falkordb/graph_writes.rs `scan` [PROVEN] scan: scan_sorted (sorted, unique), scan_kind (cursor kind kept), scan_all
 /-- `scan` (`graph_writes.rs`): the sorted, deduplicated tuples of one batch and the cursor
     where the next one resumes (`none`: the scan reached the end). -/
@@ -493,10 +494,10 @@ theorem indexerAdd_mem (ix : NumericIndex) (batch : EncodedTuples) (e : Nat) :
 /-- `IndexId` (`versioned.rs`). -/
 inductive IndexId where
   | column (e : EntityType) (k : IndexKey)
-  /-- A native vector index (#4544): built whole by its own job, never by an indexer batch. -/
+  /-- A native vector index (#4544), whose batches (#4321) are proofs/vector_index's `Build.lean`. -/
   | vector (e : EntityType) (k : IndexKey)
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::prepare_batch` [PROVEN] G.prepareBatch: prepareBatch_building (reads from the cursor, applies to the same version), prepareBatch_idle (gone / Ready: nothing changes, false)
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::prepare_batch` [PROVEN] G.prepareBatch, for a column, whose read never fails: prepareBatch_building (reads from the cursor, applies to the same version), prepareBatch_idle (gone / Ready: nothing changes, false)
 /-- `Graph::prepare_batch::<IndexColumn>` (`versioned.rs`): read the batch from the column's
     cursor, then apply it to the same version; `false` (nothing changed) if the column is gone or
     not `Building`. -/
@@ -511,15 +512,17 @@ def G.prepareBatch (g : G) (e : EntityType) (k : IndexKey) (budget : Nat) : G ×
       let a := g.idx.applyIndexerBatch e k r.1 r.2
       ({ g with idx := a.1 }, a.2)
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_prepare` [PROVEN] G.indexerPrepare: prepareBatch_building, prepareBatch_idle, indexerPrepare_vector (#4544: no batch for a vector index); #3566: returns Option<PreparedBatch> (for a column, Some iff it was Building = the bool before): Batch.V.applyBatch, fit_fresh
-/-- `Graph::indexer_prepare` (`versioned.rs`). -/
-def G.indexerPrepare (g : G) (id : IndexId) (budget : Nat) : G × Bool :=
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_prepare` [NOT COVERED] test-only: indexer_prepare_with on the caller's thread alone
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_prepare_with` [PROVEN] G.indexerPrepare: prepareBatch_building, prepareBatch_idle, indexerPrepare_vector (#4321: a vector index's batch leaves every column as it was); #3566: returns Option<PreparedBatch> (for a column, Some iff it was Building = the bool before): Batch.V.applyBatch, fit_fresh
+/-- `Graph::indexer_prepare_with` (`versioned.rs`). `vector` is whether a vector index gave a batch, and
+    its graphs are not in `G`: proofs/vector_index's `insertBatch` says what the batch makes. -/
+def G.indexerPrepare (g : G) (id : IndexId) (budget : Nat) (vector : Bool := false) : G × Bool :=
   match id with
   | .column e k => g.prepareBatch e k budget
-  | .vector _ _ => (g, false)
+  | .vector _ _ => (g, vector)
 
-/-- A vector index gets no indexer batch (`None`): nothing changes. -/
-theorem indexerPrepare_vector (g : G) (e : EntityType) (k : IndexKey) (budget : Nat) :
-    g.indexerPrepare (.vector e k) budget = (g, false) := rfl
+/-- A vector index's batch changes no column. -/
+theorem indexerPrepare_vector (g : G) (e : EntityType) (k : IndexKey) (budget : Nat) (vector : Bool) :
+    (g.indexerPrepare (.vector e k) budget vector).1 = g := rfl
 
 end NI

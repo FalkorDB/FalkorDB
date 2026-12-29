@@ -330,7 +330,7 @@ theorem buildingSince_iff (ours older : Option EN) (g : Nat) :
       by_cases hb : o.isBuilding = true <;> by_cases hg : t.generation = o.generation <;>
         simp [Option.filter, hb, hg] <;> omega
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::indexes_to_build_since` [PROVEN] Rows.lean indexesToBuildSince: mem_indexesToBuildSince, indexesToBuildSince_idle
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexes_to_build_since` [PROVEN] Rows.lean indexesToBuildSince, over the columns: mem_indexesToBuildSince, indexesToBuildSince_idle; and #4321 vectorIndexesToBuild, over the vector indexes: mem_vectorIndexesToBuild
 /-- `Graph::indexes_to_build_since` (`versioned.rs`): the indexes `ours` holds `Building` that `older`
     does not hold as the same index, with their generations. -/
 def indexesToBuildSince {α : Type} (names : List α) (ours older : α → Option EN) : List (α × Nat) :=
@@ -351,6 +351,39 @@ theorem indexesToBuildSince_idle {α : Type} (names : List α) (ours older : α 
   obtain ⟨_, hg⟩ := (mem_indexesToBuildSince names ours older n g).1 hm
   obtain ⟨o, ho, hb, _⟩ := (buildingSince_iff _ _ _).1 hg
   rw [h n o ho] at hb; cases hb
+
+/-- `Graph::building_since` on a vector index (`VEN`). -/
+def vectorBuildingSince (ours older : Option VEN) : Option Nat :=
+  (ours.filter (fun o => o.building && older.all (fun t => t.generation != o.generation))).map (·.generation)
+
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::vector_indexes_to_build` [PROVEN] Rows.lean vectorIndexesToBuild: mem_vectorIndexesToBuild; with no older version (a load), vectorIndexesToBuild_load
+/-- `Graph::vector_indexes_to_build` (`versioned.rs`): the vector indexes `ours` holds `Building` that
+    `older` does not hold as the same index, or every one of them with no `older`. -/
+def vectorIndexesToBuild {α : Type} (names : List α) (ours : α → Option VEN) (older : Option (α → Option VEN)) :
+    List (α × Nat) :=
+  names.filterMap (fun n => (vectorBuildingSince (ours n) (older.bind (· n))).map (fun g => (n, g)))
+
+theorem mem_vectorIndexesToBuild {α : Type} (names : List α) (ours : α → Option VEN)
+    (older : Option (α → Option VEN)) (n : α) (g : Nat) :
+    (n, g) ∈ vectorIndexesToBuild names ours older ↔ n ∈ names ∧
+      ∃ o, ours n = some o ∧ o.building = true ∧ o.generation = g ∧
+        ∀ t, older.bind (· n) = some t → t.generation ≠ g := by
+  simp only [vectorIndexesToBuild, vectorBuildingSince, List.mem_filterMap, Option.map_eq_some_iff,
+    Option.filter_eq_some_iff, Prod.mk.injEq]
+  constructor
+  · rintro ⟨m, hm, g', ⟨o, ⟨ho, hc⟩, rfl⟩, rfl, rfl⟩
+    simp only [Bool.and_eq_true, Option.all_eq_true, bne_iff_ne] at hc
+    exact ⟨hm, o, ho, hc.1, rfl, fun t ht => hc.2 t ht⟩
+  · rintro ⟨hn, o, ho, hb, rfl, h⟩
+    refine ⟨n, hn, _, ⟨o, ⟨ho, ?_⟩, rfl⟩, rfl, rfl⟩
+    simp only [Bool.and_eq_true, Option.all_eq_true, bne_iff_ne]
+    exact ⟨hb, fun t ht => h t ht⟩
+
+/-- A load hands over every vector index it holds `Building`. -/
+theorem vectorIndexesToBuild_load {α : Type} (names : List α) (ours : α → Option VEN) (n : α) (o : VEN)
+    (hn : n ∈ names) (ho : ours n = some o) (hb : o.building = true) :
+    (n, o.generation) ∈ vectorIndexesToBuild names ours none :=
+  (mem_vectorIndexesToBuild names ours none n _).2 ⟨hn, o, ho, hb, rfl, fun _ h => by simp at h⟩
 
 /-! ## The accessors of the managed index and the builder's sizing -/
 
