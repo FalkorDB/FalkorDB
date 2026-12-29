@@ -413,6 +413,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "clippy"
+          # A merge-queue ref's cache can only be restored by that same ref, so saving it
+          # only fills the repository's cache quota.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
@@ -455,6 +458,9 @@ jobs:
           # Not lint's: a cache restored on an exact key is not saved again, and lint also
           # checks the fuzz crates.
           shared-key: "vector-index-clippy"
+          # A merge-queue ref's cache can only be restored by that same ref, so saving it
+          # only fills the repository's cache quota.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - name: The root crate's feature turns on graph's
         # The module is built with the root crate's feature; a module built with only graph's
         # once left the root's part of a gated path out.
@@ -485,6 +491,9 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # A merge-queue ref's cache can only be restored by that same ref, so saving it
+          # only fills the repository's cache quota.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - name: Run code coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
