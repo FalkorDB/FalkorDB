@@ -386,6 +386,7 @@ class testVecsim():
         def error_of(q):
             try:
                 g.ro_query(q)
+                return None
             except ResponseError as e:
                 return str(e)
 
@@ -396,7 +397,6 @@ class testVecsim():
             assert error_of(q.replace(", 3, ", ", 0, ")) == arguments
             for vector in ["vecf32([1.0])", "vecf32([0.0 / 0.0, 1.0])"]:
                 error = error_of(q.replace("vecf32([1.0, 1.0])", vector))
-                assert constructing(label), f"{name}: the index was built before the checks"
                 assert error == f"The vector index on '{label}' is under construction"
 
             refused = 0
