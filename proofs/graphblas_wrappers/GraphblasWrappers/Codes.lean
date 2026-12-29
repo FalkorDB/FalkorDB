@@ -114,10 +114,10 @@ theorem hardened_eq_blob (i : Info) :
 `GrB_OUT_OF_MEMORY`, which is not attacker-reachable through the payload. The
 attacker-controlled decode of the five component vectors goes through
 `Vector::<bool>::decode` — the hardened, propagating path — so `Matrix::decode`
-does not add a code-assertion DoS beyond the container leak (see `Own`/report).
+does not add a code-assertion DoS.
 Its `GrB_Matrix_new(_, GrB_BOOL, 0, 0)` always satisfies the dimension bound. -/
 
--- RUST graph/src/graph/graphblas/matrix.rs `<Matrix<T> as Decode<19>>::decode` [PROVEN] Codes.matrix_decode_internal_new_ok; components read then check_structure then load (each Err propagates), matrixDecodeLoad_never_dies / matrixDecodeLoad_rejects; ContainerGuard frees on every exit: decode_readFail_no_leak, decode_loadFail_leaks; OPEN leak decode_ok_leaks_initial_components (FINDINGS; fix pending #3080)
+-- RUST graph/src/graph/graphblas/matrix.rs `<Matrix<T> as Decode<19>>::decode` [PROVEN] Codes.matrix_decode_internal_new_ok; components read then check_structure then load (each Err propagates), matrixDecodeLoad_never_dies / matrixDecodeLoad_rejects; load_into frees each slot's initial vector and ContainerGuard frees the rest on every exit: decode_readFail_no_leak, decode_no_leak, decode_no_double_free
 /-- The internal `GrB_Matrix_new(_, _, 0, 0)` in `Matrix::decode` always
 succeeds on the dimension check (`0 ≤ GB_NMAX`), so its `assert_eq!` is not
 payload-reachable. -/
@@ -165,9 +165,10 @@ theorem headerOk_accepts (f o r c d : Nat) (hf : f = 1 ∨ f = 2) (ho : o = 0 �
 
 `GxB_Container_new` allocates the container and five empty component vectors
 (`GxB_Container_new_arena.c`: `p, h, b, i, x`). `decode` reads the five payload components
-(pure Rust), checks the structure, then `load`s each into a fresh vector and stores it over its
-slot. `ContainerGuard` frees the container and whatever its slots hold on every exit. Nothing
-frees the vector a slot held before the store. -/
+(pure Rust), checks the structure, then `Component::load_into` loads each into a fresh vector
+and swaps it with its slot: the slot gets the loaded vector, and the `Vector` dropped at the end
+of `load_into` frees the empty one the slot held. A failed `load` leaves the slot untouched.
+`ContainerGuard` frees the container and whatever its slots hold on every exit. -/
 
 inductive Blk where
   | cont
@@ -193,26 +194,48 @@ def DecodeExit.stored : DecodeExit → Nat
 def allocated (e : DecodeExit) : List Blk :=
   .cont :: ((List.range 5).map .init ++ (List.range e.stored).map .loaded)
 
--- RUST graph/src/graph/graphblas/matrix.rs `<ContainerGuard as Drop>::drop` [PROVEN] Codes.freedByGuard/leaked (GxB_Container_free on every exit of decode): decode_readFail_no_leak, decode_loadFail_leaks, decode_ok_leaks_initial_components
+-- RUST graph/src/graph/graphblas/vector.rs `Component::load_into` [PROVEN] Codes.freedByLoadInto (swap loaded vector into the slot; dropping the swapped-out `Vector` frees the slot's previous vector; Err leaves the slot as is): decode_no_leak, decode_no_double_free
+/-- `load_into` on the first `stored` slots: each frees the empty vector it swapped out. -/
+def freedByLoadInto (e : DecodeExit) : List Blk :=
+  (List.range e.stored).map .init
+
+-- RUST graph/src/graph/graphblas/matrix.rs `<ContainerGuard as Drop>::drop` [PROVEN] Codes.freedByGuard/leaked (GxB_Container_free on every exit of decode): decode_readFail_no_leak, decode_no_leak, decode_no_double_free
 /-- The guard's `GxB_Container_free`: the container and its five slots. -/
 def freedByGuard (e : DecodeExit) : List Blk :=
   .cont :: (List.range 5).map fun j => if j < e.stored then .loaded j else .init j
 
-def leaked (e : DecodeExit) : List Blk := (allocated e).filter fun b => b ∉ freedByGuard e
+def freed (e : DecodeExit) : List Blk := freedByLoadInto e ++ freedByGuard e
 
-/-- #3643 fixes the early error paths: a payload refused before any `load` leaks nothing
-(before, the container and every vector decoded so far leaked). -/
+def leaked (e : DecodeExit) : List Blk := (allocated e).filter fun b => b ∉ freed e
+
+/-- A payload refused before any `load` leaks nothing. -/
 theorem decode_readFail_no_leak : leaked .readFail = [] := by decide
 
-/-- Still open: each store overwrites the empty vector `GxB_Container_new` put in the slot,
-so a successful decode leaks those five (and a refused container the same five). -/
-theorem decode_ok_leaks_initial_components :
-    leaked .ok = [.init 0, .init 1, .init 2, .init 3, .init 4] ∧
-    leaked .containerRefused = leaked .ok := by decide
+private theorem stored_le (e : DecodeExit) : e.stored ≤ 5 := by
+  cases e <;> simp [DecodeExit.stored, Nat.min_le_right]
 
-/-- A failing `k`-th `load` leaks the initial vectors of the `k` slots already overwritten. -/
-theorem decode_loadFail_leaks :
-    leaked (.loadFail 0) = [] ∧ leaked (.loadFail 2) = [.init 0, .init 1] ∧
-    leaked (.loadFail 4) = [.init 0, .init 1, .init 2, .init 3] := by decide
+/-- **No leak on any exit.** Every block `decode` allocates (the container, the five empty
+vectors `GxB_Container_new` made, every loaded vector) is freed: on success, on a refused
+container, and whichever `load` fails. -/
+theorem decode_no_leak (e : DecodeExit) : leaked e = [] := by
+  have hs := stored_le e
+  simp only [leaked, List.filter_eq_nil_iff, decide_eq_true_eq, Classical.not_not]
+  intro b hb
+  simp only [allocated, List.mem_cons, List.mem_append, List.mem_map, List.mem_range] at hb
+  simp only [freed, freedByLoadInto, freedByGuard, List.mem_append, List.mem_cons,
+    List.mem_map, List.mem_range]
+  rcases hb with rfl | ⟨k, hk, rfl⟩ | ⟨k, hk, rfl⟩
+  · exact .inr (.inl rfl)
+  · by_cases h : k < e.stored
+    · exact .inl ⟨k, h, rfl⟩
+    · exact .inr (.inr ⟨k, hk, by simp [h]⟩)
+  · exact .inr (.inr ⟨k, by omega, by simp [hk]⟩)
+
+/-- **No double free.** `load_into` and the guard free disjoint blocks, each once. -/
+theorem decode_no_double_free (e : DecodeExit) : (freed e).Nodup := by
+  have key : ∀ n, n < 6 → ((List.range n).map Blk.init ++
+      (Blk.cont :: (List.range 5).map fun j => if j < n then Blk.loaded j else Blk.init j)).Nodup := by
+    decide
+  exact key e.stored (Nat.lt_succ_of_le (stored_le e))
 
 end GBW

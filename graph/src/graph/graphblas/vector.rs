@@ -643,7 +643,19 @@ impl Component {
         &self.type_name[..self.type_name.len() - 1]
     }
 
-    pub(super) fn load(self) -> Result<Vector<bool>, String> {
+    /// Load the component into `slot`, a vector field of a `GxB_Container`.
+    /// `GxB_Container_new` fills every such field with an empty vector, which
+    /// this swaps out and frees.
+    pub(super) fn load_into(
+        self,
+        slot: &mut GrB_Vector,
+    ) -> Result<(), String> {
+        let mut vector = self.load()?;
+        std::mem::swap(&mut vector.v, slot);
+        Ok(())
+    }
+
+    fn load(self) -> Result<Vector<bool>, String> {
         let Self {
             arr_data,
             type_name,

@@ -97,7 +97,6 @@ A bug is **confirmed** only if a repro against the real Rust shows it, and it is
 - Unconfirmed (model only): the RDB loader takes the adjacency matrix, label matrices and `node_labels_matrix` from the file (`decoder/mod.rs:284,305,315-318`; `Graph::restore`, `graph.rs:888`; `rebuild_derived_matrices`, `graph.rs:1006`, rebuilds only the tensors' backward matrices) without checking them against the relation tensors, so a corrupt RDB can break the invariants `first_node_with_relationships` (`AdjExact`, proven for every graph the mutators build, graph_queries `Built_inv`) and the constraint checks' completeness (`ScanCovers`) rely on. C also loads them from the file (not re-checked).
 - **GraphBLAS / matrices**:
   - unconfirmed follow-up to #3033: `Tensor::decode` still accepts a multi-edge pair with exactly one id, or one edge id under two pairs (`edge_count` stays consistent; `PairPlan` assumes >= 2 ids);
-  - `Matrix::decode` leaks the 5 empty component vectors `GxB_Container_new` allocated, on every successful decode: it stores the loaded vectors over them without freeing them (#3643 fixed the error paths only; Lean `Codes.decode_ok_leaks_initial_components`; fix pending in #3080 (open));
 - **#2898**: the `versioned_matrix::Iter` lifetime (needs a design choice; no PR). Latent: `vector::Iter` can outlive its vector (the same class).
 - A duplicate roaring high key in an IdList bitmap: roaring-rs keeps the last partition, and CRoaring may keep the first (unconfirmed).
 
