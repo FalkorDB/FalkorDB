@@ -304,41 +304,50 @@ impl DeleteStep {
         attributes: AttributeStore,
         chunk: usize,
     ) -> Result<VectorSearchGraph, WriteError> {
-        let (dead, affected) = (self.dead.len(), take(&mut self.affected));
-        let state = (self, linkers, main, attributes);
-        let joins_per_task = fan_out(spawn, state, dead, |state, range| {
-            let (step, linkers, main, attributes) = state;
-            step.joins(linkers, main, attributes, range)
+        let dead = self.dead.len();
+        let affected = take(&mut self.affected);
+
+        let pass = FirstPass {
+            step: self,
+            linkers,
+            main,
+            attributes,
+        };
+        let done = fan_out(spawn, pass, dead, |pass, range| {
+            pass.step
+                .joins(&pass.linkers, &pass.main, &pass.attributes, range)
         });
-        let ((step, _, main, attributes), joins_per_task) =
-            joins_per_task.ok_or(WriteError::TaskLost)?;
+        let (pass, joins_per_task) = done.ok_or(WriteError::TaskLost)?;
+        // The second pass does not read them.
+        drop(pass.linkers);
         let mut joins = Vec::with_capacity(dead);
         for task in joins_per_task {
             joins.extend(task?);
         }
-        let mut next = step.start(&main)?;
-        let mut run = Run {
-            step,
+
+        let mut next = pass.step.start(&pass.main)?;
+        let mut pass = SecondPass {
+            step: pass.step,
             joins,
-            main,
-            attributes,
+            main: pass.main,
+            attributes: pass.attributes,
             owners: Vec::new(),
         };
         let mut affected = affected.into_iter();
         loop {
-            run.owners = affected.by_ref().take(chunk.max(1)).collect();
-            let owners = run.owners.len();
+            pass.owners = affected.by_ref().take(chunk.max(1)).collect();
+            let owners = pass.owners.len();
             if owners == 0 {
                 return Ok(next);
             }
-            let lists = fan_out(spawn, run, owners, |run, range| {
-                let owners = &run.owners[range];
-                run.step
-                    .lists(&run.joins, &run.main, &run.attributes, owners)
+            let done = fan_out(spawn, pass, owners, |pass, range| {
+                let owners = &pass.owners[range];
+                pass.step
+                    .lists(&pass.joins, &pass.main, &pass.attributes, owners)
             });
-            let (after, lists) = lists.ok_or(WriteError::TaskLost)?;
-            run = after;
-            next.set_lists(&run.owners, lists.into_iter().flatten_ok())?;
+            let (after, lists_per_task) = done.ok_or(WriteError::TaskLost)?;
+            pass = after;
+            next.set_lists(&pass.owners, lists_per_task.into_iter().flatten_ok())?;
         }
     }
 }
@@ -357,8 +366,16 @@ impl VectorSearchGraph {
     }
 }
 
+/// What the first pass's tasks read.
+struct FirstPass {
+    step: DeleteStep,
+    linkers: Linkers,
+    main: Arc<VectorSearchGraph>,
+    attributes: AttributeStore,
+}
+
 /// What the second pass's tasks read.
-struct Run {
+struct SecondPass {
     step: DeleteStep,
     /// Every dead record's side 2 choices, by its index in [`DeleteStep::dead`].
     joins: Vec<Joins>,
