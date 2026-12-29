@@ -2,7 +2,8 @@
 //!
 //! The only Range index: [`data_structures`] is its substrate (the CoW B⁺-tree), and the index
 //! proper is the [`range`] column with its numeric ([`encode`]), [`tag`] and [`geo`] kinds, and the
-//! hooks that turn graph writes into index changes. Fulltext and Vector indexes are RediSearch's.
+//! hooks that turn graph writes into index changes. Fulltext indexes are RediSearch's, and so are
+//! Vector indexes unless the `vector-index` feature is on, which makes them [`vector`]'s.
 //! The [`cch`] shortest-path index's state is a field of the same
 //! [`FalkorDbIndex`](falkordb_index::FalkorDbIndex).
 
@@ -34,7 +35,6 @@ pub mod tuples;
 
 pub mod unique;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4320"))]
 pub(crate) mod vector;
 
 pub mod versioned;

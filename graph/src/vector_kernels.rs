@@ -40,7 +40,6 @@ use std::sync::OnceLock;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Metric {
     Euclidean,
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4322"))]
     Cosine,
     Ip,
 }

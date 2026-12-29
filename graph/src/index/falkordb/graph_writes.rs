@@ -558,7 +558,9 @@ pub fn edges_deleted(
 /// Each column's cursor starts at the start, and the commit that publishes the column hands it to
 /// the builder ([`online_build`](super::online_build)). Until its last batch flips it `Ready`, the column serves no reads: the planner does not use it
 /// ([`Graph::is_indexed`]), and `db.indexes()` reports the index under construction. Only a Range
-/// index has native columns; any other type does nothing.
+/// index has native columns. A Vector index is one native index per attribute, which its own job
+/// builds: `Building` if `label` has an entity, and built, holding nothing, if it has none. Any other
+/// type does nothing.
 ///
 /// The column is never built through the RediSearch populate, which reaches the graph through the
 /// `Indexer`'s back-pointer. This index is part of the graph version, and keeping that reference
@@ -570,10 +572,27 @@ pub fn create_index(
     label: &ArcStr,
     attrs: &[ArcStr],
 ) {
-    if *index_type == IndexType::Range {
-        for attr in attrs {
-            g.falkordb_index.create_building(entity, label, attr);
+    match index_type {
+        IndexType::Range => {
+            for attr in attrs {
+                g.falkordb_index.create_building(entity, label, attr);
+            }
         }
+        #[cfg(feature = "vector-index")]
+        IndexType::Vector => {
+            let has_entities = g.native_build_total(entity, label) > 0;
+            for attr in attrs {
+                let options = g.vector_index_options(entity, label, attr);
+                let key = (label.clone(), attr.clone());
+                g.falkordb_index.create_vector_index(
+                    entity,
+                    key,
+                    &options.unwrap_or_default(),
+                    has_entities,
+                );
+            }
+        }
+        _ => {}
     }
 }
 

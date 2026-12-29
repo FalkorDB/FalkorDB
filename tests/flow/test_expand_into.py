@@ -13,6 +13,9 @@ class testExpandInto():
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+        # an empty graph: GRAPH.DELETE fails on a graph that does not exist
+        cls.graph.query("RETURN 1")
+
     # test expand into single hop no multi-edge
     # (:A)-[:R]->(:B)
     def test01_single_hop_no_multi_edge(self):

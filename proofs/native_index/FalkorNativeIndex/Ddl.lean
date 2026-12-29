@@ -51,7 +51,7 @@ def buildInOneBatch (g : G) (e : EntityType) (label attr : String) : G :=
   let g := { g with idx := g.idx.createBuilding e label attr }
   (g.indexerPrepare (.column e (label, attr)) usizeMax).1
 
--- RUST graph/src/index/falkordb/graph_writes.rs `create_index` [PROVEN] createIndex (each column created Building for the background builder, #2355): createIndex_entry, createIndex_not_ready, createIndex_nonrange, createIndex_fields
+-- RUST graph/src/index/falkordb/graph_writes.rs `create_index` [PROVEN] createIndex (each column created Building for the background builder, #2355): createIndex_entry, createIndex_not_ready, createIndex_nonrange (Vector: only without the `vector-index` feature; with it, FalkorDbIndex::create_vector_index, proofs/vector_index), createIndex_fields
 /-- `create_index` (`graph_writes.rs`): each listed attribute's column created `Building`, its cursor at
     the start, for the background builder to fill (`online_build.rs`, the online build, #2355). -/
 def createIndex (g : G) (t : FalkorDbIndex.IndexType) (e : EntityType) (label : String) (attrs : List String) : G :=

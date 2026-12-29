@@ -322,7 +322,7 @@ deriving DecidableEq, Repr
 def createUnpopulated (x : FalkorDbIndex) (t : IndexType) (e : EntityType) (label : String) (attrs : List String) :
     FalkorDbIndex :=
   if t = .range then attrs.foldl (fun x a => x.createNumeric e label a) x else x
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::drop_index` [PROVEN] dropIndex: dropIndex_removes, dropIndex_nonrange
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::drop_index` [PROVEN] dropIndex: dropIndex_removes, dropIndex_nonrange (Vector: only without the `vector-index` feature; with it, VectorIndex.Version.drop in proofs/vector_index)
 /-- `drop_index`. -/
 def dropIndex (x : FalkorDbIndex) (t : IndexType) (e : EntityType) (label : String) (attrs : List String) :
     FalkorDbIndex :=

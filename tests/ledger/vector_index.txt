@@ -31,4 +31,21 @@
 # Lines starting with `#` and blank lines are ignored. The PR that closes an issue deletes every
 # line naming it. The file goes when the native index becomes the default.
 #
-# Empty: no path is gated yet.
+tests/flow/test_encode_decode.py::test_encode_decode::test_19_index_on_attribute_named_like_a_field_prefix  #4321
+tests/flow/test_index_create.py::testIndexCreationFlow::test26_a_label_with_many_fields_survives_a_copy  #4321
+tests/flow/test_memory_usage.py::testGraphMemoryUsage::test_indices_memory_usage  #4321
+tests/flow/test_persistency.py::testGraphPersistency::test_save_load  #4321
+tests/flow/test_rdb_load.py::testRestoreCorrupt::test_vector_index_graph_parameters_of_any_size_survive_restore  #4322
+tests/flow/test_vecsim.py::testVecsim::test01_vector_distance  #4321
+tests/flow/test_vecsim.py::testVecsim::test02_locate_similar_nodes  #4322
+tests/flow/test_vecsim.py::testVecsim::test03_locate_similar_edges  #4322
+tests/flow/test_vecsim.py::testVecsim::test04_vecsim_result_order  #4322
+tests/flow/test_vecsim.py::testVecsim::test05_not_enough_results  #4322
+tests/flow/test_vecsim.py::testVecsim::test06_validate_arguments  #4322
+tests/flow/test_vecsim.py::testVecsim::test07_mismatch_vector_dim  #4322
+tests/flow/test_vecsim.py::testVecsim::test08_reindex_after_update_keeps_node  #4322
+tests/flow/test_vecsim.py::testVecsim::test09_delete_removes_vector_from_index  #4322
+tests/flow/test_vecsim.py::testVecsim::test10_wrong_dimension_vector_keeps_other_indexes  #4322
+tests/flow/test_vecsim.py::testVecsim::test11_vector_index_without_dimension_keeps_other_indexes  #4321
+tests/flow/test_vecsim.py::testVecsim::test12_huge_k_is_clamped  #4322
+tests/flow/test_vecsim.py::testVecsim::test13_query_while_index_is_under_construction  #4322

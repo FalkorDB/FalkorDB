@@ -18,6 +18,8 @@ use rustc_hash::FxHashSet;
 use crate::entity_type::EntityType;
 use crate::graph::endpoint_index::EndpointIndex;
 use crate::graph::graph::{Graph, NodeId, RelationshipId};
+#[cfg(any(test, feature = "vector-index"))]
+use crate::index::vector_index_options::VectorIndexOptions;
 use crate::index::{IndexQuery, IndexType};
 use crate::runtime::value::Value;
 
@@ -28,6 +30,7 @@ use super::graph_writes;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
+use super::vector::version::VectorIndexVersion;
 use super::versioned::{BuildState, IndexEntry, VersionedIndex};
 
 /// Identifies one index column: `(label, attribute)`.
@@ -627,6 +630,8 @@ pub struct FalkorDbIndex {
     /// update an entry in place (`CchIndex`'s [`VersionedIndex`] lookup); everything else goes
     /// through the CCH methods below.
     pub(super) cch_indexes: BTreeMap<CchIndexDef, IndexEntry<CchIndex>>,
+    /// Vector indexes, one per indexed `(label, attribute)` of a node label or a relationship type.
+    pub(super) vector_indexes: HashMap<(EntityType, IndexKey), IndexEntry<VectorIndexVersion>>,
 }
 
 impl FalkorDbIndex {
@@ -669,9 +674,9 @@ impl FalkorDbIndex {
         self.node_columns.len() + self.edge_columns.len()
     }
 
-    /// Heap bytes every column holds in this version, node and edge
+    /// Heap bytes every column, node and edge, and every vector index holds in this version
     /// ([`VersionedIndex::memory_usage`]): what the native index adds to
-    /// `indices_sz_mb` in `GRAPH.MEMORY USAGE`. Walks every page of every column. The CCH
+    /// `indices_sz_mb` in `GRAPH.MEMORY USAGE`. Walks every page of every one. The CCH
     /// indexes are not counted: their hierarchy holds no arrays until #3208 and #3209.
     #[must_use]
     pub fn memory_usage(&self) -> usize {
@@ -679,6 +684,7 @@ impl FalkorDbIndex {
             .values()
             .chain(self.edge_columns.values())
             .map(IndexEntry::memory_usage)
+            .chain(self.vector_indexes.values().map(IndexEntry::memory_usage))
             .sum()
     }
 
@@ -831,8 +837,8 @@ impl FalkorDbIndex {
         }
     }
 
-    /// DROP INDEX: drop each attribute's column, if the index type has native columns. `O(1)`
-    /// each, since it only releases the tree `Arc`.
+    /// DROP INDEX: drop each attribute's column or vector index, if the native index holds the
+    /// index type. `O(1)` each, since it only releases `Arc`s.
     pub fn drop_index(
         &mut self,
         index_type: &IndexType,
@@ -840,11 +846,45 @@ impl FalkorDbIndex {
         label: &ArcStr,
         attrs: &[ArcStr],
     ) {
-        if *index_type == IndexType::Range {
-            for attr in attrs {
-                self.drop_column(entity, label, attr);
+        match index_type {
+            IndexType::Range => {
+                for attr in attrs {
+                    self.drop_column(entity, label, attr);
+                }
             }
+            #[cfg(any(test, feature = "vector-index"))]
+            IndexType::Vector => {
+                for attr in attrs {
+                    let key = (label.clone(), attr.clone());
+                    self.vector_indexes.remove(&(entity, key));
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// CREATE VECTOR INDEX: put a vector index that holds nothing on `key`, replacing any there. It is
+    /// `Building` if the label or relationship type `has_entities`, and built if not.
+    #[cfg(any(test, feature = "vector-index"))]
+    pub(crate) fn create_vector_index(
+        &mut self,
+        entity: EntityType,
+        key: IndexKey,
+        options: &VectorIndexOptions,
+        has_entities: bool,
+    ) {
+        let state = if has_entities {
+            BuildState::building(())
+        } else {
+            BuildState::Ready
+        };
+        self.indexes_created += 1;
+        let entry = IndexEntry::new(
+            VectorIndexVersion::new(options),
+            state,
+            self.indexes_created,
+        );
+        self.vector_indexes.insert((entity, key), entry);
     }
 
     /// The column for `(entity, label, attr)`, if one exists. Used by the populate path and tests,
@@ -1552,6 +1592,41 @@ mod tests {
         column
     }
 
+    /// Constraint 13: after DROP then CREATE the index is another one, which holds nothing of the
+    /// old one and has its own options. A version made before the DROP keeps the old one.
+    #[test]
+    fn a_vector_index_created_again_is_a_new_index() {
+        let key: IndexKey = ("L".into(), "v".into());
+        let create = |idx: &mut FalkorDbIndex, m| {
+            let options = VectorIndexOptions {
+                m: Some(m),
+                ..VectorIndexOptions::default()
+            };
+            idx.create_vector_index(Node, key.clone(), &options, true);
+        };
+        let state = |idx: &FalkorDbIndex| {
+            let entry = VectorIndexVersion::entry(idx, &(Node, key.clone()))?;
+            let held = entry.index.held_ids().len();
+            Some((entry.generation, held, entry.index.options().m))
+        };
+        let mut idx = FalkorDbIndex::new();
+        create(&mut idx, 16);
+        let entry = idx.vector_indexes.get_mut(&(Node, key.clone())).unwrap();
+        entry.index.main_mut().insert_record(1, &[]);
+        let older = idx.clone();
+
+        idx.drop_index(
+            &IndexType::Vector,
+            Node,
+            &key.0,
+            std::slice::from_ref(&key.1),
+        );
+        assert_eq!(state(&idx), None);
+        create(&mut idx, 8);
+        assert_eq!(state(&idx), Some((2, 0, 8)));
+        assert_eq!(state(&older), Some((1, 1, 16)));
+    }
+
     /// A column reports its pages, at sizes from empty to several levels of branches.
     ///
     /// Distinct ints are far apart once encoded, so every leaf stays in the 16-byte
@@ -1646,6 +1721,13 @@ mod tests {
         let own = |n| VersionedIndex::memory_usage(&column_of(tuples(n, |i| i as i64)));
 
         assert_eq!(FalkorDbIndex::new().memory_usage(), 0);
+        let mut both = with(&[(Node, 1_000)]);
+        let key: IndexKey = ("L".into(), "v".into());
+        let options = VectorIndexOptions::default();
+        both.create_vector_index(Relationship, key.clone(), &options, true);
+        let entry = VectorIndexVersion::entry(&both, &(Relationship, key));
+        let vector = entry.unwrap().index.memory_usage();
+        assert_eq!(both.memory_usage(), own(1_000) + vector);
         assert_eq!(with(&[(Node, 1_000)]).memory_usage(), own(1_000));
         assert_eq!(with(&[(Relationship, 3_000)]).memory_usage(), own(3_000));
         assert_eq!(

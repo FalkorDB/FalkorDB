@@ -800,7 +800,7 @@ theorem registerDeferred_spec (x : Idx) (tk : Bool) :
 
 /-! ### `has_redisearch_field` (#4133) -/
 
--- RUST graph/src/index/mod.rs `Index::has_redisearch_field` [PROVEN] Meta.Idx.hasRedisearchField (#4133): hasRedisearchField_iff (some Fulltext or Vector field), hasRedisearchField_of_fulltext, hasRedisearchField_range_only
+-- RUST graph/src/index/mod.rs `Index::has_redisearch_field` [PROVEN] Meta.Idx.hasRedisearchField (#4133): hasRedisearchField_iff (some Fulltext or Vector field), hasRedisearchField_of_fulltext, hasRedisearchField_range_only; #4544 `in_redisearch`: hasRedisearchFieldIn_default (the default build is this model), hasRedisearchFieldIn_feature (with the `vector-index` feature, = has_fulltext_field)
 /-- `has_redisearch_field`: some field is not `Range` (Fulltext or Vector: the fields
 RediSearch holds documents for; Range is the native index's). -/
 def hasRedisearchField (x : Idx) : Bool := x.fields.any (·.2.any (·.ty != .range))
@@ -828,6 +828,18 @@ theorem hasRedisearchField_range_only (x : Idx) (h : ∀ p ∈ x.fields, ∀ f �
   · rfl
   · obtain ⟨p, hp, f, hf, ht⟩ := (hasRedisearchField_iff x).1 e
     rw [h p hp f hf] at ht; simp at ht
+
+/-- `has_redisearch_field` as written since #4544, `f.ty.in_redisearch()`, in either build (`vi` = the
+`vector-index` feature). -/
+def hasRedisearchFieldIn (vi : Bool) (x : Idx) : Bool := x.fields.any (·.2.any (·.ty.inRedisearch vi))
+
+/-- The default build is `hasRedisearchField`, which every theorem above is about. -/
+theorem hasRedisearchFieldIn_default (x : Idx) : x.hasRedisearchFieldIn false = x.hasRedisearchField := rfl
+
+/-- With the `vector-index` feature only a Fulltext field is RediSearch's: a label of Range and Vector
+fields holds nothing there. -/
+theorem hasRedisearchFieldIn_feature (x : Idx) :
+    x.hasRedisearchFieldIn true = x.hasFulltextField := rfl
 
 end Idx
 end IndexLayer.Meta

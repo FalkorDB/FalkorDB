@@ -29,6 +29,9 @@ class testConstraintNodes():
         g.query("MATCH (a{name: 'Andrew'}),({name:'Rick'}) CREATE (a)-[:Knows {since:1984}]->(b)")
 
     def test01_create_constraint(self):
+        self.create_constraints()
+
+    def create_constraints(self):
         #-----------------------------------------------------------------------
         # create constraints
         #-----------------------------------------------------------------------
@@ -59,6 +62,11 @@ class testConstraintNodes():
             assert c.status != 'FAILED'
 
     def test02_constraint_violations(self):
+        # start from the populated graph and the constraints of test01
+        self.con.delete(GRAPH_ID)
+        self.populate_graph()
+        self.create_constraints()
+
         # active constrains:
         # 1. mandatory node constraint over Person height
         # 2. unique node constraint over Person height
@@ -301,8 +309,13 @@ class testConstraintNodes():
         # drop constraints
         #-----------------------------------------------------------------------
 
+        # run whole, the constraints of the tests above are still there
+        if len(list_constraints(self.g)) == 0:
+            self.create_constraints()
+
         # get all constraints
         constraints = list_constraints(self.g)
+        assert len(constraints) > 0
 
         # drop each constraint
         for c in constraints:
@@ -490,6 +503,14 @@ class testConstraintNodes():
     def test06_constraint_fix(self):
         # test that a failing constraint can be recreated successfully once
         # all conflicts are resolved
+
+        # drop the constraints earlier tests left. The one test05 dropped while it
+        # was under construction must not be among them
+        constraints = list_constraints(self.g)
+        assert all(c.label != "MarineBiologist" for c in constraints)
+        for c in constraints:
+            drop_constraint(self.g, c.type, c.entity_type, c.label, *c.attributes)
+        assert 0 == len(list_constraints(self.g))
 
         # create a Person node without any attributes
         self.g.query("CREATE (:Person)")
@@ -711,6 +732,9 @@ class testConstraintEdges():
         g.query("CREATE ()-[:Person {name: 'Andrew', age: 36, height: 173}]->()")
 
     def test01_create_constraint(self):
+        self.create_constraints()
+
+    def create_constraints(self):
         #-----------------------------------------------------------------------
         # create constraints
         #-----------------------------------------------------------------------
@@ -731,6 +755,11 @@ class testConstraintEdges():
             assert c.status == 'OPERATIONAL'
 
     def test02_edge_constraint_violations(self):
+        # start from the populated graph and the constraints of test01
+        self.con.delete(GRAPH_ID)
+        self.populate_graph()
+        self.create_constraints()
+
         # active constrains:
         # 1. mandatory edge constraint over Person height
         # 2. unique edge constraint over Person height
@@ -900,8 +929,13 @@ class testConstraintEdges():
         # drop constraints
         #-----------------------------------------------------------------------
 
+        # run whole, the constraints of the tests above are still there
+        if len(list_constraints(self.g)) == 0:
+            self.create_constraints()
+
         # get all constraints
         constraints = list_constraints(self.g)
+        assert len(constraints) > 0
 
         # drop each constraint
         for c in constraints:
@@ -1021,6 +1055,14 @@ class testConstraintEdges():
         # test that a failing constraint can be recreated successfully once
         # all conflicts are resolved
 
+        # drop the constraints earlier tests left. The one test05 dropped while it
+        # was under construction must not be among them
+        constraints = list_constraints(self.g)
+        assert all(c.label != "MarineBiologist" for c in constraints)
+        for c in constraints:
+            drop_constraint(self.g, c.type, c.entity_type, c.label, *c.attributes)
+        assert 0 == len(list_constraints(self.g))
+
         # create a Person edge without any attributes
         self.g.query("CREATE ()-[:Person]->()")
 
@@ -1123,6 +1165,9 @@ class testCompositeUniqueConstraintNulls():
         cls.g = cls.db.select_graph(COMPOSITE_NULL_GRAPH_ID)
 
     def test01_partial_nodes_accepted(self):
+        self.create_partial_nodes()
+
+    def create_partial_nodes(self):
         g = self.g
 
         create_unique_node_constraint(g, "P", "a", "b", sync=True)
@@ -1145,6 +1190,10 @@ class testCompositeUniqueConstraintNulls():
     def test02_full_duplicate_still_rejected(self):
         g = self.g
 
+        # start from the constraint and the partial nodes of test01
+        self.con.delete(COMPOSITE_NULL_GRAPH_ID)
+        self.create_partial_nodes()
+
         # every constrained property present -> the key is known and enforced
         g.query("CREATE (:P {a: 5, b: 6})")
 
@@ -1161,6 +1210,10 @@ class testCompositeUniqueConstraintNulls():
 
     def test03_completing_a_partial_key_is_enforced(self):
         g = self.g
+
+        # start from the constraint and the partial nodes of test01
+        self.con.delete(COMPOSITE_NULL_GRAPH_ID)
+        self.create_partial_nodes()
 
         # this node's key is unknown, so it is accepted
         g.query("CREATE (:P {a: 100, tag: 'partial'})")
@@ -1569,6 +1622,12 @@ class testUniqueConstraintLookup():
     def _count(self, q):
         return self.g.query(q).result_set[0][0]
 
+    def _start_with_20000_unique_ids(self):
+        self.con.delete(UNIQUE_LOOKUP_GRAPH_ID)
+        create_unique_node_constraint(self.g, "U", "id", sync=True)
+        self.g.query("UNWIND range(1, 10000) AS i CREATE (:U {id: i})")
+        self.g.query("UNWIND range(10001, 20000) AS i CREATE (:U {id: i})")
+
     def test01_bulk_insert_is_linear(self):
         g = self.g
         create_unique_node_constraint(g, "U", "id", sync=True)
@@ -1584,6 +1643,7 @@ class testUniqueConstraintLookup():
         assert self._count("MATCH (n:U) RETURN count(n)") == 20000
 
     def test02_set_onto_an_existing_value(self):
+        self._start_with_20000_unique_ids()
         self._violates("MATCH (n:U {id: 1}) SET n.id = 2")
         # swapping two values is fine: both are written, neither collides
         self.g.query("MATCH (a:U {id: 1}), (b:U {id: 2}) SET a.id = 2, b.id = 1")
@@ -1591,6 +1651,7 @@ class testUniqueConstraintLookup():
         assert self._count("MATCH (n:U {id: 2}) RETURN count(n)") == 1
 
     def test03_freed_value_is_reusable_in_the_same_query(self):
+        self._start_with_20000_unique_ids()
         # the index still holds the deleted / unlabelled node
         self.g.query("MATCH (n:U {id: 3}) DELETE n CREATE (:U {id: 3})")
         self.g.query("MATCH (n:U {id: 4}) REMOVE n:U CREATE (:U {id: 4})")
@@ -1599,12 +1660,14 @@ class testUniqueConstraintLookup():
         assert self._count("MATCH (n:U {id: 4}) RETURN count(n)") == 1
 
     def test04_earlier_commit_in_the_same_query(self):
+        self._start_with_20000_unique_ids()
         # the MATCH forces the first CREATE to commit before the second
         self._violates("CREATE (:U {id: 40000}) WITH 1 AS x "
                        "MATCH (m:U {id: 40000}) CREATE (:U {id: 40000})")
         assert self._count("MATCH (n:U {id: 40000}) RETURN count(n)") == 0
 
     def test05_values_the_index_cannot_match(self):
+        self._start_with_20000_unique_ids()
         g = self.g
         # strings (NUL included) and booleans go through the index; arrays,
         # large integers, NaN and the empty string are checked by a scan

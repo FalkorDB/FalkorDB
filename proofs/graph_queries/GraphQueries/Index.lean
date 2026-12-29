@@ -75,7 +75,7 @@ theorem getLabelMatMut_attrs (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : Strin
   · exact h1
 
 -- RUST graph/src/graph/graph.rs `Graph::create_index` [PROVEN] Index.createIndex_node_spec (Rust also calls graph_writes::create_index for the native column: proofs/native_index)
--- RUST graph/src/graph/graph.rs `Graph::create_index_sync` [PROVEN] Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index)
+-- RUST graph/src/graph/graph.rs `Graph::create_index_sync` [PROVEN] Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index; with the `vector-index` feature, graph_writes::create_index for a Vector index: proofs/vector_index)
 /-- The label is registered whether or not the indexer accepts the index
 (Rust replies `Labels added: 1` to `CREATE INDEX` on a new label; C does not). -/
 theorem createIndex_node_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (label : String)
@@ -248,10 +248,12 @@ example : noSuchIndexMsg "L" ["a", "b"] = "Unable to drop index on :L(a, b): no 
 
 /-! ## `add_native_build` / `native_build_total` (#3585; unconditional since #3751)
 
-Both run only from `index_info`: a label with a `Building` native Range column reports that build's
-progress. The column's own state
-is `FalkorDbIndex::building_read` (proofs/native_index), taken here as the per-attribute answer
-`Option Nat` (`none` = not a `Building` column). -/
+Both run only from `index_info`: a label with a `Building` native index reports that build's
+progress. Since #4544 the loop is over every field of the info, and a Range field's column
+(`IndexId::Column`) and, with the `vector-index` feature, a Vector field's native vector index
+(`IndexId::Vector`) both count; a Fulltext field never does. Each index's own state is
+`Graph::index_build_read` (proofs/native_index), taken here as the per-field answer
+`Option Nat` (`none` = not a `Building` native index). -/
 
 /-- The `IndexInfo` fields `add_native_build` reads and writes: `pending: i32`,
 `progress: u64`, `total: u64` (graph/src/index/mod.rs). -/
@@ -267,8 +269,18 @@ def nativeBuildTotal (g : G V) (isNode : Bool) (label : String) : Nat :=
   if isNode then ((getLabelMat g label).map (·.ents.length)).getD 0
   else ((getRelMat g label).map Ten.edgeCount).getD 0
 
-/-- One turn of `add_native_build`'s loop over `field_order`: the pair is
-`(is a Range field, building_read)`; the accumulator is `(columns, least read)`. -/
+/-- An index field's type (`IndexType`, graph/src/index/mod.rs). -/
+inductive FieldTy where
+  | range | fulltext | vector
+deriving DecidableEq
+
+/-- What `add_native_build` takes from one field `(ty, read)`, `read` being `index_build_read` of the
+field's `IndexId`: whether the field has a native index (Range or Vector; a Fulltext field is skipped
+with `continue`, its read never taken) and its read. -/
+def nbField (f : FieldTy × Option Nat) : Bool × Option Nat := (f.1 != .fulltext, f.2)
+
+/-- One turn of `add_native_build`'s loop over the info's fields: the pair is
+`(has a native index, index_build_read)` (`nbField`); the accumulator is `(indexes, least read)`. -/
 def nbStep (acc : Option (Int × Nat)) (a : Bool × Option Nat) : Option (Int × Nat) :=
   if a.1 then
     match a.2 with
@@ -278,8 +290,8 @@ def nbStep (acc : Option (Int × Nat)) (a : Bool × Option Nat) : Option (Int ×
 
 def nbFold (attrs : List (Bool × Option Nat)) : Option (Int × Nat) := attrs.foldl nbStep none
 
--- RUST graph/src/graph/graph.rs `Graph::add_native_build` [PROVEN] Index.addNativeBuild (#3585, unconditional since #3751): addNativeBuild_none, addNativeBuild_pending, addNativeBuild_progress_le, addNativeBuild_progress_min, nbFold_cols; building_read is proofs/native_index
-/-- `add_native_build` (graph.rs). -/
+-- RUST graph/src/graph/graph.rs `Graph::add_native_build` [PROVEN] Index.addNativeBuild (#3585, unconditional since #3751; per field, Range and Vector since #4544: nbField, nbCount_fields): addNativeBuild_none, addNativeBuild_pending, addNativeBuild_progress_le, addNativeBuild_progress_min, nbFold_cols; index_build_read is proofs/native_index
+/-- `add_native_build` (graph.rs); `attrs` is the info's fields through `nbField`. -/
 def addNativeBuild (g : G V) (isNode : Bool) (label : String) (attrs : List (Bool × Option Nat))
     (info : BuildInfo) : BuildInfo :=
   match nbFold attrs with
@@ -291,9 +303,19 @@ def addNativeBuild (g : G V) (isNode : Bool) (label : String) (attrs : List (Boo
       progress := if info.pending > 0 then min done info.progress else done,
       total := total }
 
-/-- Fields that are building Range columns. -/
+/-- Fields that are building native indexes. -/
 def nbCount (attrs : List (Bool × Option Nat)) : Nat :=
   (attrs.filter (fun a => a.1 && a.2.isSome)).length
+
+/-- Each building Range or Vector field counts, a Fulltext field never (#4544): so a field with both a
+Range column and a Vector index that are building counts twice, once per index. -/
+theorem nbCount_fields (fs : List (FieldTy × Option Nat)) :
+    nbCount (fs.map nbField) = (fs.filter (fun f => f.1 != .fulltext && f.2.isSome)).length := by
+  induction fs with
+  | nil => rfl
+  | cons f l ih =>
+    simp only [nbCount, List.map_cons, List.filter_cons, nbField] at ih ⊢
+    split <;> simp_all
 
 theorem nbCount_cons (r : Bool) (rd : Option Nat) (l : List (Bool × Option Nat)) :
     nbCount ((r, rd) :: l) = nbCount l + (if r && rd.isSome then 1 else 0) := by
@@ -369,7 +391,7 @@ theorem addNativeBuild_progress_min (g : G V) (isNode : Bool) (label : String)
     omega
 
 /-- What `index_info` takes from one indexer entry: the label (or type), each field's
-`(is a Range field, FalkorDbIndex::building_read)`, and the `IndexInfo` fields the native pass touches. -/
+`(has a native index, Graph::index_build_read)` (`nbField`), and the `IndexInfo` fields the native pass touches. -/
 structure InfoIn where
   label : String
   attrs : List (Bool × Option Nat)

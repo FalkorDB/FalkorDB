@@ -68,6 +68,8 @@ use parking_lot::Mutex;
 use roaring::RoaringTreemap;
 
 use super::Index;
+#[cfg(feature = "vector-index")]
+use super::falkordb::vector::version;
 use super::redisearch::{SPEC_MAX_FIELD_ID, SPEC_WIDEFIELD_THRESHOLD};
 pub use super::{
     Document, Field, IndexInfo, IndexQuery, IndexResultsIter, IndexType, ScoredIdIter,
@@ -258,7 +260,8 @@ impl Indexer {
         !self.index.is_empty()
     }
 
-    /// Whether any label (or type) has a Fulltext or Vector index: something RediSearch holds.
+    /// Whether any label (or type) has an index that RediSearch holds
+    /// ([`IndexType::in_redisearch`]).
     /// Each version owns its map, so this is the state of the version it is asked of: a fork's
     /// is the committed map as it was when the fork was taken, plus the fork's own DDL. Ask the
     /// committed graph for the state now.
@@ -390,10 +393,10 @@ impl Indexer {
         // (`Index::create_rs_index` picks it from the field count). Once wide, a spec
         // takes later fields as any other.
         //
-        // A Range field adds nothing to RediSearch (the native index holds it), so the copy
-        // always keeps the spec its label already has, and registers nothing in it.
+        // A field that the native index holds adds nothing to RediSearch, so the copy always
+        // keeps the spec its label already has, and registers nothing in it.
         let share_spec = existing.is_some_and(Index::has_rs_index)
-            && (*index_type == IndexType::Range
+            && (!index_type.in_redisearch()
                 || (*index_type != IndexType::Vector
                     && language.is_none()
                     && stopwords.is_none()
@@ -436,9 +439,8 @@ impl Indexer {
                 label_indexes.insert_field(attr.clone(), field);
             }
         }
-        // RediSearch holds only Fulltext and Vector fields; a Range field lives in the native
-        // index alone. So a Range index creates no RediSearch spec, and adds no field to one.
-        if *index_type != IndexType::Range {
+        // An index that the native index holds creates no RediSearch spec, and adds no field to one.
+        if index_type.in_redisearch() {
             if share_spec && owes_population {
                 label_indexes.defer_fields(new_fields.clone(), field_options);
             } else if share_spec {
@@ -456,6 +458,15 @@ impl Indexer {
                     effective_language.as_ref(),
                 )?;
                 label_indexes.register_all_fields()?;
+            }
+        }
+
+        // RediSearch refuses these itself. The native index refuses the same, with the same texts.
+        #[cfg(feature = "vector-index")]
+        if let (Some(options), [attr, ..]) = (&vector_options, attrs.as_slice()) {
+            CString::new(label.as_str()).map_err(|e| e.to_string())?;
+            if version::refuses(options) {
+                return Err(format!("failed to configure vector field 'vector:{attr}'"));
             }
         }
 
@@ -771,6 +782,18 @@ impl Indexer {
         None
     }
 
+    /// The options of the vector index on `label.attr`, if there is one.
+    #[must_use]
+    pub fn vector_options(
+        &self,
+        label: &ArcStr,
+        attr: &ArcStr,
+    ) -> Option<&VectorIndexOptions> {
+        let fields = self.index.get(label)?.get_fields(attr)?.iter();
+        let mut vector = fields.filter(|field| field.ty == IndexType::Vector);
+        vector.find_map(|field| field.vector_options())
+    }
+
     /// Look up the configured dimension for the vector field on the
     /// given label, if any. Returns `None` if no such vector field
     /// exists on the index.
@@ -780,17 +803,7 @@ impl Indexer {
         label: &ArcStr,
         attr: &ArcStr,
     ) -> Option<u64> {
-        let guard = &self.index;
-        let index = guard.get(label)?;
-        let fields = index.get_fields(attr)?;
-        for field in fields {
-            if field.ty == super::IndexType::Vector
-                && let Some(opts) = field.vector_options()
-            {
-                return Some(opts.dimension);
-            }
-        }
-        None
+        Some(self.vector_options(label, attr)?.dimension)
     }
 
     /// Reserve one population ticket for the current generation of `label`.
@@ -990,8 +1003,8 @@ impl Indexer {
         self.index.contains_key(label)
     }
 
-    /// Whether `label` has a Fulltext or Vector index: one RediSearch holds documents for. A
-    /// label indexed by Range alone has none, since the native index serves Range.
+    /// Whether `label` has an index that RediSearch holds documents for
+    /// ([`IndexType::in_redisearch`]).
     #[must_use]
     pub fn has_redisearch_index(
         &self,
@@ -1002,8 +1015,8 @@ impl Indexer {
             .is_some_and(|index| index.has_redisearch_field())
     }
 
-    /// Whether `field` of `label` is in a Fulltext or Vector index, so writing it changes the
-    /// label's RediSearch document. A Range field is the native index's, so writing it does not.
+    /// Whether `field` of `label` is in an index that RediSearch holds, so writing it changes the
+    /// label's RediSearch document.
     #[must_use]
     pub fn has_redisearch_attr(
         &self,
@@ -1013,7 +1026,7 @@ impl Indexer {
         self.index.get(label).is_some_and(|index| {
             index
                 .get_fields(field)
-                .is_some_and(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+                .is_some_and(|fields| fields.iter().any(|f| f.ty.in_redisearch()))
         })
     }
 
