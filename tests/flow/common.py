@@ -17,7 +17,13 @@ import time
 import warnings
 from functools import wraps
 
-from hypothesis import strategies as st
+try:
+    from hypothesis import strategies as st
+except ImportError:
+    # tests/conftest.py imports this module for the root suites too, and
+    # bench's venv, which runs tests/perf, has no hypothesis. The flow suite
+    # always has it: tests/flow/conftest.py imports it.
+    st = None
 
 import redis
 from redis import ResponseError
@@ -226,8 +232,9 @@ def wait_for_indices_to_sync(graph):
 
 # Strategies the property tests share: ASCII text, so a value round-trips
 # through a query unchanged, and non-empty lower-case names for map keys.
-text_st = st.text().filter(lambda s: all(0x00 < ord(c) < 0x80 for c in s))
-at_least_1_text_st = st.text("abcdefghijklmnopqrstuvwxyz", min_size=1)
+if st is not None:
+    text_st = st.text().filter(lambda s: all(0x00 < ord(c) < 0x80 for c in s))
+    at_least_1_text_st = st.text("abcdefghijklmnopqrstuvwxyz", min_size=1)
 
 
 def query(graph, q, params=None, write=False, compare_results=True, steps=None):
@@ -312,5 +319,6 @@ __all__ = [
     "os", "sys", "time", "tempfile",
     "query", "query_exception", "delete_graph",
     "assert_result_set_equal_no_order", "assert_float_equal", "assert_nrm_rows",
-    "text_st", "at_least_1_text_st",
 ]
+if st is not None:
+    __all__ += ["text_st", "at_least_1_text_st"]
