@@ -212,14 +212,31 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: proof-impact
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      # The caches lean-proofs.yml saves on main. Restore only: what the agent leaves
+      # in these directories must never be saved, because the Lean proofs check of this
+      # pull request restores the same keys.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.elan
-            proofs-src/proofs/*/.lake
-          key: lean-${{ runner.os }}-elan-${{ env.ELAN_VERSION }}-${{ hashFiles('proofs-src/proofs/*/lean-toolchain') }}-${{ needs.impact.outputs.proofs_sha }}
+          path: ~/.elan
+          key: lean-toolchain-${{ runner.os }}-elan-${{ env.ELAN_VERSION }}-${{ hashFiles('proofs-src/proofs/*/lean-toolchain') }}
+      # A cache is found only under the `path` it was saved with, so this one lands in
+      # proofs/ and the next step moves it into proofs-src/.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: proofs/*/.lake
+          key: lean-build-${{ runner.os }}-${{ hashFiles('proofs-src/proofs/*/lean-toolchain') }}-${{ hashFiles('proofs-src/proofs/**/*.lean', 'proofs-src/proofs/*/lakefile.toml', 'proofs-src/proofs/*/lake-manifest.json') }}
           restore-keys: |
-            lean-${{ runner.os }}-elan-${{ env.ELAN_VERSION }}-${{ hashFiles('proofs-src/proofs/*/lean-toolchain') }}-
+            lean-build-${{ runner.os }}-${{ hashFiles('proofs-src/proofs/*/lean-toolchain') }}-
+      - name: Move the restored build directories into proofs-src
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for build_directory in proofs/*/.lake; do
+            project="proofs-src/$(dirname "$build_directory")"
+            # A project this pull request removed or renamed has nowhere to go.
+            if [[ -d "$project" ]]; then mv "$build_directory" "$project/"; fi
+          done
+          rm -rf proofs
       - name: Install elan
         run: |
           set -euo pipefail
@@ -362,8 +379,8 @@ jobs:
         with:
           name: proof-impact
           path: in
-      # No cache restore here: the re-prove job writes the same cache keys, so a
-      # restored toolchain or .lake could carry the agent's changes. A cold build
+      # No cache restore here: the agent ran in a job whose token can save caches for
+      # this pull request, so a restored toolchain or .lake could carry its changes. A cold build
       # takes about 20 minutes and only runs when a verified function changed.
       - name: Install elan
         run: |
