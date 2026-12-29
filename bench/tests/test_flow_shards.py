@@ -628,6 +628,33 @@ def test_a_test_that_fails_alone_last_in_a_sanitizer_shard_reruns_on_started_ser
     assert code == 0
 
 
+def test_a_sanitizer_report_of_a_test_alone_fails_it_without_reruns(tmp_path, monkeypatch, capsys):
+    # Both runs alone would print it and the class run not: a passing class
+    # must not excuse a memory error.
+    services = FakeServices({"reports": [[LEAK], [LEAK], []]})
+    code, runs, files = run_alone_and_class(
+        tmp_path, monkeypatch, class_passes=True, services=services,
+        options=("--services", "--restart-each-file"))
+    assert runs == [["tests/flow/a.py::testA::test03"]]
+    assert [(f["result"], f["sanitizer_reports"]) for f in files] == [("failed", 1)]
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "sanitizer report(s)" in out
+    assert "did not run again" not in out
+
+
+def test_a_sanitizer_report_of_a_tests_second_run_alone_keeps_its_class_from_running(
+    tmp_path, monkeypatch
+):
+    services = FakeServices({"reports": [[], [LEAK]]})
+    code, runs, files = run_alone_and_class(
+        tmp_path, monkeypatch, class_passes=True, services=services,
+        options=("--services", "--restart-each-file"))
+    assert runs == [["tests/flow/a.py::testA::test03"]] * 2
+    assert [(f["result"], f["sanitizer_reports"]) for f in files] == [("failed", 0), ("failed", 1)]
+    assert code == 1
+
+
 def test_both_runs_alone_of_a_failing_test_keep_their_own_logs(tmp_path, monkeypatch):
     run_alone_and_class(tmp_path, monkeypatch, class_passes=True)
     kept = {d.name: (d / "server.log").read_text() for d in (tmp_path / "logs").iterdir()}

@@ -656,9 +656,10 @@ def main():
                 log(f"::warning title={annotation_property(test)}::{path}::{test} fails alone, "
                     f"twice, and passes after the earlier tests of its class: it needs one of "
                     f"them, so this change did not break it ({args.name})")
-        elif run["alone"] and r["result"] == "failed":
+        elif run["alone"] and r["result"] == "failed" and not r["sanitizer_reports"]:
             # Once more alone, right after: a flaky test passes now. Then its class whole: does
-            # the test only need its class?
+            # the test only need its class? Not after a sanitizer report: a memory error is
+            # one whatever ran before, and a passing class would excuse it.
             files.insert(i + 1, {"file": path, "nodeids": nodeids, "alone": True, "again": True,
                                  "rerun_of": first} if not run.get("again") else
                          {"file": path, "nodeids": [nodeids[0].rsplit("::", 1)[0]],
@@ -699,7 +700,9 @@ def main():
     bad = [r["file"] for r in results if r["result"] in ("failed", "timeout", "not run")]
     # a test that failed alone is annotated here, with what its reruns did
     for n, r in enumerate(results):
-        if r.get("alone") and "rerun_of" not in r and r["result"] == "failed":
+        # (one with a sanitizer report was annotated with it, and did not run again)
+        if (r.get("alone") and "rerun_of" not in r and r["result"] == "failed"
+                and not r["sanitizer_reports"]):
             again = next((x for x in results if x.get("rerun_of") == n and x["alone"]), None)
             whole = next((x for x in results if x.get("rerun_of") == n and not x["alone"]), None)
             if again is None or again["result"] == "not run":
