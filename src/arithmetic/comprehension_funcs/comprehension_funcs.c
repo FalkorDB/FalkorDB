@@ -91,22 +91,41 @@ void *ListComprehension_Clone(void *orig) {
 	return ctx_clone;
 }
 
-static void _PopulateComprehensionCtx
+// get the record the comprehension's expressions are evaluated against
+// built on first use, holds the contents of the outer record and the
+// comprehension's variable
+//
+// there's no outer record when the comprehension is evaluated on its own
+// e.g. MATCH (n) WHERE ID(n) = head([x IN [0] | x])
+// in which case the record holds only the comprehension's variable
+static Record _GetLocalRecord
 (
-	ListComprehensionCtx *ctx,
-	Record outer_record
+	ListComprehensionCtx *ctx,  // comprehension context
+	const Record outer_record   // [optional] outer record
 ) {
-	rax *local_record_map = raxClone (outer_record->mapping) ;
-	intptr_t id = raxSize (local_record_map) ;
-	raxTryInsert (local_record_map, (unsigned char *)ctx->variable_str,
-						  strlen (ctx->variable_str), (void *)id, NULL) ;
-	ctx->local_record = Record_New (local_record_map) ;
+	if (ctx->local_record == NULL) {
+		rax *local_record_map = (outer_record != NULL) ?
+			raxClone (outer_record->mapping) :
+			raxNew () ;
 
-	// this could just be assigned to 'id'
-	// but for safety we'll use a Record lookup
-	ctx->variable_idx = Record_GetEntryIdx (ctx->local_record,
-			ctx->variable_str, strlen(ctx->variable_str)) ;
-	ASSERT (ctx->variable_idx != INVALID_INDEX) ;
+		intptr_t id = raxSize (local_record_map) ;
+		raxTryInsert (local_record_map, (unsigned char *)ctx->variable_str,
+							  strlen (ctx->variable_str), (void *)id, NULL) ;
+		ctx->local_record = Record_New (local_record_map) ;
+
+		// this could just be assigned to 'id'
+		// but for safety we'll use a Record lookup
+		ctx->variable_idx = Record_GetEntryIdx (ctx->local_record,
+				ctx->variable_str, strlen (ctx->variable_str)) ;
+		ASSERT (ctx->variable_idx != INVALID_INDEX) ;
+	}
+
+	// populate the local Record with the contents of the outer Record
+	if (outer_record != NULL) {
+		Record_Clone (outer_record, ctx->local_record) ;
+	}
+
+	return ctx->local_record ;
 }
 
 SIValue AR_ANY(SIValue *argv, int argc, void *private_data) {
@@ -119,12 +138,7 @@ SIValue AR_ANY(SIValue *argv, int argc, void *private_data) {
 	Record outer_record = argv[1].ptrval;
 	ListComprehensionCtx *ctx = private_data;
 
-	// On the first invocation, build the local Record.
-	if(ctx->local_record == NULL) _PopulateComprehensionCtx(ctx, outer_record);
-	Record r = ctx->local_record;
-
-	// Populate the local Record with the contents of the outer Record.
-	Record_Clone(outer_record, r);
+	Record r = _GetLocalRecord (ctx, outer_record) ;
 
 	bool is_null = false;
 	uint len = SIArray_Length(list);
@@ -165,15 +179,7 @@ SIValue AR_ALL
 	Record outer_record = argv [1].ptrval ;
 	ListComprehensionCtx *ctx = private_data ;
 
-	// on the first invocation, build the local Record
-	if (ctx->local_record == NULL) {
-		_PopulateComprehensionCtx (ctx, outer_record) ;
-	}
-
-	Record r = ctx->local_record ;
-
-	// populate the local Record with the contents of the outer Record
-	Record_Clone (outer_record, r) ;
+	Record r = _GetLocalRecord (ctx, outer_record) ;
 
 	bool is_null = false ;
 	uint len = SIArray_Length (list) ;
@@ -211,12 +217,7 @@ SIValue AR_SINGLE(SIValue *argv, int argc, void *private_data) {
 	Record outer_record = argv[1].ptrval;
 	ListComprehensionCtx *ctx = private_data;
 
-	// On the first invocation, build the local Record.
-	if(ctx->local_record == NULL) _PopulateComprehensionCtx(ctx, outer_record);
-	Record r = ctx->local_record;
-
-	// Populate the local Record with the contents of the outer Record.
-	Record_Clone(outer_record, r);
+	Record r = _GetLocalRecord (ctx, outer_record) ;
 
 	bool single = false;
 	bool is_null = false;
@@ -253,12 +254,7 @@ SIValue AR_NONE(SIValue *argv, int argc, void *private_data) {
 	Record outer_record = argv[1].ptrval;
 	ListComprehensionCtx *ctx = private_data;
 
-	// On the first invocation, build the local Record.
-	if(ctx->local_record == NULL) _PopulateComprehensionCtx(ctx, outer_record);
-	Record r = ctx->local_record;
-
-	// Populate the local Record with the contents of the outer Record.
-	Record_Clone(outer_record, r);
+	Record r = _GetLocalRecord (ctx, outer_record) ;
 
 	bool is_null = false;
 	uint len = SIArray_Length(list);
@@ -297,12 +293,7 @@ SIValue AR_LIST_COMPREHENSION
 	Record outer_record = argv[1].ptrval;
 	ListComprehensionCtx *ctx = private_data;
 
-	// on the first invocation, build the local Record
-	if(ctx->local_record == NULL) _PopulateComprehensionCtx(ctx, outer_record);
-	Record r = ctx->local_record;
-
-	// populate the local Record with the contents of the outer Record
-	Record_Clone(outer_record, r);
+	Record r = _GetLocalRecord (ctx, outer_record) ;
 	// instantiate the array to be returned
 	SIValue retval = SI_Array(0);
 
