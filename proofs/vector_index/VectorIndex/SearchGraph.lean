@@ -65,8 +65,7 @@ def Stored.insertTombstone (g : Stored) (id : EntityId) : Stored :=
 def Stored.insertTombstones (g : Stored) (ids : EntityId → Bool) : Stored :=
   { g with tombstones := fun x => g.tombstones x || ids x }
 
--- RUST graph/src/index/falkordb/vector/search_graph.rs `for_each_id` [NOT COVERED] a walk over the roaring crate's bitmaps, the set `insertTombstones` reads; tested by a_graph_reads_back_what_its_edits_wrote, with ids past u32
--- RUST graph/src/index/falkordb/vector/search_graph.rs `try_for_each_id` [NOT COVERED] `for_each_id` until its function's first error; tested by a_fold_keeps_every_ids_newest_entry and a_fold_without_a_records_vector_says_so
+-- RUST graph/src/index/falkordb/vector/search_graph.rs `iter_ids` [NOT COVERED] a walk over the roaring crate's bitmaps, the set `insertTombstones` reads; tested by a_graph_reads_back_what_its_edits_wrote, with ids past u32, and the fold's walks by a_fold_keeps_every_ids_newest_entry and a_fold_without_a_records_vector_says_so
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::tombstones` [NOT COVERED] a field read; the fold reads it, tested by a_fold_keeps_every_ids_newest_entry
 
 /-- Called on an id that has a record; the Rust returns an error for any other. -/

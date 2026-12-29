@@ -23,7 +23,7 @@ use roaring::RoaringTreemap;
 use super::error::WriteError;
 use super::insert::GraphWriter;
 use super::linker::WriteOptions;
-use super::search_graph::{VectorSearchGraph, try_for_each_id};
+use super::search_graph::{VectorSearchGraph, iter_ids};
 use crate::graph::attribute_store::AttributeStore;
 
 /// P is sealed at this many entries, whether the merger is free or not.
@@ -100,14 +100,16 @@ impl VectorSearchGraph {
         as_is -= in_p - self.tombstones();
         let mut writer = GraphWriter::rewriting(self, options, newer, &tombstones, &rewritten)?;
         // No insert scores, links or edits these, and each keeps the links P has for it.
-        try_for_each_id(&as_is, |id| {
+        for id in iter_ids(&as_is) {
             let links: Vec<u64> =
                 (writer.graph().links(id)).map_or_default(|links| links.iter().collect());
-            writer.insert_as_is(id, &links)
-        })?;
+            writer.insert_as_is(id, &links)?;
+        }
         // The oldest graph's records first.
         for fresh in records.iter().rev() {
-            try_for_each_id(fresh, |id| writer.insert(attributes, id))?;
+            for id in iter_ids(fresh) {
+                writer.insert(attributes, id)?;
+            }
         }
         Ok(writer.into_graph())
     }

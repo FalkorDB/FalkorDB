@@ -52,7 +52,7 @@ use super::error::WriteError;
 use super::insert::GraphWriter;
 use super::linker::Linker;
 use super::search::Candidate;
-use super::search_graph::for_each_id;
+use super::search_graph::iter_ids;
 use crate::graph::attribute_store::AttributeStore;
 
 impl GraphWriter {
@@ -171,7 +171,7 @@ impl Walk {
     ) {
         let mut open = RoaringTreemap::from([id]);
         while !open.is_empty() {
-            for_each_id(&take(&mut open), |host| {
+            iter_ids(&take(&mut open)).for_each(|host| {
                 for (place, link) in writer.iter_links(host).enumerate() {
                     if self.marked.contains(link) {
                         continue;

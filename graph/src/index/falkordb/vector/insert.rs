@@ -33,7 +33,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use super::error::WriteError;
 use super::linker::{Linker, List, WriteOptions};
 use super::search::{Buffers, Candidate};
-use super::search_graph::{Entry, Links, VectorSearchGraph, for_each_id};
+use super::search_graph::{Entry, Links, VectorSearchGraph, iter_ids};
 use crate::graph::attribute_store::AttributeStore;
 
 /// The entry point is chosen again when the graph reaches this many records, then at each doubling.
@@ -185,7 +185,7 @@ impl GraphWriter {
     ) -> Result<Self, WriteError> {
         graph.insert_tombstones(tombstones);
         let mut lists = FxHashMap::default();
-        for_each_id(rewritten, |id| {
+        iter_ids(rewritten).for_each(|id| {
             lists.insert(id, Vec::new());
         });
         let records = usize::try_from(graph.record_count()).unwrap_or_default();

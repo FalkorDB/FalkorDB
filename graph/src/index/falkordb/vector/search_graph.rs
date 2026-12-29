@@ -76,33 +76,15 @@ fn treemap_bytes(ids: &RoaringTreemap) -> usize {
     node + bitmaps.sum::<usize>()
 }
 
-/// Calls `f` with each of `ids`, ascending. A treemap's own iterator steps through three nested
-/// iterators for each id; each bitmap's `fold` walks its containers directly. On roaring 0.11.5,
-/// release, over 50,000 ids: about 100 instructions an id, against 15.
-pub fn for_each_id(
-    ids: &RoaringTreemap,
-    mut f: impl FnMut(u64),
-) {
-    for (high, bitmap) in ids.bitmaps() {
-        bitmap
-            .iter()
-            .for_each(|low| f(u64::from(high) << 32 | u64::from(low)));
-    }
-}
-
-/// [`for_each_id`] for an `f` that can fail: after its first error, which is returned, it gets no
-/// more ids.
-pub fn try_for_each_id<E>(
-    ids: &RoaringTreemap,
-    mut f: impl FnMut(u64) -> Result<(), E>,
-) -> Result<(), E> {
-    let mut result = Ok(());
-    for_each_id(ids, |id| {
-        if result.is_ok() {
-            result = f(id);
-        }
-    });
-    result
+/// Each of `ids`, ascending. Where nothing stops the walk, use `for_each`, not a `for` loop: that
+/// runs each bitmap's `fold`, which walks its containers directly. On roaring 0.11.5, release, over
+/// 50,000 consecutive ids: 25 instructions an id by `for_each`, 57 by a `for` loop, and 75 by a loop
+/// over the treemap's own iterator.
+pub fn iter_ids(ids: &RoaringTreemap) -> impl Iterator<Item = u64> {
+    ids.bitmaps().flat_map(|(high, bitmap)| {
+        let high = u64::from(high) << 32;
+        bitmap.iter().map(move |low| high | u64::from(low))
+    })
 }
 
 /// One Vamana graph: records and their links, tombstones, and the entry point of a search. No
@@ -271,7 +253,7 @@ impl VectorSearchGraph {
     ) {
         let new = ids - &self.tombstones;
         let mut hidden = 0;
-        for_each_id(&new, |id| hidden += u64::from(self.has_record(id)));
+        iter_ids(&new).for_each(|id| hidden += u64::from(self.has_record(id)));
         self.record_count -= hidden;
         self.tombstones |= new;
     }
