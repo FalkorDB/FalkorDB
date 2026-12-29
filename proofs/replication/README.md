@@ -84,7 +84,7 @@ No: `no_spurious_resync`. If the replica is in sync and the write is well formed
 | `createBatch_bound` | Creating a batch raises the id boundary once per id that was not recycled | `FalkorReplication.lean` |
 | `memo_refines_groupBy`, `emit_refines` | The real `slots`/`index`/`last` grouping loop is the `groupBy` this proof uses | `FalkorReplication.lean` |
 | `intern_refines`, `applyRec_addLabel_refines`, `idsOf_refines`, `createOne_refines`, `deleteOne_refines` | The abstract steps equal faithful copies of the engine's (`intern`, `apply_add_schema`, `IdSpace::reserve`, `IdSpace::create`/`release`) | `FalkorReplication.lean`, `Faithful.lean` |
-| `onFailure_client_noop`, `onFailure_replicated_resyncs`, `onFailure_loading_exits`, `forceFullResync_exit_iff`, `clip_spec` | `divergence_guard.rs`, line by line | `Guard.lean` |
+| `onFailure_client_noop`, `onFailure_replicated_resyncs`, `onFailure_loading_exits`, `forceFullResync_exit_iff`, `clip_spec`, `clip_plain_spec` | `divergence_guard.rs`, line by line | `Guard.lean` |
 
 ### How `emit_apply` is proved
 

@@ -239,6 +239,17 @@ class test_encode_decode(FlowTestsBase):
 
             assert matches == ["3", "6"]
 
+            # The logger reads the whole message as a printf format and as a C
+            # string: a `%` in the graph's name is written as a `%`, and a NUL,
+            # which a key can hold after a RENAME, as `\0`.
+            self.db.select_graph("vkeys").query("UNWIND range(0, 30) as v CREATE (:L {v: v})")
+            self.redis_con.rename("vkeys", "vkeys_50%d\0x")
+            self.redis_con.save()
+            log = logfile.read()
+            assert "Created 6 virtual keys for graph vkeys_50%d\\0x\n" in log
+            assert "Deleted 6 virtual keys for graph vkeys_50%d\\0x\n" in log
+            self.redis_con.delete("vkeys_50%d\0x")
+
     def test_11_decode_single_edge_relation_with_deleted_nodes(self):
         # Set configuration
         response = self.db.config_set("VKEY_MAX_ENTITY_COUNT", 20000)

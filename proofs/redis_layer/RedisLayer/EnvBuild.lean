@@ -29,7 +29,9 @@ otherwise an owned snapshot of the live array (`sync_unchanged`, `sync_installs`
 runs `f` once, and drops the guard: `publish_holds` (the GIL is held while `f` runs),
 `publish_nested` (a thread that already holds it, the main thread, takes no lock events),
 `publish_log` (otherwise the events are `gilLock, f's…, gilUnlock` and the thread ends without a
-context). `warn` appends exactly the message to the server log (`warn_appends`).
+context). `warn` appends the message, through `log_text`, to the server log (`warn_appends`);
+what Redis prints is exactly the message when it has no control character (`warn_prints`),
+and no control character reaches the log raw (`logText_no_control`).
 -/
 namespace RedisLayer.EnvBuild
 
@@ -176,10 +178,91 @@ theorem publish_log (f : Th → Th) (extra : List Ev) (t : Th) (hm : t.main = fa
   obtain ⟨_, h2, h3⟩ := hf ⟨false, true, t.log ++ [Ev.gilLock]⟩
   simp [publish, gilAcquire, holdsGil, hm, hc, gilDrop, h2, h3]
 
--- RUST src/graph_core.rs `<RedisBuildHost as BuildHost>::warn` [PROVEN] EnvBuild.warn: warn_appends (log_warning appends exactly the message)
-/-- `RedisBuildHost::warn`: `log_warning(message)` appends the message to the server log. -/
-def warn (serverLog : List String) (message : String) : List String := serverLog ++ [message]
+/-- `char::is_control`: general category Cc, `U+0000..=U+001F` and `U+007F..=U+009F`. -/
+def isControl (c : Char) : Bool := c.toNat < 0x20 || (0x7f ≤ c.toNat && c.toNat ≤ 0x9f)
 
-theorem warn_appends (l : List String) (m : String) : warn l m = l ++ [m] := rfl
+/-- `c.escape_debug()` for a control character. -/
+def escapeCtl (c : Char) : List Char :=
+  if c = '\x00' then ['\\', '0'] else if c = '\t' then ['\\', 't']
+  else if c = '\r' then ['\\', 'r'] else if c = '\n' then ['\\', 'n']
+  else ['\\', 'u', '{'] ++ Nat.toDigits 16 c.toNat ++ ['}']
+
+-- RUST src/redis_type.rs `log_text` [PROVEN] EnvBuild.logText: printed_logText (with no control char, what RedisModule_Log's printf prints is the text), logText_no_control (no control char reaches the log raw)
+/-- `log_text` (`src/redis_type.rs`): `%` doubled, a control
+character written as its escape, every other character kept. -/
+def logText : List Char → List Char
+  | [] => []
+  | c :: t =>
+    (if c = '%' then ['%', '%'] else if isControl c then escapeCtl c else [c]) ++ logText t
+
+/-- What the printf in `RedisModule_Log` prints for a format whose only directive is `%%`. -/
+def printed : List Char → List Char
+  | '%' :: '%' :: t => '%' :: printed t
+  | c :: t => c :: printed t
+  | [] => []
+
+theorem printed_cons (c : Char) (hc : c ≠ '%') (t : List Char) :
+    printed (c :: t) = c :: printed t := by
+  rw [printed.eq_def]; split <;> simp_all
+
+/-- With no control character, what Redis prints of `log_text(m)` is `m`. -/
+theorem printed_logText : ∀ m : List Char, (∀ c ∈ m, isControl c = false) →
+    printed (logText m) = m
+  | [], _ => rfl
+  | c :: t, h => by
+    have ht := printed_logText t (fun x hx => h x (List.mem_cons_of_mem _ hx))
+    have hc := h c (List.mem_cons_self ..)
+    by_cases hp : c = '%'
+    · subst hp; simp [logText, printed, ht]
+    · simp only [logText, hp, hc, ite_false, Bool.false_eq_true, List.singleton_append]
+      rw [printed_cons c hp, ht]
+
+theorem hexDigits_plain : ∀ n, n < 160 → ∀ d ∈ Nat.toDigits 16 n, isControl d = false := by
+  decide +kernel
+
+/-- A control character never reaches the log raw (no NUL, no line break starting a
+record of its own): `log_text`'s output holds none. -/
+theorem logText_no_control : ∀ m : List Char, ∀ c ∈ logText m, isControl c = false
+  | [], _, h => by simp [logText] at h
+  | x :: t, c, h => by
+    simp only [logText, List.mem_append] at h
+    rcases h with h | h
+    · by_cases hp : x = '%'
+      · simp [hp] at h; subst h; decide
+      · by_cases hx : isControl x
+        · simp only [hp, hx, ite_false, ite_true] at h
+          unfold escapeCtl at h
+          split at h
+          · simp at h; rcases h with rfl | rfl <;> decide
+          split at h
+          · simp at h; rcases h with rfl | rfl <;> decide
+          split at h
+          · simp at h; rcases h with rfl | rfl <;> decide
+          split at h
+          · simp at h; rcases h with rfl | rfl <;> decide
+          simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at h
+          rcases h with ((rfl | rfl | rfl) | h) | rfl
+          · decide
+          · decide
+          · decide
+          · have hn : x.toNat < 160 := by simp [isControl] at hx; omega
+            exact hexDigits_plain _ hn _ h
+          · decide
+        · simp [hp, hx] at h; subst h; simpa using hx
+    · exact logText_no_control t c h
+
+-- RUST src/graph_core.rs `<RedisBuildHost as BuildHost>::warn` [PROVEN] EnvBuild.warn: warn_appends (log_warning appends the message through log_text), warn_prints (what Redis prints is exactly the message when it has no control character), logText_no_control
+/-- `RedisBuildHost::warn`: `log_warning(log_text(message))` appends the escaped
+message to the server log. -/
+def warn (serverLog : List (List Char)) (message : List Char) : List (List Char) :=
+  serverLog ++ [logText message]
+
+theorem warn_appends (l : List (List Char)) (m : List Char) : warn l m = l ++ [logText m] := rfl
+
+/-- What the server log shows for the appended entry is exactly the message, when it
+holds no control character (`%` is no longer read as a directive). -/
+theorem warn_prints (l : List (List Char)) (m : List Char) (h : ∀ c ∈ m, isControl c = false) :
+    (warn l m).map printed = l.map printed ++ [m] := by
+  simp [warn, printed_logText m h]
 
 end RedisLayer.EnvBuild

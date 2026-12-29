@@ -49,6 +49,10 @@ REFUSED = [
     ("JS_HEAP_SIZE 4294967297",   "JS_HEAP_SIZE must be at most 4GB (4294967296)"),
     ("JS_STACK_SIZE 4294967297",  "JS_STACK_SIZE must be at most 4GB (4294967296)"),
     ("FOO 1",                     "Encountered unknown configuration field 'FOO'"),
+    # The logger reads the whole message as a printf format: a `%` in an
+    # argument is written as a `%`.
+    ("FOO_50%d 1",                "Encountered unknown configuration field 'FOO_50%d'"),
+    ("CACHE_SIZE 50%d",           "Failed to set config value CACHE_SIZE to 50%d"),
     ("CACHE_SIZE",                "FalkorDB received 1 arguments, all configurations should be key-value pairs"),
     ("CACHE_SIZE 10 THREAD_COUNT", "FalkorDB received 3 arguments, all configurations should be key-value pairs"),
     ("TIMEOUT 10 TIMEOUT_MAX 10", "The TIMEOUT configuration parameter should be removed"),
@@ -232,3 +236,24 @@ class testModuleArgs():
                     assert conn.execute_command("GRAPH.CONFIG", "GET", name) == [name, value], name
             finally:
                 _stop(proc, conn)
+
+    def test07_refused_temp_folder_is_named_verbatim(self):
+        """A `graph.TEMP_FOLDER` setting that is missing or not writable
+        refuses the load, and the log names the folder as it is, `%` included."""
+        if os.getenv("FALKORDB_TEST_IMAGE"):
+            pytest.skip("needs folders of the server's own file system")
+        if SANITIZER:
+            # a refused load exits with the module half-initialised
+            pytest.skip("a refused load is not clean under sanitizers")
+
+        with tempfile.TemporaryDirectory() as workdir:
+            missing = os.path.join(workdir, "missing_50%d")
+            refused = [(missing, f"TEMP_FOLDER '{missing}' is not a valid directory")]
+            if os.geteuid() != 0:  # root can write to any folder
+                read_only = os.path.join(workdir, "read_only_50%d")
+                os.mkdir(read_only, 0o500)
+                refused.append((read_only, f"TEMP_FOLDER '{read_only}' is not writable"))
+            for folder, err in refused:
+                proc, log = start_local_server(workdir, "--save", "", "--graph.TEMP_FOLDER", folder)
+                assert wait_for_exit(proc, 20) not in (None, 0), folder
+                assert err in read_log(log)
