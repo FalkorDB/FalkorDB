@@ -204,7 +204,7 @@ class Container:
     def stop(self):
         # Graceful SIGTERM with a grace period gives ASAN's at-exit leak
         # detection time to print before the container dies.
-        subprocess.run(["docker", "stop", "--time", "10", self.cid],
+        subprocess.run(["docker", "stop", "--time", "30", self.cid],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        check=False)
 
@@ -329,7 +329,7 @@ def _cleanup_spawned():
     os.makedirs(log_dir, exist_ok=True)
     for cid in _SPAWNED_CIDS:
         short = cid[:12]
-        subprocess.run(["docker", "stop", "--time", "10", cid],
+        subprocess.run(["docker", "stop", "--time", "30", cid],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        check=False)
         with open(os.path.join(log_dir, f"spawned-{short}.log"), "wb") as f:

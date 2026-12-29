@@ -230,6 +230,7 @@ def test_the_micro_call_runs_only_when_micro_hw_is_planned(select, run_micro):
             "machine_type 'c4a-standard-16' is Arm",
         ),
         ({**HOSTED_ENTRY, "runner": "vm", "machine_type": "t2a-standard-8"}, "is Arm"),
+        ({**HOSTED_ENTRY, "on_demand": "yes"}, "on_demand 'yes' is not true or false"),
     ],
 )
 def test_malformed_entry_is_planned_as_a_stub(entry, why):
@@ -332,9 +333,20 @@ def test_the_registry_parser_refuses_a_duplicate_key(tmp_path):
 def test_the_real_registry_is_usable():
     """Every check PR appends to bench/checks.yaml; this is where a bad
     append fails, before it can turn a night into an error."""
-    plan = merge.build_plan(parse_yaml(HERE.parent / "checks.yaml"), "")
+    registry = parse_yaml(HERE.parent / "checks.yaml")
+    plan = merge.build_plan(registry, "")
     assert plan[0]["check"] == "micro-hw"
     assert [row for row in plan if row["runner"] is None] == []
+    on_demand = ",".join(e["name"] for e in registry if e.get("on_demand"))
+    assert [row for row in merge.build_plan(registry, on_demand) if row["runner"] is None] == []
+
+
+def test_an_on_demand_check_runs_only_when_named():
+    """Not at night, in the release gate or in `/perf all` (all is an empty selection)."""
+    entries = [VM_ENTRY, {**HOSTED_ENTRY, "on_demand": True}]
+    assert [row["check"] for row in merge.build_plan(entries, "")] == ["micro-hw", "pokec"]
+    assert [row["check"] for row in merge.build_plan(entries, "ldbc")] == ["ldbc"]
+    assert [row["check"] for row in merge.build_plan(entries, "pokec,ldbc")] == ["pokec", "ldbc"]
 
 
 # --- merge -----------------------------------------------------------------------

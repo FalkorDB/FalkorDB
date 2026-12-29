@@ -74,7 +74,7 @@ def registry_entry(name, entry):
     def invalid(why):
         return {"check": name, "runner": None, "error": f"invalid bench/checks.yaml entry: {why}"}
 
-    known = {"name", "runner", "command", "timeout_minutes", "machine_type"}
+    known = {"name", "runner", "command", "timeout_minutes", "machine_type", "on_demand"}
     unknown = sorted(set(entry) - known)
     if unknown:
         return invalid(f"unknown key(s) {', '.join(unknown)}")
@@ -103,6 +103,9 @@ def registry_entry(name, entry):
         return invalid(
             f"machine_type {machine_type!r} is Arm; the VM image and runner are x86 only"
         )
+    on_demand = entry.get("on_demand", False)
+    if not isinstance(on_demand, bool):
+        return invalid(f"on_demand {on_demand!r} is not true or false")
     return {
         "check": name,
         "runner": runner,
@@ -111,6 +114,7 @@ def registry_entry(name, entry):
         "command": " ".join(command.split()),
         "timeout_minutes": timeout,
         "machine_type": machine_type,
+        "on_demand": on_demand,
     }
 
 
@@ -144,10 +148,11 @@ def read_registry(registry):
 def build_plan(registry, select, registry_error=None):
     """The checks tonight's run measures, in registry order (micro first).
 
-    `select` is the workflow's `checks` input: a comma list, empty for all. A name
-    it asks for that is not in the registry is planned as a stub, so a typo shows
-    up in the report instead of silently measuring less. `registry_error` says the
-    file could not be parsed at all.
+    `select` is the workflow's `checks` input: a comma list, empty for all. All is
+    every check but an `on_demand` one, which runs only when named: so never at
+    night, in the release gate or in `/perf all`. A name it asks for that is not in
+    the registry is planned as a stub, so a typo shows up in the report instead of
+    silently measuring less. `registry_error` says the file could not be parsed at all.
     """
     rows, problems = ([], [registry_error]) if registry_error else read_registry(registry)
     by_name = {name: dict(row) for name, row in MICRO_TIER.items()}
@@ -159,7 +164,7 @@ def build_plan(registry, select, registry_error=None):
 
     wanted = [name.strip() for name in (select or "").split(",") if name.strip()]
     if not wanted:
-        return list(by_name.values()) + registry_stub
+        return [row for row in by_name.values() if not row.get("on_demand")] + registry_stub
     plan = []
     for name in dict.fromkeys(wanted):
         if name in by_name:

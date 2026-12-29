@@ -71,10 +71,11 @@ on:
         default: true
       restart_each_file:
         description: >
-          Restart the service containers before every file of a services shard,
-          not only when a file left them unwell or changed their settings
-          (run_shard.py --restart-each-file). The sanitizer flavour sets it, so a
-          crash is the file's that ran.
+          Restart the service containers after every file of a services shard,
+          not only when a file left them unwell or changed their settings, and
+          fail the file if a server printed a sanitizer report
+          (run_shard.py --restart-each-file). The sanitizer flavour sets it: LSan
+          looks for leaks when the server stops.
         required: false
         type: boolean
         default: false
