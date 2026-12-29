@@ -3,7 +3,7 @@ from common import *
 from redis.client import NEVER_DECODE
 from hypothesis import given, settings, strategies as st
 
-from checked_query import delete_graph, query, query_exception, text_st, at_least_1_text_st
+from common import delete_graph, query, query_exception, text_st, at_least_1_text_st
 
 GRAPH_ID = "graph_list"
 
@@ -1564,7 +1564,7 @@ class testList(FlowTestsBase):
         assert self.graph.query(query).result_set[0][0] == 2
 
     # Slicing, concatenation, IN and the list functions, checked against Python's
-    # own list operations. Every query goes through checked_query.query, which also
+    # own list operations. Every query goes through common.query, which also
     # runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_list_range(self):
         res = query(self.checked_graph, "RETURN [1, 2, 3][null..1] AS r")

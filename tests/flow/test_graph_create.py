@@ -1,5 +1,5 @@
 from common import *
-from checked_query import query, assert_nrm_rows, assert_result_set_equal_no_order, delete_graph
+from common import query, assert_nrm_rows, assert_result_set_equal_no_order, delete_graph
 
 GRAPH_ID = "G"
 
@@ -219,7 +219,7 @@ class testGraphCreationFlow(FlowTestsBase):
             expected_result = [[0]]
             assert result.result_set == expected_result
 
-    # Basic create, match, path and delete round trips on nodes and relationships. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # Basic create, match, path and delete round trips on nodes and relationships. Every query goes through common.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_graph_crud(self):
         res = query(self.checked_graph, "CREATE ()", write=True)
         assert res.result_set == []

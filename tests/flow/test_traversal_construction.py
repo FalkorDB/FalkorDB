@@ -1,7 +1,7 @@
 from common import *
 from index_utils import *
 import re
-from checked_query import delete_graph, query, query_exception
+from common import delete_graph, query, query_exception
 
 GRAPH_ID = "TraversalConstruction"
 
@@ -1023,7 +1023,7 @@ class testTraversalConstruction():
             assert g.query(q).result_set == [[expected]], q
         g.delete()
 
-    # Traversal planning regressions (variable-length reversal, self-loop hops). Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # Traversal planning regressions (variable-length reversal, self-loop hops). Every query goes through common.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_var_len_traverse_keeps_earlier_clause_below_it(self):
         """Reversing a variable-length traverse to scan its more selective end
         must not drop an earlier clause stitched under it: a MATCH … WHERE

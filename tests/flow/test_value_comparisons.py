@@ -1,7 +1,7 @@
 from common import *
 import itertools
 from hypothesis import given, strategies as st
-from checked_query import query, query_exception, delete_graph, text_st, at_least_1_text_st
+from common import query, query_exception, delete_graph, text_st, at_least_1_text_st
 
 GRAPH_ID = "value_comparison"
 values = ["str1", "str2", False, True, 5, 10.5]
@@ -229,7 +229,7 @@ class testValueComparison(FlowTestsBase):
         actual_result = self.graph.query(query)
         assert actual_result.result_set == [[[{'a': 1}, {'a': 2}]]]
 
-    # Equality of null, scalars, lists and maps, IS NULL propagation and XOR, run on random values with hypothesis. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # Equality of null, scalars, lists and maps, IS NULL propagation and XOR, run on random values with hypothesis. Every query goes through common.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
 
     @given(
         st.none()

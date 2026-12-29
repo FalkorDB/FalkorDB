@@ -1,5 +1,5 @@
 from common import *
-from checked_query import query, delete_graph
+from common import query, delete_graph
 from index_utils import *
 
 GRAPH_ID = "multi_label"
@@ -382,7 +382,7 @@ class testMultiLabel():
         res = g.query("MATCH (n:C) WITH n LIMIT 1 OPTIONAL MATCH (m:Nope) RETURN n:C, m:C")
         assert res.result_set == [[True, None]]
 
-    # Node labels on unlabeled and multi-label nodes. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # Node labels on unlabeled and multi-label nodes. Every query goes through common.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_node_labels(self):
         res = query(self.checked_graph, "CREATE ()", write=True)
         assert res.result_set == []

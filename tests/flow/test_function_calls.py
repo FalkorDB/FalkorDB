@@ -11,7 +11,7 @@ from random import choice
 import string
 from hypothesis import given, settings, strategies as st
 
-from checked_query import (
+from common import (
     query,
     query_exception,
     assert_result_set_equal_no_order,
@@ -3219,7 +3219,7 @@ class testFunctionCallsFlow(FlowTestsBase):
 
     # Scalar, string and numeric functions and operators, checked against Python's
     # own arithmetic and string operations. Every query goes through
-    # checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # common.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_return_values(self):
         res = query(self.checked_graph, "RETURN null")
         assert res.result_set == [[None]]

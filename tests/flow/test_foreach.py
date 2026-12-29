@@ -1,6 +1,6 @@
 from common import *
 from collections import Counter
-from checked_query import delete_graph, query_exception
+from common import delete_graph, query_exception
 
 GRAPH_ID = "foreach"
 
@@ -787,7 +787,7 @@ class testForeachFlow():
             "MATCH (b:B) RETURN b.v, b.filtered ORDER BY b.v",
             [[1, None], [2, 1]])
 
-    # FOREACH slot naming, checked through checked_query.query_exception.
+    # FOREACH slot naming, checked through common.query_exception.
     def test_foreach_slot_of_an_unnamed_entity_cannot_be_named(self):
         """The slot a FOREACH keeps for an unnamed entity it created is not a name
         a query can spell."""

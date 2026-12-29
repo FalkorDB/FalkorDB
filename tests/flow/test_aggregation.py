@@ -4,7 +4,7 @@ import math
 from math import floor, ceil, sqrt
 import sys
 from hypothesis import given, strategies as st
-from checked_query import (
+from common import (
     query,
     query_exception,
     assert_result_set_equal_no_order,
@@ -538,7 +538,7 @@ class testAggregations():
 
     # Aggregations (collect, count, sum, min, max, stdev, avg, percentiles) and how
     # a projection groups, checked against Python's own arithmetic. Every query goes
-    # through checked_query.query, which also runs it on GRAPH.RO_QUERY and
+    # through common.query, which also runs it on GRAPH.RO_QUERY and
     # GRAPH.RECORD; each test starts from an empty graph.
     @given(
         st.lists(

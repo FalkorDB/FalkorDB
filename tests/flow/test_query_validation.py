@@ -1,6 +1,6 @@
 from common import *
 from index_utils import wait_for_indices_to_sync
-from checked_query import delete_graph, query, query_exception
+from common import delete_graph, query, query_exception
 
 GRAPH_ID = "query_validation"
 
@@ -1260,7 +1260,7 @@ class testQueryValidationFlow(FlowTestsBase):
         finally:
             g.delete()
 
-    # Nesting-depth and anonymous-entity naming checks. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # Nesting-depth and anonymous-entity naming checks. Every query goes through common.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_deep_expression_nesting_is_rejected(self):
         # Parentheses that cannot collapse - each one wraps an operator - used to
         # build a tree deep enough to overflow the stack of the stages that walk

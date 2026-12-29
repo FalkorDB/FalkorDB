@@ -21,7 +21,7 @@ from infra.env import uses_existing_service
 from infra.local import module_path, server_binary
 
 import mvcc_history as mh
-from checked_query import delete_graph
+from common import delete_graph
 
 LIVE = "mvcc"
 SHADOW = "mvcc_shadow"

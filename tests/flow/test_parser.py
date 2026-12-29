@@ -1,5 +1,5 @@
 from common import *
-from checked_query import delete_graph, query, query_exception
+from common import delete_graph, query, query_exception
 
 GRAPH_ID = "parser"
 
@@ -336,7 +336,7 @@ class testParser(FlowTestsBase):
         except:
             pass
 
-    # Syntax and lexing edge cases checked through checked_query.query, which also runs every read on GRAPH.RO_QUERY and GRAPH.RECORD and compares the results.
+    # Syntax and lexing edge cases checked through common.query, which also runs every read on GRAPH.RO_QUERY and GRAPH.RECORD and compares the results.
 
     def test_syntax_outside_the_grammar_is_rejected(self):
         # Each of these used to parse and run.

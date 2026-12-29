@@ -1,6 +1,6 @@
 from common import *
 from hypothesis import given, strategies as st
-from checked_query import query, query_exception, delete_graph
+from common import query, query_exception, delete_graph
 import re
 
 GRAPH_ID = "unwind"
@@ -153,7 +153,7 @@ class testUnwindClause():
         assert result.nodes_created == 1
         assert result.properties_set == 1
 
-    # UNWIND over range() and literal lists, checked against Python's range. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # UNWIND over range() and literal lists, checked against Python's range. Every query goes through common.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     @given(st.integers(-100, 100), st.integers(-100, 100))
     def test_unwind(self, f, t):
         res = query(self.checked_graph, f"UNWIND range({f}, {t}) AS x RETURN x")

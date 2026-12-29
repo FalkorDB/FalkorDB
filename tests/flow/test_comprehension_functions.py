@@ -1,6 +1,6 @@
 from common import *
 from hypothesis import given, strategies as st
-from checked_query import query, query_exception, delete_graph
+from common import query, query_exception, delete_graph
 from execution_plan_util import locate_operation
 
 GRAPH_ID = "list_comprehension"
@@ -841,7 +841,7 @@ class testComprehensionFunctions(FlowTestsBase):
         finally:
             g.delete()
 
-    # List quantifiers and list comprehensions, including their error cases. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # List quantifiers and list comprehensions, including their error cases. Every query goes through common.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_quantifier(self):
         # Test non-boolean expressions
         q = "RETURN all(x IN [1, 2, 3] WHERE x + 1) AS res"

@@ -1,6 +1,6 @@
 import math
 from common import *
-from checked_query import delete_graph, query, query_exception
+from common import delete_graph, query, query_exception
 
 GRAPH_ID = "order_by_test"
 
@@ -322,7 +322,7 @@ class testOrderBy(FlowTestsBase):
         finally:
             g.delete()
 
-    # ORDER BY aggregate binding. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # ORDER BY aggregate binding. Every query goes through common.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_order_by_aggregate_matches_projection_only_on_equal_constants(self):
         """An ORDER BY aggregate binds to a projected aggregate only when their
         constants are equal values, as in C (#3236): `3` matches `3.0`, but `4.0`

@@ -1,7 +1,7 @@
 from common import *
 from index_utils import create_node_range_index
 import re
-from checked_query import delete_graph, query, query_exception
+from common import delete_graph, query, query_exception
 
 nodes = {}
 GRAPH_ID = "optional_match"
@@ -491,7 +491,7 @@ class testOptionalFlow(FlowTestsBase):
 
         g.delete()
 
-    # OPTIONAL MATCH null-merge and filter-placement regressions. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # OPTIONAL MATCH null-merge and filter-placement regressions. Every query goes through common.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_optional_match_null_merge(self):
         """Test that explicitly-bound Null values from OPTIONAL MATCH survive
         correctly through env merge operations.

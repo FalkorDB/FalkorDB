@@ -2,7 +2,7 @@ from common import *
 from collections import OrderedDict
 from index_utils import create_node_range_index
 from execution_plan_util import locate_operation, count_operation
-from checked_query import delete_graph, query, query_exception
+from common import delete_graph, query, query_exception
 
 GRAPH_ID = "call_subquery"
 
@@ -3449,7 +3449,7 @@ updating clause.")
                RETURN CASE WHEN false THEN p.name END AS x""",
             "Type mismatch: expected Map, Node, Edge, Datetime, Date, Time, Duration, Null, or Point but was Path")
 
-    # OPTIONAL MATCH filter placement inside CALL {} bodies and UNION branches. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # OPTIONAL MATCH filter placement inside CALL {} bodies and UNION branches. Every query goes through common.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_call_optional_match_filter_not_pushed_with_outer_variable_ids(self):
         """A filter in an OPTIONAL MATCH inside a CALL {} body must stay on the
         body's own rows: variable ids are per scope, so the body's `n` must not

@@ -1,5 +1,5 @@
 from common import *
-from checked_query import delete_graph, query, query_exception
+from common import delete_graph, query, query_exception
 
 GRAPH_ID = "starProjection"
 
@@ -193,7 +193,7 @@ class testStarProjections():
         expected = [[n, []]]
         assert actual_result.result_set == expected
 
-    # RETURN * and unnamed entities. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # RETURN * and unnamed entities. Every query goes through common.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_return_star_leaves_out_unnamed_entities(self):
         query(self.checked_graph, "CREATE (:A), (:B)-[:R]->(:B)", write=True)
         # Only `a` is named: the relationship and the other node are not columns.

@@ -5,7 +5,7 @@ from common import *
 from infra.clients import db_handle
 from index_utils import *
 from constraint_utils import create_mandatory_node_constraint
-from checked_query import delete_graph, query, query_exception
+from common import delete_graph, query, query_exception
 
 GRAPH_ID = "G"
 labels = ["label_a", "label_b"]
@@ -710,7 +710,7 @@ class testIndexUpdatesFlow(FlowTestsBase):
         assert "Type mismatch" in str(expected)
         assert outcome('array_operand_index', True) == expected
 
-    # Index creation and node mutations over 100000 nodes, checking node IDs and plan step counts. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # Index creation and node mutations over 100000 nodes, checking node IDs and plan step counts. Every query goes through common.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_index(self):
         res = query(self.checked_graph,
             "UNWIND range(1, 100000) AS x CREATE (n:Node {vi: x, vs: tostring(x)})",

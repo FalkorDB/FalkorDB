@@ -1,5 +1,5 @@
 from common import *
-from checked_query import query, delete_graph
+from common import query, delete_graph
 
 GRAPH_ID = "filters"
 
@@ -449,7 +449,7 @@ class testFilters():
             assert 0 < count < 1000, f"{q}: {count}"
         g.delete()
 
-    # Filter ordering after the optimizer merges stacked filters. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+    # Filter ordering after the optimizer merges stacked filters. Every query goes through common.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_stacked_filters_keep_their_order(self):
         # The optimizer merges the second MATCH's filter into the first's. The
         # first one must still run first: it is what keeps `1 / (n.v - 1)` from

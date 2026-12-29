@@ -6,7 +6,7 @@ from index_utils import *
 from click.testing import CliRunner
 from falkordb_bulk_loader.bulk_insert import bulk_insert
 
-from checked_query import delete_graph, query, query_exception
+from common import delete_graph, query, query_exception
 
 GRAPH_ID = "identifier_limits"
 
@@ -382,7 +382,7 @@ class testLongClauseChains:
         assert self.graph.query(q).result_set == [[1]]
         self.server_is_up()
 
-    # The same chains through checked_query, so each read also runs through
+    # The same chains through common.query, so each read also runs through
     # GRAPH.RECORD and RO_QUERY at full depth.
     def test_long_clause_chains_run(self):
         # Every clause stacks an operator on the previous clause's, and the
