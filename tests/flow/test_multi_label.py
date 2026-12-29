@@ -11,6 +11,12 @@ class testMultiLabel():
         cls.graph = cls.db.select_graph(GRAPH_ID)
         cls.populate_graph()
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("node_labels")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     @classmethod
     def populate_graph(cls):
         # Construct a graph with the form:
@@ -376,31 +382,21 @@ class testMultiLabel():
         res = g.query("MATCH (n:C) WITH n LIMIT 1 OPTIONAL MATCH (m:Nope) RETURN n:C, m:C")
         assert res.result_set == [[True, None]]
 
-
-# Node labels on unlabeled and multi-label nodes. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
-class testNodeLabels(FlowTestsBase):
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("node_labels")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
-
+    # Node labels on unlabeled and multi-label nodes. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_node_labels(self):
-        res = query(self.graph, "CREATE ()", write=True)
+        res = query(self.checked_graph, "CREATE ()", write=True)
         assert res.result_set == []
         assert res.nodes_created == 1
 
-        res = query(self.graph, "MATCH (n) RETURN labels(n)")
+        res = query(self.checked_graph, "MATCH (n) RETURN labels(n)")
         assert res.result_set == [[[]]]
 
-        res = query(self.graph, "MATCH (n) DELETE n", write=True)
+        res = query(self.checked_graph, "MATCH (n) DELETE n", write=True)
         assert res.nodes_deleted == 1
 
-        res = query(self.graph, "CREATE (:N:M)", write=True)
+        res = query(self.checked_graph, "CREATE (:N:M)", write=True)
         assert res.result_set == []
         assert res.nodes_created == 1
 
-        res = query(self.graph, "MATCH (n) RETURN labels(n)")
+        res = query(self.checked_graph, "MATCH (n) RETURN labels(n)")
         assert res.result_set == [[["N", "M"]]]

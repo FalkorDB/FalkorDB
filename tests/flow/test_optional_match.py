@@ -14,6 +14,12 @@ class testOptionalFlow(FlowTestsBase):
         cls.graph = cls.db.select_graph(GRAPH_ID)
         cls.populate_graph()
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("optional_match_checked")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     @classmethod
     def populate_graph(cls):
         global nodes
@@ -485,17 +491,7 @@ class testOptionalFlow(FlowTestsBase):
 
         g.delete()
 
-
-# OPTIONAL MATCH null-merge and filter-placement regressions. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
-class testOptionalMatchChecked(FlowTestsBase):
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("optional_match_checked")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
-
+    # OPTIONAL MATCH null-merge and filter-placement regressions. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_optional_match_null_merge(self):
         """Test that explicitly-bound Null values from OPTIONAL MATCH survive
         correctly through env merge operations.
@@ -507,7 +503,7 @@ class testOptionalMatchChecked(FlowTestsBase):
         value from a prior operation.
         """
         # Create two :A nodes; only the first has an outgoing :R edge.
-        query(self.graph,
+        query(self.checked_graph,
             "CREATE (:A {v: 1})-[:R]->(:B {v: 10}), (:A {v: 2})",
             write=True,
         )
@@ -515,7 +511,7 @@ class testOptionalMatchChecked(FlowTestsBase):
         # OPTIONAL MATCH binds b to a Node for v=1 and to Null for v=2.
         # The MERGE clause triggers env.merge() internally when joining the
         # match result env back into the input env.
-        res = query(self.graph,
+        res = query(self.checked_graph,
             """
             MATCH (a:A)
             OPTIONAL MATCH (a)-[:R]->(b)
@@ -536,7 +532,7 @@ class testOptionalMatchChecked(FlowTestsBase):
         # The aggregate operator calls acc.merge(&key) during finalization; if
         # bound-Null is not propagated correctly the Null group may show a stale
         # value instead of Null.
-        res = query(self.graph,
+        res = query(self.checked_graph,
             """
             MATCH (a:A)
             OPTIONAL MATCH (a)-[:R]->(b)
@@ -554,9 +550,9 @@ class testOptionalMatchChecked(FlowTestsBase):
         """An aggregate under a wrapper (`LIMIT`) in the left branch exposes only
         its own outputs to the OPTIONAL MATCH, so the filter on `n` must not be
         pushed onto an Argument that carries a discarded variable's id."""
-        query(self.graph, "UNWIND range(1, 3) AS i CREATE (:A:B {id: i})", write=True)
+        query(self.checked_graph, "UNWIND range(1, 3) AS i CREATE (:A:B {id: i})", write=True)
 
-        res = query(self.graph,
+        res = query(self.checked_graph,
             "UNWIND [1] AS a UNWIND [1] AS b WITH count(*) AS k LIMIT 1"
             " OPTIONAL MATCH (n:A:B {id: 3}) RETURN n.id"
         )
@@ -566,9 +562,9 @@ class testOptionalMatchChecked(FlowTestsBase):
         """`WITH 1 AS k ORDER BY c` carries `c` through the projection from one
         slot to another. The OPTIONAL MATCH after it inherits the slot the copy is
         written to, not the one it was read from, which the next scan reuses."""
-        query(self.graph, "CREATE (:A:B {id: 3})", write=True)
+        query(self.checked_graph, "CREATE (:A:B {id: 3})", write=True)
 
-        res = query(self.graph,
+        res = query(self.checked_graph,
             "UNWIND [1] AS a UNWIND [1] AS b UNWIND [1] AS c WITH 1 AS k ORDER BY c"
             " OPTIONAL MATCH (n:A:B {id: 3}) RETURN n.id"
         )

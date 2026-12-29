@@ -9,6 +9,12 @@ class testGraphCreationFlow(FlowTestsBase):
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("graph_crud")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     def create_people_graph(self, name):
         """a graph for one test: two people, A and B, who each know a C"""
         graph = self.db.select_graph(name)
@@ -213,46 +219,36 @@ class testGraphCreationFlow(FlowTestsBase):
             expected_result = [[0]]
             assert result.result_set == expected_result
 
-
-# Basic create, match, path and delete round trips on nodes and relationships. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
-class testGraphCrud(FlowTestsBase):
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("graph_crud")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
-
+    # Basic create, match, path and delete round trips on nodes and relationships. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_graph_crud(self):
-        res = query(self.graph, "CREATE ()", write=True)
+        res = query(self.checked_graph, "CREATE ()", write=True)
         assert res.result_set == []
         assert res.nodes_created == 1
 
-        res = query(self.graph, "MATCH (n) RETURN n")
+        res = query(self.checked_graph, "MATCH (n) RETURN n")
         assert res.result_set == [[Node(0)]]
 
-        res = query(self.graph, "MATCH p=() RETURN p")
+        res = query(self.checked_graph, "MATCH p=() RETURN p")
         assert res.result_set == [[Path([Node(0)], [])]]
 
-        res = query(self.graph, "MATCH (n) DELETE n", write=True)
+        res = query(self.checked_graph, "MATCH (n) DELETE n", write=True)
         assert res.nodes_deleted == 1
 
-        res = query(self.graph, "MATCH (n) RETURN n")
+        res = query(self.checked_graph, "MATCH (n) RETURN n")
         assert res.result_set == []
 
-        res = query(self.graph, "UNWIND range(1, 3) AS x CREATE (n:N) RETURN n", write=True)
+        res = query(self.checked_graph, "UNWIND range(1, 3) AS x CREATE (n:N) RETURN n", write=True)
         assert len(res.result_set) == 3
         assert all(row[0].labels == ["N"] for row in res.result_set)
         assert res.nodes_created == 3
 
-        res = query(self.graph, "MATCH (n:N), (m:N) RETURN n, m")
+        res = query(self.checked_graph, "MATCH (n:N), (m:N) RETURN n, m")
         assert len(res.result_set) == 9
         assert all(row[0].labels == ["N"] and row[1].labels == ["N"] for row in res.result_set)
 
-        self.graph.delete()
+        self.checked_graph.delete()
 
-        res = query(self.graph, 
+        res = query(self.checked_graph, 
             "UNWIND range(0, 2) AS x CREATE (n:N {v: x})-[r:R {v: x}]->(m:M {v: x}) RETURN n, r, m",
             write=True,
         )
@@ -261,15 +257,15 @@ class testGraphCrud(FlowTestsBase):
         assert len(res.result_set) == 3
         assert_nrm_rows(res.result_set, [0, 1, 2])
 
-        res = query(self.graph, "MATCH (n)-[r:R]->(m) RETURN n, r, m")
+        res = query(self.checked_graph, "MATCH (n)-[r:R]->(m) RETURN n, r, m")
         assert len(res.result_set) == 3
         assert_nrm_rows(res.result_set, [0, 1, 2])
 
-        res = query(self.graph, "MATCH (m)<-[r:R]-(n) RETURN n, r, m")
+        res = query(self.checked_graph, "MATCH (m)<-[r:R]-(n) RETURN n, r, m")
         assert len(res.result_set) == 3
         assert_nrm_rows(res.result_set, [0, 1, 2])
 
-        res = query(self.graph, "MATCH p=()-[:R]->() RETURN p")
+        res = query(self.checked_graph, "MATCH p=()-[:R]->() RETURN p")
         assert len(res.result_set) == 3
         vs = sorted([row[0].nodes()[0].properties["v"] for row in res.result_set])
         assert vs == [0, 1, 2]
@@ -285,9 +281,9 @@ class testGraphCrud(FlowTestsBase):
             assert p.edges()[0].relation == "R"
             assert p.edges()[0].properties == {"v": v}
 
-        res = query(self.graph, "MATCH (n:N) RETURN n.v")
+        res = query(self.checked_graph, "MATCH (n:N) RETURN n.v")
         assert_result_set_equal_no_order(res, [[0], [1], [2]])
 
-        res = query(self.graph, "MATCH (n:N) DELETE n", write=True)
+        res = query(self.checked_graph, "MATCH (n:N) DELETE n", write=True)
         assert res.nodes_deleted == 3
         assert res.relationships_deleted == 3

@@ -21,6 +21,12 @@ class testCallSubqueryFlow():
         # not exist is an error, and any test may be the first one to run
         cls.graph.query("RETURN 1")
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("call_subquery_optional_match_filters")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     def _start_with_raz_nodes(self, *values):
         """Replace the graph with one that holds a node
         (:N {name: 'Raz', v: value}) for each of `values`, created in the order
@@ -3443,37 +3449,27 @@ updating clause.")
                RETURN CASE WHEN false THEN p.name END AS x""",
             "Type mismatch: expected Map, Node, Edge, Datetime, Date, Time, Duration, Null, or Point but was Path")
 
-
-# OPTIONAL MATCH filter placement inside CALL {} bodies and UNION branches. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
-class testCallSubqueryOptionalMatchFilters(FlowTestsBase):
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("call_subquery_optional_match_filters")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
-
+    # OPTIONAL MATCH filter placement inside CALL {} bodies and UNION branches. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_call_optional_match_filter_not_pushed_with_outer_variable_ids(self):
         """A filter in an OPTIONAL MATCH inside a CALL {} body must stay on the
         body's own rows: variable ids are per scope, so the body's `n` must not
         pass for an outer variable with the same id (#2728)."""
-        query(self.graph, "UNWIND range(1, 3) AS i CREATE (:A:B {id: i})", write=True)
+        query(self.checked_graph, "UNWIND range(1, 3) AS i CREATE (:A:B {id: i})", write=True)
 
-        res = query(self.graph,
+        res = query(self.checked_graph,
             "MATCH (x:A:B) CALL { OPTIONAL MATCH (n:A:B {id: 3}) RETURN n.id AS nid }"
             " RETURN x.id, nid ORDER BY x.id"
         )
         assert res.result_set == [[1, 3], [2, 3], [3, 3]]
 
-        res = query(self.graph,
+        res = query(self.checked_graph,
             "MATCH (x:A:B) CALL { WITH x OPTIONAL MATCH (n:A:B) WHERE n.id = x.id + 1"
             " RETURN n.id AS nid } RETURN x.id, nid ORDER BY x.id"
         )
         assert res.result_set == [[1, 2], [2, 3], [3, None]]
 
         # The query from #2728.
-        res = query(self.graph,
+        res = query(self.checked_graph,
             """
             UNWIND [1] AS alias0
             CALL { WITH * RETURN alias0 AS alias1, range(0, 4) AS alias2, range(9, 16, 1) AS alias3 SKIP 0 }
@@ -3499,12 +3495,12 @@ class testCallSubqueryOptionalMatchFilters(FlowTestsBase):
         """A pattern predicate (SemiApply / AntiSemiApply) in the left branch
         contributes only its input's variables; its existence sub-plan's anonymous
         entities must not pass for the body's variables (#2728)."""
-        query(self.graph,
+        query(self.checked_graph,
             "CREATE (a:A:B {id: 1})-[:R]->(:A:B {id: 2}), (:A:B {id: 3})", write=True
         )
 
         for pred in ["(x)-[:R]->()", "NOT (x)-[:R]->()", "(x)-[:R]->(:B) OR x.id > 2"]:
-            res = query(self.graph,
+            res = query(self.checked_graph,
                 f"MATCH (x:A:B) WHERE {pred} CALL {{ OPTIONAL MATCH (n:A:B {{id: 3}})"
                 " RETURN n.id AS nid } RETURN x.id, nid ORDER BY x.id"
             )
@@ -3515,7 +3511,7 @@ class testCallSubqueryOptionalMatchFilters(FlowTestsBase):
             }[pred]
             assert res.result_set == expected
 
-            res = query(self.graph,
+            res = query(self.checked_graph,
                 f"MATCH (x:A:B) WHERE {pred} OPTIONAL MATCH (n:A:B) WHERE n.id = 3"
                 " RETURN x.id, n.id ORDER BY x.id"
             )
@@ -3526,7 +3522,7 @@ class testCallSubqueryOptionalMatchFilters(FlowTestsBase):
         above the anonymous node's scan: the branch's `_anon_0` shares its id with
         an outer variable, and was pushed onto the scan's Argument, where it is
         unbound ("Variable _anon_0 not found", #2742)."""
-        query(self.graph, "CREATE (:L {k0: true})", write=True)
+        query(self.checked_graph, "CREATE (:L {k0: true})", write=True)
 
         body = """
             MATCH (n0:L)
@@ -3543,5 +3539,5 @@ class testCallSubqueryOptionalMatchFilters(FlowTestsBase):
             RETURN id(n0), id(n1), id(n2) ORDER BY id(n2)
         """
         for barrier in ["", "CALL { RETURN 0 AS __barrier }"]:
-            res = query(self.graph, body % barrier)
+            res = query(self.checked_graph, body % barrier)
             assert res.result_set == [[0, 0, 0], [0, 0, None]]

@@ -12,6 +12,12 @@ class testStarProjections():
         # an empty graph: GRAPH.DELETE fails on a graph that does not exist
         cls.graph.query("RETURN 1")
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("return_star_checked")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     # verify that star projections in RETURN clauses perform as
     # expected with all clause modifiers
     def test01_return_star(self):
@@ -187,25 +193,15 @@ class testStarProjections():
         expected = [[n, []]]
         assert actual_result.result_set == expected
 
-
-# RETURN * and unnamed entities. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
-class testReturnStarChecked(FlowTestsBase):
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("return_star_checked")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
-
+    # RETURN * and unnamed entities. Every query goes through checked_query.query, which also runs reads on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_return_star_leaves_out_unnamed_entities(self):
-        query(self.graph, "CREATE (:A), (:B)-[:R]->(:B)", write=True)
+        query(self.checked_graph, "CREATE (:A), (:B)-[:R]->(:B)", write=True)
         # Only `a` is named: the relationship and the other node are not columns.
-        res = query(self.graph, "MATCH (a:B)-[]->() RETURN *")
+        res = query(self.checked_graph, "MATCH (a:B)-[]->() RETURN *")
         assert res.header[0][1] == "a" and len(res.header) == 1
         assert len(res.result_set) == 1
-        res = query(self.graph, "MATCH (a:B)-[r]->(c) RETURN *")
+        res = query(self.checked_graph, "MATCH (a:B)-[r]->(c) RETURN *")
         assert sorted(h[1] for h in res.header) == ["a", "c", "r"]
         # No named variable in scope: nothing for `*` to return.
-        query_exception(self.graph, "MATCH (:A) RETURN *", "RETURN * is not allowed when there are no variables in scope")
-        query_exception(self.graph, "MATCH ()-[]->() RETURN *", "RETURN * is not allowed when there are no variables in scope")
+        query_exception(self.checked_graph, "MATCH (:A) RETURN *", "RETURN * is not allowed when there are no variables in scope")
+        query_exception(self.checked_graph, "MATCH ()-[]->() RETURN *", "RETURN * is not allowed when there are no variables in scope")

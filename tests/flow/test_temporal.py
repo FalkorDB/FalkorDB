@@ -488,6 +488,12 @@ class testTemporalDuration(FlowTestsBase):
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("temporal_constructor_arity")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     def test_duration_component_construction(self):
         test_cases = [
                  ( {'years':   2},                                                                          relativedelta(years=2)),
@@ -795,18 +801,8 @@ class testTemporalDuration(FlowTestsBase):
         except Exception:
             pass
 
-
-# A temporal constructor takes no argument (now) or one map, and refuses more
-# with C's arity message.
-class testTemporalConstructorArity(FlowTestsBase):
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("temporal_constructor_arity")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
-
+    # A temporal constructor takes no argument (now) or one map, and refuses more
+    # with C's arity message.
     def test_struct_constructor_extra_args_rejected(self):
         """A temporal constructor called with more arguments than it accepts is
         refused by arity validation, with the message the C implementation gives.
@@ -849,8 +845,8 @@ class testTemporalConstructorArity(FlowTestsBase):
             ("RETURN point({x: 1, y: 2}, {x: 1})",
              "Received 2 arguments to function 'point', expected at most 1"),
         ]:
-            query_exception(self.graph, query, message)
-            assert self.graph.query("RETURN 1").result_set == [[1]], \
+            query_exception(self.checked_graph, query, message)
+            assert self.checked_graph.query("RETURN 1").result_set == [[1]], \
                 f"server did not survive: {query}"
 
     def test_struct_constructor_accepted_arities(self):
@@ -862,7 +858,7 @@ class testTemporalConstructorArity(FlowTestsBase):
             "RETURN localtime() IS NOT NULL",
             "RETURN date() IS NOT NULL",
         ]:
-            assert self.graph.query(query).result_set == [[True]], query
+            assert self.checked_graph.query(query).result_set == [[True]], query
 
         for query, expected in [
             ("RETURN localdatetime({year: 1984, month: 10, day: 11})",
@@ -872,8 +868,8 @@ class testTemporalConstructorArity(FlowTestsBase):
             ("RETURN localtime({hour: 12, minute: 31})",
              time(12, 31)),
         ]:
-            assert self.graph.query(query).result_set[0][0] == expected, query
+            assert self.checked_graph.query(query).result_set[0][0] == expected, query
 
         # duration decodes to a relativedelta, which compares cleanly to its parts
-        duration = self.graph.query("RETURN duration({days: 1, hours: 2})").result_set[0][0]
+        duration = self.checked_graph.query("RETURN duration({days: 1, hours: 2})").result_set[0][0]
         assert (duration.days, duration.hours) == (1, 2)

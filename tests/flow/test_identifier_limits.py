@@ -241,6 +241,12 @@ class testLongClauseChains:
         cls.graph = cls.db.select_graph(LONG_CHAINS_GRAPH_ID)
         cls.graph.query("CREATE (:N {v: 1})-[:R]->(:N {v: 2}), (:P {id: 0}), (:P {id: 1}), (:P {id: 2})")
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("long_chains_checked")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     def server_is_up(self):
         assert self.graph.query("RETURN 1").result_set == [[1]]
 
@@ -376,38 +382,28 @@ class testLongClauseChains:
         assert self.graph.query(q).result_set == [[1]]
         self.server_is_up()
 
-
-# The same chains through checked_query, so each read also runs through
-# GRAPH.RECORD and RO_QUERY at full depth.
-class testLongClauseChainsChecked:
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("long_chains_checked")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
-
+    # The same chains through checked_query, so each read also runs through
+    # GRAPH.RECORD and RO_QUERY at full depth.
     def test_long_clause_chains_run(self):
         # Every clause stacks an operator on the previous clause's, and the
         # optimizer and runtime recurse once per operator: 2000 chained UNWINDs,
         # or about 300 OPTIONAL MATCH ... WHERE / CALL {} clauses, overflowed a
         # worker's stack and took the server down. C runs these; so must we.
-        query(self.graph, "CREATE (:N {v: 1})-[:R]->(:N {v: 2})", write=True)
+        query(self.checked_graph, "CREATE (:N {v: 1})-[:R]->(:N {v: 2})", write=True)
         unwinds = lambda n: " ".join(f"UNWIND [1] AS x{i}" for i in range(n))
-        assert query(self.graph, f"{unwinds(2000)} RETURN count(*)").result_set == [[1]]
+        assert query(self.checked_graph, f"{unwinds(2000)} RETURN count(*)").result_set == [[1]]
         q = "MATCH (a) " + " ".join(
             f"OPTIONAL MATCH (a)-->(b{i}) WHERE b{i}.v > 0" for i in range(400)
         )
-        assert query(self.graph, f"{q} RETURN count(*)").result_set == [[2]]
+        assert query(self.checked_graph, f"{q} RETURN count(*)").result_set == [[2]]
         q = "UNWIND [1] AS x0 " + " ".join(
             f"CALL {{ WITH x{i} RETURN x{i} + 1 AS x{i + 1} }}" for i in range(400)
         )
-        assert query(self.graph, f"{q} RETURN x400").result_set == [[401]]
+        assert query(self.checked_graph, f"{q} RETURN x400").result_set == [[401]]
         # far past anything C runs, it is a clean error and the server stays up
         query_exception(
-            self.graph,
+            self.checked_graph,
             f"{unwinds(10001)} RETURN count(*)",
             "Query nesting exceeds the maximum depth of 10000",
         )
-        assert query(self.graph, "RETURN 1").result_set == [[1]]
+        assert query(self.checked_graph, "RETURN 1").result_set == [[1]]

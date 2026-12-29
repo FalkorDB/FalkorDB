@@ -7,12 +7,29 @@ GRAPH_ID = "value_comparison"
 values = ["str1", "str2", False, True, 5, 10.5]
 
 
+def cypher_xor(a, b, c):
+    """
+    This function simulates the XOR operation for three boolean values.
+    It returns True if an odd number of inputs are True, otherwise it returns False.
+    """
+    if a == "null" or b == "null" or c == "null":
+        return None
+    else:
+        return a ^ b ^ c
+
+
 class testValueComparison(FlowTestsBase):
     @classmethod
     def setup_class(cls):
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
         cls.populate_graph()
+
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("value_comparison_properties")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
 
     @classmethod
     def populate_graph(cls):
@@ -212,28 +229,7 @@ class testValueComparison(FlowTestsBase):
         actual_result = self.graph.query(query)
         assert actual_result.result_set == [[[{'a': 1}, {'a': 2}]]]
 
-
-def cypher_xor(a, b, c):
-    """
-    This function simulates the XOR operation for three boolean values.
-    It returns True if an odd number of inputs are True, otherwise it returns False.
-    """
-    if a == "null" or b == "null" or c == "null":
-        return None
-    else:
-        return a ^ b ^ c
-
-
-# Equality of null, scalars, lists and maps, IS NULL propagation and XOR, run on random values with hypothesis. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
-class testValueComparisonProperties(FlowTestsBase):
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("value_comparison_properties")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
-
+    # Equality of null, scalars, lists and maps, IS NULL propagation and XOR, run on random values with hypothesis. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
 
     @given(
         st.none()
@@ -246,10 +242,10 @@ class testValueComparisonProperties(FlowTestsBase):
         )
     )
     def test_equal_null(self, a):
-        res = query(self.graph, "RETURN $a = null", params={"a": a})
+        res = query(self.checked_graph, "RETURN $a = null", params={"a": a})
         assert res.result_set == [[None]]
 
-        res = query(self.graph, "RETURN null = $a", params={"a": a})
+        res = query(self.checked_graph, "RETURN null = $a", params={"a": a})
         assert res.result_set == [[None]]
 
     @given(
@@ -262,7 +258,7 @@ class testValueComparisonProperties(FlowTestsBase):
         )
     )
     def test_prop_equal(self, a):
-        res = query(self.graph, "RETURN $a = $a", params={"a": a})
+        res = query(self.checked_graph, "RETURN $a = $a", params={"a": a})
         assert res.result_set == [[True]]
 
     @given(
@@ -275,10 +271,10 @@ class testValueComparisonProperties(FlowTestsBase):
         )
     )
     def test_prop_equal_extra(self, a):
-        res = query(self.graph, "RETURN $a = $a = $a AS res", params={"a": a})
+        res = query(self.checked_graph, "RETURN $a = $a = $a AS res", params={"a": a})
         assert res.result_set == [[True]]
 
-        res = query(self.graph, "RETURN $a = $a = $a = $b AS res", params={"a": a, "b": "foo"})
+        res = query(self.checked_graph, "RETURN $a = $a = $a = $b AS res", params={"a": a, "b": "foo"})
         assert res.result_set == [[False]]
 
     @given(
@@ -298,7 +294,7 @@ class testValueComparisonProperties(FlowTestsBase):
         ),
     )
     def test_prop_equal2(self, a, b):
-        res = query(self.graph, "RETURN $a = $b", params={"a": a, "b": b})
+        res = query(self.checked_graph, "RETURN $a = $b", params={"a": a, "b": b})
         if isinstance(a, list) and isinstance(b, list):
             assert res.result_set == [
                 [a == b and all(type(x) == type(y) for x, y in zip(a, b))]
@@ -311,27 +307,27 @@ class testValueComparisonProperties(FlowTestsBase):
             assert res.result_set == [[a == b and type(a) == type(b)]]
 
     def test_is_equal(self):
-        res = query(self.graph, "RETURN $a = $a AS res", params={"a": None})
+        res = query(self.checked_graph, "RETURN $a = $a AS res", params={"a": None})
         assert res.result_set == [[None]]
-        res = query(self.graph, "RETURN [null] = [null] AS res")
-        assert res.result_set == [[None]]
-
-        res = query(self.graph, "RETURN [1] = [1, null] AS res")
-        assert res.result_set == [[False]]
-
-        res = query(self.graph, "RETURN [1, 2] = [null, 'foo'] AS res")
-        assert res.result_set == [[False]]
-
-        res = query(self.graph, "RETURN [1, 2] = [null, 2] AS res")
+        res = query(self.checked_graph, "RETURN [null] = [null] AS res")
         assert res.result_set == [[None]]
 
-        res = query(self.graph, "RETURN [[1]] = [[1], [null]] AS res")
+        res = query(self.checked_graph, "RETURN [1] = [1, null] AS res")
         assert res.result_set == [[False]]
 
-        res = query(self.graph, "RETURN [[1, 2], [1, 3]] = [[1, 2], [null, 'foo']] AS res")
+        res = query(self.checked_graph, "RETURN [1, 2] = [null, 'foo'] AS res")
         assert res.result_set == [[False]]
 
-        res = query(self.graph, "RETURN [[1, 2], ['foo', 'bar']] = [[1, 2], [null, 'bar']] AS res")
+        res = query(self.checked_graph, "RETURN [1, 2] = [null, 2] AS res")
+        assert res.result_set == [[None]]
+
+        res = query(self.checked_graph, "RETURN [[1]] = [[1], [null]] AS res")
+        assert res.result_set == [[False]]
+
+        res = query(self.checked_graph, "RETURN [[1, 2], [1, 3]] = [[1, 2], [null, 'foo']] AS res")
+        assert res.result_set == [[False]]
+
+        res = query(self.checked_graph, "RETURN [[1, 2], ['foo', 'bar']] = [[1, 2], [null, 'bar']] AS res")
         assert res.result_set == [[None]]
 
 
@@ -343,14 +339,14 @@ class testValueComparisonProperties(FlowTestsBase):
         triples = list(itertools.product(values, repeat=3))
 
         for a, b, c in triples:
-            res = query(self.graph, f"RETURN {a} XOR {b} XOR {c} AS r")
+            res = query(self.checked_graph, f"RETURN {a} XOR {b} XOR {c} AS r")
             expected = cypher_xor(a, b, c)
             assert res.result_set == [[expected]]
 
     def test_not_not_type_checks_its_operand(self):
-        query_exception(self.graph, "RETURN NOT NOT 1", "Type mismatch")
-        query_exception(self.graph, "RETURN NOT NOT NOT NOT 1", "Type mismatch")
-        res = query(self.graph, "RETURN NOT NOT true, NOT NOT NOT true, NOT NOT null")
+        query_exception(self.checked_graph, "RETURN NOT NOT 1", "Type mismatch")
+        query_exception(self.checked_graph, "RETURN NOT NOT NOT NOT 1", "Type mismatch")
+        res = query(self.checked_graph, "RETURN NOT NOT true, NOT NOT NOT true, NOT NOT null")
         assert res.result_set == [[True, False, None]]
 
     def test_boolean_operator_type_mismatch_names_the_type(self):
@@ -362,4 +358,4 @@ class testValueComparisonProperties(FlowTestsBase):
             ("UNWIND [3] AS x RETURN x XOR true", "Integer"),
             ("UNWIND ['a'] AS x RETURN x AND true", "String"),
         ]:
-            query_exception(self.graph, q, f"Type mismatch: expected Boolean or Null but was {t}")
+            query_exception(self.checked_graph, q, f"Type mismatch: expected Boolean or Null but was {t}")

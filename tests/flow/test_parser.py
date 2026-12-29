@@ -9,8 +9,8 @@ class testParser(FlowTestsBase):
         cls.env, cls.db = Env()
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
-    def teardown_method(self):
-        self.graph.delete()
+    def setup_method(self):
+        delete_graph(self.db, self.graph)
     
     def test_multiple_single_line_comments(self):
         q = """
@@ -336,16 +336,7 @@ class testParser(FlowTestsBase):
         except:
             pass
 
-
-# Syntax and lexing edge cases checked through checked_query.query, which also runs every read on GRAPH.RO_QUERY and GRAPH.RECORD and compares the results.
-class testParserEdgeCases(FlowTestsBase):
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("parser_edge_cases")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
+    # Syntax and lexing edge cases checked through checked_query.query, which also runs every read on GRAPH.RO_QUERY and GRAPH.RECORD and compares the results.
 
     def test_syntax_outside_the_grammar_is_rejected(self):
         # Each of these used to parse and run.

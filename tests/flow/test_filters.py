@@ -12,6 +12,12 @@ class testFilters():
         # an empty graph: GRAPH.EXPLAIN fails on a graph that does not exist
         cls.g.query("RETURN 1")
 
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("stacked_filters")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
+
     def test01_filter_with_different_predicates(self):
         self.g.query("UNWIND range(1, 5) AS x CREATE (:N { v: x, b: x % 2 = 0 })")
 
@@ -443,27 +449,17 @@ class testFilters():
             assert 0 < count < 1000, f"{q}: {count}"
         g.delete()
 
-
-# Filter ordering after the optimizer merges stacked filters. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
-class testStackedFilters(FlowTestsBase):
-    @classmethod
-    def setup_class(cls):
-        cls.env, cls.db = Env()
-        cls.graph = cls.db.select_graph("stacked_filters")
-
-    def setup_method(self):
-        delete_graph(self.db, self.graph)
-
+    # Filter ordering after the optimizer merges stacked filters. Every query goes through checked_query.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
     def test_stacked_filters_keep_their_order(self):
         # The optimizer merges the second MATCH's filter into the first's. The
         # first one must still run first: it is what keeps `1 / (n.v - 1)` from
         # dividing by zero.
-        query(self.graph, "UNWIND range(1, 5) AS i CREATE (:N {v: i})", write=True)
-        res = query(self.graph, 
+        query(self.checked_graph, "UNWIND range(1, 5) AS i CREATE (:N {v: i})", write=True)
+        res = query(self.checked_graph, 
             "MATCH (n:N) WHERE n.v <> 1 MATCH (m:N) WHERE 1 / (n.v - 1) = 0 RETURN count(*)"
         )
         assert res.result_set == [[15]]
-        res = query(self.graph, 
+        res = query(self.checked_graph, 
             "MATCH (n:N) WHERE n.v > 1 WITH n MATCH (m:N) WHERE m.v % (n.v - 1) = 0 RETURN count(*)"
         )
         assert res.result_set == [[9]]
