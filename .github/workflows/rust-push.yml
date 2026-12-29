@@ -27,9 +27,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Keep this the same as rust-pr.yml's `env`: rust-cache hashes it into the key of the
+# coverage entry that the pull requests restore.
 env:
   CARGO_TERM_COLOR: always
-  CARGO_FUZZ_VERSION: 0.13.2
 
 jobs:
   check-files:
@@ -216,6 +217,8 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # Not on a version branch: only main's entry can be restored by every ref.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run code coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
@@ -274,6 +277,9 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # `coverage` saves this key. This job finishes first and compiles no test
+          # dependencies, so an entry from here would lack them.
+          save-if: false
       - name: Build with coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
