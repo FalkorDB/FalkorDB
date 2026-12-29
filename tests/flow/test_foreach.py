@@ -779,3 +779,19 @@ class testForeachFlow():
         self.get_res_and_assertEquals(
             "MATCH (b:B) RETURN b.v, b.filtered ORDER BY b.v",
             [[1, None], [2, 1]])
+
+    def test20_foreach_body_reads_matched_edge(self):
+        """An edge read only inside the FOREACH body must stay bound and
+        emit per relationship: with parallel relationships, the SET runs
+        once per relationship instead of being silently skipped."""
+
+        self.graph.delete()
+        self.graph.query(
+            "CREATE (a:A {i:1})-[:R {i:1}]->(b:B {i:2}), (a)-[:R {i:2}]->(b)")
+
+        res = self.graph.query(
+            "MATCH ()-[n]->() FOREACH (x IN [1] | SET n.v = n.i + 10)")
+        assert res.properties_set == 2
+
+        self.get_res_and_assertEquals(
+            "MATCH ()-[n]->() RETURN n.v ORDER BY n.v", [[11], [12]])

@@ -27,6 +27,22 @@ impl Optimizer {
     /// question `reduce_expand_into`, `reduce_var_len_path` and
     /// `reduce_bound_edge` each ask before dropping what a node emits.
     ///
+    /// A reader need not sit on the ancestor chain itself: the row-consuming
+    /// sub-plan of an `Apply`-family ancestor (`CALL {}` body, EXISTS /
+    /// pattern predicate) or a `ForEach` ancestor (its body) is that
+    /// ancestor's other subtree, so an edge read only inside the body
+    /// (`MATCH ()-[n]->() CALL { WITH n RETURN n AS n1 } ...`, or
+    /// `... FOREACH (x IN [1] | SET n.v = 1)`) has no reading ancestor, and
+    /// answering "unread" collapsed the traversal to one row per endpoint
+    /// pair, dropping parallel relationships (#4506, same mechanism as
+    /// #2896) or left the edge unbound so the body's `SET` silently wrote
+    /// nothing. Those sibling subtrees are scanned too. Other ancestors'
+    /// siblings (`Union`, `CartesianProduct`, ...) cannot consume the path
+    /// child's rows — a cross-branch reader is lifted above them — and
+    /// scanning them would make planning quadratic on wide plans, so they
+    /// are not scanned. Over-reporting a reader only keeps what a node
+    /// emits, so the wider scan can cost performance, never a wrong result.
+    ///
     /// The plan is walked by recursion over the children of `idx`, which needs
     /// no traverser, because each candidate's ancestor check walks with the
     /// optimizer's. Each node's answer depends only on its ancestors, so the
@@ -39,13 +55,56 @@ impl Optimizer {
     ) {
         let node = self.plan.node(idx);
         if let Some(alias) = alias_of(node.data()) {
-            let mut ancestor = node.parent();
+            // Walk up from the candidate, checking each ancestor (and, for
+            // the ancestors named below, its other subtrees) before moving
+            // on, so a nearby reader — the `Filter` a fixed-hop pattern
+            // puts directly above its traversal — stops the walk at once
+            // instead of after collecting every ancestor. `path_child` is
+            // the child below the current ancestor on this chain: the one
+            // subtree already known not to hold the reader being looked for.
             let mut referenced = false;
+            let mut path_child = idx;
+            let mut ancestor = node.parent();
             while let Some(parent) = ancestor {
+                let parent_idx = parent.idx();
                 if ir_references_variable(parent.data(), alias, &mut self.traverser) {
                     referenced = true;
                     break;
                 }
+                if matches!(
+                    parent.data(),
+                    IR::Apply
+                        | IR::SemiApply
+                        | IR::AntiSemiApply
+                        | IR::OrApplyMultiplexer(_)
+                        | IR::ForEach { .. }
+                ) {
+                    for i in 0..parent.num_children() {
+                        let child = parent.child(i).idx();
+                        if child == path_child {
+                            continue;
+                        }
+                        let subtree: Vec<NodeIdx<Dyn<IR>>> = self
+                            .plan
+                            .node(child)
+                            .indices_with(&mut self.traverser)
+                            .collect();
+                        if subtree.into_iter().any(|n| {
+                            ir_references_variable(
+                                self.plan.node(n).data(),
+                                alias,
+                                &mut self.traverser,
+                            )
+                        }) {
+                            referenced = true;
+                            break;
+                        }
+                    }
+                    if referenced {
+                        break;
+                    }
+                }
+                path_child = parent_idx;
                 ancestor = parent.parent();
             }
             if !referenced {
