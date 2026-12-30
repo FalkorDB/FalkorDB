@@ -39,7 +39,7 @@ use super::error::WriteError;
 use super::linker::{Linker, WriteOptions};
 use super::search_graph::VectorSearchGraph;
 use crate::graph::attribute_store::AttributeStore;
-use crate::index::falkordb::online_build::{Spawn, fan_out};
+use crate::index::falkordb::online_build::{Workers, fan_out};
 
 /// The most affected lists the second pass computes before writing them into main'.
 pub const CHUNK: usize = 20_000;
@@ -294,10 +294,13 @@ impl DeleteStep {
     /// Runs the step, on this thread and the build pool's: side 2's choices for every dead record,
     /// then the affected lists `chunk` at a time, each chunk written into main' before the next
     /// starts. Gives main'. `attributes` is the store at the merge's version (a clone shares it).
+    ///
+    /// # Errors
+    /// [`WriteError::NotWanted`] once `workers` says so, before the next chunk. Any other is a bug.
     pub fn run(
         mut self,
         linkers: Linkers,
-        spawn: &Spawn,
+        workers: &Workers<'_>,
         main: Arc<VectorSearchGraph>,
         attributes: AttributeStore,
         chunk: usize,
@@ -311,7 +314,7 @@ impl DeleteStep {
             main,
             attributes,
         };
-        let done = fan_out(spawn, pass, dead, |pass, range| {
+        let done = fan_out(&workers.spawn, pass, dead, |pass, range| {
             pass.step
                 .joins(&pass.linkers, &pass.main, &pass.attributes, range)
         });
@@ -338,7 +341,10 @@ impl DeleteStep {
             if owners == 0 {
                 return Ok(next);
             }
-            let done = fan_out(spawn, pass, owners, |pass, range| {
+            if !(workers.is_wanted)() {
+                return Err(WriteError::NotWanted);
+            }
+            let done = fan_out(&workers.spawn, pass, owners, |pass, range| {
                 let owners = &pass.owners[range];
                 pass.step
                     .lists(&pass.joins, &pass.main, &pass.attributes, owners)
@@ -385,6 +391,7 @@ struct SecondPass {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::time::Instant;
 
@@ -396,7 +403,7 @@ mod tests {
     use super::*;
     use crate::graph::shared_vector::SharedVector;
     use crate::graph::shared_vector::counting_allocator;
-    use crate::index::falkordb::online_build::{Workers, test_spawn};
+    use crate::index::falkordb::online_build::{Spawn, test_spawn};
     use crate::runtime::value::Value;
     use crate::vector_kernels::Metric::{self, Cosine, Euclidean};
 
@@ -476,7 +483,8 @@ mod tests {
     ) -> TestResult<VectorSearchGraph> {
         let (step, linkers) = DeleteStep::new(main, options, deleted.clone(), newer.clone())?;
         let (main, attributes) = (Arc::new(main.clone()), attributes.clone());
-        Ok(step.run(linkers, spawn, main, attributes, chunk)?)
+        let workers = Workers::on(Arc::clone(spawn));
+        Ok(step.run(linkers, &workers, main, attributes, chunk)?)
     }
 
     /// The step as #4030 states it: `repair_links` per dead record, all lists at once.
@@ -735,8 +743,35 @@ mod tests {
             (other, none, WriteError::OtherLinkers(1)),
         ] {
             let main = Arc::new(main.clone());
-            let next = step.run(linkers, &test_spawn(1), main, attributes.clone(), CHUNK);
+            let next = step.run(linkers, &Workers::none(), main, attributes.clone(), CHUNK);
             assert_eq!(next.err(), Some(why));
+        }
+        Ok(())
+    }
+
+    /// Three lists link to the deleted 9, in chunks of one: the step asks before each chunk, and starts
+    /// none once it is not wanted.
+    #[test]
+    fn a_step_nobody_wants_stops() -> TestResult {
+        let lists: [(u64, f32, &[u64]); 4] = [
+            (1, 1.0, &[9]),
+            (2, 2.0, &[9]),
+            (3, 3.0, &[9]),
+            (9, 9.0, &[1]),
+        ];
+        let (main, attributes) = line(2, &lists, 1)?;
+        for wanted in 0..=3 {
+            let asked = Cell::new(0);
+            let workers = Workers {
+                is_wanted: &|| asked.replace(asked.get() + 1) < wanted,
+                ..Workers::none()
+            };
+            let options = options(Euclidean, 1, 2);
+            let (step, linkers) = DeleteStep::new(&main, options, ids(&[9]), ids(&[]))?;
+            let main = Arc::new(main.clone());
+            let next = step.run(linkers, &workers, main, attributes.clone(), 1);
+            let why = (wanted < 3).then_some(WriteError::NotWanted);
+            assert_eq!((next.err(), asked.get()), (why, 3.min(wanted + 1)));
         }
         Ok(())
     }

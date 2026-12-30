@@ -5544,12 +5544,23 @@ type VectorName = (EntityType, IndexKey);
 #[cfg(feature = "vector-index")]
 fn create_vector_index_on(
     g: &mut Graph,
+    name: &VectorName,
+    ef_runtime: Option<usize>,
+) {
+    create_vector_index_with(g, name, 8, ef_runtime);
+}
+
+/// CREATE VECTOR INDEX on `name`: dimension 2, euclidean, M `m`.
+#[cfg(feature = "vector-index")]
+fn create_vector_index_with(
+    g: &mut Graph,
     (entity, (label, attr)): &VectorName,
+    m: usize,
     ef_runtime: Option<usize>,
 ) {
     let options = IndexOptions::Vector(VectorIndexOptions {
         dimension: 2,
-        m: Some(8),
+        m: Some(m),
         ef_runtime,
         ..VectorIndexOptions::default()
     });
@@ -5856,10 +5867,12 @@ mod vector_writes {
     use crate::index::falkordb::vector::error::WriteError;
     use crate::index::falkordb::vector::fold::IDLE;
     use crate::index::falkordb::vector::folder::FoldJob;
+    use crate::index::falkordb::vector::merger::MergeJob;
     use crate::index::falkordb::vector::search::tests::Version;
     use crate::index::falkordb::vector::search_graph::Links;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
+    use std::io;
     use std::mem;
     use std::ops::Range;
 
@@ -6003,43 +6016,86 @@ mod vector_writes {
         (MvccGraph::from_graph(g), names)
     }
 
-    /// Publishes a job of the index on `name`: a fold of some of the graphs commits added, and a seal or
-    /// not; or once it is built, a merge of everything.
-    fn publish_job(
+    /// Publishes a fold of the index on `name`: its `count` oldest unfolded graphs in P, and that sealed
+    /// if `seal`.
+    fn publish_fold(
         mvcc: &Arc<MvccGraph>,
         name: &VectorName,
-        random: &mut StdRng,
+        count: usize,
+        seal: bool,
     ) -> TestResult {
         let g = mvcc.read();
         let entry = index(&g, name);
-        let building = entry.is_building();
-        let main = (!building && random.random_range(0..3) == 0).then(|| {
-            let mut rebuilt = g.new_build_version();
-            drop_vector_index_on(&mut rebuilt, name);
-            create_built(&mut rebuilt, name);
-            Arc::clone(&index(&rebuilt, name).index.main)
-        });
         let attributes = match name.0 {
             EntityType::Node => &g.node_attrs,
             EntityType::Relationship => &g.relationship_attrs,
         };
         let attribute = g.get_global_attribute_id(&name.1.1).unwrap() as u16;
-        let (count, seal) = (random.random_range(0..4), !building && random.random());
-        let mut fold = (entry.index).fold(count, building, attributes, attribute)?;
-        if let Some(fold) = &mut fold {
+        let fold = (entry.index).fold(count, entry.is_building(), attributes, attribute)?;
+        if let Some(mut fold) = fold {
             fold.seal = seal;
+            let builder = Builder::new(Sizing::fixed(100), Arc::new(LocalHost::default()));
+            let target = JobTarget::new(&builder, Arc::downgrade(mvcc), name, entry);
+            target.publish(|index: &mut VectorIndexVersion| index.take_fold(&fold))?;
         }
-        let change = |index: &mut VectorIndexVersion| match (main, &fold) {
-            (Some(main), _) => {
-                index.merge_all(main);
-                Ok(())
-            }
-            (None, Some(fold)) => index.take_fold(fold),
-            (None, None) => Ok(()),
-        };
-        let builder = Builder::new(Sizing::fixed(100), Arc::new(LocalHost::default()));
-        JobTarget::new(&builder, Arc::downgrade(mvcc), name, entry).publish(change)?;
         Ok(())
+    }
+
+    /// Everything that is not in main, sealed.
+    fn seal(
+        mvcc: &Arc<MvccGraph>,
+        name: &VectorName,
+    ) -> TestResult {
+        publish_fold(mvcc, name, usize::MAX, true)
+    }
+
+    /// The merges of the index that `mvcc` has on `name` now, on `builder`.
+    fn merges_on(
+        builder: &Arc<Builder>,
+        mvcc: &Arc<MvccGraph>,
+        name: &VectorName,
+    ) -> MergeJob {
+        let (g, graph) = (mvcc.read(), Arc::downgrade(mvcc));
+        FoldJob::new(builder, graph, name, index(&g, name)).merger()
+    }
+
+    fn set_main(
+        g: &mut Graph,
+        name: &VectorName,
+        main: VectorSearchGraph,
+    ) {
+        if let Some(entry) = VectorIndexVersion::entry_mut(&mut g.falkordb_index, name) {
+            entry.index.main = Arc::new(main);
+        }
+    }
+
+    /// L3's state: nothing but main, which holds what it must and leads to all of it.
+    fn assert_one_graph(
+        g: &Graph,
+        name: &VectorName,
+        what: &str,
+    ) {
+        let index = &index(g, name).index;
+        assert_eq!(counts(g, name), (1, 0), "{what}");
+        assert_eq!(reached(&index.main), index.held_ids(), "{what}");
+        assert_holds(g, name, what);
+    }
+
+    /// Publishes what a job makes of the index on `name`: a merge, or a fold of some of the graphs
+    /// commits added, and a seal or not. Only a fold while it builds. Returns whether it was a merge.
+    fn publish_job(
+        builder: &Arc<Builder>,
+        mvcc: &Arc<MvccGraph>,
+        name: &VectorName,
+        random: &mut StdRng,
+    ) -> TestResult<bool> {
+        let building = index(&mvcc.read(), name).is_building();
+        if building || random.random_range(0..3) > 0 {
+            let seal = !building && random.random();
+            publish_fold(mvcc, name, random.random_range(0..4), seal)?;
+            return Ok(false);
+        }
+        Ok(merges_on(builder, mvcc, name).step()?)
     }
 
     /// Clauses that write some of the nodes or of the relationships, picked by id. Half of them get
@@ -6086,10 +6142,11 @@ mod vector_writes {
     /// the write: build batches, some of them read before earlier writes and folds were published,
     /// folds beside them, and then merges too. So does a replica that is sent each committed write.
     /// An abandoned write, and a published one, change nothing in the version before them.
+    /// Once the rest is folded, sealed and merged, there is one graph.
     /// Returns the last version's graphs, and how many batches a write overtook, how many writes with
-    /// entries a batch or another job before their commit, and how many before they took the lock and
-    /// wrote on.
-    fn random_writes(seed: u64) -> TestResult<([Vec<String>; 2], [usize; 3])> {
+    /// entries a batch or another job before their commit, how many before they took the lock and
+    /// wrote on, and how many merges there were.
+    fn random_writes(seed: u64) -> TestResult<([Vec<String>; 2], [usize; 4])> {
         let (mut g, _, names) = people_on_a_grid(40, 25);
         for name in &names {
             create_vector_index_on(&mut g, name, None);
@@ -6100,8 +6157,9 @@ mod vector_writes {
         }
         let (mvcc, replica) = (MvccGraph::from_graph(g), MvccGraph::from_graph(replica));
         let mut random = StdRng::seed_from_u64(seed);
+        let builder = Builder::new(Sizing::fixed(1), Arc::new(LocalHost::default()));
         let mut read: [Option<(Graph, _)>; 2] = [None, None];
-        let mut overtaken = [0; 3];
+        let mut overtaken = [0; 4];
         for round in 0..40 {
             let start = mvcc.read();
             let before = names.each_ref().map(|name| contents(&start, name));
@@ -6119,7 +6177,7 @@ mod vector_writes {
                 if has_lock || random.random_range(0..3) > usize::from(building) {
                     // No job publishes here.
                 } else if !building || random.random_range(0..3) == 0 {
-                    publish_job(&mvcc, name, &mut random)?;
+                    overtaken[3] += usize::from(publish_job(&builder, &mvcc, name, &mut random)?);
                 } else if let Some((version, batch)) = read[at].take() {
                     // A fold keeps the data version.
                     overtaken[0] += usize::from(mvcc.read().version != version.version);
@@ -6176,10 +6234,15 @@ mod vector_writes {
                 assert!(contents(&start, name) == before, "{what}");
             }
         }
-        let graphs = names.map(|name| {
-            assert!(!index(&mvcc.read(), &name).is_building());
-            contents(&mvcc.read(), &name)
+        let graphs = names.each_ref().map(|name| {
+            assert!(!index(&mvcc.read(), name).is_building());
+            contents(&mvcc.read(), name)
         });
+        for name in &names {
+            seal(&mvcc, name)?;
+            while merges_on(&builder, &mvcc, name).step()? {}
+            assert_one_graph(&mvcc.read(), name, &format!("seed {seed}, at the end"));
+        }
         Ok((graphs, overtaken))
     }
 
@@ -6187,11 +6250,11 @@ mod vector_writes {
     /// indexes in.
     #[test]
     fn random_writes_and_jobs_leave_exactly_what_the_index_must_hold() -> TestResult {
-        let mut overtaken = [0; 3];
+        let mut overtaken = [0; 4];
         for seed in 0..6 {
             let written = random_writes(seed)?;
             assert!(written == random_writes(seed)?, "seed {seed}");
-            overtaken = [0, 1, 2].map(|at| overtaken[at] + written.1[at]);
+            overtaken = [0, 1, 2, 3].map(|at| overtaken[at] + written.1[at]);
         }
         assert!(overtaken.iter().all(|&count| count > 5), "{overtaken:?}");
         Ok(())
@@ -6616,6 +6679,8 @@ mod vector_writes {
             FoldJob::request_seal(&builder, version, &name);
             wait_for_jobs(&builder);
         };
+        // As if a merge ran all along: no other starts, and what is sealed stays.
+        assert!(index(&host.mvcc.read(), &name).index.schedules.merge.add());
         let before = Instant::now();
         write("MATCH (n) WHERE id(n) = 7 SET n.embedding = vecf32([7, 60])");
         wait_for_jobs(&builder);
@@ -6647,12 +6712,18 @@ mod vector_writes {
         let g = host.mvcc.read();
         assert_eq!(counts(&g, &name), (3, 1 + 60 + 4096));
         assert_holds(&g, &name, "folded");
+        // The merge's publish has it sealed, with no other write.
+        assert_eq!(merges_on(&builder, &host.mvcc, &name).step(), Ok(true));
+        wait_for_jobs(&builder);
+        let merged = counts(&host.mvcc.read(), &name);
+        assert_eq!((merged, sealed()), ((2, 60 + 4096), 1));
         assert!(host.warnings.lock().is_empty());
     }
 
-    /// Constraint 12: the build's last batch requests a fold, which seals at once the P there is.
+    /// Constraints 12 and 14: the build's last batch requests a fold, which seals at once the P there is,
+    /// and then requests its merge.
     #[test]
-    fn the_end_of_a_build_seals_p() {
+    fn the_end_of_a_build_seals_p_and_merges_it() {
         let (host, [(id, _), _]) = vectors_building(250);
         let IndexId::Vector(entity, key) = &id else {
             unreachable!()
@@ -6670,8 +6741,7 @@ mod vector_writes {
         }
         wait_for_jobs(&builder);
         let g = host.mvcc.read();
-        assert_eq!(index(&g, &name).index.sealed_count(), 1);
-        assert_holds(&g, &name, "built");
+        assert_one_graph(&g, &name, "built");
     }
 
     /// A fold may delete main's entry point: a search still starts there, and passes it.
@@ -6816,9 +6886,9 @@ mod vector_writes {
     }
 
     /// A built index finds the others once main's entry point goes: deleted, without its label, or
-    /// with a vector it cannot hold.
+    /// with a vector it cannot hold. A merge then gives main the one closest to the vectors' mean.
     #[test]
-    fn deleting_mains_entry_point_loses_no_other_entity() {
+    fn deleting_mains_entry_point_loses_no_other_entity() -> TestResult {
         let invalid = "SET n.embedding = vecf32([0.0 / 0.0, 0])";
         for change in ["DELETE n", "REMOVE n:Person", invalid] {
             let (mvcc, [name, _]) = built(0);
@@ -6827,7 +6897,479 @@ mod vector_writes {
             let g = write(&mvcc, &query);
             assert_eq!(knn(&g, &name, &[0.0, 0.0], 100).unwrap().len(), 59);
             assert_holds(&g, &name, change);
+            seal(&mvcc, &name)?;
+            let host = TestHost::new(mvcc);
+            let merges = merges_on(&builder_on(&host, Sizing::fixed(1)), &host.mvcc, &name);
+            assert_eq!(merges.step(), Ok(true));
+            let g = host.mvcc.read();
+            assert_one_graph(&g, &name, change);
+            let rows = exact_knn(&g, &name, &[0.0; 2]);
+            let mean = [0, 1].map(|at| {
+                let vectors =
+                    rows.iter()
+                        .map(|row| match g.get_node_attribute(NodeId(row.0), &name.1.1) {
+                            Some(Value::VecF32(vector)) => f64::from(vector[at]),
+                            _ => f64::NAN,
+                        });
+                (vectors.sum::<f64>() / rows.len() as f64) as f32
+            });
+            let middle = exact_knn(&g, &name, &mean)[0].0;
+            let entry_point = index(&g, &name).index.main.entry_point();
+            assert_eq!(entry_point, Some(middle), "{change}");
         }
+        Ok(())
+    }
+
+    /// L3 and Constraint 18: merges take one sealed graph after another into main until main is the
+    /// only graph, and the graph is the same on every pool: of one thread, which the merge itself
+    /// takes, of four, and of four with three of them busy until the merges end.
+    #[test]
+    fn merges_leave_one_graph_the_same_on_any_pool() -> TestResult {
+        let (mut g, _, names) = people_on_a_grid(1_500, 1_200);
+        for name in &names {
+            create_built(&mut g, name);
+        }
+        let mvcc = MvccGraph::from_graph(g);
+        let moved = "embedding = vecf32([id(x) % 37 + 0.5, id(x) % 41])";
+        for queries in [
+            [
+                format!("MATCH (x) WHERE id(x) % 5 = 0 SET x.{moved}"),
+                format!("MATCH ()-[x]->() WHERE id(x) % 5 = 0 SET x.{moved}"),
+            ],
+            [
+                "MATCH (x) WHERE id(x) % 7 = 1 DELETE x".into(),
+                "UNWIND range(1, 300) AS i CREATE (:Person {embedding: vecf32([i % 23, i % 29])})"
+                    .into(),
+            ],
+        ] {
+            for query in &queries {
+                write(&mvcc, query);
+            }
+            for name in &names {
+                seal(&mvcc, name)?;
+            }
+        }
+        let start = mvcc.read();
+        let merged = [(1, 0), (4, 0), (4, 3)].map(|(threads, busy)| {
+            let what = format!("{threads} threads, {busy} busy");
+            let host = TestHost::new(MvccGraph::from_graph(start.new_build_version()));
+            let builder = builder_on(&host, Sizing::fixed(1));
+            builder.start(threads);
+            let merging = Arc::new(AtomicBool::new(true));
+            for _ in 0..busy {
+                let merging = Arc::clone(&merging);
+                let work = move || {
+                    while merging.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                };
+                builder.spawn(work);
+            }
+            for name in &names {
+                merges_on(&builder, &host.mvcc, name).request();
+            }
+            wait_until("the merges to end", || {
+                let g = host.mvcc.read();
+                names.iter().all(|name| counts(&g, name) == (1, 0))
+            });
+            merging.store(false, Ordering::Release);
+            wait_for_jobs(&builder);
+            assert!(builder.helpers.load(Ordering::Relaxed) > 0, "{what}");
+            assert_eq!(*host.warnings.lock(), [] as [String; 0], "{what}");
+            let g = host.mvcc.read();
+            assert_eq!(g.version, start.version, "a merge changes no data");
+            names.each_ref().map(|name| {
+                let [before, after] = [&start, &g].map(|g| index(g, name));
+                assert_eq!(after.index.options(), before.index.options());
+                assert_eq!(after.index.held_ids(), before.index.held_ids(), "{what}");
+                assert_one_graph(&g, name, &what);
+                contents(&g, name)
+            })
+        });
+        assert!(merged[0] == merged[1] && merged[0] == merged[2]);
+        Ok(())
+    }
+
+    /// Constraints 2, 11 and 19: every kind of write keeps its effect beside a merge, whether it
+    /// commits between the seal and the merge's read, while the merge runs, sealed then or not, or after
+    /// its publish from a fork older than that. The merge changes nothing in the version it read. The writes go to a
+    /// node only main holds, one only P holds, one both hold, and main's entry point. P deleted node
+    /// 20, whose id a created node gets.
+    #[test]
+    fn every_write_beside_a_merge_keeps_its_effect() -> TestResult {
+        let (mvcc, [name, _]) = built(0);
+        let entry_point = index(&mvcc.read(), &name).index.main.entry_point();
+        let entry_point = entry_point.ok_or_else(|| io::Error::other("no entry point"))?;
+        let changes = [
+            ("DELETE n", false),
+            ("REMOVE n:Person", false),
+            ("SET n.embedding = NULL", false),
+            ("SET n.embedding = vecf32([1, 2, 3])", false),
+            ("SET n.embedding = vecf32([50, 50])", true),
+        ];
+        let mut cases = vec![(
+            "CREATE (:Person {embedding: vecf32([50, 50])})".to_owned(),
+            20,
+            true,
+        )];
+        for id in [3, 61, 7, entry_point] {
+            for (change, held) in changes {
+                cases.push((format!("MATCH (n) WHERE id(n) = {id} {change}"), id, held));
+            }
+        }
+        for (query, id, held) in cases {
+            for moment in ["before", "during", "sealed during", "after"] {
+                let what = format!("{query}, {moment} the merge");
+                let host = TestHost::new(built(0).0);
+                write(
+                    &host.mvcc,
+                    "MATCH (n) WHERE id(n) IN [7, 8, 20] SET n.embedding = vecf32([id(n), 9])
+                     WITH count(*) AS moved UNWIND range(1, 3) AS i
+                     CREATE (:Person {embedding: vecf32([i, 8])})",
+                );
+                write(&host.mvcc, "MATCH (n) WHERE id(n) = 20 DELETE n");
+                seal(&host.mvcc, &name)?;
+                let mut fork = None;
+                let builder = builder_on(&host, Sizing::fixed(1));
+                match moment {
+                    "before" => host.write(|g| run(g, &query)),
+                    "during" | "sealed during" => {
+                        let (writer, name) = (Arc::downgrade(&host), name.clone());
+                        let query = parking_lot::Mutex::new(Some(query.clone()));
+                        *builder.before_wanted.lock() = Some(Arc::new(move || {
+                            let query = query.lock().take();
+                            if let (Some(host), Some(query)) = (writer.upgrade(), query) {
+                                host.write(|g| run(g, &query));
+                                if moment == "sealed during" {
+                                    assert!(seal(&host.mvcc, &name).is_ok());
+                                }
+                            }
+                        }));
+                    }
+                    _ => run(fork.insert(host.mvcc.fork()), &query),
+                }
+                let read = host.mvcc.read();
+                let before = contents(&read, &name);
+                let merges = merges_on(&builder, &host.mvcc, &name);
+                assert_eq!(merges.step(), Ok(true), "{what}");
+                assert!(contents(&read, &name) == before, "{what}");
+                if let Some(fork) = fork {
+                    let published = host.mvcc.read();
+                    assert!(fork.overtaken_by_indexer_batches(&published), "{what}");
+                    host.mvcc.commit_concurrent(fork)?;
+                }
+                // What the write left goes into main with the next merge.
+                for last in [false, true] {
+                    let g = host.mvcc.read();
+                    assert_holds(&g, &name, &what);
+                    let index = &index(&g, &name).index;
+                    assert_eq!(index.graph_count(), if last { 1 } else { 2 }, "{what}");
+                    assert_eq!(index.held_ids().contains(id), held, "{what}");
+                    let nearest = knn(&g, &name, &[50.0; 2], 1).map_err(io::Error::other)?;
+                    assert_eq!(nearest == [(id, 0.0)], held, "{what}: {nearest:?}");
+                    if last {
+                        assert_one_graph(&g, &name, &what);
+                    } else {
+                        seal(&host.mvcc, &name)?;
+                        assert_eq!(merges.step(), Ok(true), "{what}");
+                    }
+                }
+                assert_eq!(merges.step(), Ok(false), "{what}");
+                assert_eq!(*host.warnings.lock(), [] as [String; 0], "{what}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Constraints 11 and 13: a merge publishes nothing once its index was dropped, or dropped and
+    /// created again, nor if main or the oldest sealed graph is not what it read, nor once its builder
+    /// stopped. One whose index is dropped while it runs stops before it would publish.
+    #[test]
+    fn a_merge_publishes_only_over_what_it_read() -> TestResult {
+        type Change = fn(&mut Graph, &VectorName);
+        let dropped: Change = |g, name| drop_vector_index_on(g, name);
+        let created_again: Change = |g, name| {
+            drop_vector_index_on(g, name);
+            create_built(g, name);
+        };
+        let another_main: Change = |g, name| {
+            let main = VectorSearchGraph::clone(&index(g, name).index.main);
+            set_main(g, name, main);
+        };
+        let another_oldest: Change = |g, name| {
+            let read = index(g, name).index.clone();
+            let entry = VectorIndexVersion::entry_mut(&mut g.falkordb_index, name);
+            let merged = entry.map(|entry| entry.index.take_merge(&read, Arc::clone(&read.main)));
+            assert_eq!(merged, Some(Ok(())));
+        };
+        for (change, at_publish, expected) in [
+            (dropped, false, Err(JobError::NotWanted)),
+            (dropped, true, Err(JobError::NotWanted)),
+            (created_again, true, Err(JobError::NotWanted)),
+            (another_main, true, Err(JobError::Overtaken)),
+            (another_oldest, true, Err(JobError::Overtaken)),
+        ] {
+            let (mvcc, [name, _]) = built(0);
+            let host = TestHost::new(mvcc);
+            for id in [3, 4] {
+                let query =
+                    format!("MATCH (n) WHERE id(n) = {id} SET n.embedding = vecf32([9, 9])");
+                write(&host.mvcc, &query);
+                seal(&host.mvcc, &name)?;
+            }
+            let builder = builder_on(&host, Sizing::fixed(1));
+            let merges = merges_on(&builder, &host.mvcc, &name);
+            let changed = Arc::new(parking_lot::Mutex::new(None));
+            let (sent, of) = (Arc::clone(&changed), name);
+            let change = move |mvcc: &Arc<MvccGraph>| {
+                commit_write(mvcc, |g| change(g, &of));
+                *sent.lock() = Some(mvcc.read());
+            };
+            if at_publish {
+                host.before_publish(change);
+            } else {
+                let (writer, change) =
+                    (Arc::downgrade(&host), parking_lot::Mutex::new(Some(change)));
+                *builder.before_wanted.lock() = Some(Arc::new(move || {
+                    let change = change.lock().take();
+                    if let (Some(host), Some(change)) = (writer.upgrade(), change) {
+                        let _global = host.local.lock();
+                        change(&host.mvcc);
+                    }
+                }));
+            }
+            host.after_publish(|_| ());
+            assert_eq!(merges.step(), expected);
+            let asked_to_publish = host.after_publish.lock().is_none();
+            assert_eq!(asked_to_publish, at_publish);
+            let changed = changed.lock().take();
+            let is_kept = changed.is_some_and(|changed| Arc::ptr_eq(&changed, &host.mvcc.read()));
+            assert!(is_kept, "{expected:?}");
+            assert_eq!(*host.warnings.lock(), [] as [String; 0], "{expected:?}");
+        }
+
+        let (mvcc, [name, _]) = built(0);
+        write(&mvcc, "MATCH (n) WHERE id(n) = 3 DELETE n");
+        seal(&mvcc, &name)?;
+        let host = TestHost::new(mvcc);
+        let builder = builder_on(&host, Sizing::fixed(1));
+        let (before, stopped) = (host.mvcc.read(), Arc::clone(&builder));
+        host.before_publish(move |_| _ = stopped.stop_within(Duration::ZERO));
+        let merges = merges_on(&builder, &host.mvcc, &name);
+        assert_eq!(merges.step(), Err(JobError::NotWanted));
+        assert!(Arc::ptr_eq(&before, &host.mvcc.read()));
+        Ok(())
+    }
+
+    /// A merge measures nothing by the vector of a node that a newer graph decides: it is not the one
+    /// main or P linked it by, or there is none. Wherever those nodes went, main' is the same.
+    #[test]
+    fn a_merge_reads_no_vector_that_a_newer_graph_decides() -> TestResult {
+        let (mut g, _, [name, _]) = people_on_a_grid(1_000, 0);
+        create_built(&mut g, &name);
+        let mvcc = MvccGraph::from_graph(g);
+        let moved = "id(n) % 5 = 1 SET n.embedding = vecf32([id(n) % 37 + 0.5, id(n) % 41])";
+        write(&mvcc, &format!("MATCH (n) WHERE {moved}"));
+        seal(&mvcc, &name)?;
+        let start = mvcc.read();
+        let mains = ["vecf32([500, 500])", "vecf32([1.5, 1.5])", "NULL"].map(|vector| {
+            let host = TestHost::new(MvccGraph::from_graph(start.new_build_version()));
+            let query = format!("MATCH (n) WHERE id(n) % 3 = 2 SET n.embedding = {vector}");
+            write(&host.mvcc, &query);
+            let merges = merges_on(&builder_on(&host, Sizing::fixed(1)), &host.mvcc, &name);
+            assert_eq!(merges.step(), Ok(true), "{vector}");
+            contents(&host.mvcc.read(), &name).pop()
+        });
+        assert!(mains[0] == mains[1] && mains[0] == mains[2]);
+        Ok(())
+    }
+
+    /// Constraint 14: a merge that cannot go on changes nothing and warns once, naming the index and why.
+    /// The next fold has it made again. Here main holds a tombstone, which no job leaves there.
+    #[test]
+    fn a_merge_that_cannot_be_made_leaves_the_index_as_it_was() -> TestResult {
+        let (mvcc, [name, _]) = built(0);
+        let host = TestHost::new(mvcc);
+        write(
+            &host.mvcc,
+            "MATCH (n) WHERE id(n) = 3 SET n.embedding = vecf32([9, 9])",
+        );
+        seal(&host.mvcc, &name)?;
+        let good = VectorSearchGraph::clone(&index(&host.mvcc.read(), &name).index.main);
+        let mut broken = good.clone();
+        broken.insert_tombstone(1_000);
+        commit_write(&host.mvcc, |g| set_main(g, &name, broken));
+
+        let builder = builder_on(&host, Sizing::fixed(1));
+        builder.start(1);
+        let before = host.mvcc.read();
+        merges_on(&builder, &host.mvcc, &name).request();
+        wait_for_jobs(&builder);
+        assert!(Arc::ptr_eq(&before, &host.mvcc.read()));
+        assert_holds(&before, &name, "after the merge failed");
+        let warning = "vector index on Node Person.embedding: a merge was not published (main holds a \
+                       tombstone). The index answers as before, and the next merge tries again.";
+        assert_eq!(mem::take(&mut *host.warnings.lock()), [warning]);
+
+        commit_write(&host.mvcc, |g| set_main(g, &name, good));
+        write(&host.mvcc, "MATCH (n) WHERE id(n) = 4 DELETE n");
+        FoldJob::request_all(&builder, &host.mvcc, &host.mvcc.read());
+        wait_for_jobs(&builder);
+        // P is sealed for a query only if no other waits: the merge was made.
+        thread::sleep(IDLE);
+        FoldJob::request_seal(&builder, &host.mvcc.read(), &name);
+        wait_for_jobs(&builder);
+        assert_one_graph(&host.mvcc.read(), &name, "after the next fold");
+        assert!(host.warnings.lock().is_empty());
+        Ok(())
+    }
+
+    /// Constraint 14: no merge while the index builds, as the build's next batches go by what the
+    /// newer graphs hold. The first comes after its last batch.
+    #[test]
+    fn nothing_merges_before_the_builds_last_batch() -> TestResult {
+        let (mut g, _, [name, _]) = people_on_a_grid(60, 0);
+        create_vector_index_on(&mut g, &name, None);
+        build_vector_index(&mut g, &name, 20);
+        let host = TestHost::new(MvccGraph::from_graph(g));
+        // Of these the build has read 3, and not 50.
+        write(
+            &host.mvcc,
+            "MATCH (n) WHERE id(n) IN [3, 50] SET n.embedding = NULL",
+        );
+        seal(&host.mvcc, &name)?;
+        let merges = merges_on(&builder_on(&host, Sizing::fixed(1)), &host.mvcc, &name);
+        assert_eq!(merges.step(), Ok(false));
+        commit_write(&host.mvcc, |g| build_vector_index(g, &name, usize::MAX));
+        assert_eq!(merges.step(), Ok(true));
+        let g = host.mvcc.read();
+        assert_eq!(index(&g, &name).index.held_ids().len(), 58);
+        assert_one_graph(&g, &name, "after the build");
+        Ok(())
+    }
+
+    /// Constraint 15's first case, on a line of six nodes: two dead nodes in a row cut a search off
+    /// from the live ones behind them, until the merge. And a merge of what deletes every node leaves
+    /// an empty main, which finds nothing and takes nodes again.
+    #[test]
+    fn a_merge_brings_back_what_two_dead_nodes_in_a_row_hid() -> TestResult {
+        let (mut g, _, [name, _]) = people_on_a_grid(6, 0);
+        create_built(&mut g, &name);
+        // Each node leads to the next and back, and a search starts at the first.
+        let mut main = VectorSearchGraph::clone(&index(&g, &name).index.main);
+        main.set_entry_point(0)?;
+        for (id, links) in [&[1][..], &[0, 2], &[1, 3], &[2, 4], &[3, 5], &[4]]
+            .into_iter()
+            .enumerate()
+        {
+            main.set_links(id as u64, links)?;
+        }
+        set_main(&mut g, &name, main);
+        let host = TestHost::new(MvccGraph::from_graph(g));
+        let merges = merges_on(&builder_on(&host, Sizing::fixed(1)), &host.mvcc, &name);
+        for (query, [found, held]) in [
+            (
+                "MATCH (n) WHERE id(n) = 1 SET n.embedding = vecf32([500, 0])
+                 WITH count(*) AS moved MATCH (n) WHERE id(n) = 2 DELETE n",
+                [2, 5],
+            ),
+            ("MATCH (n) DELETE n", [0, 0]),
+            ("CREATE (:Person {embedding: vecf32([1, 1])})", [1, 1]),
+        ] {
+            let rows = |g: &Graph| knn(g, &name, &[0.0, 0.0], 10).map(|rows| rows.len());
+            assert_eq!(rows(&write(&host.mvcc, query)), Ok(found), "{query}");
+            seal(&host.mvcc, &name)?;
+            assert_eq!(merges.step(), Ok(true), "{query}");
+            assert_eq!(rows(&host.mvcc.read()), Ok(held), "{query}");
+            assert_one_graph(&host.mvcc.read(), &name, query);
+        }
+        Ok(())
+    }
+
+    /// Constraints 15 and 16: each KNN beside writes and jobs, against an exact search. Each write
+    /// brings nodes on a grid, on a line, or in tight clusters of its own. A search may miss a live node,
+    /// but none that a merge has just left to main. With new nodes alone, at M 8, it misses none.
+    #[test]
+    fn a_search_beside_jobs_misses_no_node_that_a_merge_took_in() -> TestResult {
+        const GRID: &str = "[i * 37 % 101, i * 53 % 97]";
+        const CLUSTERS: &str = "[i / 50 * 100 + i % 7 * 0.1, i % 50 / 7 * 0.1]";
+        let builder = Builder::new(Sizing::fixed(1), Arc::new(LocalHost::default()));
+        let mut misses = 0;
+        for vector in [GRID, CLUSTERS, "[i, 0]"] {
+            for (m, changes) in [(8, false), (16, true), (2, true)] {
+                let (mut g, _, [name, _]) = people_on_a_grid(1, 0);
+                create_vector_index_with(&mut g, &name, m, None);
+                build_vector_index(&mut g, &name, usize::MAX);
+                let mvcc = MvccGraph::from_graph(g);
+                let mut random = StdRng::seed_from_u64(m as u64);
+                for round in 0..60 {
+                    let what = format!("{vector}, M {m}, round {round}");
+                    let first = round * 25 + 1;
+                    write(
+                        &mvcc,
+                        &format!(
+                            "UNWIND range({first}, {first} + 24) AS i
+                             CREATE (:Person {{embedding: vecf32({vector})}})"
+                        ),
+                    );
+                    if changes {
+                        let (gone, moved) = (round % 23, round % 19);
+                        write(
+                            &mvcc,
+                            &format!("MATCH (n) WHERE id(n) % 23 = {gone} DELETE n"),
+                        );
+                        write(
+                            &mvcc,
+                            &format!(
+                                "MATCH (n) WHERE id(n) % 19 = {moved} WITH n, {first} * 100 + id(n) AS i
+                                 SET n.embedding = vecf32({vector})"
+                            ),
+                        );
+                    }
+                    let is_merge = publish_job(&builder, &mvcc, &name, &mut random)?;
+
+                    let g = mvcc.read();
+                    let near = [(); 2].map(|()| random.random_range(0..100) as f32);
+                    let mut exact = exact_knn(&g, &name, &near);
+                    let count = exact.len();
+                    let rows = knn(&g, &name, &near, count + 5).map_err(io::Error::other)?;
+                    let found: RoaringTreemap = rows.iter().map(|row| row.0).collect();
+                    let missed = exact.iter().map(|row| row.0).collect::<RoaringTreemap>() - &found;
+                    exact.retain(|row| found.contains(row.0));
+                    assert_eq!(rows, exact, "{what}");
+                    let index = &index(&g, &name).index;
+                    // Only dead nodes on the way hide one: the links of its graph lead to it.
+                    for id in &missed {
+                        let mut graphs = index.searched_graphs();
+                        let graph = graphs.find(|graph| graph.record_set().contains(id));
+                        let leads = graph.is_some_and(|graph| reached(graph).contains(id));
+                        assert!(leads, "{what}: {id}");
+                    }
+                    let mut in_main = index.main.record_set();
+                    for newer in index.graphs_not_in_main() {
+                        in_main -= newer.record_set() | newer.tombstones();
+                    }
+                    let is_found = !is_merge || missed.is_disjoint(&in_main);
+                    assert!(is_found, "{what}: {missed:?}");
+                    if !changes {
+                        assert!(missed.is_empty(), "{what}: {missed:?}");
+                        for k in [1, 10, count] {
+                            let rows = knn(&g, &name, &near, k).map_err(io::Error::other)?;
+                            assert_eq!(rows.len(), k.min(count), "{what}");
+                        }
+                    }
+                    misses += missed.len();
+                }
+                seal(&mvcc, &name)?;
+                while merges_on(&builder, &mvcc, &name).step()? {}
+                let g = mvcc.read();
+                let exact = exact_knn(&g, &name, &[0.0; 2]);
+                let rows = knn(&g, &name, &[0.0; 2], exact.len()).map_err(io::Error::other)?;
+                assert_eq!(rows, exact, "{vector}, M {m}, at the end");
+            }
+        }
+        assert!(misses > 0, "no merge here ends a miss");
+        Ok(())
     }
 
     /// Constraint 19's control: [`random_writes`] would see an abandoned write that skipped the copy

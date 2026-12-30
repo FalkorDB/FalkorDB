@@ -69,12 +69,15 @@ pub enum Event {
     /// A vector index's P was sealed: it takes no more graphs, and waits for its merge.
     #[cfg(feature = "vector-index")]
     VectorSeal,
+    /// A merge made a new main of a vector index's main and its oldest sealed P.
+    #[cfg(feature = "vector-index")]
+    VectorMerge,
 }
 
 /// How many events there are.
 const EVENTS: usize = 20 + VECTOR_EVENTS;
 #[cfg(feature = "vector-index")]
-const VECTOR_EVENTS: usize = 2;
+const VECTOR_EVENTS: usize = 3;
 #[cfg(not(feature = "vector-index"))]
 const VECTOR_EVENTS: usize = 0;
 
@@ -105,6 +108,8 @@ impl Event {
         Self::VectorFold,
         #[cfg(feature = "vector-index")]
         Self::VectorSeal,
+        #[cfg(feature = "vector-index")]
+        Self::VectorMerge,
     ];
 
     /// The name `GRAPH.DEBUG MVCC_STATS` reports it under.
@@ -135,6 +140,8 @@ impl Event {
             Self::VectorFold => "vector_fold",
             #[cfg(feature = "vector-index")]
             Self::VectorSeal => "vector_seal",
+            #[cfg(feature = "vector-index")]
+            Self::VectorMerge => "vector_merge_publish",
         }
     }
 }
