@@ -123,6 +123,17 @@ RUN build-server valkey "${VALKEY_VERSION}" /server-install
 # Runtime image — the base OS, no build tools. The same apt steps run on
 # Debian (redis) and Ubuntu (valkey).
 # ---------------------------------------------------------------------------
+# Use the small C privilege-drop helper on both runtime bases. Keep the
+# historical gosu command for the entrypoint and derived images.
+FROM debian:trixie-slim AS su-exec-builder
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev make
+WORKDIR /src/su-exec
+# ncopa/su-exec v0.3
+ADD --checksum=sha256:ff589a9ed0ef28bac7b4d71a23d049f8bc7de51c9051c91ebf32c0387dd53d72 \
+    https://codeload.github.com/ncopa/su-exec/tar.gz/89c016e6e08749d583efdeda04b9f73e1218e253 /tmp/su-exec.tar.gz
+RUN tar -xzf /tmp/su-exec.tar.gz --strip-components=1 && \
+    make CFLAGS="-Os -Wall -Werror" LDFLAGS="-s"
+
 FROM base-${SERVER} AS server-base
 
 ENV FALKORDB_HOME=/var/lib/falkordb \
@@ -140,8 +151,6 @@ ENV FALKORDB_HOME=/var/lib/falkordb \
 # Required at runtime:
 #   ca-certificates, bash, openssl  : run.sh + gen-certs.sh
 #   libssl3                         : the server, built with BUILD_TLS=yes
-#   gosu                            : run.sh drops root to `falkordb`; the
-#                                     browser entrypoint drops to nextjs
 #
 # CVE trim: purge python3.13 + force-remove essential packages not needed at
 # runtime (ncurses, perl, login, passwd, util-linux), and on Ubuntu the
@@ -150,7 +159,7 @@ ENV FALKORDB_HOME=/var/lib/falkordb \
 # old layout required.
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates bash openssl libssl3 gosu; \
+    apt-get install -y --no-install-recommends ca-certificates bash openssl libssl3; \
     apt-get upgrade -y; \
     # Create the falkordb user/group, which run.sh runs the server as,
     # BEFORE purging `passwd` (which provides groupadd/useradd). uid/gid 999
@@ -183,6 +192,11 @@ RUN set -eux; \
     rm -rf /usr/bin/pebble /var/lib/pebble; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/* /var/cache/debconf/*
+
+COPY --from=su-exec-builder /src/su-exec/su-exec /usr/local/bin/su-exec
+COPY --from=su-exec-builder /src/su-exec/LICENSE /usr/local/share/doc/su-exec/LICENSE
+RUN ln -s su-exec /usr/local/bin/gosu && \
+    test "$(gosu falkordb id -u):$(gosu falkordb id -g)" = "999:999"
 
 # root:falkordb 0775: `falkordb` writes through the group (after run.sh drops
 # to it, or under --user 999), and root still owns them, so a root process
@@ -271,6 +285,25 @@ EXPOSE 6379/tcp
 ENTRYPOINT ["/var/lib/falkordb/bin/run.sh"]
 
 FROM falkordb/falkordb-browser:$BROWSER_TAG AS browser
+# The released Browser still carries semver 7.8.5. Its staging lockfile is
+# fixed. Patch only affected v7 installs until the released Browser catches up.
+USER root
+WORKDIR /app
+ADD --checksum=sha256:c6584c324e8b1e5d0403c6c16ee2b25dd61567c13f0449a58820350c21cd71bf \
+    https://registry.npmjs.org/semver/-/semver-7.8.6.tgz /tmp/semver.tgz
+RUN set -eux; \
+    if [ -f node_modules/semver/package.json ]; then \
+        mkdir /tmp/fixed-semver; \
+        tar -xzf /tmp/semver.tgz -C /tmp/fixed-semver --strip-components=1; \
+        affected=$(node -p 'require("/tmp/fixed-semver").satisfies(require("./node_modules/semver/package.json").version, ">=7.0.0 <7.8.6")'); \
+        if [ "$affected" = true ]; then \
+            rm -rf node_modules/semver; \
+            mv /tmp/fixed-semver node_modules/semver; \
+        fi; \
+        rm -rf /tmp/fixed-semver; \
+    fi; \
+    rm /tmp/semver.tgz
+
 FROM node:26-bookworm-slim AS node
 
 FROM server AS full
@@ -282,14 +315,11 @@ ENV FALKORDB_BROWSER_PATH=/var/lib/falkordb/browser \
 #   * node(1) from node:26 links against libatomic.so.1 and libstdc++.so.6.
 #     Neither base image ships libatomic1; libstdc++6 is there only because
 #     apt and libapt-pkg depend on it, so it is named here too.
-#   * docker-entrypoint.sh drops privileges with su-exec(1), an Alpine tool.
-#     The Debian and Ubuntu equivalent is gosu (installed in `server`),
-#     symlinked under the expected name.
+#   * docker-entrypoint.sh uses su-exec, supplied by the server stage.
 # Without these the browser never starts (see issue #2750).
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends libatomic1 libstdc++6; \
-    ln -sf "$(command -v gosu)" /usr/local/bin/su-exec; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/* /var/cache/debconf/*
 
@@ -301,6 +331,7 @@ COPY --from=browser /usr/local/bin/docker-entrypoint.sh ${FALKORDB_BROWSER_PATH}
 # /app/.data, which is outside the copied browser tree — pre-create it owned by
 # nextjs so the entrypoint's writability check passes.
 RUN mkdir -p /app/.data && chown -R nextjs:nodejs /app/.data && \
+    test "$(su-exec nextjs:nodejs id -u):$(su-exec nextjs:nodejs id -g)" = "1001:1001" && \
     su-exec nextjs:nodejs node --version
 
 EXPOSE 3000/tcp

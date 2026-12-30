@@ -60,14 +60,23 @@ Our goal is to build a high-performance Knowledge Graph tailored for Large Langu
 ### Step 1
 
 The default FalkorDB Docker image runs Valkey with the FalkorDB graph module.
-If a Redis-based FalkorDB image wrote your `./data` directory, follow the
-[Redis-to-Valkey migration guide](docs/valkey-migration.md) before reusing it.
+Start a local instance with both ports bound to localhost:
 
-Start FalkorDB with Docker:
+```sh
+docker run --rm -it \
+  -p 127.0.0.1:6379:6379 -p 127.0.0.1:3000:3000 \
+  -v ./data:/var/lib/falkordb/data falkordb/falkordb
+```
 
-```
-docker run -p 6379:6379 -p 3000:3000 -it --rm -v ./data:/var/lib/falkordb/data falkordb/falkordb
-```
+The quickstart is for local development. For shared or production deployments,
+pin a version or digest and configure private networking, authentication, and
+TLS as appropriate.
+
+**Reusing a Redis-based FalkorDB volume?** Keep using a pinned `-redis` tag
+if you are staying on Redis. To switch to the default Valkey image, back up
+the volume and follow the
+[Redis-to-Valkey migration guide](https://github.com/FalkorDB/FalkorDB/blob/main/docs/valkey-migration.md)
+before starting Valkey on that volume.
 
 ### Step 2
 

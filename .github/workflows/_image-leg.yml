@@ -184,6 +184,47 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/trivy" --version
 
+      # Scout checks the Go standard library inside binaries, which the OS
+      # package scan can miss. Scan exactly the full runtime manifest built
+      # for this matrix cell so the bundled npm dependencies are included.
+      - name: Resolve runtime scan digest
+        if: inputs.all_images
+        id: runtime-image
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
+          [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+          ref="${IMAGE%:*}@$digest"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Runtime scan image: $ref" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Docker Scout CVEs
+        if: inputs.all_images
+        uses: docker/scout-action@e7e2a72bf1485d10a58f30696b6c513b261ce4fa # v1.29.0
+        with:
+          command: cves
+          image: registry://${{ steps.runtime-image.outputs.ref }}
+          platform: ${{ matrix.arch == 'x64' && 'linux/amd64' || 'linux/arm64' }}
+          dockerhub-user: ${{ secrets.DOCKER_USERNAME }}
+          dockerhub-password: ${{ secrets.DOCKER_PASSWORD }}
+          sarif-file: scout-runtime.sarif
+          write-comment: false
+
+      - name: Upload Docker Scout report
+        if: ${{ !cancelled() && inputs.all_images && hashFiles('scout-runtime.sarif') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scout-runtime-${{ inputs.server }}-${{ matrix.arch }}
+          path: scout-runtime.sarif
+          retention-days: 30
+
+      - name: Check remediated CVEs are absent
+        if: inputs.all_images
+        run: |
+          findings=$(jq -ce '[.runs[].results[]? | .ruleId | strings |
+            scan("CVE-2025-68121|CVE-2026-(56857|39821|78663|137201)")] | unique' scout-runtime.sarif)
+          echo "Previously reported CVEs in candidate: $findings"
+          test "$findings" = '[]'
+
       - name: Scan (full report)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
