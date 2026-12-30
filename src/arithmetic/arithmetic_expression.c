@@ -356,6 +356,13 @@ static void _AR_EXP_OpResolveVariables(AR_ExpNode *node, const Record r) {
 void _AR_EXP_OperandResolveVariables(AR_ExpNode *node, const Record r) {
 	ASSERT(node->type == AR_EXP_OPERAND);
 
+	// comprehensions and reduce borrow the record to resolve the variables
+	// used by their inner expressions, bind them to the given record
+	if(node->operand.type == AR_EXP_BORROW_RECORD) {
+		_AR_EXP_InplaceRepurposeConstant(node, SI_PtrVal(r));
+		return;
+	}
+
 	// return if this is not a variadic node
 	if(!AR_EXP_IsVariadic(node)) return;
 

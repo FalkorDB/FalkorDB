@@ -91,12 +91,19 @@ void *ListReduceCtx_Clone
 	return clone;
 }
 
+// build the record the reduce expression is evaluated against
+//
+// there's no outer record when reduce is evaluated on its own
+// e.g. MATCH (n) WHERE ID(n) = reduce(s = 0, x IN [1] | s + x)
+// in which case the record holds only the variable and the accumulator
 static void _PopulateReduceCtx
 (
 	ListReduceCtx *ctx,
-	Record outer_record
+	Record outer_record  // [optional] outer record
 ) {
-	rax *record_map = raxClone(outer_record->mapping);
+	rax *record_map = (outer_record != NULL) ?
+		raxClone(outer_record->mapping) :
+		raxNew();
 
 	//--------------------------------------------------------------------------
 	// map variable name
@@ -748,7 +755,7 @@ SIValue AR_REDUCE
 	Record r = ctx->record;
 
 	// populate record with the contents of the input record
-	Record_Clone(rec, r);
+	if(rec != NULL) Record_Clone(rec, r);
 
 	// init accumulator within internal record
 	Record_AddScalar(r, ctx->accumulator_idx, accum);
