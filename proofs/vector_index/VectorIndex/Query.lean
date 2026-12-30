@@ -22,10 +22,9 @@ what it takes from those. The claim holds with any one `Reads` (`queryIsSearch`)
 with that version's own (`queryIsSearch_own`).
 
 What the model leaves out:
-- A live id with no valid vector. L1 rules it out, but only once writes reach the index (#4324): until
-  then a write after the build can leave one. `rows` drops it from the ids found. The Rust passes over
-  one with no vector of the dimension before it cuts to `k`, and does not follow its links, so it can
-  miss ids behind it. It can return one whose vector now has an element that is not finite.
+- A live id with no valid vector. L1 rules it out, which writes keep true (`Write.writeKeeps`). `rows`
+  would drop it from the ids found. The Rust passes over one with no vector of the dimension before it
+  cuts to `k`, and does not follow its links.
 - A relationship's endpoints, which `Graph::vector_query_edges` adds to each id found. Tested by
   a_knn_on_a_built_index_returns_exact_searchs_rows.
 - `search`'s own errors: for a query of another dimension, which the check before it refuses, and for

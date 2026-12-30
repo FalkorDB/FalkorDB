@@ -4747,6 +4747,7 @@ fn a_vector_index_builds_in_batches_the_same_on_any_number_of_threads() {
 /// Constraint 11: writers write while a vector index builds, each into a newer graph, before a
 /// batch reads their entities, while it reads, and after. Once built, the index holds exactly the
 /// entities with a vector, and main has nothing for those written before their batch read them.
+#[cfg(feature = "vector-index")]
 #[test]
 fn a_vector_build_and_the_writers_beside_it_keep_out_of_each_others_way() {
     let attr = ArcStr::from("embedding");
@@ -5321,7 +5322,8 @@ mod staged_vectors {
         };
         assert_eq!(remove(1, CITY), "City [1]");
         assert_eq!(remove(2, OTHER), "");
-        assert_eq!(remove(3, PERSON), "", "no vector");
+        // It has no vector. On a replica it may have lost it before its label: see `replica`.
+        assert_eq!(remove(3, PERSON), "Person [3]");
     }
 
     /// REMOVE n.v, which sets it to null.
@@ -5442,6 +5444,15 @@ mod staged_vectors {
             "City [1], Person [1]"
         );
         assert_eq!(rows(2, &[OTHER], other()), "");
+        // UPDATE_NODE with the labels the node keeps, then REMOVE_LABELS, for REMOVE n:City, n.v.
+        assert_eq!(rows(1, &[PERSON, CITY], same()), "City [1], Person [1]");
+        let both = |g: &mut Graph, docs: &mut IndexDocs| {
+            let null = [Value::Null];
+            g.set_nodes_attributes_rows_of_labels(&[1], &[PERSON], &[V], &null, docs)
+                .unwrap();
+            g.remove_nodes_labels(&[1], &[CITY], docs);
+        };
+        assert_eq!(staged(&mut g, both), "City [1], Person [1]");
         // SET_LABELS.
         let mut labels = |ids: &[u64]| {
             staged(&mut g, |g, docs| {
@@ -5801,17 +5812,35 @@ fn a_knn_reads_one_version_while_a_writer_publishes_others() {
 #[cfg(feature = "vector-index")]
 mod vector_writes {
     use super::*;
+    use crate::effects::payload::take_effects_buffer;
+    use crate::effects::{EffectsPayload, ReplicationSink};
     use crate::index::falkordb::vector::search::tests::Version;
     use crate::index::falkordb::vector::search_graph::Links;
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::mem;
     use std::ops::Range;
 
-    /// Runs the write `query` on `fork`, up to its commit. `fork` is lost if the query fails.
+    /// What a write sends its replicas.
+    #[derive(Default)]
+    struct Sent(RefCell<Vec<u8>>);
+
+    impl ReplicationSink for Sent {
+        fn replicate(
+            &self,
+            _key: &[u8],
+            payload: &[u8],
+        ) {
+            self.0.replace(payload.to_vec());
+        }
+    }
+
+    /// Runs the write `query` on `fork`, up to its commit. Returns what its commit would send the
+    /// replicas. `fork` is lost if the query fails.
     fn try_run(
         fork: &mut Graph,
         query: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<u8>, String> {
         let _ = init_functions();
         let plan = fork.get_plan(query).expect(query);
         let runtime = Runtime::new(
@@ -5833,14 +5862,18 @@ mod vector_writes {
             Err(())
         });
         assert_eq!(refused, Err(()));
-        Ok(())
+        let sent = Sent::default();
+        if let Some(effects) = take_effects_buffer(&runtime) {
+            effects.replicate(&sent, b"t");
+        }
+        Ok(sent.0.into_inner())
     }
 
     fn run(
         fork: &mut Graph,
         query: &str,
     ) {
-        try_run(fork, query).expect(query);
+        let _ = try_run(fork, query).expect(query);
     }
 
     /// Runs the write `query` on `mvcc` and commits it.
@@ -5985,11 +6018,12 @@ mod vector_writes {
             }
         });
         let value = format!("CASE id(x) % 2 WHEN 0 THEN {even} ELSE {odd} END");
-        match pick(9) {
+        match pick(10) {
             0 | 1 => format!("{nodes} SET x.embedding = {value}"),
             2 | 3 => format!("{edges} SET x.embedding = {value}"),
             4 => format!("{nodes} SET x:Person"),
             5 => format!("{nodes} REMOVE x:Person"),
+            9 => format!("{nodes} SET x.embedding = {value} REMOVE x:Person"),
             6 => format!("{nodes} DELETE x"),
             7 => format!("{edges} DELETE x"),
             _ => format!(
@@ -6001,7 +6035,7 @@ mod vector_writes {
     /// L1, L2, L4 and Constraints 2, 11 and 19, over random writes of several commits each. The
     /// write's own version and the one it publishes hold what they must, though jobs publish during
     /// the write: build batches, some of them read before earlier writes committed, then folds and
-    /// merges. An abandoned write, and a published one, change nothing in the version before them.
+    /// merges. So does a replica that is sent each committed write. An abandoned write, and a published one, change nothing in the version before them.
     /// Returns the last version's graphs, and how many batches a write overtook and how many writes
     /// with entries a batch or another job.
     fn random_writes(seed: u64) -> TestResult<([Vec<String>; 2], [usize; 2])> {
@@ -6009,13 +6043,17 @@ mod vector_writes {
         for name in &names {
             create_vector_index_on(&mut g, name, None);
         }
-        let mvcc = MvccGraph::from_graph(g);
+        let mut replica = people_on_a_grid(40, 25).0;
+        for name in &names {
+            create_built(&mut replica, name);
+        }
+        let (mvcc, replica) = (MvccGraph::from_graph(g), MvccGraph::from_graph(replica));
         let mut random = StdRng::seed_from_u64(seed);
         let (mut read, mut overtaken) = ([None, None], [0; 2]);
         for round in 0..40 {
             let start = mvcc.read();
             let before = names.each_ref().map(|name| contents(&start, name));
-            let mut fork = mvcc.fork();
+            let (mut fork, mut sent) = (mvcc.fork(), Vec::new());
             for _ in 0..random.random_range(1..=3) {
                 let at = random.random_range(0..2);
                 let name = &names[at];
@@ -6033,7 +6071,8 @@ mod vector_writes {
                     read[at] = Some(prepare(&mvcc, &id, random.random_range(10..25)));
                 }
                 let writes = [(); 2].map(|()| random_write(&mut random, 2));
-                run(&mut fork, &writes.join(" WITH count(*) AS written "));
+                let query = writes.join(" WITH count(*) AS written ");
+                sent.push(try_run(&mut fork, &query).expect(&query));
                 let what = format!("seed {seed}, round {round}: {writes:?}");
                 for name in &names {
                     assert_holds(&fork, name, &what);
@@ -6057,10 +6096,16 @@ mod vector_writes {
                     [nodes + own[0], edges + own[1]],
                     "seed {seed}, round {round}"
                 );
+                for effects in sent {
+                    let mut fork = replica.fork();
+                    EffectsPayload::apply(&mut fork, &effects)?;
+                    replica.commit_concurrent(fork)?;
+                }
             }
             for (name, before) in names.iter().zip(before) {
                 let what = format!("seed {seed}, after round {round}");
                 assert_holds(&mvcc.read(), name, &what);
+                assert_holds(&replica.read(), name, &format!("{what}, on the replica"));
                 assert_eq!(index(&mvcc.read(), name).index.own_entries(), 0);
                 assert!(contents(&start, name) == before, "{what}");
             }
@@ -6192,7 +6237,7 @@ mod vector_writes {
         );
         let entry = VectorIndexVersion::entry_mut(&mut fork.falkordb_index, &name).unwrap();
         entry.index.break_write();
-        let refused = try_run(&mut fork, "MATCH (n) WHERE id(n) = 0 DELETE n");
+        let refused = try_run(&mut fork, "MATCH (n) WHERE id(n) = 0 DELETE n").map(drop);
         let why =
             "the vector index could not be written: id 0 is not among those that link to id 1";
         assert_eq!(refused, Err(why.into()));

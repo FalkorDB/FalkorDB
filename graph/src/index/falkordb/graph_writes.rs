@@ -367,6 +367,10 @@ pub fn labels_product_added(
 /// come out of that label's columns.
 ///
 /// Without this the entries orphan, and come back as wrong rows when the id is reused.
+///
+/// The node comes out of the label's vector indexes whatever its attributes are now: on a replica
+/// they are already those the write leaves, and may hold a vector no more. An effects buffer has the
+/// update before the label's removal, and the update names only the labels the node keeps.
 pub fn labels_removed(
     g: &Graph,
     label_rows: &[u64],
@@ -376,6 +380,9 @@ pub fn labels_removed(
         for (&id, &label_id) in label_rows.iter().zip(label_cols) {
             if s.indexed(label_id as usize) {
                 s.node_under_label(id, label_id as usize, false);
+                #[cfg(feature = "vector-index")]
+                s.changes
+                    .out_of_vector_indexes(&g.falkordb_index, s.name(label_id as usize), id);
             }
         }
     })

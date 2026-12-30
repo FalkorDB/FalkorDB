@@ -42,7 +42,7 @@ pub(crate) struct IndexWrite {
 pub(crate) struct ChangedVectors {
     pub(crate) ids: RoaringTreemap,
     /// Those whose last staged change put a vector in: they have the index's label or type, as
-    /// losing it stages the vector coming out. Applying the changes asks the graph only about the
+    /// losing it stages the entity coming out. Applying the changes asks the graph only about the
     /// others. For a created node, reading the label matrix would merge what the write added to it.
     pub(crate) labelled: RoaringTreemap,
 }
@@ -88,6 +88,21 @@ impl IndexChanges {
             changed.labelled.insert(id);
         } else {
             changed.labelled.remove(id);
+        }
+    }
+
+    /// Entity `id` loses `label`: it comes out of every vector index on it.
+    #[cfg(feature = "vector-index")]
+    pub(crate) fn out_of_vector_indexes(
+        &mut self,
+        index: &FalkorDbIndex,
+        label: &ArcStr,
+        id: u64,
+    ) {
+        for (entity, key) in index.vector_indexes.keys() {
+            if *entity == self.entity && key.0 == *label {
+                self.vector_changed(key.clone(), id, false);
+            }
         }
     }
 
