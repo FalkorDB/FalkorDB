@@ -39,8 +39,8 @@ pub(crate) struct IndexWrite {
 /// The entities whose vector may change for one vector index, each by its last staged change: put in,
 /// or taken out. Only ids are kept: applying the changes reads the vector an entity has then.
 ///
-/// A query that creates or drops an index does nothing else, so the index is the same for all the
-/// changes of a unit of work.
+/// A query that creates or drops a vector index does nothing else, so the index is the same for all
+/// the changes of a unit of work.
 #[derive(Default)]
 pub(crate) struct ChangedVectors {
     /// Each has the index's label or type, and a vector, valid or not.

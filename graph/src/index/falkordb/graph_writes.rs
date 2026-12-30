@@ -131,7 +131,8 @@ impl<'g> Staging<'g> {
     }
 
     /// Node `id`'s current attributes going into (`add`) or out of label `label_id`'s columns, and
-    /// no other label's: a label add or remove changes only that label's columns.
+    /// no other label's: a label add or remove changes only that label's columns. The label's vector
+    /// indexes lose the node whatever its attributes are ([`IndexChanges::label_lost`]).
     fn node_under_label(
         &mut self,
         id: u64,
