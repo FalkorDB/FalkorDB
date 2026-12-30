@@ -30,9 +30,9 @@
 //! [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
 //! [`MvccGraph::commit_indexer_batch`]: crate::graph::mvcc_graph::MvccGraph::commit_indexer_batch
 
-use std::mem::take;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -43,8 +43,7 @@ use crate::graph::mvcc_graph::{CommitError, MvccGraph};
 use crate::mvcc_stats::{self, Event};
 use crate::threadpool::ThreadPool;
 #[cfg(test)]
-use parking_lot::{FairMutex, FairMutexGuard};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{FairMutex, FairMutexGuard, Mutex};
 
 /// What the builder needs of the host its graphs live in: one for every graph, given to the builder
 /// as it starts ([`start`]). The Redis module's takes the GIL; this crate's tests have one of
@@ -356,51 +355,44 @@ impl Workers<'_> {
 /// How many items one [`fan_out`] task takes.
 pub const TASK_ITEMS: usize = 16;
 
-/// What one fan-out's tasks share.
+/// What the threads of one [`fan_out`] share. A helper holds it only while it does its task.
 struct FanOut<S, R, W> {
-    /// What the work reads. A task holds the lock while it works, so once the caller has it to
-    /// write, no task is at work, and the caller takes the state back.
-    state: RwLock<Option<S>>,
+    /// What the work reads. Fields drop in this order, so the state is let go of before `results`:
+    /// once that channel closes, only the caller holds the state.
+    state: Arc<S>,
     work: W,
     items: usize,
-    /// The first task that nobody has started.
+    /// The first task that nobody has taken.
     next: AtomicUsize,
-    /// What each task returned, by task.
-    results: Mutex<Vec<(usize, R)>>,
+    /// Where each task sends its number and what it returned.
+    results: Sender<(usize, R)>,
 }
 
 impl<S, R, W: Fn(&S, Range<usize>) -> R> FanOut<S, R, W> {
-    /// Does the next task. `false` if none is left.
+    /// Takes the next task and does it. `false` if none is left, or if the caller is gone.
     fn do_next(&self) -> bool {
-        // It fails only once the caller has found no task left.
-        let Some(state) = self.state.try_read() else {
-            return false;
-        };
-        let Some(state) = &*state else {
-            return false;
-        };
         let task = self.next.fetch_add(1, Ordering::Relaxed);
         let start = task * TASK_ITEMS;
         if start >= self.items {
             return false;
         }
-        let result = (self.work)(state, start..self.items.min(start + TASK_ITEMS));
-        self.results.lock().push((task, result));
-        true
+        let result = (self.work)(&self.state, start..self.items.min(start + TASK_ITEMS));
+        self.results.send((task, result)).is_ok()
     }
 }
 
 /// Runs `work` over `0..items`, on this thread and on the pool, and returns `state`, which the work
 /// reads, with what each task returned, in task order (the task over the first items first).
 ///
-/// A task takes [`TASK_ITEMS`] items. This thread does tasks until none is left, and each worker
-/// that is free does one and lets go. Then this thread waits only for the tasks at work, never for
-/// one that has not started. So it ends whatever the pool's threads do, also when this thread is
-/// the pool's only one. `None` if a task panicked on a worker; a panic on this thread goes on to
-/// the caller.
+/// The items are split into tasks of [`TASK_ITEMS`]. No task is given to a thread: whoever is free
+/// takes the next one. This thread takes tasks until none is left. It also queues helpers on the
+/// pool: a helper takes one task, if one is left when a pool thread gets to it.
 ///
-/// Queued tasks that find nothing left to do hold `work` until a worker takes them, but not
-/// `state`: anything large belongs in `state`.
+/// The helpers may never run: this thread may be the pool's only one, or the others may be busy. So
+/// this thread does every task they have not taken, and then waits only for the helpers at work.
+/// `None` if a helper panicked; a panic on this thread goes on to the caller.
+///
+/// A helper still queued once this returns holds neither `state` nor `work`, and does nothing.
 pub fn fan_out<S, R>(
     spawn: &Spawn,
     state: S,
@@ -412,25 +404,34 @@ where
     R: Send + 'static,
 {
     let tasks = items.div_ceil(TASK_ITEMS);
+    let state = Arc::new(state);
+    let (sender, receiver) = channel();
     let fan_out = Arc::new(FanOut {
-        state: RwLock::new(Some(state)),
+        state: Arc::clone(&state),
         work,
         items,
         next: AtomicUsize::new(0),
-        results: Mutex::new(Vec::with_capacity(tasks)),
+        results: sender,
     });
+    // The helpers: one fewer than the tasks, as this thread does one at least.
     for _ in 1..tasks {
-        let fan_out = Arc::clone(&fan_out);
+        let fan_out = Arc::downgrade(&fan_out);
         spawn(Box::new(move || {
-            fan_out.do_next();
+            if let Some(fan_out) = fan_out.upgrade() {
+                fan_out.do_next();
+            }
         }));
     }
+    // This thread works too, as the helpers may never run.
     while fan_out.do_next() {}
-    let state = fan_out.state.write().take()?;
-    let mut results = take(&mut *fan_out.results.lock());
-    results.sort_unstable_by_key(|&(task, _)| task);
-    let results: Vec<R> = results.into_iter().map(|(_, result)| result).collect();
-    (results.len() == tasks).then_some((state, results))
+    drop(fan_out);
+    // Tasks end in any order. The channel closes once the last helper at work lets go.
+    let mut results: Vec<Option<R>> = (0..tasks).map(|_| None).collect();
+    for (task, result) in receiver {
+        results[task] = Some(result);
+    }
+    let results = results.into_iter().collect::<Option<_>>()?;
+    Some((Arc::into_inner(state)?, results))
 }
 
 /// A pool of `threads` threads, as the builder's.
@@ -710,8 +711,8 @@ impl Sizing {
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Barrier;
-    use std::sync::mpsc::channel;
-    use std::thread;
+    use std::time::Instant;
+    use std::{hint, thread};
 
     use super::*;
 
@@ -779,6 +780,23 @@ mod tests {
         };
         let starts = fan_out(&test_spawn(1), Barrier::new(2), 2 * TASK_ITEMS, work);
         assert_eq!(starts.map(|(_, starts)| starts), Some(vec![0, TASK_ITEMS]));
+    }
+
+    /// The state comes back every time, also when a worker lets go last. That needs [`FanOut`] to
+    /// drop its state before its sender.
+    #[test]
+    fn a_fan_out_gives_its_state_back_every_time() {
+        let pool = test_spawn(4);
+        for round in 0..2_000 {
+            let work = |(): &(), _: Range<usize>| {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_micros(2) {
+                    hint::spin_loop();
+                }
+            };
+            let done = fan_out(&pool, (), 5 * TASK_ITEMS, work);
+            assert!(done.is_some(), "round {round}");
+        }
     }
 
     /// A task that panics on a worker leaves no result: the fan-out ends with none.

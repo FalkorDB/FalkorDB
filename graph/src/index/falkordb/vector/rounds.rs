@@ -685,7 +685,7 @@ mod tests {
         Ok(())
     }
 
-    /// A task's ids share its buffers: 1,000 ids make 5,134 allocations, for their links, their
+    /// A task's ids share its buffers: 1,000 ids make 5,206 allocations, for their links, their
     /// tasks and what main' keeps. The bound leaves no room for one more an id.
     #[test]
     fn a_rounds_ids_share_their_tasks_buffers() -> TestResult {
