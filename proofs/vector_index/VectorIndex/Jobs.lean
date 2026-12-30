@@ -385,7 +385,7 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/jobs.rs `JobTarget::entry_mut` [NOT COVERED] `JobTarget::entry`, to change; tested by a_fold_of_a_dropped_index_publishes_nothing and a_write_and_a_fold_keep_each_others_work
 -- RUST graph/src/index/falkordb/online_build.rs `Job::request_fold` [NOT COVERED] `IndexJob::request` as a build ends
 -- RUST graph/src/index/falkordb/online_build.rs `start_jobs` [NOT COVERED] if the module started its builder, `Builder::enqueue` for each of `Graph::indexes_to_build_since`, and `FoldJob::request_all`
--- RUST graph/src/index/falkordb/online_build.rs `request_seal` [NOT COVERED] `FoldJob::request_seal`, if the module started its builder; tested by tests/flow/test_vecsim.py's test18_writes_beside_folds_are_kept
+-- RUST graph/src/index/falkordb/online_build.rs `request_seal` [NOT COVERED] `FoldJob::request_seal`, if the module started its builder; tested by tests/flow/test_vecsim.py's test18_writes_beside_folds_and_merges_are_kept
 
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::vector_source` [NOT COVERED] an attribute store and an id; tested by a_write_and_a_fold_keep_each_others_work
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::describe` [NOT COVERED] the index's name in a warning; tested by a_fold_that_fails_changes_nothing_and_the_next_one_succeeds
