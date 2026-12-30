@@ -393,6 +393,27 @@ mod tests {
             "count reduction must be disabled when another UNION branch writes"
         );
 
+        let write_then_distinct_union = optimize_count(
+            "CREATE (:First) RETURN 0 AS c UNION MATCH (a:First), (b:Second) RETURN count(*) AS c",
+            &graph,
+        );
+        assert!(matches!(
+            write_then_distinct_union.root().data(),
+            IR::Distinct
+        ));
+        assert!(
+            write_then_distinct_union
+                .root()
+                .indices::<orx_tree::Bfs>()
+                .any(|idx| {
+                    matches!(
+                        write_then_distinct_union.node(idx).data(),
+                        IR::Aggregate { .. }
+                    )
+                }),
+            "count reduction must be disabled below a Distinct-wrapped UNION"
+        );
+
         let empty_count = optimize_count("MATCH (a:Absent), (b:Second) RETURN count(*)", &graph);
         assert!(matches!(
             empty_count.root().data(),

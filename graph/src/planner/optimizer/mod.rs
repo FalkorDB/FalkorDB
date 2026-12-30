@@ -211,9 +211,13 @@ pub fn optimize(
     params: &HashMap<String, Value>,
 ) -> Result<DynTree<IR>, String> {
     Planner::check_depth(plan)?;
-    // A UNION branch or nested plan can run after a sibling or outer write.
-    let has_sequential_subplans = matches!(plan.root().data(), IR::Union | IR::NestedPlans);
-    let allow_count_reduction = !has_sequential_subplans
+    // Plain UNION wraps its sequential branches in Distinct; either form can run
+    // a later branch after an earlier write, as can a nested plan.
+    let needs_query_write_check = matches!(
+        plan.root().data(),
+        IR::Union | IR::Distinct | IR::NestedPlans
+    );
+    let allow_count_reduction = !needs_query_write_check
         || !plan
             .root()
             .indices::<Bfs>()
