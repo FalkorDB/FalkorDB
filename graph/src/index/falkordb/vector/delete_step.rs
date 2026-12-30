@@ -172,9 +172,7 @@ impl DeleteStep {
         range: Range<usize>,
     ) -> Result<Vec<Joins>, WriteError> {
         let mut linker = Linker::new(attributes, self.options);
-        let mut joins = Vec::with_capacity(range.len());
-        let dead = self.dead.iter().enumerate().skip(range.start);
-        for (dead_index, &dead) in dead.take(range.len()) {
+        let choose = |(dead_index, &dead): (usize, &u64)| {
             let its_linkers = linkers.of(dead_index);
             let its_linkers = its_linkers.ok_or(WriteError::OtherLinkers(dead))?;
             let (mut counts, mut chosen) = (Vec::new(), Vec::new());
@@ -186,12 +184,13 @@ impl DeleteStep {
                 }
                 counts.push(count);
             }
-            joins.push(Joins {
+            Ok(Joins {
                 counts: counts.into(),
                 linkers: chosen.into(),
-            });
-        }
-        Ok(joins)
+            })
+        };
+        let dead = self.dead.iter().enumerate().skip(range.start);
+        dead.take(range.len()).map(choose).collect()
     }
 
     /// The second pass, for the affected records `owners`: their new lists, in order. `joins`
@@ -204,11 +203,10 @@ impl DeleteStep {
         owners: &[u64],
     ) -> Result<Vec<Vec<u64>>, WriteError> {
         let mut linker = Linker::new(attributes, self.options);
-        let mut lists = Vec::with_capacity(owners.len());
-        for &id in owners {
-            lists.push(self.list(&mut linker, joins, main, id)?);
-        }
-        Ok(lists)
+        owners
+            .iter()
+            .map(|&id| self.list(&mut linker, joins, main, id))
+            .collect()
     }
 
     /// The new list of the affected record `owner`, built as the module docs describe: its kept
