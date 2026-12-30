@@ -242,7 +242,7 @@ impl MvccGraph {
         let published = self.graph.load_full();
         Self::prepare(&published, &mut fork, true)?;
         // The indexes to build, asked of the version this one replaces before it is replaced.
-        let to_build = fork.indexes_to_build_since(&published);
+        let to_build = fork.indexes_to_build_since(Some(&published));
         let version = self.publish(&published, Arc::new(fork))?;
         // Each `Building` index this version brings in, new or created again, starts its build: a
         // job per generation, started only by the commit that brings it in, so a commit made during
@@ -261,9 +261,10 @@ impl MvccGraph {
     /// - only other indexes' batches: `batch`'s index is put into a new build version of the
     ///   published one, which is published ([`Graph::with_batch_index`]);
     /// - writers, and no other batch on `batch`'s index: the index is caught up with what the
-    ///   writers changed, whichever way is cheaper. Either the changed entities are refreshed in
-    ///   `prepared`'s copy, or the batch, without them, is inserted into the published copy. The
-    ///   result goes into a new build version of the published one, which is published
+    ///   writers changed. For a column, whichever way is cheaper: either the changed entities are
+    ///   refreshed in `prepared`'s copy, or the batch, without them, is inserted into the published
+    ///   copy. For a vector index, `prepared`'s copy takes the writers' graphs. The result goes
+    ///   into a new build version of the published one, which is published
     ///   ([`Graph::caught_up_onto`]);
     /// - writers, and catching up would do more than `batch`'s limit allows
     ///   ([`PreparedBatch::limit_catch_up`]): nothing is published

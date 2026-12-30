@@ -307,7 +307,8 @@ pub(crate) trait VersionedIndex: Clone + Sized {
     /// `batch_version`, and writers committed since. Catch it up on `written`, the entities they
     /// changed in it: their tuples as `batch_version` has them come out, and as `published` has
     /// them go in, while `state` is `Building` only for an entity `published` places below the
-    /// cursor.
+    /// cursor. A vector index holds the writers' changes in graphs of their own, and takes those
+    /// from `published` instead.
     fn indexer_catch_up(
         &mut self,
         state: &BuildState<Self::Cursor>,
@@ -617,7 +618,7 @@ impl Graph {
         match &batch.0 {
             Prepared::Column(IndexerBatch { name, work, .. }) => match how {
                 CatchUp::Refresh => version.catch_up_index::<IndexColumn>(self, published, name),
-                CatchUp::Insert => version.insert_column(self, published, name, work),
+                CatchUp::Insert => version.insert_batch_into_column(self, published, name, work),
             },
             Prepared::Vector(batch) => {
                 version.catch_up_index::<VectorIndexVersion>(self, published, &batch.name);
@@ -630,7 +631,7 @@ impl Graph {
     /// `name` and insert `work`, the batch read on `batch_version`
     /// ([`IndexColumn::indexer_insert`]). The index's build then goes on from where the batch left
     /// it.
-    fn insert_column(
+    fn insert_batch_into_column(
         &mut self,
         batch_version: &Self,
         published: &Self,
@@ -868,55 +869,39 @@ impl Graph {
     }
 
     /// The indexes this version holds `Building` that `older` does not hold as the same index,
-    /// with their generations: created since, or dropped and created again. What a commit hands
-    /// the builder, so each build starts once, however many commits it spans. Every writer's commit
-    /// asks, so with no index `Building` here it answers without looking any index up by name.
+    /// with their generations: created since, or dropped and created again. A graph just loaded has
+    /// no `older` version, so it gives every one. What a commit or a load hands the builder, so each
+    /// build starts once, however many commits it spans. Every writer's commit asks, so with no
+    /// column `Building` here it answers without looking any column up by name.
     pub(crate) fn indexes_to_build_since(
-        &self,
-        older: &Self,
-    ) -> Vec<(IndexId, u64)> {
-        let mut to_build = self.vector_indexes_to_build(Some(older));
-        if self.falkordb_index.has_building_columns() {
-            let columns = self.falkordb_index.column_names().into_iter();
-            to_build.extend(columns.filter_map(|name| {
-                let generation = self.building_since::<IndexColumn>(older, &name)?;
-                Some((IndexId::Column(name.0, name.1), generation))
-            }));
-        }
-        to_build
-    }
-
-    /// The vector indexes this version holds `Building`, with their generations: those `older`
-    /// does not hold as the same index, or every one for a graph just loaded, which has no older
-    /// version.
-    pub(crate) fn vector_indexes_to_build(
         &self,
         older: Option<&Self>,
     ) -> Vec<(IndexId, u64)> {
-        let indexes = self.falkordb_index.vector_indexes.iter();
-        indexes
-            .filter(|(_, entry)| entry.is_building())
-            .filter_map(|(name, entry)| {
-                let generation = match older {
-                    Some(older) => self.building_since::<VectorIndexVersion>(older, name)?,
-                    None => entry.generation,
-                };
-                Some((IndexId::Vector(name.0, name.1.clone()), generation))
-            })
-            .collect()
+        let index = &self.falkordb_index;
+        let columns = index.has_building_columns().then(|| index.column_names());
+        let columns = columns.into_iter().flatten().filter_map(|name| {
+            let generation = self.building_since::<IndexColumn>(older, &name)?;
+            Some((IndexId::Column(name.0, name.1), generation))
+        });
+        let vector_indexes = index.vector_indexes.keys().filter_map(|name| {
+            let generation = self.building_since::<VectorIndexVersion>(older, name)?;
+            Some((IndexId::Vector(name.0, name.1.clone()), generation))
+        });
+        columns.chain(vector_indexes).collect()
     }
 
     /// [`Self::indexes_to_build_since`] for one index: its generation if it is `Building` here,
     /// and in `older` absent or another generation.
     fn building_since<K: VersionedIndex>(
         &self,
-        older: &Self,
+        older: Option<&Self>,
         name: &K::Name,
     ) -> Option<u64> {
         K::entry(&self.falkordb_index, name)
             .filter(|ours| {
                 ours.is_building()
-                    && K::entry(&older.falkordb_index, name)
+                    && older
+                        .and_then(|older| K::entry(&older.falkordb_index, name))
                         .is_none_or(|theirs| theirs.generation != ours.generation)
             })
             .map(|ours| ours.generation)

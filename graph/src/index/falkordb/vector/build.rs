@@ -39,26 +39,28 @@ pub struct VectorBatch {
 
 impl VectorBatch {
     /// The next `budget` entities of index `name` from `from`, and where the next batch resumes.
-    /// `None` for the batch if no entity ever had the attribute: there is no vector.
+    /// Neither if the graph does not know the attribute's name, as then no entity has a vector.
     pub(super) fn read(
         version: &Graph,
         (entity, (label, attribute)): &(EntityType, IndexKey),
         from: BuildCursor,
         budget: usize,
     ) -> (Option<Self>, Option<BuildCursor>) {
+        let Some(attribute) = version.get_global_attribute_id(attribute) else {
+            return (None, None);
+        };
         let mut ids = Vec::new();
         let next = scan_entities(version, label, from, budget, |id| ids.push(id));
         let attributes = match entity {
             EntityType::Node => version.node_attrs(),
             EntityType::Relationship => version.relationship_attrs(),
         };
-        let attribute = version.get_global_attribute_id(attribute);
-        let batch = attribute.map(|attribute| Self {
+        let batch = Self {
             ids,
             attribute: attribute as u16,
             attributes: attributes.clone(),
-        });
-        (batch, next)
+        };
+        (Some(batch), next)
     }
 }
 

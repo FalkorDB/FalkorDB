@@ -250,11 +250,12 @@ impl IndexColumn {
         self.add_encoded(&mut adds);
     }
 
-    /// An indexer batch's commit, under the lock: catch up by inserting ([`CatchUp::Insert`]). `self` is
-    /// `published`'s copy of index `name`, with its cursor at `from`. `batch` was read from `from`
-    /// up to `next` on an older version, and `written` holds the entities writers changed since.
-    /// Insert `batch` without the `written` entities, then add the `written` entities that
-    /// `published` places from `from` up to `next`, with their values in `published`.
+    /// Indexer side, under the lock: a batch that writers overtook catches up by inserting itself
+    /// ([`CatchUp::Insert`](super::versioned::CatchUp::Insert)). `self` is `published`'s copy of
+    /// the column, with its cursor at `from`. `batch` was read from `from` up to `next` on an older
+    /// version, and `written` holds the entities writers changed since. Insert `batch` without the
+    /// `written` entities, then add the `written` entities that `published` places from `from` up
+    /// to `next`, with their values in `published`.
     pub(super) fn indexer_insert(
         &mut self,
         (entity, key): &(EntityType, IndexKey),

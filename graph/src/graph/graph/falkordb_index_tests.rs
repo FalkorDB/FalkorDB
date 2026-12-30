@@ -3665,7 +3665,7 @@ fn a_commit_hands_the_builder_each_index_it_brings_in_building() {
     let v_was = building_generation(&before, &id(&v)).expect("v is Building");
     let mut after = before.new_version();
     assert!(
-        after.indexes_to_build_since(&before).is_empty(),
+        after.indexes_to_build_since(Some(&before)).is_empty(),
         "v is Building in both"
     );
     create_index_on(&mut after, &label, &w);
@@ -3674,7 +3674,7 @@ fn a_commit_hands_the_builder_each_index_it_brings_in_building() {
         .create_column(EntityType::Node, &label, &u);
     let w_is = building_generation(&after, &id(&w)).expect("w is Building");
     assert_eq!(
-        after.indexes_to_build_since(&before),
+        after.indexes_to_build_since(Some(&before)),
         [(id(&w), w_is)],
         "w is new; u came in Ready"
     );
@@ -3684,16 +3684,16 @@ fn a_commit_hands_the_builder_each_index_it_brings_in_building() {
     let index = &mut with_vector.falkordb_index;
     index.create_vector_index(EntityType::Node, key, &options, true);
     let vector_is = building_generation(&with_vector, &vector).unwrap();
-    let handed = with_vector.indexes_to_build_since(&after);
+    let handed = with_vector.indexes_to_build_since(Some(&after));
     assert_eq!(handed, [(vector, vector_is)]);
     let handed = with_vector.new_version();
-    let handed = handed.indexes_to_build_since(&with_vector);
+    let handed = handed.indexes_to_build_since(Some(&with_vector));
     assert!(handed.is_empty(), "handed over once");
     drop_index_on(&mut after, &label, &v);
     create_index_on(&mut after, &label, &v);
     let v_is = building_generation(&after, &id(&v)).expect("v is Building again");
     assert_ne!(v_is, v_was, "v created again is another generation");
-    let mut handed = after.indexes_to_build_since(&before);
+    let mut handed = after.indexes_to_build_since(Some(&before));
     handed.sort_by_key(|(id, _)| format!("{id:?}"));
     assert_eq!(
         handed,
@@ -4666,7 +4666,7 @@ fn start_vector_builds(
     threads: usize,
 ) {
     builder.start(threads);
-    for (id, generation) in host.mvcc.read().vector_indexes_to_build(None) {
+    for (id, generation) in host.mvcc.read().indexes_to_build_since(None) {
         builder.enqueue(Arc::downgrade(&host.mvcc), id, generation);
     }
 }

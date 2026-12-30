@@ -741,10 +741,10 @@ pub(crate) fn enqueue(
     }
 }
 
-/// Start the builds a load left to do in `graph` ([`enqueue`]): every vector index it holds
-/// `Building`. A load leaves those empty, where it fills the Range columns itself.
+/// Start the builds a load left to do in `graph` ([`enqueue`]): those of its vector indexes. A load
+/// leaves them empty and `Building`, where it fills the Range columns itself.
 pub(crate) fn enqueue_loaded(graph: &Arc<MvccGraph>) {
-    for (id, generation) in graph.read().vector_indexes_to_build(None) {
+    for (id, generation) in graph.read().indexes_to_build_since(None) {
         enqueue(Arc::downgrade(graph), id, generation);
     }
 }

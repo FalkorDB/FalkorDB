@@ -178,7 +178,7 @@ impl VectorIndexVersion {
 impl VersionedIndex for VectorIndexVersion {
     type Cursor = BuildCursor;
     type Changes = ();
-    /// `None`: there is nothing to insert, as no entity ever had the attribute, or it is in main.
+    /// `None` once it is in main, or if there was nothing to read ([`VectorBatch::read`]).
     type Batch = Option<VectorBatch>;
     type Name = (EntityType, IndexKey);
     type Scratch = ();
