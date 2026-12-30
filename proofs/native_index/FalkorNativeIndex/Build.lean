@@ -497,7 +497,6 @@ inductive IndexId where
   /-- A native vector index (#4544), whose batches (#4321) are proofs/vector_index's `Build.lean`. -/
   | vector (e : EntityType) (k : IndexKey)
 
--- RUST graph/src/index/falkordb/versioned.rs `<BatchError as From<WriteError>>::from` [NOT COVERED] keeps `NotWanted` apart from a vector index's other errors; tested by a_vector_batch_nobody_wants_publishes_nothing and a_vector_batch_that_cannot_be_made_ends_the_build
 -- RUST graph/src/index/falkordb/versioned.rs `Graph::prepare_batch` [PROVEN] G.prepareBatch, for a column, whose add never fails: prepareBatch_building (reads from the cursor, applies to the same version), prepareBatch_idle (gone / Ready: nothing changes, false)
 /-- `Graph::prepare_batch::<IndexColumn>` (`versioned.rs`): read the batch from the column's
     cursor, then apply it to the same version; `false` (nothing changed) if the column is gone or

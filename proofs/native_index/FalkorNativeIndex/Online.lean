@@ -122,7 +122,7 @@ structure World where
   stopped : Bool
   alive : Bool
 
--- RUST graph/src/index/falkordb/online_build.rs `Job::read` [PROVEN] Online.lean readPhase (#4133: sizing = Builder::sizing (builderSizing, Sizing::test while set); limit clamped to the sizing's cap, `self.limit.min(sizing.cap)`; the test delay is a sleep, no state): readPhase_size (floor <= batch <= max limit floor), readPhase_size_cap (batch <= max cap floor under any sizing); stopped / dead graph / standing end the job before reading; #4321 a vector index's batch that cannot be made ends it Failed and one no longer wanted Cancelled, either with nothing published (a column's add never fails): tested by a_vector_batch_that_cannot_be_made_ends_the_build and a_vector_batch_nobody_wants_publishes_nothing
+-- RUST graph/src/index/falkordb/online_build.rs `Job::read` [PROVEN] Online.lean readPhase (#4133: sizing = Builder::sizing (builderSizing, Sizing::test while set); limit clamped to the sizing's cap, `self.limit.min(sizing.cap)`; the test delay is a sleep, no state): readPhase_size (floor <= batch <= max limit floor), readPhase_size_cap (batch <= max cap floor under any sizing); stopped / dead graph / standing end the job before reading; #4321 a vector index's batch that cannot be made ends it Failed and one no longer wanted Cancelled, either with nothing published (a column's add never fails): jobStepAdd, jobStepAdd_error, jobStepAdd_added; tested by a_vector_batch_that_cannot_be_made_ends_the_build and a_vector_batch_nobody_wants_publishes_nothing
 /-- `Job::read`: the batch size and the snapshot entry the batch is built on (`new_build_version` then
     `indexer_prepare`: `Never None`, the index is `Building` in this version), or the step that ends the job
     before reading. Since #4133 the limit is clamped to the sizing's cap (`self.limit.min(sizing.cap)`), and
@@ -365,6 +365,37 @@ def jobStepRace (szStep szRead : Sizing) (work : EncodedTuples) (next : Option B
 
 theorem jobStepRace_same (sz : Sizing) (work : EncodedTuples) (next : Option BuildCursor) (o : Outcome)
     (w mid : World) (j : Job) : jobStepRace sz sz work next o w mid j = jobStep sz work next o w mid j := rfl
+
+/-- What `VersionedIndex::indexer_add` did with the batch `Job::read` prepares: added it, or returned
+    `BatchError::NotWanted` or another `BatchError`. A column's always adds it. -/
+inductive Added where
+  | added | notWanted | failed
+deriving DecidableEq, Repr
+
+/-- `Job::step` when adding the batch can fail, as a vector index's can: the error ends the step inside
+    `Job::read`, before the publish. The world it leaves is `mid`, what others made of it while the batch
+    ran: a batch is `notWanted` because of what they did. -/
+def jobStepAdd (a : Added) (sz : Sizing) (work : EncodedTuples) (next : Option BuildCursor) (o : Outcome)
+    (w mid : World) (j : Job) : Step × World × Job :=
+  match readPhase sz w j, a with
+  | .error st, _ => (st, w, j)
+  | .ok _, .notWanted => (.cancelled, mid, j)
+  | .ok _, .failed => (.failed, mid, j)
+  | .ok _, .added => jobStep sz work next o w mid j
+
+/-- **A batch that could not be added publishes nothing**: what is published stays as others left it, and the
+    job is unchanged. The step is `Cancelled` if the batch is no longer wanted, else `Failed`. -/
+theorem jobStepAdd_error (sz : Sizing) (work : EncodedTuples) (next : Option BuildCursor) (o : Outcome)
+    (w mid : World) (j : Job) (r : Nat × EN) (h : readPhase sz w j = .ok r) :
+    jobStepAdd .notWanted sz work next o w mid j = (.cancelled, mid, j) ∧
+    jobStepAdd .failed sz work next o w mid j = (.failed, mid, j) := by
+  simp [jobStepAdd, h]
+
+/-- A batch that was added goes on as `jobStep`. -/
+theorem jobStepAdd_added (sz : Sizing) (work : EncodedTuples) (next : Option BuildCursor) (o : Outcome)
+    (w mid : World) (j : Job) : jobStepAdd .added sz work next o w mid j = jobStep sz work next o w mid j := by
+  unfold jobStepAdd
+  cases h : readPhase sz w j <;> simp [jobStep, h]
 
 /-- Under a sizing change between the two loads the limit stays bounded by the two sizings and the old limit,
     and the next read clamps it to the sizing then in force anyway (`readPhase_size_cap`). -/
