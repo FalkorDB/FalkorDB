@@ -758,7 +758,7 @@ theorem bulkNodeAttrs_changes (g : G) (rows : List (Nat × List (Nat × Value)))
       | none => simp [opsChanges]
       | some attr => simp only; rw [addLabels _ _ _ _ _ _ .node hca]; simp [opsChanges]
 
--- RUST graph/src/index/falkordb/graph_writes.rs `Staging::node_under_label` [PROVEN] addNodeUnderLabel/removeNodeUnderLabel (one method since the review of #3738; add selects which): addNodeUnderLabel_eq, removeNodeUnderLabel_eq; the columns; #4324 a vector index: a vector of a node that has the label already is not staged, tested by set_label and a_write_adds_an_entry_only_for_a_vector_it_changes
+-- RUST graph/src/index/falkordb/graph_writes.rs `Staging::node_under_label` [PROVEN] addNodeUnderLabel/removeNodeUnderLabel (one method since the review of #3738; add selects which): addNodeUnderLabel_eq, removeNodeUnderLabel_eq; the columns, for which IndexChanges::label_gained is add; #4324 the vector indexes, label_gained and label_lost (proofs/vector_index Staging.lean)
 /-- `add_node_under_label` (`graph_writes.rs`). -/
 def addNodeUnderLabel (ch : IndexChanges) (g : G) (id lid : Nat) : IndexChanges :=
   let label := g.labelName lid
@@ -799,7 +799,7 @@ def labelsProductAdded (g : G) (ids labelIds : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else
   labelIds.foldl (fun ch lid => ids.foldl (fun ch id => addNodeUnderLabel ch g id lid) ch) (IndexChanges.new .node)
 
--- RUST graph/src/index/falkordb/graph_writes.rs `labels_removed` [PROVEN] labelsRemoved: labelsRemoved_changes, labelsRemoved_hit; the columns; #4324 the vector indexes, IndexChanges::out_of_vector_indexes (proofs/vector_index Staging.lean)
+-- RUST graph/src/index/falkordb/graph_writes.rs `labels_removed` [PROVEN] labelsRemoved: labelsRemoved_changes, labelsRemoved_hit
 /-- `labels_removed` (`graph_writes.rs`). -/
 def labelsRemoved (g : G) (rowsIds colsLabels : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else

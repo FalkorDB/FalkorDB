@@ -5111,8 +5111,8 @@ mod staged_vectors {
         once(id).collect()
     }
 
-    /// The entities `write` stages in one unit of work, as "label ids" for each index with any, in
-    /// order. Applying the unit leaves nothing staged.
+    /// The entities `write` stages in one unit of work, as "label ids" for those put into the label's
+    /// index and "label -ids" for those taken out, in order. Applying the unit leaves nothing staged.
     fn staged(
         g: &mut Graph,
         write: impl FnOnce(&mut Graph, &mut IndexDocs),
@@ -5123,9 +5123,11 @@ mod staged_vectors {
             .native
             .vectors
             .iter()
-            .map(|((_, (label, _)), changed)| {
-                let ids = &changed.added | &changed.removed;
-                format!("{label} {:?}", ids.iter().collect::<Vec<_>>())
+            .flat_map(|((_, (label, _)), changed)| {
+                [("", &changed.added), ("-", &changed.removed)]
+                    .into_iter()
+                    .filter(|(_, ids)| !ids.is_empty())
+                    .map(move |(side, ids)| format!("{label} {side}{:?}", Vec::from_iter(ids)))
             })
             .collect();
         indexes.sort();
@@ -5253,12 +5255,15 @@ mod staged_vectors {
     fn set_vector() {
         let (mut g, _) = graph();
         let (a, b) = (vector(&[5.0, 6.0]), vector(&[5.0, 6.0, 7.0]));
-        for value in [a, b, Value::Int(1), vector(&[f32::NAN])] {
-            assert_eq!(set(&mut g, 3, vec![(V, value.clone())]), "Person [3]");
-            let both = "City [1], Person [1]";
+        let nan = vector(&[f32::NAN]);
+        for (value, side) in [(a, ""), (b, ""), (Value::Int(1), "-"), (nan, "")] {
+            let person = format!("Person {side}[3]");
+            assert_eq!(set(&mut g, 3, vec![(V, value.clone())]), person);
+            let both = format!("City {side}[1], Person {side}[1]");
             assert_eq!(set(&mut g, 1, vec![(V, value.clone())]), both);
             assert_eq!(set(&mut g, 2, vec![(V, value.clone())]), "");
-            assert_eq!(set_edge(&mut g, 1, vec![(V, value.clone())]), "KNOWS [1]");
+            let knows = format!("KNOWS {side}[1]");
+            assert_eq!(set_edge(&mut g, 1, vec![(V, value.clone())]), knows);
             assert_eq!(set_edge(&mut g, 2, vec![(V, value)]), "");
         }
         assert_eq!(set(&mut g, 0, vec![(NAME, vector(&[1.0]))]), "");
@@ -5322,10 +5327,10 @@ mod staged_vectors {
                 g.remove_nodes_labels(&[id], &[label], docs);
             })
         };
-        assert_eq!(remove(1, CITY), "City [1]");
+        assert_eq!(remove(1, CITY), "City -[1]");
         assert_eq!(remove(2, OTHER), "");
         // It has no vector. On a replica it may have lost it before its label: see `replica`.
-        assert_eq!(remove(3, PERSON), "Person [3]");
+        assert_eq!(remove(3, PERSON), "Person -[3]");
     }
 
     /// REMOVE n.v, which sets it to null.
@@ -5333,9 +5338,9 @@ mod staged_vectors {
     fn remove_attribute() {
         let (mut g, _) = graph();
         let null = || vec![(V, Value::Null)];
-        assert_eq!(set(&mut g, 1, null()), "City [1], Person [1]");
+        assert_eq!(set(&mut g, 1, null()), "City -[1], Person -[1]");
         assert_eq!(set(&mut g, 1, null()), "", "it is gone already");
-        assert_eq!(set_edge(&mut g, 0, null()), "KNOWS [0]");
+        assert_eq!(set_edge(&mut g, 0, null()), "KNOWS -[0]");
         assert_eq!(set(&mut g, 0, vec![(NAME, Value::Null)]), "");
     }
 
@@ -5346,7 +5351,7 @@ mod staged_vectors {
         let v = vector(&[0.0, 0.0]);
         assert_eq!(set(&mut g, 0, vec![(V, v), (NAME, Value::Null)]), "");
         let without = vec![(V, Value::Null), (NAME, name())];
-        assert_eq!(set(&mut g, 0, without), "Person [0]");
+        assert_eq!(set(&mut g, 0, without), "Person -[0]");
     }
 
     #[test]
@@ -5358,8 +5363,8 @@ mod staged_vectors {
                 g.delete_relationships(&set_of(id), docs).unwrap();
             })
         };
-        assert_eq!([0, 1, 2].map(&mut edge), ["KNOWS [0]", "", ""]);
-        assert_eq!(delete_node(&mut g, 1), "City [1], Person [1]");
+        assert_eq!([0, 1, 2].map(&mut edge), ["KNOWS -[0]", "", ""]);
+        assert_eq!(delete_node(&mut g, 1), "City -[1], Person -[1]");
     }
 
     /// DETACH DELETE of node 0 deletes its relationships, which the query does not name.
@@ -5371,7 +5376,7 @@ mod staged_vectors {
             let named = RoaringTreemap::new();
             g.delete_implicit_edges(&set_of(0), &named, docs).unwrap();
         });
-        assert_eq!(deleted, "KNOWS [0], Person [0]");
+        assert_eq!(deleted, "KNOWS -[0], Person -[0]");
     }
 
     /// A CREATE that reuses a deleted id stages it, even with the vector the id had.
@@ -5384,7 +5389,7 @@ mod staged_vectors {
                 .unwrap();
             g.delete_nodes(&set_of(0), docs).unwrap();
         });
-        assert_eq!(deleted, "KNOWS [0], Person [0]");
+        assert_eq!(deleted, "KNOWS -[0], Person -[0]");
         let created = staged(&mut g, |g, docs| create_nodes(g, docs, &[(&[PERSON], v())]));
         assert_eq!(created, "Person [0]");
         let created = staged(&mut g, |g, docs| {
@@ -5443,7 +5448,7 @@ mod staged_vectors {
         assert_eq!(rows(1, &[PERSON, CITY], other()), "City [1], Person [1]");
         assert_eq!(
             rows(1, &[PERSON, CITY], Value::Null),
-            "City [1], Person [1]"
+            "City -[1], Person -[1]"
         );
         assert_eq!(rows(2, &[OTHER], other()), "");
         // UPDATE_NODE with the labels the node keeps, then REMOVE_LABELS, for REMOVE n:City, n.v.
@@ -5454,7 +5459,7 @@ mod staged_vectors {
                 .unwrap();
             g.remove_nodes_labels(&[1], &[CITY], docs);
         };
-        assert_eq!(staged(&mut g, both), "City [1], Person [1]");
+        assert_eq!(staged(&mut g, both), "City -[1], Person -[1]");
         // SET_LABELS.
         let mut labels = |ids: &[u64]| {
             staged(&mut g, |g, docs| {
@@ -5492,7 +5497,7 @@ mod staged_vectors {
         let deleted = staged(&mut g, |g, docs| {
             g.delete_relationships(&set_of(0), docs).unwrap();
         });
-        assert_eq!(deleted, "KNOWS [0]");
+        assert_eq!(deleted, "KNOWS -[0]");
         assert_eq!(new_edges(&mut g, "KNOWS", 1), [0]);
         let created = set_edge(&mut g, 0, vec![(V, vector(&[-0.0, 0.0]))]);
         assert_eq!(created, "KNOWS [0]");
@@ -6257,13 +6262,14 @@ mod vector_writes {
         );
         assert!(index(&mvcc.read(), &name).index.held_ids().iter().eq([0]));
         let again = "DELETE n WITH count(*) AS gone UNWIND range(0, 3) AS i CREATE";
+        let created = &*format!("{again} (n:Person {{embedding: vecf32([6, 6])}})");
         let changes = [
             "SET n:Person",
             "REMOVE n:Person",
             "SET n.embedding = vecf32([5, 5])",
             "SET n.embedding = vecf32([1, 2, 3])",
             "SET n.embedding = NULL",
-            &format!("{again} (n:Person {{embedding: vecf32([6, 6])}})"),
+            created,
             &format!("{again} (n {{embedding: vecf32([6, 6])}})"),
             "DELETE n",
         ];
@@ -6276,6 +6282,11 @@ mod vector_writes {
                     let mut fork = mvcc.fork();
                     let sent = try_run(&mut fork, &query).expect(&query);
                     assert_holds(&fork, &name, &query);
+                    // A CREATE takes ids the write above freed, which main has records of. A query
+                    // does not take those it freed itself.
+                    let mut held = index(&fork, &name).index.held_ids().into_iter();
+                    let are_reused = held.all(|id| (4..60).contains(&id));
+                    assert!(*third != created || are_reused, "{query}");
                     let mut replica = mvcc.fork();
                     EffectsPayload::apply(&mut replica, &sent)?;
                     assert_holds(&replica, &name, &format!("{query}, on the replica"));

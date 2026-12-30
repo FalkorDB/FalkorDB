@@ -458,7 +458,7 @@ impl VersionedIndex for VectorIndexVersion {
     }
 
     /// Nothing: a write's changes come in through [`FalkorDbIndex::apply_vector_writes`], which has
-    /// the version of the write and the published one.
+    /// the attributes of the write's version.
     fn writer_record(
         &mut self,
         _state: &mut BuildState<BuildCursor>,

@@ -921,7 +921,6 @@ impl FalkorDbIndex {
     }
 
     /// Whether there is a vector index on `(label, attr)`, built or not.
-    #[cfg(feature = "vector-index")]
     pub(super) fn has_vector_index(
         &self,
         entity: EntityType,

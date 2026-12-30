@@ -38,6 +38,9 @@ pub(crate) struct IndexWrite {
 
 /// The entities whose vector may change for one vector index, each by its last staged change: put in,
 /// or taken out. Only ids are kept: applying the changes reads the vector an entity has then.
+///
+/// A query that creates or drops an index does nothing else, so the index is the same for all the
+/// changes of a unit of work.
 #[derive(Default)]
 pub(crate) struct ChangedVectors {
     /// Each has the index's label or type, and a vector, valid or not.
@@ -73,7 +76,6 @@ impl IndexChanges {
     }
 
     /// A vector of entity `id` goes into vector index `key` (`add`), or comes out of it.
-    #[cfg(feature = "vector-index")]
     pub(crate) fn vector_changed(
         &mut self,
         key: IndexKey,
@@ -90,9 +92,33 @@ impl IndexChanges {
         before.remove(id);
     }
 
-    /// Entity `id` loses `label`: it comes out of every vector index on it.
-    #[cfg(feature = "vector-index")]
-    pub(crate) fn out_of_vector_indexes(
+    /// Entity `id` gains `label`, so `value` goes into column `(label, attr)`, as in [`Self::add`].
+    /// If it `had_label` already, a column takes the entry it has and stays the same, but a vector
+    /// index would insert the vector again, so it does not get it. `had_label` reads the label
+    /// matrix, so it is asked only for a vector index.
+    pub(crate) fn label_gained(
+        &mut self,
+        index: &FalkorDbIndex,
+        label: &ArcStr,
+        attr: &ArcStr,
+        value: &Value,
+        id: u64,
+        had_label: impl FnOnce() -> bool,
+    ) {
+        // A column has no key for a vector.
+        let is_in = matches!(value, Value::VecF32(_))
+            && index.has_vector_index(self.entity, label, attr)
+            && had_label();
+        if !is_in {
+            self.add(index, label, attr, value, id);
+        }
+    }
+
+    /// Entity `id` loses `label`: it comes out of every vector index on it, whatever its attributes
+    /// are now. On a replica they are already those the write leaves, and may hold a vector no more:
+    /// an effects buffer has the update before the label's removal, and the update names only the
+    /// labels the entity keeps.
+    pub(crate) fn label_lost(
         &mut self,
         index: &FalkorDbIndex,
         label: &ArcStr,
@@ -423,8 +449,8 @@ mod tests {
         assert!(adds.is_empty());
     }
 
-    /// Vector changes are a set of ids per index, over every write staged, each with whether its last
-    /// change put a vector in. [`clear`] drops them.
+    /// Vector changes are two sets of ids per index, over every write staged: those the last change
+    /// put in, and those it took out. [`clear`] drops them.
     ///
     /// [`clear`]: PendingIndexWrites::clear
     #[cfg(feature = "vector-index")]
@@ -435,15 +461,15 @@ mod tests {
         for (entity, ids) in [
             (
                 EntityType::Node,
-                [(3, false), (1, true), (3, true), (4, true)],
+                vec![(5, true), (5, false), (3, false), (1, true), (4, true)],
             ),
             (
                 EntityType::Relationship,
-                [(1, true), (1, false), (1, true), (1, false)],
+                vec![(1, true), (1, false), (1, true), (1, false)],
             ),
             (
                 EntityType::Node,
-                [(2, true), (1, true), (1, false), (4, true)],
+                vec![(2, false), (2, true), (3, true), (1, false), (4, true)],
             ),
         ] {
             let mut changes = IndexChanges::new(entity);
@@ -455,7 +481,7 @@ mod tests {
             writes.extend(changes);
         }
         for (entity, added, removed) in [
-            (EntityType::Node, vec![2, 3, 4], vec![1]),
+            (EntityType::Node, vec![2, 3, 4], vec![1, 5]),
             (EntityType::Relationship, vec![], vec![1]),
         ] {
             let changed = &writes.vectors[&(entity, key.clone())];
