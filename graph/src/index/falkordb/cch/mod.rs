@@ -409,26 +409,6 @@ impl VersionedIndex for CchIndex {
     }
 
     /// Never called: `IndexId` has no CCH variant until the background build, so no indexer
-    /// batch commits on one.
-    fn indexer_insert(
-        &mut self,
-        _def: &CchIndexDef,
-        _batch: &Arc<Cch>,
-        _written: &RoaringTreemap,
-        _from: (),
-        _next: Option<()>,
-        _published: &Graph,
-    ) {
-        unreachable!("CCH is not dispatched through IndexId until the background build")
-    }
-
-    /// Never called: `IndexId` has no CCH variant until the background build, so no indexer
-    /// batch commits on one.
-    fn batch_len(_batch: &Arc<Cch>) -> usize {
-        unreachable!("CCH is not dispatched through IndexId until the background build")
-    }
-
-    /// Never called: `IndexId` has no CCH variant until the background build, so no indexer
     /// batch is read for one.
     fn indexer_read(
         &self,
@@ -436,8 +416,7 @@ impl VersionedIndex for CchIndex {
         _def: &CchIndexDef,
         _from: (),
         _budget: usize,
-        _workers: &Workers<'_>,
-    ) -> Result<(Arc<Cch>, Option<()>), WriteError> {
+    ) -> (Arc<Cch>, Option<()>) {
         unreachable!("CCH is not dispatched through IndexId until the background build")
     }
 
@@ -446,7 +425,8 @@ impl VersionedIndex for CchIndex {
     fn indexer_add(
         &mut self,
         _batch: &mut Arc<Cch>,
-    ) {
+        _workers: &Workers<'_>,
+    ) -> Result<(), WriteError> {
         unreachable!("CCH is not dispatched through IndexId until the background build")
     }
 

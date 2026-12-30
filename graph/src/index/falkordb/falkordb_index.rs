@@ -249,6 +249,31 @@ impl IndexColumn {
         self.remove_encoded(&mut removes);
         self.add_encoded(&mut adds);
     }
+
+    /// An indexer batch's commit, under the lock: catch up by inserting ([`CatchUp::Insert`]). `self` is
+    /// `published`'s copy of index `name`, with its cursor at `from`. `batch` was read from `from`
+    /// up to `next` on an older version, and `written` holds the entities writers changed since.
+    /// Insert `batch` without the `written` entities, then add the `written` entities that
+    /// `published` places from `from` up to `next`, with their values in `published`.
+    pub(super) fn indexer_insert(
+        &mut self,
+        (entity, key): &(EntityType, IndexKey),
+        batch: &EncodedTuples,
+        written: &RoaringTreemap,
+        from: BuildCursor,
+        next: Option<BuildCursor>,
+        published: &Graph,
+    ) {
+        let mut adds = batch.clone();
+        adds.retain_docs(|id| !written.contains(id));
+        // Add the written entities in the batch's range, with their values in `published`. Those
+        // below `from` are already right in this copy. Their places are found before any value is
+        // read, so a written entity outside the range costs no attribute read under the host's
+        // locks.
+        let in_range = placed_in(written, *entity, Some(from), next, published);
+        graph_writes::entity_tuples(published, *entity, key, &in_range, self, &mut adds);
+        self.add_encoded(&mut adds);
+    }
 }
 
 /// The entities of `written` whose place in a column's build order, in `version`, is at or after
@@ -390,30 +415,6 @@ impl VersionedIndex for IndexColumn {
         self.refresh(state, name, written, batch_version, published);
     }
 
-    fn indexer_insert(
-        &mut self,
-        (entity, key): &(EntityType, IndexKey),
-        batch: &EncodedTuples,
-        written: &RoaringTreemap,
-        from: BuildCursor,
-        next: Option<BuildCursor>,
-        published: &Graph,
-    ) {
-        let mut adds = batch.clone();
-        adds.retain_docs(|id| !written.contains(id));
-        // Add the written entities in the batch's range, with their values in `published`. Those
-        // below `from` are already right in this copy. Their places are found before any value is
-        // read, so a written entity outside the range costs no attribute read under the host's
-        // locks.
-        let in_range = placed_in(written, *entity, Some(from), next, published);
-        graph_writes::entity_tuples(published, *entity, key, &in_range, self, &mut adds);
-        self.add_encoded(&mut adds);
-    }
-
-    fn batch_len(batch: &EncodedTuples) -> usize {
-        batch.len()
-    }
-
     /// The column's next `budget` nodes or edges from `from`, at their values in `version`,
     /// encoded and sorted ([`graph_writes::scan`]).
     fn indexer_read(
@@ -422,16 +423,17 @@ impl VersionedIndex for IndexColumn {
         (_, (label, attr)): &(EntityType, IndexKey),
         from: BuildCursor,
         budget: usize,
-        _workers: &Workers<'_>,
-    ) -> Result<(EncodedTuples, Option<BuildCursor>), WriteError> {
-        Ok(graph_writes::scan(version, label, attr, from, budget, self))
+    ) -> (EncodedTuples, Option<BuildCursor>) {
+        graph_writes::scan(version, label, attr, from, budget, self)
     }
 
     fn indexer_add(
         &mut self,
         batch: &mut EncodedTuples,
-    ) {
+        _workers: &Workers<'_>,
+    ) -> Result<(), WriteError> {
         self.add_encoded(batch);
+        Ok(())
     }
 
     fn memory_usage(&self) -> usize {
@@ -1517,10 +1519,9 @@ mod tests {
             }
         };
         let next = BuildCursor::Node(NodeId::from(3));
-        assert!(idx.apply_indexer_batch(&mut batch(
-            vec![(key(30), 2), (key(10), 0), (key(25), 1)],
-            Some(next),
-        )));
+        let workers = Workers::none();
+        let mut first = batch(vec![(key(30), 2), (key(10), 0), (key(25), 1)], Some(next));
+        assert_eq!(idx.apply_indexer_batch(&mut first, &workers), Ok(true));
         assert_eq!(idx.next_building(), Some((Node, column.clone(), next)));
         assert!(building(&idx, 10), "still Building after a partial batch");
 
@@ -1542,7 +1543,8 @@ mod tests {
         );
 
         // The last batch reaches the end, reading nodes 3 and 5 as they are now.
-        assert!(idx.apply_indexer_batch(&mut batch(vec![(key(45), 3), (key(50), 5)], None)));
+        let mut last = batch(vec![(key(45), 3), (key(50), 5)], None);
+        assert_eq!(idx.apply_indexer_batch(&mut last, &workers), Ok(true));
         assert!(!idx.has_building_columns());
         assert_eq!(
             idx.column_state(Node, &label, &attr),
@@ -1561,11 +1563,10 @@ mod tests {
         assert_eq!(all(&idx), vec![0, 1, 2, 3, 5]);
 
         // A batch on a `Ready` column, or on a column that is gone, changes nothing.
-        assert!(!idx.apply_indexer_batch(&mut batch(vec![(key(99), 9)], None)));
-        assert!(!idx.apply_indexer_batch(&mut IndexerBatch {
-            name: (Node, (label.clone(), arc("gone"))),
-            ..batch(vec![(key(99), 9)], None)
-        }));
+        let mut late = batch(vec![(key(99), 9)], None);
+        assert_eq!(idx.apply_indexer_batch(&mut late, &workers), Ok(false));
+        late.name = (Node, (label.clone(), arc("gone")));
+        assert_eq!(idx.apply_indexer_batch(&mut late, &workers), Ok(false));
         assert_eq!(hits(&idx, 99), [] as [u64; 0]);
         assert_eq!(all(&idx), vec![0, 1, 2, 3, 5]);
     }
@@ -1610,7 +1611,7 @@ mod tests {
     /// A column built from `tuples`, as an indexer batch builds one.
     fn column_of(mut tuples: EncodedTuples) -> IndexColumn {
         let mut column = IndexColumn::Range(RangeIndex::new());
-        column.indexer_add(&mut tuples);
+        column.add_encoded(&mut tuples);
         column
     }
 
@@ -2193,13 +2194,15 @@ mod tests {
         idx.create_building(Node, &label, &attr);
         let mut work = EncodedTuples::scalars(vec![(encode_numeric(&Value::Int(1)).unwrap(), 10)]);
         work.sort_dedup();
-        assert!(idx.apply_indexer_batch(&mut IndexerBatch::<IndexColumn> {
+        let mut batch = IndexerBatch::<IndexColumn> {
             name: (Node, (label.clone(), attr.clone())),
             work,
             next: Some(BuildCursor::Node(NodeId::from(11))),
             read: 11,
             catch_up_limit: None,
-        }));
+        };
+        let applied = idx.apply_indexer_batch(&mut batch, &Workers::none());
+        assert_eq!(applied, Ok(true));
         assert_eq!(
             idx.column(Node, &label, &attr)
                 .unwrap()

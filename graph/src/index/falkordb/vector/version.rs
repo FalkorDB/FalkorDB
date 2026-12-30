@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use roaring::RoaringTreemap;
 
+use super::build::VectorBatch;
 use super::error::WriteError;
 use super::linker::WriteOptions;
 use super::rounds::main_l_build;
@@ -12,7 +13,6 @@ use super::search_graph::VectorSearchGraph;
 use crate::entity_type::EntityType;
 use crate::graph::graph::Graph;
 use crate::index::falkordb::falkordb_index::{BuildCursor, FalkorDbIndex, IndexKey};
-use crate::index::falkordb::graph_writes::scan_entities;
 use crate::index::falkordb::online_build::Workers;
 use crate::index::falkordb::versioned::{BuildState, IndexEntry, VersionedIndex};
 use crate::index::vector_index_options::VectorIndexOptions;
@@ -172,14 +172,14 @@ impl VectorIndexVersion {
     }
 }
 
-/// A batch puts its vectors into main ([`VectorIndexVersion::insert_batch`]). A writer's go into a
-/// newer graph, whose entry for an id decides over main's. So whatever writers did since a batch
-/// was read, its main goes into the published copy as it is, and nothing else changes.
+/// A batch inserts its vectors into main ([`VectorIndexVersion::insert_batch`]), and no writer
+/// changes main: a writer's vectors go into a newer graph, whose entry for an id decides over
+/// main's. So a batch catches up on what writers did since it was read by taking their graphs.
 impl VersionedIndex for VectorIndexVersion {
     type Cursor = BuildCursor;
     type Changes = ();
-    /// main'.
-    type Batch = Arc<VectorSearchGraph>;
+    /// `None`: there is nothing to insert, as no entity ever had the attribute, or it is in main.
+    type Batch = Option<VectorBatch>;
     type Name = (EntityType, IndexKey);
     type Scratch = ();
 
@@ -219,8 +219,7 @@ impl VersionedIndex for VectorIndexVersion {
     ) {
     }
 
-    /// Never run: catching up costs nothing here, so a batch always inserts ([`Self::batch_len`]).
-    /// It would give the same index.
+    /// Keeps the batch's main, and takes everything else from the published copy.
     fn indexer_catch_up(
         &mut self,
         _state: &BuildState<BuildCursor>,
@@ -230,27 +229,11 @@ impl VersionedIndex for VectorIndexVersion {
         published: &Graph,
     ) {
         if let Some(published) = Self::entry(&published.falkordb_index, name) {
-            let main = Arc::clone(&self.main);
-            *self = published.index.clone();
-            self.main = main;
+            *self = Self {
+                main: Arc::clone(&self.main),
+                ..published.index.clone()
+            };
         }
-    }
-
-    fn indexer_insert(
-        &mut self,
-        _name: &Self::Name,
-        batch: &Self::Batch,
-        _written: &RoaringTreemap,
-        _from: BuildCursor,
-        _next: Option<BuildCursor>,
-        _published: &Graph,
-    ) {
-        self.main = Arc::clone(batch);
-    }
-
-    /// None: putting main in costs the same whatever it holds.
-    fn batch_len(_batch: &Self::Batch) -> usize {
-        0
     }
 
     fn indexer_read(
@@ -259,19 +242,20 @@ impl VersionedIndex for VectorIndexVersion {
         name: &Self::Name,
         from: BuildCursor,
         budget: usize,
-        workers: &Workers<'_>,
-    ) -> Result<(Self::Batch, Option<BuildCursor>), WriteError> {
-        let mut ids = Vec::new();
-        let next = scan_entities(version, &name.1.0, from, budget, |id| ids.push(id));
-        let main = self.insert_batch(version, name, ids, workers)?;
-        Ok((Arc::new(main), next))
+    ) -> (Self::Batch, Option<BuildCursor>) {
+        VectorBatch::read(version, name, from, budget)
     }
 
+    /// Inserts the batch into main, and lets go of what it read.
     fn indexer_add(
         &mut self,
         batch: &mut Self::Batch,
-    ) {
-        self.main = Arc::clone(batch);
+        workers: &Workers<'_>,
+    ) -> Result<(), WriteError> {
+        if let Some(batch) = batch.take() {
+            self.main = Arc::new(self.insert_batch(batch, workers)?);
+        }
+        Ok(())
     }
 
     fn memory_usage(&self) -> usize {

@@ -21,36 +21,68 @@ use super::insert::GraphWriter;
 use super::search_graph::VectorSearchGraph;
 use super::version::VectorIndexVersion;
 use crate::entity_type::EntityType;
+use crate::graph::attribute_store::AttributeStore;
 use crate::graph::graph::Graph;
-use crate::index::falkordb::falkordb_index::IndexKey;
+use crate::index::falkordb::falkordb_index::{BuildCursor, IndexKey};
+use crate::index::falkordb::graph_writes::scan_entities;
 use crate::index::falkordb::online_build::Workers;
 
-impl VectorIndexVersion {
-    /// main with those of `ids` that have a valid vector in `version`, whose copy of the index this
-    /// is, every record reachable. `ids` are the label's nodes, or the type's relationships.
-    pub(super) fn insert_batch(
-        &self,
+/// What a batch reads: the entities to insert, and the store that holds their vectors.
+pub struct VectorBatch {
+    /// The label's nodes, or the type's relationships, with a vector or without.
+    ids: Vec<u64>,
+    /// The id of the attribute that holds the vectors.
+    attribute: u16,
+    /// The attributes of the version the batch was read from.
+    attributes: AttributeStore,
+}
+
+impl VectorBatch {
+    /// The next `budget` entities of index `name` from `from`, and where the next batch resumes.
+    /// `None` for the batch if no entity ever had the attribute: there is no vector.
+    pub(super) fn read(
         version: &Graph,
-        (entity, (_, attribute)): &(EntityType, IndexKey),
-        ids: Vec<u64>,
-        workers: &Workers<'_>,
-    ) -> Result<VectorSearchGraph, WriteError> {
-        let main = VectorSearchGraph::clone(&self.main);
-        // No entity ever had the attribute: there is no vector.
-        let Some(attribute) = version.get_global_attribute_id(attribute) else {
-            return Ok(main);
-        };
+        (entity, (label, attribute)): &(EntityType, IndexKey),
+        from: BuildCursor,
+        budget: usize,
+    ) -> (Option<Self>, Option<BuildCursor>) {
+        let mut ids = Vec::new();
+        let next = scan_entities(version, label, from, budget, |id| ids.push(id));
         let attributes = match entity {
             EntityType::Node => version.node_attrs(),
             EntityType::Relationship => version.relationship_attrs(),
         };
+        let attribute = version.get_global_attribute_id(attribute);
+        let batch = attribute.map(|attribute| Self {
+            ids,
+            attribute: attribute as u16,
+            attributes: attributes.clone(),
+        });
+        (batch, next)
+    }
+}
+
+impl VectorIndexVersion {
+    /// main with those of the batch's entities that have a valid vector, every record reachable.
+    /// The batch was read from the version whose copy of the index this is.
+    pub(super) fn insert_batch(
+        &self,
+        batch: VectorBatch,
+        workers: &Workers<'_>,
+    ) -> Result<VectorSearchGraph, WriteError> {
+        let VectorBatch {
+            ids,
+            attribute,
+            attributes,
+        } = batch;
+        let main = VectorSearchGraph::clone(&self.main);
         let newer: Vec<_> = self.graphs_not_in_main().map(Arc::clone).collect();
         let entry_point = main.entry_point();
-        let main = GraphWriter::over_main(main, self.main_write_options(attribute as u16), &newer)?;
+        let main = GraphWriter::over_main(main, self.main_write_options(attribute), &newer)?;
         // The writer moves an entry point that a newer graph decides to a stand-in.
         let entry_point_deleted = main.graph().entry_point() != entry_point;
-        let mut main = main.insert_new(ids, attributes, workers)?;
-        main.connect(attributes, entry_point_deleted)?;
+        let mut main = main.insert_new(ids, &attributes, workers)?;
+        main.connect(&attributes, entry_point_deleted)?;
         let mut main = main.into_graph();
         main.shrink_to_fit();
         Ok(main)

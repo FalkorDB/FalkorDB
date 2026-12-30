@@ -15,6 +15,7 @@ use crate::graph::graph::Graph;
 
 use super::falkordb_index::{FalkorDbIndex, IndexColumn, IndexKey};
 use super::online_build::Workers;
+use super::tuples::EncodedTuples;
 use super::vector::error::WriteError;
 use super::vector::version::VectorIndexVersion;
 
@@ -189,10 +190,11 @@ pub(crate) enum IndexerCommit {
 }
 
 /// How an indexer batch caught up with writes committed after it was read
-/// ([`IndexerCommit::CatchUp`]). The commit takes the cheaper way, as [`REFRESH_COST`] decides.
+/// ([`IndexerCommit::CatchUp`]). A column's takes the cheaper way, as [`REFRESH_COST`] decides, and
+/// a vector index's always refreshes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CatchUp {
-    /// The entities the writers changed were refreshed in the batch's index.
+    /// What the writers changed was put in the batch's index: a column refreshes the entities.
     Refresh,
     /// The batch was inserted into the published index, without the entities the writers
     /// changed. Those of them in the batch's range were then added with their published values.
@@ -315,45 +317,28 @@ pub(crate) trait VersionedIndex: Clone + Sized {
         published: &Graph,
     );
 
-    /// Indexer side, under the lock: catch up by inserting ([`CatchUp::Insert`]). `self` is
-    /// `published`'s copy of index `name`, with its cursor at `from`. `batch` was read from `from`
-    /// up to `next` on an older version, and `written` holds the entities writers changed since.
-    /// Insert `batch` without the `written` entities, then add the `written` entities that
-    /// `published` places from `from` up to `next`, with their values in `published`.
-    fn indexer_insert(
-        &mut self,
-        name: &Self::Name,
-        batch: &Self::Batch,
-        written: &RoaringTreemap,
-        from: Self::Cursor,
-        next: Option<Self::Cursor>,
-        published: &Graph,
-    );
-
-    /// The number of tuples in `batch`: what inserting it costs.
-    fn batch_len(batch: &Self::Batch) -> usize;
-
     /// Indexer side, off the lock: read index `name`'s batch from `from`, at most `budget`
     /// entities, at the values `version` holds. Also returns where the next batch resumes, or
-    /// `None` when this one reaches the end. A kind whose batches are long shares the work with
-    /// `workers`, and stops once the batch is not wanted.
-    ///
-    /// # Errors
-    /// If the batch cannot be made, or is no longer wanted ([`WriteError::NotWanted`]).
+    /// `None` when this one reaches the end.
     fn indexer_read(
         &self,
         version: &Graph,
         name: &Self::Name,
         from: Self::Cursor,
         budget: usize,
-        workers: &Workers<'_>,
-    ) -> Result<(Self::Batch, Option<Self::Cursor>), WriteError>;
+    ) -> (Self::Batch, Option<Self::Cursor>);
 
-    /// Add `batch`, read from this same version.
+    /// Indexer side, off the lock: add `batch`, read from this same version. A kind that takes long
+    /// over it shares the work with `workers`, and stops once the batch is not wanted.
+    ///
+    /// # Errors
+    /// If the batch cannot be added, or is no longer wanted ([`WriteError::NotWanted`]). The index
+    /// is unchanged.
     fn indexer_add(
         &mut self,
         batch: &mut Self::Batch,
-    );
+        workers: &Workers<'_>,
+    ) -> Result<(), WriteError>;
 
     /// Heap bytes this index's own structure holds in this version: every page it reaches,
     /// counted once, whether or not another version shares it. So the sizes of two versions that
@@ -415,16 +400,20 @@ impl<K: VersionedIndex> IndexEntry<K> {
     /// Add an indexer batch's `work`, read from this same version, then move the cursor to `next`
     /// and count the `read` entities, or flip the index `Ready` when `next` is `None`. `false`,
     /// changing nothing, if the index is not `Building`.
+    ///
+    /// # Errors
+    /// As [`VersionedIndex::indexer_add`]. Nothing is changed.
     fn indexer_apply(
         &mut self,
         work: &mut K::Batch,
         next: Option<K::Cursor>,
         read: u64,
-    ) -> bool {
+        workers: &Workers<'_>,
+    ) -> Result<bool, WriteError> {
         if !self.is_building() {
-            return false;
+            return Ok(false);
         }
-        self.index.indexer_add(work);
+        self.index.indexer_add(work, workers)?;
         self.indexer_commits += 1;
         match (next, &mut self.state) {
             (
@@ -444,7 +433,7 @@ impl<K: VersionedIndex> IndexEntry<K> {
             }
             _ => self.state = BuildState::Ready,
         }
-        true
+        Ok(true)
     }
 
     /// Ready this copy to be published: while `Building`, the entities this version changed join
@@ -478,12 +467,17 @@ impl<K: VersionedIndex> IndexEntry<K> {
 impl FalkorDbIndex {
     /// Apply one indexer batch to this version ([`IndexEntry::indexer_apply`]). `false`, changing
     /// nothing, if the index is gone or no longer `Building`.
+    ///
+    /// # Errors
+    /// As [`VersionedIndex::indexer_add`]. Nothing is changed.
     pub(crate) fn apply_indexer_batch<K: VersionedIndex>(
         &mut self,
         batch: &mut IndexerBatch<K>,
-    ) -> bool {
-        K::entry_mut(self, &batch.name)
-            .is_some_and(|entry| entry.indexer_apply(&mut batch.work, batch.next, batch.read))
+        workers: &Workers<'_>,
+    ) -> Result<bool, WriteError> {
+        K::entry_mut(self, &batch.name).map_or(Ok(false), |entry| {
+            entry.indexer_apply(&mut batch.work, batch.next, batch.read, workers)
+        })
     }
 }
 
@@ -504,7 +498,7 @@ impl Graph {
     /// the batch, for its commit, or `None`, changing nothing, if the index is not `Building`.
     ///
     /// # Errors
-    /// As [`VersionedIndex::indexer_read`]. The version is unchanged.
+    /// As [`VersionedIndex::indexer_add`]. The version is unchanged.
     pub(crate) fn indexer_prepare_with(
         &mut self,
         id: &IndexId,
@@ -536,16 +530,29 @@ impl Graph {
         batch: &PreparedBatch,
     ) -> IndexerCommit {
         match &batch.0 {
-            Prepared::Column(batch) => self.batch_fit(published, batch),
-            Prepared::Vector(batch) => self.batch_fit(published, batch),
+            Prepared::Column(batch) => self.batch_fit(published, batch, |written| {
+                let tuples = batch.work.len();
+                // An insert adds the tuples of the entities no writer changed, and reads again every
+                // written entity in the batch's range. Capping that at the batch's `read`, its
+                // budget, lets nothing past the limit: only a budget above the limit is given one
+                // (SIZING).
+                match catch_up_by(written, tuples) {
+                    CatchUp::Refresh => (CatchUp::Refresh, written),
+                    CatchUp::Insert => (CatchUp::Insert, tuples as u64 + written.min(batch.read)),
+                }
+            }),
+            // It takes the writers' graphs as they are, however many entities they hold.
+            Prepared::Vector(batch) => self.batch_fit(published, batch, |_| (CatchUp::Refresh, 0)),
         }
     }
 
-    /// [`Self::indexer_fit`] for one kind.
+    /// [`Self::indexer_fit`] for one kind. `catch_up` says how the batch catches up on that many
+    /// written entities, and how much work it is, for the batch's limit.
     fn batch_fit<K: VersionedIndex>(
         &self,
         published: &Self,
         batch: &IndexerBatch<K>,
+        catch_up: impl FnOnce(u64) -> (CatchUp, u64),
     ) -> IndexerCommit {
         let Some(ours) = K::entry(&self.falkordb_index, &batch.name) else {
             return IndexerCommit::Discarded(Discarded::Gone);
@@ -559,15 +566,7 @@ impl Graph {
                 BuildState::Building { written, .. } => written.since_last_indexer_step.len(),
                 BuildState::Ready => 0,
             });
-            let batch_len = K::batch_len(&batch.work);
-            let how = catch_up_by(written, batch_len);
-            // An insert adds the tuples of the entities no writer changed, and reads again every
-            // written entity in the batch's range. Capping that at the batch's `read`, its budget,
-            // lets nothing past the limit: only a budget above the limit is given one (SIZING).
-            let work = match how {
-                CatchUp::Refresh => written,
-                CatchUp::Insert => batch_len as u64 + written.min(batch.read),
-            };
+            let (how, work) = catch_up(written);
             if batch.catch_up_limit.is_some_and(|limit| work > limit) {
                 return IndexerCommit::Discarded(Discarded::CatchUpTooLarge);
             }
@@ -606,8 +605,8 @@ impl Graph {
     /// those writers changed, the way `how` says:
     /// - [`CatchUp::Refresh`]: this version's copy, with the changed entities refreshed
     ///   ([`VersionedIndex::indexer_catch_up`]);
-    /// - [`CatchUp::Insert`]: `published`'s copy, with the batch inserted
-    ///   ([`VersionedIndex::indexer_insert`]).
+    /// - [`CatchUp::Insert`], a column's alone: `published`'s copy, with the batch inserted
+    ///   ([`IndexColumn::indexer_insert`]).
     pub(crate) fn caught_up_onto(
         &self,
         published: &Self,
@@ -616,41 +615,31 @@ impl Graph {
     ) -> Self {
         let mut version = published.new_build_version();
         match &batch.0 {
-            Prepared::Column(batch) => version.catch_up_batch(self, published, batch, how),
-            Prepared::Vector(batch) => version.catch_up_batch(self, published, batch, how),
+            Prepared::Column(IndexerBatch { name, work, .. }) => match how {
+                CatchUp::Refresh => version.catch_up_index::<IndexColumn>(self, published, name),
+                CatchUp::Insert => version.insert_column(self, published, name, work),
+            },
+            Prepared::Vector(batch) => {
+                version.catch_up_index::<VectorIndexVersion>(self, published, &batch.name);
+            }
         }
         version
     }
 
-    /// [`Self::caught_up_onto`] for one kind, into this version.
-    fn catch_up_batch<K: VersionedIndex>(
+    /// The [`CatchUp::Insert`] case of [`Self::caught_up_onto`]: take `published`'s copy of column
+    /// `name` and insert `work`, the batch read on `batch_version`
+    /// ([`IndexColumn::indexer_insert`]). The index's build then goes on from where the batch left
+    /// it.
+    fn insert_column(
         &mut self,
         batch_version: &Self,
         published: &Self,
-        batch: &IndexerBatch<K>,
-        how: CatchUp,
-    ) {
-        let IndexerBatch { name, work, .. } = batch;
-        match how {
-            CatchUp::Refresh => self.catch_up_index::<K>(batch_version, published, name),
-            CatchUp::Insert => self.insert_index::<K>(batch_version, published, name, work),
-        }
-    }
-
-    /// The [`CatchUp::Insert`] case of [`Self::caught_up_onto`], for one kind of index: take
-    /// `published`'s copy of index `name` and insert `work`, the batch read on `batch_version`
-    /// ([`VersionedIndex::indexer_insert`]). The index's build then goes on from where the batch
-    /// left it.
-    fn insert_index<K: VersionedIndex>(
-        &mut self,
-        batch_version: &Self,
-        published: &Self,
-        name: &K::Name,
-        work: &K::Batch,
+        name: &(EntityType, IndexKey),
+        work: &EncodedTuples,
     ) {
         let (Some(ours), Some(theirs)) = (
-            K::entry(&batch_version.falkordb_index, name),
-            K::entry(&published.falkordb_index, name),
+            IndexColumn::entry(&batch_version.falkordb_index, name),
+            IndexColumn::entry(&published.falkordb_index, name),
         ) else {
             return;
         };
@@ -674,7 +663,7 @@ impl Graph {
         // The batch's state: its cursor and read count, with nothing written since it.
         merged.state = ours.state.clone();
         merged.indexer_commits = ours.indexer_commits;
-        if let Some(slot) = K::entry_mut(&mut self.falkordb_index, name) {
+        if let Some(slot) = IndexColumn::entry_mut(&mut self.falkordb_index, name) {
             *slot = merged;
         }
     }
@@ -825,9 +814,7 @@ impl Graph {
         let Some((entry, from)) = entry.and_then(|entry| Some((entry, entry.cursor()?))) else {
             return Ok(None);
         };
-        let (work, next) = entry
-            .index
-            .indexer_read(self, &name, from, budget, workers)?;
+        let (work, next) = entry.index.indexer_read(self, &name, from, budget);
         let mut batch = IndexerBatch {
             name,
             work,
@@ -835,7 +822,9 @@ impl Graph {
             read: budget as u64,
             catch_up_limit: None,
         };
-        let applied = self.falkordb_index.apply_indexer_batch(&mut batch);
+        let applied = self
+            .falkordb_index
+            .apply_indexer_batch(&mut batch, workers)?;
         Ok(applied.then_some(batch))
     }
 
