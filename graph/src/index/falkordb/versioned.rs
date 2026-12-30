@@ -744,7 +744,7 @@ impl Graph {
             if self.overtaken::<VectorIndexVersion>(published, &name)
                 && let Some(ours) = VectorIndexVersion::entry_mut(&mut self.falkordb_index, &name)
             {
-                // The rebase moves frozen graphs only: they are shared, an open one would be copied.
+                // The rebase moves frozen graphs only, and would lose an open one.
                 ours.index.freeze_write();
             }
             self.rebase_index::<VectorIndexVersion>(published, &name);

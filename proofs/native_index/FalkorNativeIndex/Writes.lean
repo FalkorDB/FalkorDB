@@ -799,7 +799,7 @@ def labelsProductAdded (g : G) (ids labelIds : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else
   labelIds.foldl (fun ch lid => ids.foldl (fun ch id => addNodeUnderLabel ch g id lid) ch) (IndexChanges.new .node)
 
--- RUST graph/src/index/falkordb/graph_writes.rs `labels_removed` [PROVEN] labelsRemoved: labelsRemoved_changes, labelsRemoved_hit
+-- RUST graph/src/index/falkordb/graph_writes.rs `labels_removed` [PROVEN] labelsRemoved: labelsRemoved_changes, labelsRemoved_hit; the columns; #4324 the vector indexes, IndexChanges::out_of_vector_indexes (proofs/vector_index Staging.lean)
 /-- `labels_removed` (`graph_writes.rs`). -/
 def labelsRemoved (g : G) (rowsIds colsLabels : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else

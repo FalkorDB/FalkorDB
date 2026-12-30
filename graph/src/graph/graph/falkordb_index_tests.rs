@@ -6106,6 +6106,8 @@ mod vector_writes {
                 let what = format!("seed {seed}, after round {round}");
                 assert_holds(&mvcc.read(), name, &what);
                 assert_holds(&replica.read(), name, &format!("{what}, on the replica"));
+                let rows = |mvcc: &MvccGraph| exact_knn(&mvcc.read(), name, &[1.5, 1.5]);
+                assert_eq!(rows(&replica), rows(&mvcc), "{what}: the replica's data");
                 assert_eq!(index(&mvcc.read(), name).index.own_entries(), 0);
                 assert!(contents(&start, name) == before, "{what}");
             }
@@ -6220,6 +6222,31 @@ mod vector_writes {
                 let nearest = knn(&g, &name, &[50.0; 4], 1).unwrap();
                 assert_eq!(nearest == [(id, 0.0)], held, "{what}: {nearest:?}");
             }
+        }
+        Ok(())
+    }
+
+    /// A replica gets what a step sets before the label it removes. The node leaves every index on
+    /// the label, and a later step that gives it valid vectors does not bring it back.
+    #[test]
+    fn a_replica_takes_a_node_out_of_every_index_on_a_label_it_loses() -> TestResult {
+        let (mvcc, [name, _]) = built(0);
+        let other = (name.0, (name.1.0.clone(), ArcStr::from("other")));
+        commit_write(&mvcc, |g| {
+            run(g, "MATCH (n) SET n.other = n.embedding");
+            create_built(g, &other);
+        });
+        let query = "MATCH (n:Person) WHERE id(n) = 1
+             SET n.embedding = vecf32([1, 1]), n.other = vecf32([1, 1])
+             WITH n REMOVE n:Person SET n.embedding = NULL, n.other = NULL
+             WITH n SET n.embedding = vecf32([2, 2]), n.other = vecf32([2, 2])";
+        let sent = try_run(&mut mvcc.fork(), query).expect(query);
+        let mut fork = mvcc.fork();
+        EffectsPayload::apply(&mut fork, &sent)?;
+        let g = mvcc.commit_concurrent(fork)?;
+        for name in [&name, &other] {
+            assert_eq!(index(&g, name).index.held_ids().len(), 59);
+            assert_holds(&g, name, "on the replica");
         }
         Ok(())
     }

@@ -36,8 +36,9 @@ pub(crate) struct IndexWrite {
     pub(crate) add: bool,
 }
 
-/// The entities whose vector changes for one vector index: each gets one, loses it, or has another.
-/// Only ids are kept, in sets: applying the changes reads the vector an entity has then.
+/// The entities whose vector may change for one vector index: each gets one, loses it or the index's
+/// label, or has another. Only ids are kept, in sets: applying the changes reads the vector an entity
+/// has then.
 #[derive(Default)]
 pub(crate) struct ChangedVectors {
     pub(crate) ids: RoaringTreemap,
