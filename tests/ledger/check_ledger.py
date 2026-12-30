@@ -136,6 +136,14 @@ def read_suite(meta: Path, root: Path) -> Suite:
     return Suite(name, results, problem)
 
 
+def selected(test: str, files: set[str], parts: set[str]) -> bool:
+    """Whether `test`, a node id, is in one of `files` or under one of `parts` (`file::Class`, or
+    `file::Class::test` for each of its parametrized cases)."""
+    return test.split("::")[0] in files or any(
+        test == part or test.startswith((f"{part}::", f"{part}[")) for part in parts
+    )
+
+
 def report(heading: str, lines: list[str], advice: str) -> None:
     if lines:
         print(f"\n{heading}")
@@ -153,8 +161,10 @@ def main() -> int:
     ap.add_argument(
         "--partial",
         action="store_true",
-        help="the run is a selection of the flow files: a ledgered test in a file that no "
-        "expected suite names and that reported nothing was not selected, rather than not run",
+        help="the run is a selection of the flow tests: a ledgered test that no expected suite "
+        "covers was not selected, rather than not run. A suite named for part of a file "
+        "(`file::Class`, `file::Class::test`) covers that part; any other, its file and every "
+        "file it reported results in",
     )
     args = ap.parse_args()
 
@@ -180,10 +190,12 @@ def main() -> int:
                 failures.append(f"{result.test}  ({suite.name})\n    {result.message}")
             elif result.outcome == "passed" and result.test in ledger:
                 passes.append(f"{ledger[result.test]}  ({suite.name})")
-    # The files this run selected: each flow cell's suite is its file, `.py` or not.
-    files = {result.test.split("::")[0] for suite in suites for result in suite.results}
-    files |= {name.removesuffix(".py") + ".py" for name in expected}
-    unselected = [t for t in sorted(set(ledger) - ran) if args.partial and t.split("::")[0] not in files]
+    # What this run selected. A flow suite is a file, `.py` or not, or part of one: a pull request
+    # can run a class or a test of a file alone. Any other suite selects the files it reported in.
+    parts = {name for name in expected if "::" in name}
+    files = {r.test.split("::")[0] for suite in suites if "::" not in suite.name for r in suite.results}
+    files |= {name.removesuffix(".py") + ".py" for name in expected - parts}
+    unselected = [t for t in sorted(set(ledger) - ran) if args.partial and not selected(t, files, parts)]
     never_ran = [ledger[test] for test in sorted(set(ledger) - ran - set(unselected))]
 
     report(

@@ -60,6 +60,15 @@ if [[ "${FALKORDB_USE_SERVICE:-}" != "" || "${EXISTING_ENV:-}" == "1" ]]; then
   fi
   PARALLELISM=1
 fi
+# Per-test coverage (tests/infra/per_test_coverage.py) forces serial as well:
+# around each test it files every profile in the one profile folder under that
+# test, so a second worker's profiles would land in the wrong test.
+if [[ "${FLOW_COVERAGE_PER_TEST:-}" != "" ]]; then
+  if [[ "${PARALLELISM:-1}" != 1 ]]; then
+    echo "flow.sh: per-test coverage files profiles by the running test; forcing PARALLELISM=1" >&2
+  fi
+  PARALLELISM=1
+fi
 if [[ "${FAIL_FAST:-}" == 1 ]]; then
   ARGS+=(-x)
   PARALLELISM=1
@@ -80,7 +89,9 @@ fi
 #   tests/flow/test_x                    -> tests/flow/test_x.py
 #   tests/flow/test_x:testCls.test_fn    -> tests/flow/test_x.py::testCls::test_fn
 #   test_x                               -> tests/flow/test_x.py
+# A pytest node id (tests/flow/test_x.py::testCls) passes through as it is.
 to_nodeid() {
+  [[ "$1" == *::* ]] && { echo "$1"; return; }
   local entry="$1" file="${1%%:*}" sel=""
   [[ "$entry" == *:* ]] && sel="${entry#*:}"
   [[ "$file" != *.py && "$file" != */ && -d "$file" ]] || file="${file%.py}.py"
