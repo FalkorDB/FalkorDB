@@ -343,7 +343,7 @@ theorem mem_indexesToBuildSince {α : Type} (names : List α) (ours older : α �
   · rintro ⟨m, hm, g', hg', rfl, rfl⟩; exact ⟨hm, hg'⟩
   · rintro ⟨hn, hg⟩; exact ⟨n, hn, g, hg, rfl, rfl⟩
 
-/-- With no entry `Building` the answer is empty (the early return of `indexes_to_build_since`). -/
+/-- With no entry `Building` the answer is empty. -/
 theorem indexesToBuildSince_idle {α : Type} (names : List α) (ours older : α → Option EN)
     (h : ∀ n, ∀ o, ours n = some o → o.isBuilding = false) : indexesToBuildSince names ours older = [] := by
   rw [List.eq_nil_iff_forall_not_mem]
