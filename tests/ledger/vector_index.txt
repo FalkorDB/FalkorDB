@@ -29,6 +29,3 @@
 # Lines starting with `#` and blank lines are ignored. The PR that closes an issue deletes every
 # line naming it. The file goes when the native index becomes the default.
 #
-tests/flow/test_vecsim.py::testVecsim::test08_reindex_after_update_keeps_node  #4324
-tests/flow/test_vecsim.py::testVecsim::test09_delete_removes_vector_from_index  #4324
-tests/flow/test_vecsim.py::testVecsim::test10_wrong_dimension_vector_keeps_other_indexes  #4324

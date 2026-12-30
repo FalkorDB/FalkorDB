@@ -156,7 +156,7 @@ structure Sys (α : Type) where
   g : Mvcc
   W : Option Version        -- the in-flight write version, if any
 
--- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::fork` [PROVEN] Mvcc.begin/sstep .begin: fork_takes_nothing, newVersion_iso
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::fork` [PROVEN] Mvcc.begin/sstep .begin: fork_takes_nothing, newVersion_iso; a fork with a native vector index keeps a weak pointer to the graph (#4324), which holds no version
 -- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::commit` [PROVEN] sstep .commit (Graph::validate as `valid`): snapshot_isolation, refused_commit_publishes_nothing; #3683: takes the fork by value and returns the published Arc<Graph>, prepare+publish unchanged in effect; #3585 also enqueues background index builds after publish (not logical graph data, not modelled); the native index's per-publish bookkeeping (indexes_to_build_since, online_build::enqueue) is not logical graph data and not modelled (proofs/native_index)
 -- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::prepare` [PROVEN] (the checks and last changes of the former commit_version) sstep .commit (valid ⇒ publish, else drop): snapshot_isolation, refused_commit_publishes_nothing; falkordb_index.set_batches_published/publish (native index) are proofs/native_index's
 -- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::publish` [PROVEN] (the compare-and-swap and set_indexer_graph of the former commit_version) sstep .commit (valid ⇒ publish, else drop): snapshot_isolation, refused_commit_publishes_nothing

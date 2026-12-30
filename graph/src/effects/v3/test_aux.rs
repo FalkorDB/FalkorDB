@@ -85,7 +85,7 @@ pub fn live_node(
     if !rows.is_empty() {
         let mut docs = IndexDocs::default();
         graph.set_nodes_labels_bulk(&rows, &cols, &mut docs, true);
-        graph.apply_index_writes(&mut docs);
+        graph.apply_index_writes(&mut docs).expect("index written");
     }
 }
 

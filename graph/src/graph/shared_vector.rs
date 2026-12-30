@@ -185,6 +185,15 @@ impl SharedVector {
         unsafe { from_raw_parts(self.as_ptr(), self.len()) }
     }
 
+    /// Whether both have the same dimension and the same bits in every element: -0.0 is not 0.0.
+    pub(crate) fn same_bits(
+        &self,
+        other: &Self,
+    ) -> bool {
+        let same = |(a, b): (&f32, &f32)| a.to_bits() == b.to_bits();
+        self.len() == other.len() && self.iter().zip(&**other).all(same)
+    }
+
     /// Whether `a` and `b` are the same allocation.
     #[cfg(test)]
     pub(crate) fn ptr_eq(

@@ -9,5 +9,5 @@ unless their row says otherwise.
 -/
 
 -- RUST graph/src/index/falkordb/graph_writes.rs `same_vector` [NOT COVERED] a comparison of f32 bits, and `false` without the `vector-index` feature; tested by set_unchanged_vector, replica and set_back_in_a_later_commit
--- RUST graph/src/index/falkordb/pending_writes.rs `IndexChanges::vector_changed` [NOT COVERED] an insert into one index's set of ids; tested by vector_changes_collect_until_cleared (pending_writes.rs)
+-- RUST graph/src/index/falkordb/pending_writes.rs `IndexChanges::vector_changed` [NOT COVERED] an insert into one index's set of ids, and into or out of the set of those that have its label; tested by vector_changes_collect_until_cleared (pending_writes.rs), and what a write makes of the label by random_writes_and_jobs_leave_exactly_what_the_index_must_hold and creating_a_node_does_not_read_the_label_matrix
 -- RUST graph/src/index/falkordb/pending_writes.rs `IndexChanges::push_vector` [NOT COVERED] which values and indexes stage an entity; tested by set_vector, and through every write path by the other tests of the module

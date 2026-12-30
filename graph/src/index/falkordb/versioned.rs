@@ -315,7 +315,8 @@ pub(crate) trait VersionedIndex: Clone + Sized {
     /// Writer side, as it escalates: this is `published`'s copy of index `name`, which batches moved
     /// on after the writer's fork was made. Re-apply `written`, the entities the fork changed in
     /// it: their tuples as `published` has them come out, and as `fork` has them go in, while
-    /// `state` is `Building` only for an entity `fork` places below the cursor.
+    /// `state` is `Building` only for an entity `fork` places below the cursor. A vector index holds
+    /// the fork's changes in graphs of their own, and takes those from `fork` instead.
     fn writer_rebase(
         &mut self,
         state: &BuildState<Self::Cursor>,
@@ -381,6 +382,12 @@ impl<K: VersionedIndex> IndexEntry<K> {
             generation,
             indexer_commits: 0,
         }
+    }
+
+    /// Counts a job on a built index: a fold or a merge (#4325, #4326).
+    #[cfg(all(test, feature = "vector-index"))]
+    pub(crate) const fn count_job(&mut self) {
+        self.indexer_commits += 1;
     }
 
     /// Whether some entities are not indexed yet.
@@ -720,11 +727,11 @@ impl Graph {
     }
 
     /// For a writer's fork that no other writer's commit made stale, as it escalates: rebase it onto
-    /// the indexer batches committed since it was made. Each index still `Building` here that a
-    /// batch moved on in `published` becomes `published`'s copy, with the entities the fork changed
-    /// in it re-applied ([`VersionedIndex::writer_rebase`]). An index no batch moved on keeps the
-    /// fork's copy, and so does one the fork created, or dropped and created again. Batches change
-    /// no data, so what the writer read still holds.
+    /// the indexer batches committed since it was made. Each index here that a batch moved on in
+    /// `published` becomes `published`'s copy, with what the fork changed in it put back
+    /// ([`VersionedIndex::writer_rebase`]). An index no batch moved on keeps the fork's copy, and so
+    /// does one the fork created, or dropped and created again. Batches change no data, so what the
+    /// writer read still holds.
     pub(crate) fn rebase_onto_indexer_batches(
         &mut self,
         published: &Self,
@@ -734,12 +741,18 @@ impl Graph {
         }
         let vector_indexes = self.falkordb_index.vector_indexes.keys();
         for name in vector_indexes.cloned().collect::<Vec<_>>() {
+            if self.overtaken::<VectorIndexVersion>(published, &name)
+                && let Some(ours) = VectorIndexVersion::entry_mut(&mut self.falkordb_index, &name)
+            {
+                // The rebased copy shares a frozen graph, and would copy the lists of an open one.
+                ours.index.freeze_write();
+            }
             self.rebase_index::<VectorIndexVersion>(published, &name);
         }
     }
 
     /// Whether [`Self::rebase_onto_indexer_batches`] has anything to do: whether an indexer batch
-    /// moved on, in `published`, an index still `Building` here. Every escalating write asks, so it
+    /// moved on, in `published`, an index of this version. Every escalating write asks, so it
     /// looks no index up unless a batch was published since this version was made.
     pub(crate) fn overtaken_by_indexer_batches(
         &self,
@@ -757,8 +770,8 @@ impl Graph {
                     .any(|name| self.overtaken::<VectorIndexVersion>(published, name)))
     }
 
-    /// Whether an indexer batch moved on, in `published`, index `name`, still `Building` here: the
-    /// same index (the same generation), with more batches committed on it.
+    /// Whether an indexer batch moved on, in `published`, index `name`: the same index (the same
+    /// generation), with more batches committed on it. No batch moves on a column that is `Ready`.
     fn overtaken<K: VersionedIndex>(
         &self,
         published: &Self,
@@ -769,8 +782,7 @@ impl Graph {
             K::entry(&published.falkordb_index, name),
         ) {
             (Some(ours), Some(theirs)) => {
-                ours.is_building()
-                    && theirs.generation == ours.generation
+                theirs.generation == ours.generation
                     && theirs.indexer_commits != ours.indexer_commits
             }
             _ => false,
@@ -792,10 +804,10 @@ impl Graph {
         ) else {
             return;
         };
-        let BuildState::Building { written, .. } = &ours.state else {
-            return;
+        let written = match &ours.state {
+            BuildState::Building { written, .. } => written.by_this_version.clone(),
+            BuildState::Ready => RoaringTreemap::new(),
         };
-        let written = written.by_this_version.clone();
         let mut rebased = theirs.clone();
         rebased
             .index

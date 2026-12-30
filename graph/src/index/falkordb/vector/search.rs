@@ -247,7 +247,7 @@ impl Ord for Ordered<'_> {
 
 /// One graph's search list: the closest `width` candidates met, and those not expanded yet. A step
 /// costs O(log width) on `kept`, O(log n) on `unexpanded`, n the candidates admitted, evicted too.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Beam<'version> {
     width: usize,
     /// The closest `width` candidates met, the farthest on top.
@@ -510,7 +510,7 @@ impl<'version> Scorer<'version> {
 }
 
 /// What reading and scoring a batch of vectors fills.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Scoring<'version> {
     vectors: Vec<Option<&'version SharedVector>>,
     /// The ids that have a vector, with it, its floats and its squared norm.
@@ -523,7 +523,7 @@ pub(super) struct Scoring<'version> {
 /// What a search and the link rules ([`super::linker`]) fill and empty. Whoever keeps them from
 /// one use to the next allocates only when a use needs more room than any before it. One thread's:
 /// each task that searches or links makes its own.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Buffers<'version> {
     pub(super) scoring: Scoring<'version>,
     /// The ids met in the graph being searched, emptied at each graph. Read only for membership:
@@ -585,7 +585,7 @@ fn recycle<T, U>(mut buffer: Vec<T>) -> Vec<U> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::thread;
 
@@ -601,14 +601,14 @@ mod tests {
     const PAST_U32: u64 = 1 << 32;
 
     /// A version: its graphs, newest first, and the vectors of its attribute store.
-    struct Version {
+    pub struct Version {
         graphs: Vec<VectorSearchGraph>,
         vectors: BTreeMap<u64, Vec<f32>>,
         store: AttributeStore,
     }
 
     impl Version {
-        fn new(
+        pub fn new(
             graphs: Vec<VectorSearchGraph>,
             vectors: BTreeMap<u64, Vec<f32>>,
         ) -> Self {
@@ -673,7 +673,7 @@ mod tests {
         /// The held ids a search finds when nothing limits its list: in each graph, everything
         /// live reached from the entry point through live records, passing one dead record at a
         /// time (Constraint 15's first case is what this leaves out).
-        fn reachable(&self) -> BTreeSet<u64> {
+        pub fn reachable(&self) -> BTreeSet<u64> {
             let mut found = BTreeSet::new();
             for (g, graph) in self.graphs.iter().enumerate() {
                 let links = |id: u64| -> Vec<u64> {

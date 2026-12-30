@@ -998,10 +998,8 @@ class testIndexCreationFlow():
         assert [options()[0][0]["v"][o] for o in ("M", "efConstruction", "efRuntime")] == [16, 200, 10]
         graph.query("CREATE (:L {v: vecf32([1, 2])})")
         knn = "CALL db.idx.vector.queryNodes('L', 'v', 1, vecf32([1, 2])) YIELD node RETURN node"
-        # a write made after CREATE reaches the native index only from #4324 on
-        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
-            wait_for_indices_to_sync(graph)
-            assert len(graph.query(knn).result_set) == 1
+        wait_for_indices_to_sync(graph)
+        assert len(graph.query(knn).result_set) == 1
         graph.query("DROP VECTOR INDEX FOR (n:L) ON (n.v)")
         assert graph.query(knn).result_set == []
         graph.delete()

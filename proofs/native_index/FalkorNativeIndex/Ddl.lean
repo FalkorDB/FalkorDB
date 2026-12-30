@@ -540,7 +540,7 @@ def applyIndexWrites (g : G) (docs : IndexDocs) : G × IndexDocs :=
     (`commit_index` / `commit_edge_index`: the RediSearch C API, AXIOMATISED in index_layer). -/
 def commitIndexDocs (g : G) (docs : IndexDocs) : G × IndexDocs := applyIndexWrites g docs
 
--- RUST graph/src/graph/graph.rs `Graph::apply_index_writes` [PROVEN] applyIndexWrites_spec (Ddl.lean)
+-- RUST graph/src/graph/graph.rs `Graph::apply_index_writes` [PROVEN] applyIndexWrites_spec (Ddl.lean): the columns; #4324 the vector indexes next, FalkorDbIndex::apply_vector_writes (proofs/vector_index Write.lean)
 theorem applyIndexWrites_spec (g : G) (docs : IndexDocs) :
     (applyIndexWrites g docs).1.idx = (g.idx.apply docs.native g.place).1 ∧
       (applyIndexWrites g docs).2.native.isEmpty = true :=

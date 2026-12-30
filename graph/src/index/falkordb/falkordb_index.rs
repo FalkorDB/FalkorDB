@@ -11,13 +11,16 @@
 
 use arcstr::ArcStr;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Weak};
 
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashSet;
+use thiserror::Error;
 
 use crate::entity_type::EntityType;
 use crate::graph::endpoint_index::EndpointIndex;
 use crate::graph::graph::{Graph, NodeId, RelationshipId};
+use crate::graph::mvcc_graph::MvccGraph;
 #[cfg(any(test, feature = "vector-index"))]
 use crate::index::vector_index_options::VectorIndexOptions;
 use crate::index::{IndexQuery, IndexType};
@@ -31,9 +34,10 @@ use super::online_build::Workers;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
-use super::vector::version::VectorIndexVersion;
+use super::vector::error::WriteError;
 #[cfg(any(test, feature = "vector-index"))]
 use super::vector::version::VectorQueryError;
+use super::vector::version::{Covered, VectorIndexVersion};
 use super::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 
 /// Identifies one index column: `(label, attribute)`.
@@ -594,6 +598,14 @@ impl BuildCursor {
     }
 }
 
+/// Why an index could not take a write's changes: a bug, never a user's input. The write's version is
+/// dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum IndexWriteError {
+    #[error("the vector index could not be written: {0}")]
+    Vector(#[from] WriteError),
+}
+
 /// The graph's FalkorDB indexes: one CoW column per indexed `(label, attr)`.
 ///
 /// Node and edge (relationship) columns live in separate maps — a node label and
@@ -639,6 +651,10 @@ pub struct FalkorDbIndex {
     pub(super) cch_indexes: BTreeMap<CchIndexDef, IndexEntry<CchIndex>>,
     /// Vector indexes, one per indexed `(label, attribute)` of a node label or a relationship type.
     pub(super) vector_indexes: HashMap<(EntityType, IndexKey), IndexEntry<VectorIndexVersion>>,
+    /// In a write's fork with a vector index, the graph it was forked from: its vectors are compared
+    /// with the published ones ([`Self::apply_vector_writes`]). Weak, and read then, so a write keeps
+    /// no published version alive.
+    forked_from: Weak<MvccGraph>,
 }
 
 impl FalkorDbIndex {
@@ -1001,13 +1017,28 @@ impl FalkorDbIndex {
         }
     }
 
-    /// Ready this version to be published: each index's sets of written entities are settled
-    /// ([`IndexEntry::publish`]).
+    /// Ready this version to be published: each column's sets of written entities are settled
+    /// ([`IndexEntry::publish`]), and each vector index takes the write's own graphs
+    /// ([`VectorIndexVersion::publish`]).
     pub(crate) fn publish(&mut self) {
         self.node_columns
             .values_mut()
             .chain(self.edge_columns.values_mut())
             .for_each(IndexEntry::publish);
+        for entry in self.vector_indexes.values_mut() {
+            entry.index.publish();
+        }
+        self.forked_from = Weak::new();
+    }
+
+    /// This is the index of a fork of `graph`'s published version.
+    pub(crate) fn set_forked_from(
+        &mut self,
+        graph: &Arc<MvccGraph>,
+    ) {
+        if !self.vector_indexes.is_empty() {
+            self.forked_from = Arc::downgrade(graph);
+        }
     }
 
     /// Every column, by kind and key.
@@ -1058,9 +1089,10 @@ impl FalkorDbIndex {
         }
     }
 
-    /// Apply a unit of work's staged changes and leave `writes` empty. This is the single write
-    /// primitive: the write paths only stage from graph state, into `writes`. Owners reach it
-    /// through [`Graph::apply_index_writes`](crate::graph::graph::Graph::apply_index_writes).
+    /// Apply a unit of work's staged changes to the columns, which leaves only the vector indexes' in
+    /// `writes` ([`Self::apply_vector_writes`]). The write paths only stage from graph state, into
+    /// `writes`. Owners reach both through
+    /// [`Graph::apply_index_writes`](crate::graph::graph::Graph::apply_index_writes).
     ///
     /// `self` must be the index of the private version the changes were staged against. The index
     /// is part of the graph version, so a version that is later refused takes these changes down
@@ -1084,8 +1116,45 @@ impl FalkorDbIndex {
             writes.drain(EntityType::Relationship),
             &place,
         );
-        // Until #4324 applies them to the vector indexes, the staged vector changes are dropped.
-        writes.vectors.clear();
+    }
+
+    /// Apply a unit of work's staged vector changes, which leaves `writes` with none: each index
+    /// takes its entities as `fork` has them ([`VectorIndexVersion::apply_write`]). `fork` is the
+    /// private version the changes were staged against, and `self` its index, taken out of it. An
+    /// index dropped since its changes were staged is skipped.
+    ///
+    /// The published version is what the write began from as long as no other write was published:
+    /// indexer batches change no data. One was if the data version moved, and then this write will be
+    /// refused as stale.
+    ///
+    /// # Errors
+    /// As [`VectorIndexVersion::apply_write`].
+    pub(crate) fn apply_vector_writes(
+        &mut self,
+        writes: &mut PendingIndexWrites,
+        fork: &Graph,
+    ) -> Result<(), IndexWriteError> {
+        let published = self.forked_from.upgrade().map(|graph| graph.read());
+        let published = published.filter(|published| published.version + 1 == fork.version);
+        for (name, changed) in writes.vectors.drain() {
+            let Some(entry) = self.vector_indexes.get_mut(&name) else {
+                continue;
+            };
+            // CREATE registers the attribute's name, so an index's attribute has an id.
+            let Some(attribute) = fork.get_global_attribute_id(&name.1.1) else {
+                continue;
+            };
+            let options = entry.index.write_options(attribute as u16);
+            let now = Covered::new(fork, &name, options, Some(&changed.labelled));
+            let before = published.as_deref().filter(|published| {
+                let theirs = published.falkordb_index.vector_indexes.get(&name);
+                theirs.is_some_and(|theirs| theirs.generation == entry.generation)
+            });
+            let before = before.map(|before| Covered::new(before, &name, options, None));
+            let index = &mut entry.index;
+            index.apply_write(&changed.ids, &now, before.as_ref())?;
+        }
+        Ok(())
     }
 
     /// One entity kind's part of [`apply`](Self::apply): each column records its changes as its

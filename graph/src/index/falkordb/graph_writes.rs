@@ -13,8 +13,8 @@
 //! once per unit of work and not once per write call.
 //!
 //! A vector index takes part in the same way, with one difference: what is staged for it is only
-//! which entities changed. Applying the changes drops them until #4324, which reads the vectors
-//! the entities have then.
+//! which entities changed, and which of them have the index's label. Applying the changes reads the
+//! vectors the entities have then.
 //!
 //! The graph calls each function **before** it changes anything itself, so the old values,
 //! labels and types are still there to read: the B-tree is keyed by `(value, id)`, so removing an
@@ -724,11 +724,7 @@ fn same_vector(
     let (Some(Value::VecF32(old)), Value::VecF32(new)) = (old, new) else {
         return false;
     };
-    old.len() == new.len()
-        && old
-            .iter()
-            .zip(&**new)
-            .all(|(a, b)| a.to_bits() == b.to_bits())
+    old.same_bits(new)
 }
 
 /// Without native vector indexes, a SET stages the same whatever the old vector was.

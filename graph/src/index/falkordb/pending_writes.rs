@@ -36,6 +36,17 @@ pub(crate) struct IndexWrite {
     pub(crate) add: bool,
 }
 
+/// The entities whose vector changes for one vector index: each gets one, loses it, or has another.
+/// Only ids are kept, in sets: applying the changes reads the vector an entity has then.
+#[derive(Default)]
+pub(crate) struct ChangedVectors {
+    pub(crate) ids: RoaringTreemap,
+    /// Those whose last staged change put a vector in: they have the index's label or type, as
+    /// losing it stages the vector coming out. Applying the changes asks the graph only about the
+    /// others. For a created node, reading the label matrix would merge what the write added to it.
+    pub(crate) labelled: RoaringTreemap,
+}
+
 /// The native-index changes one graph write makes, in the order it makes them: what each write
 /// function in [`graph_writes`](super::graph_writes) returns. It only describes the changes;
 /// [`PendingIndexWrites::extend`] stages them.
@@ -43,7 +54,7 @@ pub struct IndexChanges {
     entity: EntityType,
     changes: Vec<(IndexKey, IndexWrite)>,
     /// Per vector index, the entities whose vector the write changes ([`Self::vector_changed`]).
-    vectors: HashMap<IndexKey, RoaringTreemap>,
+    vectors: HashMap<IndexKey, ChangedVectors>,
 }
 
 impl IndexChanges {
@@ -63,16 +74,21 @@ impl IndexChanges {
         self.changes.is_empty() && self.vectors.is_empty()
     }
 
-    /// The vector that entity `id` has for vector index `key` changes: it gets one, loses it, or
-    /// has another. Only the id is kept, in a set: #4324, which applies the changes, reads what the
-    /// entity has then, so neither their order nor their number matters.
+    /// A vector of entity `id` goes into vector index `key` (`add`), or comes out of it.
     #[cfg(feature = "vector-index")]
     pub(crate) fn vector_changed(
         &mut self,
         key: IndexKey,
         id: u64,
+        add: bool,
     ) {
-        self.vectors.entry(key).or_default().insert(id);
+        let changed = self.vectors.entry(key).or_default();
+        changed.ids.insert(id);
+        if add {
+            changed.labelled.insert(id);
+        } else {
+            changed.labelled.remove(id);
+        }
     }
 
     /// `(value, id)` comes out of column `(label, attr)`, if `index` has that column and the
@@ -114,7 +130,7 @@ impl IndexChanges {
         add: bool,
     ) {
         #[cfg(feature = "vector-index")]
-        self.push_vector(index, label, attr, value, id);
+        self.push_vector(index, label, attr, value, id, add);
         let changes = &mut self.changes;
         index.for_each_stored_key(self.entity, label, attr, value, |kind, key| {
             changes.push((
@@ -135,11 +151,12 @@ impl IndexChanges {
         attr: &ArcStr,
         value: &Value,
         id: u64,
+        add: bool,
     ) {
         if matches!(value, Value::VecF32(_)) {
             let name = (self.entity, (label.clone(), attr.clone()));
             if index.vector_indexes.contains_key(&name) {
-                self.vector_changed(name.1, id);
+                self.vector_changed(name.1, id, add);
             }
         }
     }
@@ -162,7 +179,7 @@ pub struct PendingIndexWrites {
     ///
     /// The map's order is random, and no result may depend on it (Constraint 18 of #4030). None
     /// does while each index takes its own ids alone, in the set's ascending order.
-    pub(crate) vectors: HashMap<(EntityType, IndexKey), RoaringTreemap>,
+    pub(crate) vectors: HashMap<(EntityType, IndexKey), ChangedVectors>,
 }
 
 impl PendingIndexWrites {
@@ -204,8 +221,11 @@ impl PendingIndexWrites {
         for (key, write) in changes.changes {
             columns.entry(key).or_default().push(write);
         }
-        for (key, ids) in changes.vectors {
-            *self.vectors.entry((changes.entity, key)).or_default() |= ids;
+        for (key, changed) in changes.vectors {
+            let staged = self.vectors.entry((changes.entity, key)).or_default();
+            staged.labelled -= &changed.ids;
+            staged.labelled |= changed.labelled;
+            staged.ids |= changed.ids;
         }
     }
 }
@@ -391,7 +411,8 @@ mod tests {
         assert!(adds.is_empty());
     }
 
-    /// Vector changes are a set of ids per index, over every write staged, and [`clear`] drops them.
+    /// Vector changes are a set of ids per index, over every write staged, each with whether its last
+    /// change put a vector in. [`clear`] drops them.
     ///
     /// [`clear`]: PendingIndexWrites::clear
     #[cfg(feature = "vector-index")]
@@ -400,21 +421,35 @@ mod tests {
         let mut writes = PendingIndexWrites::default();
         let key: IndexKey = (ArcStr::from("L"), ArcStr::from("v"));
         for (entity, ids) in [
-            (EntityType::Node, [3, 1, 3]),
-            (EntityType::Relationship, [1, 1, 1]),
-            (EntityType::Node, [2, 1, 1]),
+            (
+                EntityType::Node,
+                [(3, false), (1, true), (3, true), (4, true)],
+            ),
+            (
+                EntityType::Relationship,
+                [(1, true), (1, false), (1, true), (1, false)],
+            ),
+            (
+                EntityType::Node,
+                [(2, true), (1, true), (1, false), (4, true)],
+            ),
         ] {
             let mut changes = IndexChanges::new(entity);
             assert!(changes.is_empty());
-            for id in ids {
-                changes.vector_changed(key.clone(), id);
+            for (id, add) in ids {
+                changes.vector_changed(key.clone(), id, add);
             }
             assert!(!changes.is_empty());
             writes.extend(changes);
         }
-        let ids = |entity| -> Vec<u64> { writes.vectors[&(entity, key.clone())].iter().collect() };
-        assert_eq!(ids(EntityType::Node), [1, 2, 3]);
-        assert_eq!(ids(EntityType::Relationship), [1]);
+        for (entity, ids, labelled) in [
+            (EntityType::Node, vec![1, 2, 3, 4], vec![2, 3, 4]),
+            (EntityType::Relationship, vec![1], vec![]),
+        ] {
+            let changed = &writes.vectors[&(entity, key.clone())];
+            assert!(changed.ids.iter().eq(ids));
+            assert!(changed.labelled.iter().eq(labelled));
+        }
         assert!(!writes.is_empty());
         writes.clear();
         assert!(writes.is_empty());

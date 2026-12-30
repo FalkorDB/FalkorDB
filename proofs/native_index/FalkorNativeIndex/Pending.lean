@@ -614,7 +614,8 @@ def FalkorDbIndex.applyWrites (x : FalkorDbIndex) (place : EntityType → Nat �
   (writes.foldl (applyStep place e) (x, (EncodedTuples.empty, EncodedTuples.empty))).1
 
 -- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply` [PROVEN] CowBTree content contract (Tree.lean) discharged since #3283: every reachable tree is TreeWF (cow_btree Reachable_wf_asserted; removeBatchTree_wf, insertBatch_wf, fromSorted_wf) and each op is its t* model (Contract.lean: contract_fromSorted/insert/remove/insertBatch/removeBatch/range); FalkorDbIndex.apply (with `place`): apply_empties, applyWrites_numeric (= sequential per column, filtered by the column's build state), applyWrites_state
-/-- `apply` (`falkordb_index.rs`): nodes then relationships; leaves `writes` empty. -/
+/-- `apply` (`falkordb_index.rs`): nodes then relationships; leaves no column's change in `writes`. A
+    vector index's are `FalkorDbIndex::apply_vector_writes` (proofs/vector_index Write.lean). -/
 def FalkorDbIndex.apply (x : FalkorDbIndex) (w : PendingIndexWrites)
     (place : EntityType → Nat → Option BuildCursor) : FalkorDbIndex × PendingIndexWrites :=
   if w.isEmpty then (x, w)
