@@ -211,7 +211,16 @@ pub fn optimize(
     params: &HashMap<String, Value>,
 ) -> Result<DynTree<IR>, String> {
     Planner::check_depth(plan)?;
-    let optimized = with_optimizer_stack(plan, || optimize_tree(plan, graph, params));
+    // A UNION branch or nested plan can run after a sibling or outer write.
+    let has_sequential_subplans = matches!(plan.root().data(), IR::Union | IR::NestedPlans);
+    let allow_count_reduction = !has_sequential_subplans
+        || !plan
+            .root()
+            .indices::<Bfs>()
+            .any(|idx| matches!(plan.node(idx).data(), IR::Commit));
+    let optimized = with_optimizer_stack(plan, || {
+        optimize_tree(plan, graph, params, allow_count_reduction)
+    });
     Planner::check_height(&optimized)?;
     Ok(optimized)
 }
@@ -221,17 +230,19 @@ fn optimize_tree(
     plan: &DynTree<IR>,
     graph: &Graph,
     params: &HashMap<String, Value>,
+    allow_count_reduction: bool,
 ) -> DynTree<IR> {
     // The query's plan and each nested plan are independent plans.
     if matches!(plan.root().data(), IR::NestedPlans) {
         let mut root = DynTree::new(IR::NestedPlans);
         for child in plan.root().children() {
-            let optimized = optimize_tree(&child.clone_as_tree(), graph, params);
+            let optimized =
+                optimize_tree(&child.clone_as_tree(), graph, params, allow_count_reduction);
             root.root_mut().push_child_tree(optimized);
         }
         return root;
     }
-    Optimizer::new(plan.clone()).run(graph, params)
+    Optimizer::new(plan.clone()).run(graph, params, allow_count_reduction)
 }
 
 /// One `optimize()` call: the plan being rewritten and the traverser every
@@ -260,8 +271,11 @@ impl Optimizer {
         mut self,
         graph: &Graph,
         params: &HashMap<String, Value>,
+        allow_count_reduction: bool,
     ) -> DynTree<IR> {
-        self.reduce_count(graph);
+        if allow_count_reduction {
+            self.reduce_count(graph);
+        }
         self.reduce_expand_into();
         self.reduce_var_len_path();
         self.eliminate_true_filters(params);

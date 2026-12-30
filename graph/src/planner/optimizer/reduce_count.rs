@@ -313,14 +313,13 @@ mod tests {
     fn optimize_count(
         query: &str,
         graph: &Graph,
-    ) -> Optimizer {
+    ) -> DynTree<IR> {
         let mut parser = Parser::new(query);
         parser.parse_parameters().unwrap();
         let raw = parser.parse().unwrap();
         let (ir, scope_vars) = Binder::default().bind(raw).unwrap();
-        let mut optimizer = Optimizer::new(Planner::new(scope_vars).plan(ir));
-        optimizer.reduce_count(graph);
-        optimizer
+        let plan = Planner::new(scope_vars).plan(ir);
+        super::super::optimize(&plan, graph, &std::collections::HashMap::new()).unwrap()
     }
 
     #[test]
@@ -355,7 +354,7 @@ mod tests {
         );
 
         let optimized = optimize_count("MATCH (a:First), (b:Second) RETURN count(*)", &graph);
-        let IR::Project { exprs, .. } = optimized.plan.root().data() else {
+        let IR::Project { exprs, .. } = optimized.root().data() else {
             panic!("Cartesian count was not reduced");
         };
         assert!(matches!(
@@ -364,7 +363,7 @@ mod tests {
         ));
 
         let variable_count = optimize_count("MATCH (a:First), (b:Second) RETURN count(a)", &graph);
-        let IR::Project { exprs, .. } = variable_count.plan.root().data() else {
+        let IR::Project { exprs, .. } = variable_count.root().data() else {
             panic!("Cartesian variable count was not reduced");
         };
         assert!(matches!(
@@ -373,18 +372,60 @@ mod tests {
         ));
 
         let null_count = optimize_count("MATCH (a:First), (b:Second) RETURN count(NULL)", &graph);
-        assert!(matches!(
-            null_count.plan.root().data(),
-            IR::Aggregate { .. }
-        ));
+        assert!(matches!(null_count.root().data(), IR::Aggregate { .. }));
 
         let pending_write = optimize_count(
             "CREATE (:First) WITH 1 AS x MATCH (a:First), (b:Second) RETURN count(*)",
             &graph,
         );
+        assert!(matches!(pending_write.root().data(), IR::Aggregate { .. }));
+
+        let write_then_union = optimize_count(
+            "CREATE (:First) RETURN 0 AS c UNION ALL MATCH (a:First), (b:Second) RETURN count(*) AS c",
+            &graph,
+        );
+        assert!(matches!(write_then_union.root().data(), IR::Union));
+        let count_branch = write_then_union.root().child(1);
+        assert!(
+            count_branch
+                .indices::<orx_tree::Bfs>()
+                .any(|idx| matches!(write_then_union.node(idx).data(), IR::Aggregate { .. })),
+            "count reduction must be disabled when another UNION branch writes"
+        );
+
+        let empty_count = optimize_count("MATCH (a:Absent), (b:Second) RETURN count(*)", &graph);
         assert!(matches!(
-            pending_write.plan.root().data(),
-            IR::Aggregate { .. }
+            empty_count.root().data(),
+            IR::Project { exprs, .. }
+                if matches!(exprs[0].1.root().data(), ExprIR::Constant(Value::Int(0)))
         ));
+
+        for (branches, should_reduce) in [(27, true), (28, false), (55, false), (56, false)] {
+            let scans = (0..branches)
+                .map(|index| format!("(n{index})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let query = format!("MATCH {scans} RETURN count(*)");
+            let optimized = optimize_count(&query, &graph);
+            if should_reduce {
+                let expected_count = 5_i64.pow(27);
+                assert!(matches!(
+                    optimized.root().data(),
+                    IR::Project { exprs, .. }
+                        if matches!(
+                            exprs[0].1.root().data(),
+                            ExprIR::Constant(Value::Int(value)) if *value == expected_count
+                        )
+                ));
+            } else {
+                assert!(
+                    optimized
+                        .root()
+                        .indices::<orx_tree::Bfs>()
+                        .any(|idx| matches!(optimized.node(idx).data(), IR::Aggregate { .. })),
+                    "count reduction must fall back when {branches} scans overflow"
+                );
+            }
+        }
     }
 }

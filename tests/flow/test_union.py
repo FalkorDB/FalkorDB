@@ -218,3 +218,14 @@ class testUnion(FlowTestsBase):
         except Exception:
             pass
 
+    def test11_union_write_before_count(self):
+        self.graph.delete()
+        self.graph.query("CREATE (:First), (:First), (:Second), (:Second), (:Second)")
+
+        query = """CREATE (:First) RETURN 0 AS c
+                   UNION ALL
+                   MATCH (a:First), (b:Second) RETURN count(*) AS c"""
+        result = self.graph.query(query)
+
+        assert result.result_set == [[0], [9]]
+
