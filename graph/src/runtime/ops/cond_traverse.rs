@@ -304,16 +304,20 @@ fn relationship_tensors(
 
 /// Build an `Iter` over the pair matrix for an untyped or single-type
 /// pattern; `None` when the type does not exist.
+///
+/// This and the builders below open at row 0 only: every expansion seeks
+/// before it reads, and opening over the full range would first walk all the
+/// empty rows ahead of the matrix's first entry.
 fn build_unrestricted_iter(
     g: &crate::graph::graph::Graph,
     types: &[ArcStr],
 ) -> Option<Iter> {
     debug_assert!(types.len() <= 1, "several types stream through UnionIter");
     types.first().map_or_else(
-        || Some(g.adjacency_matrix().iter(0, u64::MAX)),
+        || Some(g.adjacency_matrix().iter(0, 0)),
         |t| {
             g.get_relationship_matrix(t)
-                .map(|t| t.structural_iter(0, u64::MAX))
+                .map(|t| t.structural_iter(0, 0))
         },
     )
 }
@@ -326,7 +330,7 @@ fn build_union_iter(
 ) -> Option<UnionIter> {
     let iters = relationship_tensors(g, types)?
         .iter()
-        .map(|t| t.structural_iter(0, u64::MAX))
+        .map(|t| t.structural_iter(0, 0))
         .collect();
     Some(UnionIter::new(iters))
 }
@@ -336,20 +340,19 @@ fn empty_edge_iter() -> Iter {
 }
 
 /// Build an `Iter` over the TRANSPOSED (dst → src) pair matrix, for
-/// expansions where only the destination is bound. Tensors maintain their
-/// transpose (`mt`) incrementally, so the single-type case is free; the
-/// untyped case pays one O(E) GraphBLAS transpose — amortized over the whole
-/// operator, unlike the per-row full scan this replaces.
+/// expansions where only the destination is bound. The graph maintains both
+/// transposes incrementally: the adjacency matrix's for the untyped case, each
+/// tensor's (`mt`) for a single type.
 fn build_transposed_iter(
     g: &crate::graph::graph::Graph,
     types: &[ArcStr],
 ) -> Option<Iter> {
     debug_assert!(types.len() <= 1, "several types stream through UnionIter");
     types.first().map_or_else(
-        || Some(g.adjacency_matrix().transpose().iter(0, u64::MAX)),
+        || Some(g.adjacency_matrix_t().iter(0, 0)),
         |t| {
             g.get_relationship_matrix(t)
-                .map(|t| t.matrix_t().iter(0, u64::MAX))
+                .map(|t| t.matrix_t().iter(0, 0))
         },
     )
 }
@@ -362,7 +365,7 @@ fn build_transposed_union_iter(
 ) -> Option<UnionIter> {
     let iters = relationship_tensors(g, types)?
         .iter()
-        .map(|t| t.matrix_t().iter(0, u64::MAX))
+        .map(|t| t.matrix_t().iter(0, 0))
         .collect();
     Some(UnionIter::new(iters))
 }
