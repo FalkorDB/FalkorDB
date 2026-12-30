@@ -217,3 +217,45 @@ class testDistinct(FlowTestsBase):
         expected_result = [[2, 1]]
         assert actual_result.result_set == expected_result
 
+    def test_with_distinct_where_keeps_rows(self):
+        # DISTINCT compares the WITH columns, whatever the final RETURN keeps
+        query = "UNWIND [1, 2] AS n WITH DISTINCT 0 AS k, n WHERE n > 0 RETURN 1 AS a0"
+        assert self.graph3.query(query).result_set == [[1], [1]]
+
+        # a duplicate (k, n) is still removed, and WHERE still drops rows
+        query = "UNWIND [1, 2, 2, 3] AS n WITH DISTINCT 0 AS k, n WHERE n < 3 RETURN k"
+        assert self.graph3.query(query).result_set == [[0], [0]]
+
+        # the filter moves below the sort as well
+        query = "UNWIND [1, 2, 2] AS n WITH DISTINCT 0 AS k, n ORDER BY n SKIP 0 LIMIT 5 WHERE n > 0 RETURN 1"
+        assert self.graph3.query(query).result_set == [[1], [1]]
+
+        # DISTINCT over an aggregation
+        query = "UNWIND [1, 2, 2] AS n WITH DISTINCT n, count(*) > 0 AS c WHERE n > 0 RETURN 1"
+        assert self.graph3.query(query).result_set == [[1], [1]]
+
+    def test_with_distinct_where_on_matched_entities(self):
+        # issue #4307
+        graph = self.db.select_graph("with_distinct_where")
+        graph.query("""
+            CREATE (a:L2 {k5: -2130377434, id: 0}),
+                   (b:L1 {id: 1}),
+                   (:L1 {id: 2}),
+                   (d:L2 {id: 3}),
+                   (e:L0 {id: 4}),
+                   (e)-[:T2 {id: 5}]->(b),
+                   (d)-[:T0 {id: 6, k8: -287912051}]->(d),
+                   (a)-[:T0 {id: 7, k8: -1217487520}]->(b)""")
+
+        # n3 binds both L1 nodes, so two distinct tuples pass the filter
+        query = """MATCH (n1:L1)<-[r1:T0]-(n2:L2), (n3:L1)
+                   WHERE r1.id > -1
+                   WITH DISTINCT n1, r1, n2, n3
+                   WHERE r1.k8 > n2.k5
+                   RETURN 1 AS a0"""
+        assert graph.query(query).result_set == [[1], [1]]
+
+    def test_with_distinct_without_where(self):
+        for tail in ("", "ORDER BY n", "ORDER BY n SKIP 0 LIMIT 5"):
+            query = f"UNWIND [1, 2, 2] AS n WITH DISTINCT 0 AS k, n {tail} RETURN 1"
+            assert self.graph3.query(query).result_set == [[1], [1]]
