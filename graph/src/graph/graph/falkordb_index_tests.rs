@@ -5302,6 +5302,7 @@ mod staged_vectors {
             })
         };
         assert_eq!(label(0), "City [0]", "not :Person, which node 0 had");
+        assert_eq!(label(0), "", "which it has now");
         assert_eq!(label(3), "", "no vector");
         // Constraint 10: `SET n:City, n.v = v` with the vector n has.
         let unchanged = staged(&mut g, |g, docs| {
@@ -5816,6 +5817,7 @@ mod vector_writes {
     use crate::effects::{EffectsPayload, ReplicationSink};
     use crate::index::falkordb::vector::search::tests::Version;
     use crate::index::falkordb::vector::search_graph::Links;
+    use crate::index::falkordb::vector::version::Covered;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::mem;
@@ -6282,9 +6284,6 @@ mod vector_writes {
         run(&mut fork, query);
         let other = "MATCH (n) WHERE id(n) = 7 SET n.embedding = vecf32([50, 50])";
         let published = counts(&write(&mvcc, other), &name);
-        // From here on it is not compared with the published version, which has another's writes.
-        run(&mut fork, other);
-        assert_eq!(counts(&fork, &name), (2, 1));
         assert_eq!(mvcc.commit_concurrent(fork).err(), Some(CommitError::Stale));
 
         let g = write(&mvcc, query);
@@ -6316,6 +6315,7 @@ mod vector_writes {
              (:Person {embedding: vecf32([1, 2, 3])})",
             "CREATE (n:Person {embedding: vecf32([3, 3])}) DELETE n",
             "MATCH (n) WHERE id(n) = 20 SET n.embedding = NULL",
+            "MATCH (n) WHERE id(n) = 20 REMOVE n:Person",
         ];
         let changed = [
             // An earlier commit of the query changed it, removed it or created it.
@@ -6337,13 +6337,6 @@ mod vector_writes {
             assert_holds(&g, &names[0], query);
             assert_holds(&g, &names[1], query);
         }
-        // An index of the same name in the published version is another index, and says nothing.
-        let mut fork = mvcc.fork();
-        run(&mut fork, "MATCH (n) REMOVE n:Person");
-        drop_vector_index_on(&mut fork, &names[0]);
-        create_vector_index_on(&mut fork, &names[0], None);
-        run(&mut fork, "MATCH (n) WHERE id(n) = 8 SET n:Person");
-        assert!(index(&fork, &names[0]).index.held_ids().iter().eq([8]));
     }
 
     /// A created node goes into the index without a read of the label matrix, which would merge the
@@ -6413,14 +6406,19 @@ mod vector_writes {
     #[test]
     fn a_write_freezes_its_graph_at_50_000_entries() -> TestResult {
         let (mvcc, [name, _]) = built(0);
-        // Not a fork: the write knows no published version, so it takes all it is given.
-        let mut fork = mvcc.read().new_version();
-        // Ids of no entity, as deleted ones are.
+        let mut fork = mvcc.fork();
+        // Ids of no entity, as deleted ones are. Only a building index takes one it does not hold.
         let delete = |g: &mut Graph, ids: Range<u64>| -> TestResult {
-            let mut docs = IndexDocs::default();
-            let changed = docs.native.vectors.entry(name.clone()).or_default();
-            changed.ids = ids.collect();
-            Ok(g.apply_index_writes(&mut docs)?)
+            let attribute = g.get_global_attribute_id(&name.1.1).unwrap() as u16;
+            let mut indexes = mem::take(&mut g.falkordb_index);
+            let index = &mut VectorIndexVersion::entry_mut(&mut indexes, &name)
+                .unwrap()
+                .index;
+            let labelled = RoaringTreemap::new();
+            let covered = Covered::new(g, &name, index.write_options(attribute), &labelled);
+            index.apply_write(&ids.collect(), &covered, true)?;
+            g.falkordb_index = indexes;
+            Ok(())
         };
         let own = |g: &Graph| {
             let index = &index(g, &name).index;

@@ -11,7 +11,6 @@
 
 use arcstr::ArcStr;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Weak};
 
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashSet;
@@ -20,7 +19,6 @@ use thiserror::Error;
 use crate::entity_type::EntityType;
 use crate::graph::endpoint_index::EndpointIndex;
 use crate::graph::graph::{Graph, NodeId, RelationshipId};
-use crate::graph::mvcc_graph::MvccGraph;
 #[cfg(any(test, feature = "vector-index"))]
 use crate::index::vector_index_options::VectorIndexOptions;
 use crate::index::{IndexQuery, IndexType};
@@ -651,10 +649,6 @@ pub struct FalkorDbIndex {
     pub(super) cch_indexes: BTreeMap<CchIndexDef, IndexEntry<CchIndex>>,
     /// Vector indexes, one per indexed `(label, attribute)` of a node label or a relationship type.
     pub(super) vector_indexes: HashMap<(EntityType, IndexKey), IndexEntry<VectorIndexVersion>>,
-    /// In a write's fork with a vector index, the graph it was forked from: its vectors are compared
-    /// with the published ones ([`Self::apply_vector_writes`]). Weak, and read then, so a write keeps
-    /// no published version alive.
-    forked_from: Weak<MvccGraph>,
 }
 
 impl FalkorDbIndex {
@@ -1028,17 +1022,6 @@ impl FalkorDbIndex {
         for entry in self.vector_indexes.values_mut() {
             entry.index.publish();
         }
-        self.forked_from = Weak::new();
-    }
-
-    /// This is the index of a fork of `graph`'s published version.
-    pub(crate) fn set_forked_from(
-        &mut self,
-        graph: &Arc<MvccGraph>,
-    ) {
-        if !self.vector_indexes.is_empty() {
-            self.forked_from = Arc::downgrade(graph);
-        }
     }
 
     /// Every column, by kind and key.
@@ -1123,10 +1106,6 @@ impl FalkorDbIndex {
     /// private version the changes were staged against, and `self` its index, taken out of it. An
     /// index dropped since its changes were staged is skipped.
     ///
-    /// The published version is what the write began from as long as no other write was published:
-    /// indexer batches change no data. One was if the data version moved, and then this write will be
-    /// refused as stale.
-    ///
     /// # Errors
     /// As [`VectorIndexVersion::apply_write`].
     pub(crate) fn apply_vector_writes(
@@ -1134,8 +1113,6 @@ impl FalkorDbIndex {
         writes: &mut PendingIndexWrites,
         fork: &Graph,
     ) -> Result<(), IndexWriteError> {
-        let published = self.forked_from.upgrade().map(|graph| graph.read());
-        let published = published.filter(|published| published.version + 1 == fork.version);
         for (name, changed) in writes.vectors.drain() {
             let Some(entry) = self.vector_indexes.get_mut(&name) else {
                 continue;
@@ -1145,14 +1122,11 @@ impl FalkorDbIndex {
                 continue;
             };
             let options = entry.index.write_options(attribute as u16);
-            let now = Covered::new(fork, &name, options, Some(&changed.labelled));
-            let before = published.as_deref().filter(|published| {
-                let theirs = published.falkordb_index.vector_indexes.get(&name);
-                theirs.is_some_and(|theirs| theirs.generation == entry.generation)
-            });
-            let before = before.map(|before| Covered::new(before, &name, options, None));
-            let index = &mut entry.index;
-            index.apply_write(&changed.ids, &now, before.as_ref())?;
+            let covered = Covered::new(fork, &name, options, &changed.labelled);
+            let is_building = entry.is_building();
+            entry
+                .index
+                .apply_write(&changed.ids, &covered, is_building)?;
         }
         Ok(())
     }

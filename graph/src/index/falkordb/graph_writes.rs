@@ -140,6 +140,16 @@ impl<'g> Staging<'g> {
     ) {
         let label = self.name(label_id);
         for (attr, value) in self.g.get_node_all_attrs(NodeId::from(id)) {
+            // A column takes an entry it has and stays the same. A vector index would insert the
+            // vector again. A node created in this write gets its labels before its attributes, so
+            // its labels are not read.
+            #[cfg(feature = "vector-index")]
+            if add
+                && matches!(value, Value::VecF32(_))
+                && self.g.node_has_label_id(id.into(), LabelId(label_id))
+            {
+                continue;
+            }
             if add {
                 self.add(label, &attr, &value, id);
             } else {
@@ -328,6 +338,9 @@ pub fn bulk_node_attrs(
 
 /// SET `:Label`: each `(label_rows[i], label_cols[i])` node gains a label, so its current
 /// attributes go into that label's columns.
+///
+/// Called before the graph writes the labels: a vector of a node that has the label already is staged
+/// for no vector index.
 ///
 /// A node created in this transaction has no attributes yet (they are imported after its
 /// labels), so it adds nothing here. [`new_node_attrs`] indexes it.
@@ -731,7 +744,11 @@ fn same_vector(
     let (Some(Value::VecF32(old)), Value::VecF32(new)) = (old, new) else {
         return false;
     };
-    old.same_bits(new)
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(&**new)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
 }
 
 /// Without native vector indexes, a SET stages the same whatever the old vector was.

@@ -14,7 +14,7 @@ use super::insert::GraphWriter;
 use super::linker::WriteOptions;
 use super::rounds::{VECTOR_READ_BATCH, is_valid, main_l_build};
 use super::search::{SearchOptions, search};
-use super::search_graph::VectorSearchGraph;
+use super::search_graph::{Entry, VectorSearchGraph};
 use crate::entity_type::EntityType;
 use crate::graph::attribute_store::AttributeStore;
 use crate::graph::graph::{Graph, LabelId, TypeId};
@@ -97,7 +97,7 @@ pub struct Covered<'graph> {
     /// entity of it.
     label: Option<usize>,
     /// Entities known to have it, about which the graph is not asked.
-    labelled: Option<&'graph RoaringTreemap>,
+    labelled: &'graph RoaringTreemap,
     options: WriteOptions,
 }
 
@@ -108,7 +108,7 @@ impl<'graph> Covered<'graph> {
         graph: &'graph Graph,
         (entity, (label, _)): &(EntityType, IndexKey),
         options: WriteOptions,
-        labelled: Option<&'graph RoaringTreemap>,
+        labelled: &'graph RoaringTreemap,
     ) -> Self {
         let (attributes, label) = match entity {
             EntityType::Node => (graph.node_attrs(), graph.get_label_id(label).map(|id| id.0)),
@@ -137,8 +137,7 @@ impl<'graph> Covered<'graph> {
     ) {
         let (attribute, dimension) = (self.options.attribute, self.options.dimension);
         let has_label = |id: u64| {
-            let known = self.labelled.is_some_and(|ids| ids.contains(id));
-            known
+            self.labelled.contains(id)
                 || self.label.is_some_and(|label| match self.entity {
                     EntityType::Node => self.graph.node_has_label_id(id.into(), LabelId(label)),
                     EntityType::Relationship => {
@@ -240,12 +239,9 @@ impl VectorIndexVersion {
     }
 
     /// Takes a write's changes into its W: the entities `ids`, which may have entered the index, left
-    /// it, or got another vector. `now` is the write's own version. An entity `now` covers with a
-    /// valid vector becomes a record, and any other a tombstone.
-    ///
-    /// `before` is the published version, if this index is in it and no other write was published
-    /// since this one began. An entity the write has no entry for yet, and which must be in the index
-    /// with the same vector as before, bit for bit, or out of it as before, gets no entry.
+    /// it, or got another vector. One that `covered`, of the write's own version, gives a vector
+    /// becomes a record. Any other becomes a tombstone, unless the index does not hold it. While the
+    /// index `is_building` it always does: a batch may have read a vector for it.
     ///
     /// The tombstones go in first, for the whole of `ids`: an insert reads the vector of any record
     /// it meets in W, and a deleted one's is gone. Then the records, both by ascending id.
@@ -255,10 +251,10 @@ impl VectorIndexVersion {
     pub fn apply_write(
         &mut self,
         ids: &RoaringTreemap,
-        now: &Covered,
-        before: Option<&Covered>,
+        covered: &Covered,
+        is_building: bool,
     ) -> Result<(), WriteError> {
-        let (mut new, mut old, mut records) = (Vec::new(), Vec::new(), RoaringTreemap::new());
+        let (mut vectors, mut records) = (Vec::new(), RoaringTreemap::new());
         let (mut ids, mut batch) = (ids.iter(), Vec::new());
         loop {
             batch.clear();
@@ -266,28 +262,19 @@ impl VectorIndexVersion {
             if batch.is_empty() {
                 break;
             }
-            now.vectors(&batch, &mut new);
-            if let Some(before) = before {
-                before.vectors(&batch, &mut old);
-            }
-            for (at, &id) in batch.iter().enumerate() {
-                let unchanged = before.is_some()
-                    && match (old[at], new[at]) {
-                        (Some(old), Some(new)) => old.same_bits(new),
-                        (old, new) => old.is_none() && new.is_none(),
-                    };
-                if unchanged && !self.wrote(id) {
-                    continue;
-                }
-                if new[at].is_some() {
+            covered.vectors(&batch, &mut vectors);
+            for (&id, vector) in batch.iter().zip(&vectors) {
+                if vector.is_some() {
                     records.insert(id);
-                } else {
-                    self.write_entry(now.options, id, |writer| writer.insert_tombstone(id))?;
+                } else if is_building || self.holds(id) {
+                    self.write_entry(covered.options, id, |writer| writer.insert_tombstone(id))?;
                 }
             }
         }
         for id in &records {
-            self.write_entry(now.options, id, |writer| writer.insert(now.attributes, id))?;
+            self.write_entry(covered.options, id, |writer| {
+                writer.insert(covered.attributes, id)
+            })?;
         }
         Ok(())
     }
@@ -316,12 +303,13 @@ impl VectorIndexVersion {
         Ok(())
     }
 
-    /// Whether the write has an entry for `id`, in its open W or in a graph it froze.
-    fn wrote(
+    /// Whether the index holds `id`: its newest entry is a record.
+    fn holds(
         &self,
         id: u64,
     ) -> bool {
-        self.own_graphs().any(|graph| graph.entry(id).is_some())
+        let newest = self.searched_graphs().find_map(|graph| graph.entry(id));
+        newest == Some(Entry::Record)
     }
 
     /// The write's own graphs: those it froze, and its open W.

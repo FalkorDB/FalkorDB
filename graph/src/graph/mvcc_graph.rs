@@ -144,10 +144,8 @@ impl MvccGraph {
     /// reader, and an inline writer that commits meanwhile is never refused
     /// for it (#3093) — the fork goes stale instead ([`Self::is_stale`]).
     #[must_use]
-    pub fn fork(self: &Arc<Self>) -> Graph {
-        let mut fork = self.graph.load().new_version();
-        fork.falkordb_index.set_forked_from(self);
-        fork
+    pub fn fork(&self) -> Graph {
+        self.graph.load().new_version()
     }
 
     /// Whether a version was published after `fork` was made, so it no

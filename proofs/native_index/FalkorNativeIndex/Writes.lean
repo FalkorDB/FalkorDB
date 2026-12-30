@@ -758,7 +758,7 @@ theorem bulkNodeAttrs_changes (g : G) (rows : List (Nat × List (Nat × Value)))
       | none => simp [opsChanges]
       | some attr => simp only; rw [addLabels _ _ _ _ _ _ .node hca]; simp [opsChanges]
 
--- RUST graph/src/index/falkordb/graph_writes.rs `Staging::node_under_label` [PROVEN] addNodeUnderLabel/removeNodeUnderLabel (one method since the review of #3738; add selects which): addNodeUnderLabel_eq, removeNodeUnderLabel_eq
+-- RUST graph/src/index/falkordb/graph_writes.rs `Staging::node_under_label` [PROVEN] addNodeUnderLabel/removeNodeUnderLabel (one method since the review of #3738; add selects which): addNodeUnderLabel_eq, removeNodeUnderLabel_eq; the columns; #4324 a vector index: a vector of a node that has the label already is not staged, tested by set_label and a_write_adds_an_entry_only_for_a_vector_it_changes
 /-- `add_node_under_label` (`graph_writes.rs`). -/
 def addNodeUnderLabel (ch : IndexChanges) (g : G) (id lid : Nat) : IndexChanges :=
   let label := g.labelName lid
