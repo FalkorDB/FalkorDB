@@ -652,3 +652,43 @@ class testComprehensionFunctions(FlowTestsBase):
         self.env.assertEquals(g.query(q).result_set, [])
 
         g.delete()
+
+    def test24_comprehension_in_scan_filter_reevaluated(self):
+        # when the index can't fully resolve a filter, e.g. the value is a list
+        # the scan evaluates the filter again, for each entity it finds
+        # this time there is a record, make sure the comprehension uses it right
+        g = self.db.select_graph("comprehension_in_scan_filter_reevaluated")
+        create_node_range_index(g, 'N', 'v')
+        create_edge_range_index(g, 'R', 'v', sync=True)
+
+        # value to find, expression evaluating to it
+        cases = [("-1",                 "head([x IN [-1] | x])"),
+                 ("-1",                 "head([x IN [-2, -1] WHERE x > -2])"),
+                 ("-1",                 "head([x IN [-1] | head([y IN [x] | y])])"),
+                 ("-3",                 "reduce(s = 0, x IN [-1, -2] | s + x)"),
+                 ("4503599627370497",   "head([x IN [4503599627370497] | x])"),
+                 ("[3, 4]",             "[x IN [3, 4] | x]"),
+                 ("[3, 4]",             "reduce(s = [], x IN [3, 4] | s + x)"),
+                 ("date('2024-01-01')", "head([x IN ['2024-01-01'] | date(x)])")]
+
+        scans = [("MATCH (n:N) WHERE {} RETURN count(n)",        "n.v", "Node By Index Scan"),
+                 ("MATCH ()-[e:R]->() WHERE {} RETURN count(e)", "e.v", "Edge By Index Scan")]
+
+        for val, exp in cases:
+            g.query(f"CREATE (:N {{v: {val}}})-[:R {{v: {val}}}]->(:N {{v: 'other'}})")
+
+            for match, attr, op in scans:
+                filters = [f"{attr} = {exp}",
+                           # the other side of the OR evaluates to null
+                           f"{attr} = {exp} OR {attr} = head([x IN [1] WHERE x < 0])"]
+
+                for f in filters:
+                    # with and without a record coming into the scan
+                    for prefix in ["", "WITH 0 AS k "]:
+                        q = prefix + match.format(f)
+                        self.env.assertIn(op, str(g.explain(q)))
+                        self.env.assertEquals(g.query(q).result_set, [[1]])
+
+            g.query("MATCH (n:N) DELETE n")
+
+        g.delete()

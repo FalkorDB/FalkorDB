@@ -295,7 +295,10 @@ static bool _predicateTreeToRange
 	SIType  t = SI_TYPE(c);
 
 	// make sure constant is an indexable type
-	if(!(t & SI_INDEXABLE)) return false;
+	if(!(t & SI_INDEXABLE)) {
+		SIValue_Free(c);
+		return false;
+	}
 
 	int           op        =  tree->pred.op;
 	StringRange   *sr       =  NULL;
@@ -327,6 +330,7 @@ static bool _predicateTreeToRange
 		StringRange_TightenRange(sr, op, c.stringval);
 	}
 
+	SIValue_Free(c);
 	return true;
 }
 
@@ -570,6 +574,7 @@ static bool _FilterTreePredicateToQueryNode
 	if(!(t & SI_INDEXABLE)) {
 		// none indexable type, consult with the none indexed field
 		_NoneIndexableQuery(root, idx, field);
+		SIValue_Free(v);
 		return false;
 	}
 
@@ -646,6 +651,7 @@ static bool _FilterTreePredicateToQueryNode
 		}
 	}
 
+	SIValue_Free(v);
 	*root = node;
 	return res;
 }

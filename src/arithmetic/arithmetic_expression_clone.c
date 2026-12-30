@@ -4,6 +4,7 @@
  */
 
 #include "RG.h"
+#include "../ast/ast.h"
 #include "../util/rmalloc.h"
 #include "./arithmetic_expression.h"
 
@@ -17,6 +18,11 @@ static AR_ExpNode *_AR_EXP_CloneOperand
 
 	if (exp->operand.type == AR_EXP_CONSTANT) {
 		clone->operand.constant = SI_ShallowCloneValue(exp->operand.constant);
+	} else if (exp->operand.type == AR_EXP_VARIADIC) {
+		// the index is cached on evaluation and holds only for records sharing
+		// the evaluated record's mapping, the clone might be evaluated against
+		// a different one, have it look up its own index
+		clone->operand.variadic.entity_alias_idx = IDENTIFIER_NOT_FOUND ;
 	}
 
 	return clone;
