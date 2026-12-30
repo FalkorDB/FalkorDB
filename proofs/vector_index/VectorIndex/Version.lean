@@ -235,8 +235,6 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::entry_mut` [NOT COVERED] a map lookup; tested by a_writer_from_before_a_vector_build_ended_keeps_the_built_index
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_record` [NOT COVERED] does nothing: no write reaches a vector index before #4324; #4324 tests it
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_rebase` [NOT COVERED] does nothing: no write reaches a vector index before #4324, so the published copy is right as it is; tested by a_writer_from_before_a_vector_build_ended_keeps_the_built_index
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_catch_up` [NOT COVERED] never runs: `batch_len` is 0, so `catch_up_by` always inserts; it would give what `indexer_insert` gives
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::batch_len` [NOT COVERED] 0, so that a batch is always inserted, never refreshed
 -- RUST graph/src/graph/graph.rs `Graph::vector_index_options` [NOT COVERED] `Indexer::vector_options` of the entity's `Indexer`; tested by vector_ddl_takes_the_range_route
 
 end VectorIndex.Version

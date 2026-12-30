@@ -1,6 +1,6 @@
 import FalkorNativeIndex.Rebase
 /-!
-# `GRAPH.MEMORY USAGE` counts the native index (#3569) and `VersionedIndex::batch_len` (#3568)
+# `GRAPH.MEMORY USAGE` counts the native index (#3569), and the tuples of a batch (#3568)
 
 | Lean | Rust |
 | --- | --- |
@@ -8,7 +8,7 @@ import FalkorNativeIndex.Rebase
 | `IndexColumn.memoryUsage` | `VersionedIndex::memory_usage` for `IndexColumn` (`falkordb_index.rs`) |
 | `EN.memoryUsage` | `IndexEntry::memory_usage` (`versioned.rs`) |
 | `memoryUsage` | `FalkorDbIndex::memory_usage` (`falkordb_index.rs`) |
-| `IndexColumn.batchLen` | `VersionedIndex::batch_len` for `IndexColumn` (`falkordb_index.rs`) = `EncodedTuples::len` |
+| `IndexColumn.batchLen` | `batch.work.len()` in `Graph::indexer_fit` (`versioned.rs`) = `EncodedTuples::len` |
 
 `CowBTree::heap_bytes` (a walk of every page) is proved in `proofs/cow_btree` (`heapBytes_eq`, for a tree
 satisfying `TreeWF`; every tree reachable through the public API does: `Reachable_wf_asserted`); it is the
@@ -79,7 +79,7 @@ theorem memoryUsage_no_vectors (hb : NumericIndex → Nat) (ser : List Nat → N
 theorem memoryUsage_two_trees (ht : List Nat → Nat) (ix : NumericIndex) :
     ix.memoryUsage (fun i => ht i.tree + ht i.arrayTree) = ht ix.tree + ht ix.arrayTree := rfl
 
-/-- `batch_len`: the number of tuples in the batch (`EncodedTuples::len`; `IndexColumn.batchLen` is defined in `Batch.lean`, where the fit reads it). -/
+/-- The number of tuples in the batch (`EncodedTuples::len`; `IndexColumn.batchLen` is defined in `Batch.lean`, where the fit reads it). -/
 theorem IndexColumn.batchLen_spec (b : EncodedTuples) : IndexColumn.batchLen b = b.scalar.length + b.array.length := rfl
 
 end NI

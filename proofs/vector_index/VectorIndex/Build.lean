@@ -103,9 +103,10 @@ def afterRounds (c : Choices) (v : Version) (o : Options) (main : Stored) (ids :
     ((Rounds.schedule (c.largest ids) (c.count main) (order v o main ids)).map Prod.snd)
 
 -- RUST graph/src/index/falkordb/vector/build.rs `VectorIndexVersion::insert_batch` [CONDITIONAL] Build.insertBatch: insertBatch_spec (exactly the batch's entities with a valid vector are added to main, which stays connected); the rounds and the walk are Rounds.lean's and Reachability.lean's, for any links they choose; tested by a_vector_index_builds_in_batches_the_same_on_any_number_of_threads
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_read` [CONDITIONAL] Build.insertBatch over the ids that `scan_entities` (proofs/native_index's row) visits from the cursor on: insertBatch_spec
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_add` [CONDITIONAL] Build.runBatches: the batch's main is the index's
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_insert` [CONDITIONAL] Build.runBatches: the batch's main is the published index's; that the other graphs stay is tested by a_vector_build_and_the_writers_beside_it_keep_out_of_each_others_way
+-- RUST graph/src/index/falkordb/vector/build.rs `VectorBatch::read` [CONDITIONAL] Choices.batches: the ids that `scan_entities` (proofs/native_index's row) visits from the cursor on; that the vectors are the read version's is tested by a_vector_index_builds_in_batches_the_same_on_any_number_of_threads
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_read` [CONDITIONAL] `VectorBatch::read`, the row above
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_add` [CONDITIONAL] Build.runBatches: the batch goes into the main that the one before it left: insertBatch_spec
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_catch_up` [CONDITIONAL] Build.runBatches: the batch's main is the published index's; that the other graphs stay is tested by a_vector_build_and_the_writers_beside_it_keep_out_of_each_others_way
 def insertBatch (c : Choices) (v : Version) (o : Options) (main : Stored) (ids : List EntityId) :
     Stored :=
   let rounds := afterRounds c v o main ids
