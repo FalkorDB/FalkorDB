@@ -38,11 +38,12 @@ structure GInv (g : G V) : Prop where
   ep : ∀ t tn, g.relMs[t]? = some tn → ∀ x ∈ tn,
     g.endpoints x.2.2 = some (x.1, x.2.1) ∧ g.relTypes x.2.2 = some t
 
-/-- **Under `GInv`, `first_node_with_relationships` returns the lowest node with a relationship.** -/
-theorem firstNodeWithRels_spec_inv (g : G V) (hg : GInv g) (B : BulkOps g) (nodes : List Nat)
-    (hs : nodes.Pairwise (· < ·)) :
+/-- **Under `GInv` (and `AdjT`, the adjacency transpose it reads for the incoming side),
+`first_node_with_relationships` returns the lowest node with a relationship.** -/
+theorem firstNodeWithRels_spec_inv (g : G V) (hg : GInv g) (hT : AdjT g) (B : BulkOps g)
+    (nodes : List Nat) (hs : nodes.Pairwise (· < ·)) :
     firstNodeWithRels g B nodes = nodes.find? (hasRel g) :=
-  firstNodeWithRels_spec g hg.adj B nodes hs
+  firstNodeWithRels_spec g hg.adj hT B nodes hs
 
 /-- An empty graph has it. -/
 theorem GInv_newG (n e v : Nat) (name : String) : GInv (newG n e v name : G V) := by
@@ -991,11 +992,6 @@ theorem Built_inv (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g : G V)
   | del g r dn ex _ hok ih =>
     exact ⟨GInv_commitDeletes O g r dn ex ih.1 hok, TInv_commitDeletes O g r dn ex ih.2 hok⟩
 
-theorem firstNodeWithRels_built (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g : G V)
-    (hb : Built O chunk hc g) (B : BulkOps g) (nodes : List Nat) (hs : nodes.Pairwise (· < ·)) :
-    firstNodeWithRels g B nodes = nodes.find? (hasRel g) :=
-  firstNodeWithRels_spec_inv g (Built_inv O chunk hc g hb).1 B nodes hs
-
 /-! ## The adjacency transpose (`adjacency_matrix_t`)
 
 The untyped incoming hop reads one row of `adjacency_matrix_t` (`build_transposed_iter`). `AdjT`
@@ -1005,12 +1001,7 @@ says it is the transpose of the adjacency matrix: `Graph::new` starts both empty
 `rebuild_derived_matrices` rebuilds it from the adjacency matrix, so it holds there with no
 hypothesis on the decoded graph. -/
 
-/-- `adjacency_matrix_t` is the transpose of `adjacancy_matrix`. -/
-def AdjT (g : G V) : Prop := Mat.IsT g.adjT g.adj
-
-/-- Row `d` of the transpose holds exactly the sources of the relationships into `d`. -/
-theorem adjT_mem (g : G V) (h : AdjT g) (s d : Nat) : (d, s) ∈ g.adjT.ents ↔ (s, d) ∈ g.adj.ents :=
-  h.2.2 d s
+-- `AdjT` and `adjT_mem` are in FirstRel.lean (`first_node_with_relationships` reads the transpose).
 
 theorem AdjT_newG (n e v : Nat) (name : String) : AdjT (newG n e v name : G V) :=
   Mat.IsT_empty n n
@@ -1175,5 +1166,13 @@ theorem Built_adjT (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g : G V)
   | rels g r ty srcs dsts ids _ _ _ hok ih => exact AdjT_createRelsBulk O chunk hc g r ty srcs dsts ids ih hok
   | delNodes g r dn pairs _ hok ih => exact AdjT_deleteNodes O g r dn pairs ih hok
   | del g r dn ex _ hok ih => exact AdjT_commitDeletes O g r dn ex ih hok
+
+/-- **For every graph the engine's mutators build, `first_node_with_relationships` returns the
+lowest node of the set with a relationship in either direction** (`Built_inv` and `Built_adjT`
+discharge both premises of `firstNodeWithRels_spec_inv`). -/
+theorem firstNodeWithRels_built (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g : G V)
+    (hb : Built O chunk hc g) (B : BulkOps g) (nodes : List Nat) (hs : nodes.Pairwise (· < ·)) :
+    firstNodeWithRels g B nodes = nodes.find? (hasRel g) :=
+  firstNodeWithRels_spec_inv g (Built_inv O chunk hc g hb).1 (Built_adjT O chunk hc g hb) B nodes hs
 
 end GQ

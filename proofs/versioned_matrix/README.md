@@ -49,7 +49,7 @@ No. `mayHold_sound` (bit-exact over `BitVec 64`) proves `may_hold` never answers
 
 **7. Is `count_in_rows` exact?**
 
-`vmCountInRows_spec` proves `VersionedMatrix::count_in_rows` returns the number of logical entries in the selected rows, and that its `u64` subtraction cannot underflow. This is **CONDITIONAL** on `LayerCount`, the spec of `Matrix::count_in_rows` per layer, and also requires duplicate-free `m` and `dm` keys and `dm ⊆ m` (a tombstone without a base entry would make the deletion count exceed the base count). `vmCountInRows_distinct` adds that, given `dp` duplicate-free and disjoint from `m`, the counted list has no repeated coordinate, so the result is a count of distinct effective entries. `countPairsInto_spec` covers `Tensor::count_pairs_into`; `countPairsInto_distinct` adds the same for a duplicate-free pair list.
+`vmCountInRows_spec` proves `VersionedMatrix::count_in_rows` returns the number of logical entries in the selected rows, and that its `u64` subtraction cannot underflow. This is **CONDITIONAL** on `LayerCount`, the spec of `Matrix::count_in_rows` per layer, and also requires duplicate-free `m` and `dm` keys and `dm ⊆ m` (a tombstone without a base entry would make the deletion count exceed the base count). `vmCountInRows_distinct` adds that, given `dp` duplicate-free and disjoint from `m`, the counted list has no repeated coordinate, so the result is a count of distinct effective entries.
 
 ## The headline theorems
 
@@ -109,10 +109,10 @@ See [`../FINDINGS.md`](../FINDINGS.md) for the repro of each.
 | `DeltaBook.lean` | `Delta<T>` with its counters, latched fold and row filter; `mayHoldRows_sound`, `fresh_version_decision` |
 | `RowFilter.lean` | Bit-exact `RowFilter`: `mayHold_sound`, `slot_word_lt` |
 | `Policy.lean` | The fold policy (`should_fold`, `should_fold_read`, `delta_dominates_base`) |
-| `VMOps.lean` | `wait`, `transpose`, `clear_deltas`, `from_matrix`, encode/decode and the remaining methods |
+| `VMOps.lean` | `wait`, `clear_deltas`, `from_matrix`, encode/decode and the remaining methods |
 | `Iter.lean` | The three-way merge iterator: `drain_eq` |
 | `IterSeek.lean` | `Iter::new`, `from_layers(_detaching)`, `seek` |
-| `CountRows.lean` | `count_in_rows` and `count_pairs_into` |
+| `CountRows.lean` | `count_in_rows` |
 | `Tensor.lean` | One `(src, dst)` pair of a `Tensor`: inline / `MULTI_EDGE` encoding, add and remove batches, the pair invariant |
 | `TensorProofs.lean` | `addBatch_correct`, `removeBatch_correct`, `compoundKey_inv` |
 | `TensorBlocks.lean` | The whole tensor: `me` blocks, widening, multi-pair counting |

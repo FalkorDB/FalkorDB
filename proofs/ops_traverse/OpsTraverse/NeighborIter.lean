@@ -103,38 +103,39 @@ theorem neighbors_spec (ni : NI) (node : Nat) :
     exact this.imp (fun h => by simpa using h)
   · unfold neighbors; simp [hd]
 
--- RUST graph/src/runtime/eval.rs `NeighborIter::new` [PROVEN] NeighborIter.newNI: newNI_spec (iterator set per case, dedup iff more than one iterator), relative to the matrices it reads (Row)
-/-- `NeighborIter::new` (:164): `relTypes` empty reads the adjacency matrix (one forward iterator,
-plus every relationship matrix transposed when undirected); otherwise one structural iterator per
-existing type (plus its transpose when undirected). `typed t` is `none` for a type with no matrix. -/
-def newNI (relTypes : List String) (directed : Bool) (adj : Row) (allT : List Row)
+-- RUST graph/src/runtime/eval.rs `NeighborIter::new` [PROVEN] NeighborIter.newNI: newNI_spec (iterator set per case, dedup iff more than one iterator; untyped undirected = adjacency + adjacency_matrix_t, #3591), untyped_directed_converse, untyped_undirected_symm, relative to the matrices it reads (Row; that adjT is the adjacency's transpose is graph_queries AdjInv.Built_adjT / AdjT_rebuildNodeMs)
+/-- `NeighborIter::new` (eval.rs): `relTypes` empty reads the adjacency matrix (one forward iterator,
+plus the adjacency transpose `adjacency_matrix_t` when undirected); otherwise one structural iterator
+per existing type (plus its transpose when undirected). `typed t` is `none` for a type with no matrix. -/
+def newNI (relTypes : List String) (directed : Bool) (adj : Row) (adjT : Row)
     (typed : String → Option (Row × Row)) : NI :=
   let fb : List Row × List Row :=
-    if relTypes.isEmpty then ([adj], if directed then [] else allT)
+    if relTypes.isEmpty then ([adj], if directed then [] else [adjT])
     else
       let ms := relTypes.filterMap typed
       (ms.map (·.1), if directed then [] else ms.map (·.2))
   ⟨fb.1, fb.2, decide (fb.1.length + fb.2.length > 1)⟩
 
--- RUST graph/src/runtime/eval.rs `NeighborIter::new_reversed` [PROVEN] NeighborIter.newRev: newRev_spec (transposed matrices only, never a backward side)
-/-- `NeighborIter::new_reversed` (:204): the transposed matrices only, as the forward side. -/
-def newRev (relTypes : List String) (allT : List Row) (typed : String → Option (Row × Row)) : NI :=
-  let f : List Row := if relTypes.isEmpty then allT else (relTypes.filterMap typed).map (·.2)
+-- RUST graph/src/runtime/eval.rs `NeighborIter::new_reversed` [PROVEN] NeighborIter.newRev: newRev_spec (transposed matrices only, never a backward side; untyped = the one adjacency_matrix_t iterator, no dedup, #3591)
+/-- `NeighborIter::new_reversed` (eval.rs): the transposed matrices only, as the forward side
+(untyped: `adjacency_matrix_t`). -/
+def newRev (relTypes : List String) (adjT : Row) (typed : String → Option (Row × Row)) : NI :=
+  let f : List Row := if relTypes.isEmpty then [adjT] else (relTypes.filterMap typed).map (·.2)
   ⟨f, [], decide (f.length > 1)⟩
 
 /-- **PROVEN** (`NeighborIter::new`): the iterator set per case, and `dedup` exactly when there is
 more than one iterator. -/
-theorem newNI_spec (rt : List String) (dir : Bool) (adj : Row) (allT : List Row)
+theorem newNI_spec (rt : List String) (dir : Bool) (adj : Row) (adjT : Row)
     (typed : String → Option (Row × Row)) :
-    (rt = [] → dir = true → (newNI rt dir adj allT typed).fwd = [adj] ∧
-        (newNI rt dir adj allT typed).bwd = [] ∧ (newNI rt dir adj allT typed).dedup = false) ∧
-    (rt = [] → dir = false → (newNI rt dir adj allT typed).fwd = [adj] ∧
-        (newNI rt dir adj allT typed).bwd = allT) ∧
-    (rt ≠ [] → (newNI rt dir adj allT typed).fwd = (rt.filterMap typed).map (·.1) ∧
-        (newNI rt dir adj allT typed).bwd =
+    (rt = [] → dir = true → (newNI rt dir adj adjT typed).fwd = [adj] ∧
+        (newNI rt dir adj adjT typed).bwd = [] ∧ (newNI rt dir adj adjT typed).dedup = false) ∧
+    (rt = [] → dir = false → (newNI rt dir adj adjT typed).fwd = [adj] ∧
+        (newNI rt dir adj adjT typed).bwd = [adjT] ∧ (newNI rt dir adj adjT typed).dedup = true) ∧
+    (rt ≠ [] → (newNI rt dir adj adjT typed).fwd = (rt.filterMap typed).map (·.1) ∧
+        (newNI rt dir adj adjT typed).bwd =
           (if dir then [] else (rt.filterMap typed).map (·.2))) ∧
-    ((newNI rt dir adj allT typed).dedup =
-      decide ((newNI rt dir adj allT typed).fwd.length + (newNI rt dir adj allT typed).bwd.length > 1)) := by
+    ((newNI rt dir adj adjT typed).dedup =
+      decide ((newNI rt dir adj adjT typed).fwd.length + (newNI rt dir adj adjT typed).bwd.length > 1)) := by
   refine ⟨fun h1 h2 => ?_, fun h1 h2 => ?_, fun h => ?_, rfl⟩
   · subst h1; subst h2; simp [newNI]
   · subst h1; subst h2; simp [newNI]
@@ -143,14 +144,32 @@ theorem newNI_spec (rt : List String) (dir : Bool) (adj : Row) (allT : List Row)
 
 /-- **PROVEN** (`NeighborIter::new_reversed`): predecessors, from the transposed matrices; never a
 backward side. -/
-theorem newRev_spec (rt : List String) (allT : List Row) (typed : String → Option (Row × Row)) :
-    (newRev rt allT typed).bwd = [] ∧
-    (rt = [] → (newRev rt allT typed).fwd = allT) ∧
-    (rt ≠ [] → (newRev rt allT typed).fwd = (rt.filterMap typed).map (·.2)) ∧
-    (newRev rt allT typed).dedup = decide ((newRev rt allT typed).fwd.length > 1) := by
+theorem newRev_spec (rt : List String) (adjT : Row) (typed : String → Option (Row × Row)) :
+    (newRev rt adjT typed).bwd = [] ∧
+    (rt = [] → (newRev rt adjT typed).fwd = [adjT] ∧ (newRev rt adjT typed).dedup = false) ∧
+    (rt ≠ [] → (newRev rt adjT typed).fwd = (rt.filterMap typed).map (·.2)) ∧
+    (newRev rt adjT typed).dedup = decide ((newRev rt adjT typed).fwd.length > 1) := by
   refine ⟨rfl, fun h => ?_, fun h => ?_, rfl⟩
   · subst h; simp [newRev]
   · have : rt.isEmpty = false := by cases rt <;> simp_all
     simp [newRev, this]
+
+/-- **#3591**: with `adjT` the transpose of `adj` (`adjacency_matrix_t`, graph_queries
+`AdjInv.adjT_mem` / `Built_adjT`), the untyped directed search's backward rows (`new_reversed`) are
+the converse of its forward rows (`new`): `bfs_shortest_path`'s premises `hrv1` / `hrv2`. -/
+theorem untyped_directed_converse (adj adjT : Row) (typed : String → Option (Row × Row))
+    (h : ∀ u v, v ∈ adj u ↔ u ∈ adjT v) (u v : Nat) :
+    v ∈ neighbors (newNI [] true adj adjT typed) u ↔ u ∈ neighbors (newRev [] adjT typed) v := by
+  rw [(neighbors_spec _ u).1 v, (neighbors_spec _ v).1 u]
+  simp [newNI, newRev, h]
+
+/-- …and the untyped undirected search's rows (adjacency plus its transpose) are symmetric. -/
+theorem untyped_undirected_symm (adj adjT : Row) (typed : String → Option (Row × Row))
+    (h : ∀ u v, v ∈ adj u ↔ u ∈ adjT v) (u v : Nat) :
+    v ∈ neighbors (newNI [] false adj adjT typed) u ↔ u ∈ neighbors (newNI [] false adj adjT typed) v := by
+  rw [(neighbors_spec _ u).1 v, (neighbors_spec _ v).1 u]
+  simp only [newNI, List.isEmpty_nil, ite_true, Bool.false_eq_true, ite_false, List.mem_append,
+    List.mem_singleton, exists_eq_or_imp, exists_eq_left, h]
+  exact Or.comm
 
 end OpsTraverse.NeighborIter

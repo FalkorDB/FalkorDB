@@ -8,9 +8,8 @@ import VersionedMatrix.Policy
 | --- | --- |
 | `Delta`        | `struct Delta<T>` (:301): layer, `count`, `tx_nvals`, `fold`, `rows` |
 | `ofLayer`      | `Delta::new` (:347) |
-| `relayer`/`clone` | `relayer` (:375) / `impl Clone` (:331) |
+| `clone` | `impl Clone` (:331): the same layer handle and bookkeeping |
 | `deref`        | `impl Deref` (:339) |
-| `transposed`   | `transposed` (:365) |
 | `newVersion`   | `new_version` (:392) |
 | `count`/`resync` | `count` (:407) / `resync` (:413) |
 | `latch`/`foldDecision`/`folding`/`takeFold` | :421 / :434 / :446 / :456 |
@@ -56,13 +55,11 @@ def Exact (d : Delta α) : Prop := d.count = nvals d.layer
 def ofLayer (m : Mat α) : Delta α :=
   ⟨m, nvals m, 0, false, if nvals m = 0 then .empty else .unknown⟩
 
--- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::relayer` [PROVEN] VMDelta.relayer: relayer_rowsOk
-def relayer (d : Delta α) (l : Mat α) : Delta α := { d with layer := l }
 -- RUST graph/src/graph/graphblas/versioned_matrix.rs `<Delta<T> as Clone>::clone` [PROVEN] VMDelta.clone: clone_eq, clone_rowsOk
-def clone (d : Delta α) : Delta α := relayer d d.layer
+/-- `impl Clone`: the layer cloned, `count`, `tx_nvals`, `fold` and `rows` copied. -/
+def clone (d : Delta α) : Delta α :=
+  ⟨d.layer, d.count, d.tx, d.fold, d.rows⟩
 def deref (d : Delta α) : Mat α := d.layer
--- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::transposed` [PROVEN] VMDelta.transposed: transposed_keys, transposed_bookkeeping, rowsOf_transpose_irrelevant
-def transposed (d : Delta α) : Delta α := { relayer d (transposeM d.layer) with rows := .unknown }
 def newVersion (d : Delta α) (f : Bool) : Delta α := { d with tx := d.count, fold := f }
 -- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::resync` [PROVEN] VMDelta.resync: resync_exact, resync_rowsOk
 def resync (d : Delta α) : Delta α :=
@@ -118,9 +115,6 @@ theorem ofLayer_rowsOk (m : Mat α) : RowsOk (ofLayer m) := by
     simp [nvals] at h; simp [rowsOf, h]; exact sound_empty
   · exact sound_unknown _
 
-theorem rowsOf_transpose_irrelevant (d : Delta α) : RowsOk (transposed d) := sound_unknown _
-theorem relayer_rowsOk {d : Delta α} (h : RowsOk d) {l : Mat α} (hl : ∀ r ∈ rowsOf l, r ∈ rowsOf d.layer) :
-    RowsOk (relayer d l) := sound_sub h hl
 theorem clone_eq (d : Delta α) : clone d = d := rfl
 theorem clone_rowsOk {d : Delta α} (h : RowsOk d) : RowsOk (clone d) := h
 theorem newVersion_rowsOk {d : Delta α} (h : RowsOk d) (f : Bool) : RowsOk (newVersion d f) := h
@@ -243,16 +237,6 @@ theorem removeAll_keys (d : Delta α) (mask : List Pair) (p : Pair) :
     have := List.mem_filter.1 he; exact ⟨List.mem_map_of_mem this.1, by simpa using this.2⟩
   · rintro ⟨h1, h2⟩; obtain ⟨e, he, rfl⟩ := List.mem_map.1 h1
     exact List.mem_map_of_mem (List.mem_filter.2 ⟨he, by simpa using h2⟩)
-theorem transposed_keys (d : Delta α) (i j : Nat) :
-    (i, j) ∈ keys (transposed d).layer ↔ (j, i) ∈ keys d.layer := by
-  simp only [transposed, relayer, transposeM, keys, List.map_map, List.mem_map, Function.comp_def]
-  constructor
-  · rintro ⟨e, he, h⟩; simp only [Prod.mk.injEq] at h; obtain ⟨h1, h2⟩ := h
-    exact ⟨e, he, Prod.ext h2 h1⟩
-  · rintro ⟨e, he, h⟩; exact ⟨e, he, by rw [h]⟩
-theorem transposed_bookkeeping (d : Delta α) :
-    (transposed d).count = d.count ∧ (transposed d).tx = d.tx ∧ (transposed d).fold = d.fold :=
-  ⟨rfl, rfl, rfl⟩
 
 /-! ## Fold latch -/
 
