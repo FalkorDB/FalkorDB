@@ -355,8 +355,9 @@ impl VectorIndexVersion {
         self.own_frozen = 0;
     }
 
-    /// Moves the write onto `head`, a later version of this index, with the same data as the one
-    /// the write began from: `head`'s graphs, and then the write's own.
+    /// Moves the write, whose W is frozen ([`Self::freeze_write`]), onto `head`: a later published
+    /// version of this index, with the same data as the one the write began from. `head`'s graphs,
+    /// and then the write's own.
     pub fn rebase_onto(
         &mut self,
         head: &Self,
@@ -364,7 +365,6 @@ impl VectorIndexVersion {
         let unfolded = head.unfolded.iter().chain(self.frozen_graphs());
         *self = Self {
             unfolded: unfolded.cloned().collect(),
-            open_write: self.open_write.take(),
             own_frozen: self.own_frozen,
             ..head.clone()
         };
