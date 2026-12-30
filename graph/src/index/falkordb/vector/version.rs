@@ -1,15 +1,21 @@
-//! One vector index in one version of the graph: its options, and the graphs a query searches.
+//! One vector index in one version of the graph: its options, the graphs a query searches, and the
+//! KNN query over them.
 
 use std::iter::once;
 use std::sync::Arc;
 
+use arcstr::ArcStr;
 use roaring::RoaringTreemap;
+use thiserror::Error;
 
 use super::build::VectorBatch;
+use super::error::SearchError;
 use super::linker::WriteOptions;
 use super::rounds::main_l_build;
+use super::search::{SearchOptions, search};
 use super::search_graph::VectorSearchGraph;
 use crate::entity_type::EntityType;
+use crate::graph::attribute_store::AttributeStore;
 use crate::graph::graph::Graph;
 use crate::index::falkordb::falkordb_index::{BuildCursor, FalkorDbIndex, IndexKey};
 use crate::index::falkordb::online_build::Workers;
@@ -61,6 +67,20 @@ impl ResolvedVectorOptions {
             ef_runtime: given.ef_runtime.unwrap_or(DEFAULT_EF_RUNTIME),
         }
     }
+}
+
+/// Why a KNN query gets no rows but an error. The text is what the client reads.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum VectorQueryError {
+    #[error("The vector index on '{label}' is under construction")]
+    UnderConstruction { label: ArcStr },
+    #[error("Vector dimension mismatch, expected {expected} but got {got}")]
+    DimensionMismatch { expected: u64, got: usize },
+    /// An element of the query vector is a NaN or infinite.
+    #[error("Query vector contains non-finite values")]
+    NonFiniteQuery,
+    #[error(transparent)]
+    Search(#[from] SearchError),
 }
 
 /// One vector index in one version. A clone shares every graph.
@@ -132,14 +152,52 @@ impl VectorIndexVersion {
             .sum()
     }
 
-    /// How many graphs a query searches: main, even an empty one, and every other graph that has
-    /// an entry.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4322"))]
-    pub fn graph_count(&self) -> usize {
-        1 + self
-            .graphs_not_in_main()
+    /// The graphs a query searches, newest first: every other graph that has an entry, then main,
+    /// even an empty one.
+    fn searched_graphs(&self) -> impl Iterator<Item = &Arc<VectorSearchGraph>> {
+        self.graphs_not_in_main()
+            .rev()
             .filter(|graph| graph.entry_count() > 0)
-            .count()
+            .chain(once(&self.main))
+    }
+
+    #[cfg(test)]
+    pub fn graph_count(&self) -> usize {
+        self.searched_graphs().count()
+    }
+
+    /// The rows of a KNN from `query`: at most `k` ids with their scores, in the order [`search`]
+    /// gives them. A malformed `query` is refused first, whatever the index holds.
+    ///
+    /// The index is on `attribute`. `attributes` and `entity_count`, the number of nodes or
+    /// relationships, are those of the version the index is in.
+    pub fn query(
+        &self,
+        attributes: &AttributeStore,
+        attribute: u16,
+        entity_count: u64,
+        query: &[f32],
+        k: usize,
+    ) -> Result<Vec<(u64, f64)>, VectorQueryError> {
+        let (expected, got) = (self.options.dimension, query.len());
+        if got as u64 != expected {
+            return Err(VectorQueryError::DimensionMismatch { expected, got });
+        }
+        if !query.iter().all(|x| x.is_finite()) {
+            return Err(VectorQueryError::NonFiniteQuery);
+        }
+        let k = usize::try_from(entity_count).map_or(k, |most| k.min(most));
+        let options = SearchOptions {
+            metric: self.options.metric,
+            dimension: got,
+            attribute,
+            ef_runtime: match self.options.ef_runtime {
+                0 => DEFAULT_EF_RUNTIME,
+                given => given,
+            },
+        };
+        let graphs: Vec<_> = self.searched_graphs().map(Arc::as_ref).collect();
+        Ok(search(&graphs, attributes, options, query, k)?)
     }
 
     #[cfg(test)]
@@ -270,7 +328,125 @@ impl VersionedIndex for VectorIndexVersion {
 mod tests {
     use super::super::error::TestResult;
     use super::*;
-    use crate::graph::shared_vector::counting_allocator;
+    use crate::graph::shared_vector::{SharedVector, counting_allocator};
+    use crate::runtime::value::Value;
+    use crate::runtime::vec_distance;
+
+    const ATTRIBUTE: u16 = 3;
+
+    /// An index on [`ATTRIBUTE`] of dimension 2.
+    fn index_of(
+        metric: &str,
+        ef_runtime: Option<usize>,
+    ) -> VectorIndexVersion {
+        VectorIndexVersion::new(&VectorIndexOptions {
+            dimension: 2,
+            similarity_function: Some(metric.to_owned()),
+            ef_runtime,
+            ..VectorIndexOptions::default()
+        })
+    }
+
+    /// A store in which each id is the position of its vector.
+    fn store(vectors: &[[f32; 2]]) -> AttributeStore {
+        let value = |vector: &[f32; 2]| Value::VecF32(SharedVector::new(vector));
+        let rows = (0..)
+            .zip(vectors)
+            .map(|(id, vector)| (id, vec![(ATTRIBUTE, value(vector))]))
+            .collect();
+        let mut store = AttributeStore::new();
+        store.insert_attrs(&rows).unwrap();
+        store
+    }
+
+    /// `ids` as records, each linked to the one before it and the one after it, entered by the first.
+    fn chain(
+        ids: &[u64],
+        tombstones: &[u64],
+    ) -> TestResult<Arc<VectorSearchGraph>> {
+        let mut graph = VectorSearchGraph::new(4);
+        for (at, &id) in ids.iter().enumerate() {
+            let neighbours = [at.checked_sub(1), Some(at + 1)].into_iter().flatten();
+            let links: Vec<u64> = neighbours.filter_map(|at| ids.get(at).copied()).collect();
+            graph.insert_record(id, &links)?;
+        }
+        graph.set_entry_point(ids[0])?;
+        for &id in tombstones {
+            graph.insert_tombstone(id);
+        }
+        Ok(Arc::new(graph))
+    }
+
+    /// L2: the dimension is checked before the elements, and both before the entity count cuts `k`,
+    /// here to 0. The texts are what a client reads.
+    #[test]
+    fn a_malformed_query_is_refused_by_its_dimension_then_its_elements() {
+        let index = index_of("euclidean", None);
+        let query = |query: &[f32]| {
+            let rows = index.query(&AttributeStore::new(), ATTRIBUTE, 0, query, 5);
+            rows.map_err(|error| error.to_string())
+        };
+        for malformed in [&[1.0; 3][..], &[f32::NAN; 3], &[f32::INFINITY]] {
+            let got = malformed.len();
+            let refused = format!("Vector dimension mismatch, expected 2 but got {got}");
+            assert_eq!(query(malformed), Err(refused));
+        }
+        for element in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let refused = Err("Query vector contains non-finite values".to_owned());
+            assert_eq!(query(&[1.0, element]), refused);
+            assert_eq!(query(&[element, 1.0]), refused);
+        }
+        assert_eq!(query(&[1.0, f32::MAX]), Ok(vec![]));
+    }
+
+    /// L2: the rows are those of an exact search over the ids the index holds, whichever of its
+    /// graphs holds them, and each score is `vec_distance`'s, bit for bit.
+    #[test]
+    fn a_query_searches_every_graph_and_scores_by_vec_distance() -> TestResult {
+        let vectors: Vec<[f32; 2]> = (0..12u8)
+            .map(|id| [f32::from(id % 4) + 0.1, f32::from(id / 4) - 0.7])
+            .collect();
+        let store = store(&vectors);
+        // No two live ids are nearly as far from here by any metric, so the search's kernels and
+        // `vec_distance` rank them alike on every CPU.
+        let from = [1.35, 0.25];
+        for metric in ["euclidean", "cosine", "ip"] {
+            let mut index = index_of(metric, None);
+            index.main = chain(&[0, 1, 2, 3, 4, 5], &[])?;
+            // Newer graphs delete 1 and 7, and write 3 and 6 again. No two dead ids are neighbours
+            // in main: a search crosses one.
+            index.sealed = Arc::new([chain(&[6, 7], &[1])?, chain(&[3, 8], &[])?]);
+            index.open = Some(chain(&[9, 6], &[7])?);
+            index.unfolded = Arc::new([chain(&[10], &[])?, chain(&[11], &[])?]);
+            let score = |vector| vec_distance::distance(Some(metric), &from, vector).unwrap();
+            let mut exact: Vec<(u64, f64)> = [0, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+                .map(|id| (id as u64, score(&vectors[id])))
+                .to_vec();
+            exact.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+            for k in [1, 4, 10, usize::MAX] {
+                let rows = index.query(&store, ATTRIBUTE, 12, &from, k)?;
+                assert_eq!(rows, exact[..k.min(10)], "{metric}, k {k}");
+            }
+            // No more rows than there are entities.
+            let rows = index.query(&store, ATTRIBUTE, 3, &from, usize::MAX)?;
+            assert_eq!(rows, exact[..3]);
+        }
+        Ok(())
+    }
+
+    /// An efRuntime of 0 is the default: a search that keeps one candidate stops at 0, as 1 is
+    /// farther, and one that keeps 10 goes on to 2.
+    #[test]
+    fn an_ef_runtime_of_0_searches_as_the_default_does() -> TestResult {
+        let store = store(&[[5.0, 0.0], [6.0, 0.0], [1.0, 0.0]]);
+        for (ef_runtime, nearest) in [(Some(1), 0), (Some(0), 2), (None, 2)] {
+            let mut index = index_of("euclidean", ef_runtime);
+            index.main = chain(&[0, 1, 2], &[])?;
+            let rows = index.query(&store, ATTRIBUTE, 3, &[0.0, 0.0], 1)?;
+            assert_eq!(rows[0].0, nearest, "{ef_runtime:?}");
+        }
+        Ok(())
+    }
 
     /// A graph with these records and tombstones.
     fn graph(

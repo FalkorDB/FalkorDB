@@ -2,7 +2,7 @@ from common import *
 from rdb_payload import (GraphValue, crc64, module_type_id, rdb_len, rdb_len_bytes,
                          rdb_module_values, reframe, T_ARRAY, T_INT64, T_INTERN_STRING,
                          T_NULL, T_STRING, T_VECTOR_F32)
-from index_utils import create_node_range_index, create_node_vector_index
+from index_utils import create_node_range_index, create_node_vector_index, wait_for_indices_to_sync
 from constraint_utils import create_mandatory_node_constraint, create_unique_node_constraint
 from infra.env import uses_existing_service
 import os
@@ -748,6 +748,7 @@ class testRestoreCorrupt():
         options = x.query("CALL db.indexes() YIELD options RETURN options").result_set[0][0]["v"]
         assert options["efConstruction"] == 1099511627776
         assert options["efRuntime"] == 1099511627776
+        wait_for_indices_to_sync(x)
         res = x.query("CALL db.idx.vector.queryNodes('V', 'v', 1, vecf32([1.0, 2.0])) "
                       "YIELD node RETURN node.v")
         assert len(res.result_set) == 1

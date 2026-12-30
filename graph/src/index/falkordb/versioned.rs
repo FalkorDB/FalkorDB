@@ -25,11 +25,11 @@ use super::vector::version::VectorIndexVersion;
 /// An index is filled by indexer batches. A batch reads the next entities from the cursor at the
 /// values they hold *then* ([`VersionedIndex::indexer_read`]), adds them, and moves the cursor past
 /// them ([`IndexEntry::indexer_apply`]). The batch that reaches the end flips the index
-/// [`Ready`](Self::Ready). While [`Building`](Self::Building), a read the index would serve is
-/// answered with a [`ScanFilter`](super::falkordb_index::ScanFilter) and the read path scans
-/// instead. `CREATE INDEX` leaves its index `Building` for the background builder
-/// ([`online_build`](super::online_build)); an RDB load fills a column in one batch over every
-/// entity, so it is `Ready` once the graph is loaded.
+/// [`Ready`](Self::Ready). While [`Building`](Self::Building), no read is served from the index: a
+/// Range column answers with a [`ScanFilter`](super::falkordb_index::ScanFilter) and the read path
+/// scans instead, and a KNN query is refused. `CREATE INDEX` leaves its index `Building` for the
+/// background builder ([`online_build`](super::online_build)); an RDB load fills a column in one
+/// batch over every entity, so it is `Ready` once the graph is loaded.
 ///
 /// A vector index keeps the batches' vectors in a graph of their own, main, and writers' in newer
 /// graphs, whose entry for an entity decides over main's. So a batch and a writer change different
@@ -52,7 +52,7 @@ use super::vector::version::VectorIndexVersion;
 /// index keeps none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BuildState<C> {
-    /// Some entities are not indexed yet — reads scan instead.
+    /// Some entities are not indexed yet, so no read is served from the index.
     Building {
         /// Where the next indexer batch resumes.
         next: C,

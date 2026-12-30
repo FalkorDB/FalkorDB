@@ -51,7 +51,6 @@ pub struct SearchOptions {
 /// # Errors
 /// If `query` is not `options.dimension` floats long, or an id found has no score: every vector read
 /// is as long as `query`, so each has one.
-#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4322"))]
 pub fn search(
     graphs: &[&VectorSearchGraph],
     attributes: &AttributeStore,

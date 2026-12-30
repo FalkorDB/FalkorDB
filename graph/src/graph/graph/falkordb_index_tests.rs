@@ -16,6 +16,8 @@ use crate::index::falkordb::online_build::{
 use crate::index::falkordb::vector::error::TestResult;
 use crate::index::falkordb::vector::search_graph::VectorSearchGraph;
 use crate::index::falkordb::vector::version::VectorIndexVersion;
+#[cfg(feature = "vector-index")]
+use crate::index::falkordb::versioned::IndexEntry;
 use crate::index::falkordb::versioned::{
     BuildState, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch, REFRESH_COST,
     VersionedIndex,
@@ -31,12 +33,16 @@ use crate::runtime::functions::init_functions;
 use crate::runtime::orderset::OrderSet;
 use crate::runtime::runtime::Runtime;
 use crate::runtime::value::Value;
+#[cfg(feature = "vector-index")]
+use crate::runtime::vec_distance;
 use arcstr::ArcStr;
 use orx_tree::{Dfs, NodeRef};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
+#[cfg(feature = "vector-index")]
+use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -5487,6 +5493,314 @@ mod staged_vectors {
         let created = set_edge(&mut g, 0, vec![(V, vector(&[-0.0, 0.0]))]);
         assert_eq!(created, "KNOWS [0]");
     }
+}
+
+// --- KNN over the native vector index ---
+
+/// A vector index's entity kind, label or relationship type, and attribute.
+#[cfg(feature = "vector-index")]
+type VectorName = (EntityType, IndexKey);
+
+/// CREATE VECTOR INDEX on `name`: dimension 2, euclidean, M 8.
+#[cfg(feature = "vector-index")]
+fn create_vector_index_on(
+    g: &mut Graph,
+    (entity, (label, attr)): &VectorName,
+    ef_runtime: Option<usize>,
+) {
+    let options = IndexOptions::Vector(VectorIndexOptions {
+        dimension: 2,
+        m: Some(8),
+        ef_runtime,
+        ..VectorIndexOptions::default()
+    });
+    let attrs = vec![attr.clone()];
+    g.create_index(&IndexType::Vector, entity, label, &attrs, Some(options))
+        .unwrap();
+}
+
+#[cfg(feature = "vector-index")]
+fn drop_vector_index_on(
+    g: &mut Graph,
+    (entity, (label, attr)): &VectorName,
+) {
+    g.drop_index(
+        &IndexType::Vector,
+        entity,
+        label,
+        std::slice::from_ref(attr),
+    )
+    .unwrap();
+}
+
+/// One batch of the build of the index on `name`: at most `budget` of the entities left, all of them
+/// and the build's end for [`usize::MAX`].
+#[cfg(feature = "vector-index")]
+fn build_vector_index(
+    g: &mut Graph,
+    (entity, key): &VectorName,
+    budget: usize,
+) {
+    let batch = g.indexer_prepare(&IndexId::Vector(*entity, key.clone()), budget);
+    assert!(batch.is_some(), "{key:?} was not building");
+}
+
+/// The nodes of `name`'s label, or the relationships of its type.
+#[cfg(feature = "vector-index")]
+fn entity_ids(
+    g: &Graph,
+    (entity, (label, _)): &VectorName,
+) -> Vec<u64> {
+    match entity {
+        EntityType::Node => {
+            let nodes = g.get_label_matrix(label).unwrap();
+            nodes.iter(0, u64::MAX).map(|(id, _)| id).collect()
+        }
+        EntityType::Relationship => {
+            let edges = g.get_relationship_matrix(label).unwrap();
+            edges
+                .iter(0, u64::MAX, false)
+                .map(|(_, _, id)| id)
+                .collect()
+        }
+    }
+}
+
+/// `db.idx.vector.queryNodes` or `queryRelationships`: the rows' ids and scores. Each
+/// relationship's row must have the endpoints the type's matrix has for it.
+#[cfg(feature = "vector-index")]
+fn knn(
+    g: &Graph,
+    (entity, (label, attr)): &VectorName,
+    query: &[f32],
+    k: usize,
+) -> Result<Vec<(u64, f64)>, String> {
+    let query = SharedVector::new(query);
+    Ok(match entity {
+        EntityType::Node => {
+            let rows = g.vector_query_nodes(label, attr, query, k)?;
+            rows.map(|(id, score)| (id.0, score)).collect()
+        }
+        EntityType::Relationship => {
+            let rows = g.vector_query_edges(label, attr, query, k)?;
+            let edges = g.get_relationship_matrix(label);
+            let edges: FxHashSet<_> = edges
+                .into_iter()
+                .flat_map(|edges| edges.iter(0, u64::MAX, false))
+                .collect();
+            rows.map(|(src, dst, id, score)| {
+                assert!(edges.contains(&(src.0, dst.0, id.0)));
+                (id.0, score)
+            })
+            .collect()
+        }
+    })
+}
+
+/// Every row of a KNN on `name`, by an exact search of `g`'s own entities and vectors.
+#[cfg(feature = "vector-index")]
+fn exact_knn(
+    g: &Graph,
+    name: &VectorName,
+    query: &[f32],
+) -> Vec<(u64, f64)> {
+    let vector = |id| match name.0 {
+        EntityType::Node => g.get_node_attribute(NodeId(id), &name.1.1),
+        EntityType::Relationship => g.get_relationship_attribute(RelationshipId(id), &name.1.1),
+    };
+    let mut rows: Vec<(u64, f64)> = entity_ids(g, name)
+        .into_iter()
+        .filter_map(|id| match vector(id)? {
+            Value::VecF32(vector) => Some((id, vec_distance::euclidean(query, &vector)?)),
+            _ => None,
+        })
+        .collect();
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    rows
+}
+
+/// A point of a grid 20 wide, no two of them equal and many as far from a third, moved by `by`.
+#[cfg(feature = "vector-index")]
+fn grid_vector(
+    at: usize,
+    by: f32,
+) -> Value {
+    let [x, y] = [at % 20, at / 20].map(|x| x as f32 + by);
+    Value::VecF32(SharedVector::new(&[x, y]))
+}
+
+/// `people` people and `knows` relationships of `:KNOWS`, one after another around the ring of the
+/// people, all with a [`grid_vector`] as `embedding`; and the names of the two vector indexes there
+/// can be on them.
+#[cfg(feature = "vector-index")]
+fn people_on_a_grid(
+    people: usize,
+    knows: usize,
+) -> (Graph, Vec<u64>, [VectorName; 2]) {
+    let attr = ArcStr::from("embedding");
+    let ty = ArcStr::from("KNOWS");
+    let (mut g, person, ids) = people_with(&ArcStr::from("age"), &vec![30; people]);
+    let around =
+        |from| -> Vec<u64> { ids.iter().copied().cycle().skip(from).take(knows).collect() };
+    let edges = add_edges(&mut g, &ty, &attr, &around(0), &around(1), 0);
+    for (at, &id) in ids.iter().enumerate() {
+        set_attr(&mut g, id, &attr, grid_vector(at, 0.0));
+    }
+    for (at, &edge) in edges.iter().rev().enumerate() {
+        set_edge_attr(&mut g, edge, &attr, grid_vector(at, 0.0));
+    }
+    let nodes = (EntityType::Node, (person, attr.clone()));
+    let relationships = (EntityType::Relationship, (ty, attr));
+    (g, ids, [nodes, relationships])
+}
+
+/// L2, L3 and Constraint 16 on a built index of one graph: min(k, n) rows, every one of them exact
+/// search's when nothing limits the list, equal scores by id. `k` is limited by the number of the
+/// index's own kind of entity, more than the other kind's or fewer.
+#[cfg(feature = "vector-index")]
+#[test]
+fn a_knn_on_a_built_index_returns_exact_searchs_rows() {
+    for counts in [[300, 120], [120, 300]] {
+        let (mut g, _, names) = people_on_a_grid(counts[0], counts[1]);
+        for (name, count) in names.iter().zip(counts) {
+            for ef_runtime in [None, Some(300)] {
+                create_vector_index_on(&mut g, name, ef_runtime);
+                build_vector_index(&mut g, name, usize::MAX);
+                for query in [[3.0, 4.0], [9.5, 7.5], [-20.0, 1.0]] {
+                    let exact = exact_knn(&g, name, &query);
+                    assert_eq!(exact.len(), count);
+                    for k in [1, 7, 60, count - 1, count, count + 1, usize::MAX] {
+                        let rows = knn(&g, name, &query, k).unwrap();
+                        assert_eq!(rows.len(), k.min(count));
+                        if k >= count || ef_runtime.is_some() {
+                            assert_eq!(rows, exact[..k.min(count)], "k {k}");
+                        }
+                    }
+                }
+                drop_vector_index_on(&mut g, name);
+            }
+        }
+    }
+}
+
+/// Constraint 13: no rows, and no error whatever the query vector, after DROP, nor on a label, a
+/// type or an attribute that never had a vector index.
+#[cfg(feature = "vector-index")]
+#[test]
+fn a_knn_without_an_index_has_no_rows() {
+    let (mut g, _, names) = people_on_a_grid(20, 20);
+    for name in &names {
+        create_vector_index_on(&mut g, name, None);
+        build_vector_index(&mut g, name, usize::MAX);
+        let (entity, (label, attr)) = name.clone();
+        let elsewhere = [
+            (entity, (label.clone(), ArcStr::from("age"))),
+            (entity, (label, ArcStr::from("nowhere"))),
+            (entity, (ArcStr::from("Nobody"), attr)),
+        ];
+        assert_eq!(knn(&g, name, &[1.0, 1.0], 5).unwrap().len(), 5);
+        drop_vector_index_on(&mut g, name);
+        for name in elsewhere.iter().chain([name]) {
+            for query in [&[1.0, 1.0][..], &[1.0], &[f32::NAN, 1.0]] {
+                assert_eq!(knn(&g, name, query, 5), Ok(vec![]), "{name:?}");
+            }
+        }
+    }
+}
+
+/// L2's order: "under construction" comes before the query vector's dimension, and that before its
+/// elements. L5: only the index that builds is refused, not another on its label.
+#[cfg(feature = "vector-index")]
+#[test]
+fn knn_checks_run_in_order_on_the_index_queried() {
+    let (mut g, _, names) = people_on_a_grid(30, 30);
+    for name in &names {
+        let (entity, (label, _)) = name;
+        create_vector_index_on(&mut g, name, None);
+        let refused = format!("The vector index on '{label}' is under construction");
+        // The second time, main has the vectors of a first batch.
+        for _ in 0..2 {
+            for query in [&[1.0, 1.0][..], &[1.0], &[f32::NAN, 1.0]] {
+                assert_eq!(knn(&g, name, query, 3), Err(refused.clone()));
+            }
+            build_vector_index(&mut g, name, 10);
+        }
+        build_vector_index(&mut g, name, usize::MAX);
+
+        let other = (*entity, (label.clone(), ArcStr::from("picture")));
+        create_vector_index_on(&mut g, &other, None);
+        assert_eq!(knn(&g, &other, &[1.0, 1.0], 3), Err(refused));
+        assert_eq!(knn(&g, name, &[1.0, 1.0], 3).unwrap().len(), 3);
+        let wrong_dimension = "Vector dimension mismatch, expected 2 but got 1";
+        assert_eq!(knn(&g, name, &[f32::NAN], 3), Err(wrong_dimension.into()));
+        let non_finite = "Query vector contains non-finite values";
+        assert_eq!(knn(&g, name, &[1.0, f32::NAN], 3), Err(non_finite.into()));
+    }
+}
+
+/// Constraint 2: a query reads the one version it was given, while a writer moves every vector,
+/// drops the index, creates it again and publishes its build. Each version's rows are those of an
+/// exact search of that version, however late they are asked for.
+#[cfg(feature = "vector-index")]
+#[test]
+fn a_knn_reads_one_version_while_a_writer_publishes_others() {
+    const QUERY: [f32; 2] = [4.0, 1.0];
+    /// Says that the writer has ended, however it does.
+    struct Written<'a>(&'a AtomicBool);
+    impl Drop for Written<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let (g, ids, [name, _]) = people_on_a_grid(100, 0);
+    let mvcc = MvccGraph::from_graph(g);
+    // How often a reader got rows, no rows (no index), and "under construction".
+    let seen = [const { AtomicUsize::new(0) }; 3];
+    let seen_all = || seen.iter().all(|seen| seen.load(Ordering::Relaxed) >= 20);
+    let written = AtomicBool::new(false);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    thread::scope(|scope| {
+        let readers = [(); 2].map(|()| {
+            scope.spawn(|| {
+                while !written.load(Ordering::Acquire) {
+                    let version = mvcc.read();
+                    let rows = knn(&version, &name, &QUERY, usize::MAX);
+                    let index = VectorIndexVersion::entry(&version.falkordb_index, &name);
+                    let (kind, expected) = match index.map(IndexEntry::is_building) {
+                        Some(false) => (0, Ok(exact_knn(&version, &name, &QUERY))),
+                        None => (1, Ok(vec![])),
+                        Some(true) => {
+                            let refused = "The vector index on 'Person' is under construction";
+                            (2, Err(refused.to_owned()))
+                        }
+                    };
+                    assert_eq!(rows, expected);
+                    thread::yield_now();
+                    assert_eq!(knn(&version, &name, &QUERY, usize::MAX), expected);
+                    seen[kind].fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        });
+        // Stops the readers also when the writer panics: the scope would wait for them forever.
+        let _written = Written(&written);
+        // A reader finishes early only by failing.
+        let reading = || !readers.iter().any(thread::ScopedJoinHandle::is_finished);
+        let mut moved = 0.0;
+        while !seen_all() && reading() && Instant::now() < deadline {
+            commit_write(&mvcc, |g| create_vector_index_on(g, &name, None));
+            commit_write(&mvcc, |g| build_vector_index(g, &name, usize::MAX));
+            for _ in 0..3 {
+                moved += 1.0;
+                commit_write(&mvcc, |g| {
+                    for (at, &id) in ids.iter().enumerate() {
+                        set_attr(g, id, &name.1.1, grid_vector(at, moved));
+                    }
+                });
+            }
+            commit_write(&mvcc, |g| drop_vector_index_on(g, &name));
+        }
+    });
+    assert!(seen_all(), "the readers did not see every state: {seen:?}");
 }
 
 // --- List values: the array tree ---
