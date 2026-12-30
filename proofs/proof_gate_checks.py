@@ -321,58 +321,54 @@ for f in git('diff', '--cached', '--name-only', '--no-renames', '--diff-filter=A
 with open(added_path, 'w') as out:
     json.dump(sorted(set(added_thms)), out)
 
-# COVERAGE.tsv: no existing function may lose its row or move to a worse bucket
-# (a function counts no better than its worst row). A row that claims more
-# coverage than before (a new row above NOT COVERED, or a better bucket) is held
-# too: its Lean names are free text, so nothing here checks they prove that
-# function.
+# Coverage rows (the `-- RUST` comments, see coverage.sh): no existing function may
+# lose its row or move to a worse bucket (a function counts no better than its
+# worst row). A row that claims more coverage than before (a new row above NOT
+# COVERED, or a better bucket) is held too: its Lean names are free text, so
+# nothing here checks they prove that function.
 RANK = {b: i for i, b in enumerate(['PROVEN', 'CONDITIONAL', 'AXIOMATISED', 'MODELLED', 'NOT COVERED', 'TEST-ONLY'])}
 # coverage.sh's bucket aliases: a row it counts in a bucket must rank here as that bucket.
 ALIASES = {'AXIOMATIZED': 'AXIOMATISED', 'MODELED': 'MODELLED', 'NOT_COVERED': 'NOT COVERED',
            'NOTCOVERED': 'NOT COVERED', 'UNCOVERED': 'NOT COVERED', 'TEST_ONLY': 'TEST-ONLY',
            'TESTONLY': 'TEST-ONLY', 'COND': 'CONDITIONAL'}
+# The same pattern as coverage.sh's ROW_PARTS: a row it counts must not go unseen here.
+ROW_PARTS = re.compile(r'^\s*-- RUST (\S+\.rs) `([^`]+)` \[([^\]]*)\]\s*(.*?)\s*$')
 
-def bucket(cols):
-    b = cols[3].strip().upper()
+def bucket(b, text):
+    b = b.strip().upper()
     b = ALIASES.get(b.replace(' ', '_'), ALIASES.get(b, b))
-    if b == 'NOT COVERED' and len(cols) > 4 and cols[4].strip().upper().startswith('TEST-ONLY'):
-        b = 'TEST-ONLY'
-    return b
+    return 'TEST-ONLY' if b == 'NOT COVERED' and text.upper().startswith('TEST-ONLY') else b
 
-def worst(text):
-    # Read rows as coverage.sh does: a header anywhere (or none), '#' comments,
-    # buckets in any case or alias. Skipping only the first line would let a
-    # row put above the header count in coverage.sh yet go unseen here.
+def worst(texts):
     out = {}
-    for line in text.splitlines():
-        cols = line.split('\t')
-        if len(cols) < 4 or cols[0].strip().lower() == 'file' or not cols[0].strip() or line.startswith('#'):
-            continue
-        key, rank = (cols[0], cols[1]), RANK.get(bucket(cols), len(RANK))
-        out[key] = max(out.get(key, rank), rank)
+    for text in texts:
+        for line in text.split('\n'):
+            if m := ROW_PARTS.match(line):
+                key, rank = (m[1], m[2]), RANK.get(bucket(m[3], m[4]), len(RANK))
+                out[key] = max(out.get(key, rank), rank)
     return out
 
 impact = read_json(impact_path)
-gone_ok = {(r.get('file'), r.get('fn')) for r in impact.get('removed', []) if isinstance(r, dict)}
+gone_ok = {(r.get('file'), row.get('row')) for r in impact.get('removed', []) if isinstance(r, dict)
+           for row in r.get('rows', []) if isinstance(row, dict)}
 
-def bare(key):
-    # pr_impact.load_rows()'s name: `Lexer::set_pos` -> `set_pos`, `f/Arm` -> `f`.
-    name = key[1].strip().split('/')[0].split('::')[-1].split('.')[-1].split('(')[0].strip()
-    return (key[0].strip().lstrip('./'), name)
-
-# A: an added COVERAGE.tsv starts from no rows, so its claims are held too.
-for f in git('diff', '--cached', '--name-only', '--no-renames', '--diff-filter=AMD', '--', 'proofs/*/COVERAGE.tsv').split():
-    old, new = worst(git('show', f'{base}:{f}')), worst(git('show', f':{f}'))
-    names = {v: k for k, v in RANK.items()}
+# Rows are compared per project, so moving one between its files changes nothing.
+by_project = {}
+for f in git('diff', '--cached', '--name-only', '--no-renames', '--diff-filter=AMD', '--', 'proofs/*.lean').split():
+    by_project.setdefault('/'.join(f.split('/')[:2]), []).append(f)
+names = {v: k for k, v in RANK.items()}
+for project, files in sorted(by_project.items()):
+    old = worst(git('show', f'{base}:{f}') for f in files)
+    new = worst(git('show', f':{f}') for f in files)
     for key, rank in old.items():
-        if key not in new and bare(key) not in gone_ok:
-            held.append(f'- `{f}` `{key[0]}` `{key[1]}`: coverage row removed')
+        if key not in new and key not in gone_ok:
+            held.append(f'- `{project}` `{key[0]}` `{key[1]}`: coverage row removed')
         elif key in new and new[key] > rank:
-            held.append(f'- `{f}` `{key[0]}` `{key[1]}`: coverage {names.get(rank, "?")} → {names.get(new[key], "unknown bucket")}')
+            held.append(f'- `{project}` `{key[0]}` `{key[1]}`: coverage {names.get(rank, "?")} → {names.get(new[key], "unknown bucket")}')
     for key, rank in new.items():
         was = old.get(key, RANK['NOT COVERED'])
         if rank < was:
-            held.append(f'- `{f}` `{key[0]}` `{key[1]}`: claims {names.get(rank)} (was {names.get(old[key]) if key in old else "no row"}); check its Lean names prove it')
+            held.append(f'- `{project}` `{key[0]}` `{key[1]}`: claims {names.get(rank)} (was {names.get(old[key]) if key in old else "no row"}); check its Lean names prove it')
 if held:
     print('Held for review: an existing theorem statement, the context above one, or a coverage row changed:')
     print('\n'.join(held))

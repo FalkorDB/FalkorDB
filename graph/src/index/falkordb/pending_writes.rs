@@ -9,27 +9,28 @@
 //! the buffer, `GRAPH.BULK` after each token. One application per unit instead of one per write
 //! call.
 
+use arcstr::ArcStr;
+use roaring::RoaringTreemap;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::{entity_type::EntityType, runtime::value::Value};
 
-use super::encode::KeyKind;
+use super::encode::{ColumnKey, KeyKind};
 use super::falkordb_index::{FalkorDbIndex, IndexKey};
-use super::numeric::EncodedTuples;
+use super::tuples::EncodedTuples;
 
 /// Per column, its staged changes in the order they were made.
 pub(crate) type ColumnWrites = HashMap<IndexKey, Vec<IndexWrite>>;
 
-/// One staged change to one column: an encoded `(key, id)` tuple going in or coming out of the
-/// column's tree for `kind`.
+/// One staged change to one column: the tuple `(key, id)` going in or coming out of the column's
+/// tree for `kind`.
 ///
 /// `kind` is part of the tuple's identity. A scalar `1` and a list element `1` on the same entity
 /// are different tuples in different trees, so a value that changes kind within one unit of work
 /// stages a remove from one tree and an add to the other, and neither may cancel the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IndexWrite {
-    pub(crate) key: u64,
+    pub(crate) key: ColumnKey,
     pub(crate) id: u64,
     pub(crate) kind: KeyKind,
     pub(crate) add: bool,
@@ -41,22 +42,37 @@ pub(crate) struct IndexWrite {
 pub struct IndexChanges {
     entity: EntityType,
     changes: Vec<(IndexKey, IndexWrite)>,
+    /// Per vector index, the entities whose vector the write changes ([`Self::vector_changed`]).
+    vectors: HashMap<IndexKey, RoaringTreemap>,
 }
 
 impl IndexChanges {
     /// No changes yet, for one entity kind. Allocates nothing.
     #[must_use]
-    pub const fn new(entity: EntityType) -> Self {
+    pub fn new(entity: EntityType) -> Self {
         Self {
             entity,
             changes: Vec::new(),
+            vectors: HashMap::new(),
         }
     }
 
     /// Whether the write changes nothing in the index.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.vectors.is_empty()
+    }
+
+    /// The vector that entity `id` has for vector index `key` changes: it gets one, loses it, or
+    /// has another. Only the id is kept, in a set: #4324, which applies the changes, reads what the
+    /// entity has then, so neither their order nor their number matters.
+    #[cfg(feature = "vector-index")]
+    pub(crate) fn vector_changed(
+        &mut self,
+        key: IndexKey,
+        id: u64,
+    ) {
+        self.vectors.entry(key).or_default().insert(id);
     }
 
     /// `(value, id)` comes out of column `(label, attr)`, if `index` has that column and the
@@ -64,8 +80,8 @@ impl IndexChanges {
     pub(crate) fn remove(
         &mut self,
         index: &FalkorDbIndex,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         value: &Value,
         id: u64,
     ) {
@@ -77,25 +93,28 @@ impl IndexChanges {
     pub(crate) fn add(
         &mut self,
         index: &FalkorDbIndex,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         value: &Value,
         id: u64,
     ) {
         self.push(index, label, attr, value, id, true);
     }
 
-    /// Encoded now, so a change holds 18 bytes of payload and no `Value`. A list value stages one
-    /// change per numeric element, each into the column's array tree.
+    /// Encoded now, so a change holds its key and no `Value`: a number's encoding or the string
+    /// itself. A list value stages one change per indexed element (a number or a string), each
+    /// into the column's array tree.
     fn push(
         &mut self,
         index: &FalkorDbIndex,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         value: &Value,
         id: u64,
         add: bool,
     ) {
+        #[cfg(feature = "vector-index")]
+        self.push_vector(index, label, attr, value, id);
         let changes = &mut self.changes;
         index.for_each_stored_key(self.entity, label, attr, value, |kind, key| {
             changes.push((
@@ -103,6 +122,26 @@ impl IndexChanges {
                 IndexWrite { key, id, kind, add },
             ));
         });
+    }
+
+    /// [`push`](Self::push) for a vector index: `id` is staged if `(label, attr)` has one and
+    /// `value` is a vector. Any vector counts, whether or not the index can hold it: applying the
+    /// changes checks that.
+    #[cfg(feature = "vector-index")]
+    fn push_vector(
+        &mut self,
+        index: &FalkorDbIndex,
+        label: &ArcStr,
+        attr: &ArcStr,
+        value: &Value,
+        id: u64,
+    ) {
+        if matches!(value, Value::VecF32(_)) {
+            let name = (self.entity, (label.clone(), attr.clone()));
+            if index.vector_indexes.contains_key(&name) {
+                self.vector_changed(name.1, id);
+            }
+        }
     }
 }
 
@@ -118,17 +157,24 @@ impl IndexChanges {
 pub struct PendingIndexWrites {
     nodes: ColumnWrites,
     edges: ColumnWrites,
+    /// Per vector index, the entities whose vector changed ([`IndexChanges::vector_changed`]).
+    /// Always empty without the `vector-index` feature.
+    ///
+    /// The map's order is random, and no result may depend on it (Constraint 18 of #4030). None
+    /// does while each index takes its own ids alone, in the set's ascending order.
+    pub(crate) vectors: HashMap<(EntityType, IndexKey), RoaringTreemap>,
 }
 
 impl PendingIndexWrites {
     /// Whether nothing is staged.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.edges.is_empty()
+        self.nodes.is_empty() && self.edges.is_empty() && self.vectors.is_empty()
     }
 
-    /// Take every staged change for `entity`, column by column, leaving none behind but keeping
-    /// the buffer's capacity for the next unit of work. What [`FalkorDbIndex::apply`] consumes.
+    /// Take every staged column change for `entity`, column by column, leaving none behind but
+    /// keeping the buffer's capacity for the next unit of work. What [`FalkorDbIndex::apply`]
+    /// consumes.
     pub(crate) fn drain(
         &mut self,
         entity: EntityType,
@@ -143,6 +189,7 @@ impl PendingIndexWrites {
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.edges.clear();
+        self.vectors.clear();
     }
 
     /// Stage one write's changes after everything already staged, keeping their order.
@@ -156,6 +203,9 @@ impl PendingIndexWrites {
         };
         for (key, write) in changes.changes {
             columns.entry(key).or_default().push(write);
+        }
+        for (key, ids) in changes.vectors {
+            *self.vectors.entry((changes.entity, key)).or_default() |= ids;
         }
     }
 }
@@ -176,17 +226,19 @@ pub(crate) fn last_write_wins(
     removes: &mut EncodedTuples,
     adds: &mut EncodedTuples,
 ) {
+    const fn tuple(w: &IndexWrite) -> (KeyKind, &ColumnKey, u64) {
+        (w.kind, &w.key, w.id)
+    }
     removes.clear();
     adds.clear();
-    let tuple = |w: &IndexWrite| (w.kind, w.key, w.id);
-    log.sort_by_key(tuple);
+    log.sort_by(|a, b| tuple(a).cmp(&tuple(b)));
     for (i, w) in log.iter().enumerate() {
         let superseded = log.get(i + 1).is_some_and(|next| tuple(next) == tuple(w));
         if superseded {
             continue;
         }
         let side = if w.add { &mut *adds } else { &mut *removes };
-        side[w.kind].push((w.key, w.id));
+        side.push(w.kind, w.key.clone(), w.id);
     }
 }
 
@@ -201,7 +253,7 @@ mod tests {
         add: bool,
     ) -> IndexWrite {
         IndexWrite {
-            key,
+            key: ColumnKey::Encoded(key),
             id,
             kind: KeyKind::Scalar,
             add,
@@ -311,9 +363,68 @@ mod tests {
         assert!(removes[KeyKind::Scalar].is_empty() && adds[KeyKind::Array].is_empty());
     }
 
-    /// The kind rides in what used to be padding: a staged change is no bigger than before.
+    /// A change to the tag tree.
+    fn tag(
+        s: &str,
+        id: u64,
+        add: bool,
+    ) -> IndexWrite {
+        IndexWrite {
+            key: ColumnKey::Tag(ArcStr::from(s)),
+            id,
+            kind: KeyKind::Tag,
+            add,
+        }
+    }
+
+    /// A tag tuple is the string, not the `Arc` that carries it: changes to the same string from
+    /// different values collapse.
     #[test]
-    fn a_staged_change_did_not_grow() {
-        assert_eq!(std::mem::size_of::<IndexWrite>(), 24);
+    fn the_last_change_to_a_string_wins() {
+        let (mut removes, mut adds) = (EncodedTuples::default(), EncodedTuples::default());
+        let mut log = vec![tag("b", 7, true), tag("a", 7, false), tag("b", 7, false)];
+        last_write_wins(&mut log, &mut removes, &mut adds);
+        let tuples = |v: &[(&str, u64)]| -> Vec<(ArcStr, u64)> {
+            v.iter().map(|&(s, d)| (ArcStr::from(s), d)).collect()
+        };
+        assert_eq!(removes.tags(KeyKind::Tag), &tuples(&[("a", 7), ("b", 7)]));
+        assert!(adds.is_empty());
+    }
+
+    /// Vector changes are a set of ids per index, over every write staged, and [`clear`] drops them.
+    ///
+    /// [`clear`]: PendingIndexWrites::clear
+    #[cfg(feature = "vector-index")]
+    #[test]
+    fn vector_changes_collect_until_cleared() {
+        let mut writes = PendingIndexWrites::default();
+        let key: IndexKey = (ArcStr::from("L"), ArcStr::from("v"));
+        for (entity, ids) in [
+            (EntityType::Node, [3, 1, 3]),
+            (EntityType::Relationship, [1, 1, 1]),
+            (EntityType::Node, [2, 1, 1]),
+        ] {
+            let mut changes = IndexChanges::new(entity);
+            assert!(changes.is_empty());
+            for id in ids {
+                changes.vector_changed(key.clone(), id);
+            }
+            assert!(!changes.is_empty());
+            writes.extend(changes);
+        }
+        let ids = |entity| -> Vec<u64> { writes.vectors[&(entity, key.clone())].iter().collect() };
+        assert_eq!(ids(EntityType::Node), [1, 2, 3]);
+        assert_eq!(ids(EntityType::Relationship), [1]);
+        assert!(!writes.is_empty());
+        writes.clear();
+        assert!(writes.is_empty());
+    }
+
+    /// A staged change is a key (a number's encoding or a string, 16 bytes either way), the id, the
+    /// kind and the side. The key is a [`ColumnKey`], so every staged change, numeric ones
+    /// included, is 8 bytes larger than when a key was a bare `u64`.
+    #[test]
+    fn a_staged_change_is_32_bytes() {
+        assert_eq!(std::mem::size_of::<IndexWrite>(), 32);
     }
 }

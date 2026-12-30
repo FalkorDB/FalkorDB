@@ -37,6 +37,7 @@ def ME_DIM : Nat := GrB_INDEX_MAX + 1
 /-- `tensor.rs` `ME_NARROW_NCOLS = 1 << 31`. -/
 def ME_NARROW_NCOLS : Nat := 1 <<< 31
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix<u64>::new` [PROVEN] Index.matrixNewOk / create_safe_iff: assert fires iff dim > 2^60 (#2892)
 /-- AXIOM-OK: `GB_Matrix_new` (`Source/matrix/GB_Matrix_new.c:28-31`) returns
 `GrB_INVALID_VALUE` iff a dimension exceeds `GB_NMAX`, else `SUCCESS`. Modelled
 as a pure predicate on the requested dims. -/
@@ -61,26 +62,31 @@ theorem me_dim_wide_constructs : matrixNewOk ME_DIM ME_DIM = true := by
 
 /-! ### Node-id boundary
 
-A node id in `(GrB_INDEX_MAX, u64::MAX)` would make a matrix resize to `id + 1`, and if
-`id + 1 > GB_NMAX` the resize returns `GrB_INVALID_VALUE`. `IdSpace::create` (id_space.rs, fn `create`) refuses every id
+A node id in `(GrB_INDEX_MAX, u64::MAX)` would size a matrix to `id + 1` rows. `GrB_Matrix_new`
+refuses a dimension above `GB_NMAX` (`GrB_INVALID_VALUE`; `Matrix::new` asserts on it, and
+`resizeForIdOk` below is that bound). `Matrix::resize` has **no** such bound: it is one
+`GrB_Matrix_resize` call, and `GB_resize` (`Source/resize/GB_resize.c`) never compares a
+dimension with `GB_NMAX`, so it accepts any `u64` (`debug_assert_eq!` on the status only), and so does
+`Matrix::grown`. `IdSpace::create` (id_space.rs, fn `create`) refuses every id
 `>= ID_LIMIT` (`= GrB_INDEX_MAX`) with `IdOutOfRange` before any matrix is
-sized; `Matrix::resize` itself only `debug_assert`s the status. The theorems
-below are the arithmetic of the boundary, not a model of any current Rust
-function. -/
+sized. The theorems below are the arithmetic of the `GrB_Matrix_new` boundary, not a model of any current Rust
+function, and say nothing about `resize`. -/
 
-/-- A create of node `id` resizes matrices to `id + 1`. It survives iff that
-dimension is within the GraphBLAS bound. -/
+/-- Creating a matrix with `id + 1` rows (a matrix sized for node `id`, through `Matrix::new`)
+survives iff that dimension is within the `GrB_Matrix_new` bound. (The name is historical:
+`Matrix::resize` does not enforce the bound, see above.) -/
 def resizeForIdOk (id : Nat) : Bool := matrixNewOk (id + 1) 1
 
-/-- The safe id ceiling: `id + 1 ≤ GB_NMAX`, i.e. `id ≤ GB_NMAX - 1 =
-GrB_INDEX_MAX`. Any larger id crashes `GrB_Matrix_new`/`resize`. -/
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix<bool>::new` [PROVEN] Index.create_safe_iff / create_2pow61_crashes (#2892 boundary)
+/-- The safe id ceiling for `GrB_Matrix_new`: `id + 1 ≤ GB_NMAX`, i.e. `id ≤ GB_NMAX - 1 =
+GrB_INDEX_MAX`. A larger id makes `GrB_Matrix_new` fail (`Matrix::new` panics). -/
 theorem create_safe_iff (id : Nat) : resizeForIdOk id = true ↔ id ≤ GrB_INDEX_MAX := by
   have hnmax : GB_NMAX = 1152921504606846976 := by decide
   have hidx : GrB_INDEX_MAX = 1152921504606846975 := by decide
   simp only [resizeForIdOk, matrixNewOk, hnmax, hidx, decide_eq_true_eq]
   omega
 
-/-- The concrete #2892 counterexample: `2^61` crashes. -/
+/-- The concrete #2892 counterexample: a `2^61`-row `GrB_Matrix_new` fails. -/
 theorem create_2pow61_crashes : resizeForIdOk (1 <<< 61) = false := by
   simp only [resizeForIdOk, matrixNewOk, GB_NMAX]
   decide
@@ -91,6 +97,9 @@ theorem create_2pow61_crashes : resizeForIdOk (1 <<< 61) = false := by
 so this is lossless for any real slice; the model records the fact so a future
 32-bit port would flag it. Here `usize` is `Nat` bounded by `2^64`. -/
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix<u64>::build` [PROVEN] Index.len_cast_lossless (rows.len() as u64)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::assign_product_true` [PROVEN] Index.len_cast_lossless (len() as u64)
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix<bool>::build` [PROVEN] Index.len_cast_lossless (rows.len() as u64)
 /-- A slice length cast to `u64` is lossless exactly when it fits 64 bits — true
 for any allocatable slice (`isize::MAX < 2^64`). -/
 theorem len_cast_lossless (n : Nat) (h : n < 2 ^ 64) : (n % 2 ^ 64) = n := Nat.mod_eq_of_lt h
@@ -106,6 +115,7 @@ length matches the source buffer. This is the check that makes it safe. -/
 length. Modelled as the exact comparison the Rust performs. -/
 def blobLenOk (nBytes bufLen : Nat) : Bool := decide (nBytes = bufLen)
 
+-- RUST graph/src/graph/graphblas/vector.rs `Vector::encode_blob` [PROVEN] Index.blob_copy_in_bounds (u64->usize lossless on 64-bit)
 /-- When the guard passes, the length that drives the copy is the buffer's own
 length, so the read is in bounds regardless of what `n_bytes` claimed. -/
 theorem blob_copy_in_bounds (nBytes bufLen : Nat) (h : blobLenOk nBytes bufLen = true) :

@@ -83,6 +83,7 @@ def scoreEndpoint (n : EP) (fv : FV) (bound : List Nat) (count : Nat → Nat) : 
    | [] => 2 ^ 64 - 1
    | l :: ls => (ls.map count).foldl min (count l))
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `score_endpoint` [PROVEN] ScanTree.scoreEndpoint_spec (bound +3, filtered +2, labelled +1, has_equality and filter_runs_late flags), score_bound_dominant, score_equality_filtered
 /-- **PROVEN** (score formula): bound +3, filtered anywhere around the chain +2, labelled +1; the
 first tie-breaker flag says the endpoint is pinned by an equality, the second that its Filter sits
 above the chain; cardinality is `u64::MAX` for an unlabelled node, else the minimum label count. -/
@@ -159,6 +160,7 @@ def propertyVar : Ex → Option Var
   | .prop [.var v] => some v
   | _ => none
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `collect_equalities` [PROVEN] ScanTree.collectEqualities (Ex: And/Eq/Property/Variable/other): collectEqualities_sub (records only variables of the filter), collectEqualities_other (nothing under OR/NOT), collectEqualities_examples, propertyVar_mem
 /-- `collect_equalities` (`select_scan_node.rs`): descend through `And` only; an `Eq` with
     two children records `v` when one side is `v.prop` and the other references no variable
     (left side tried first). -/
@@ -262,6 +264,7 @@ theorem nodePathAux_spec : ∀ (n : Nat) (p acc : List Nat), p.length = n → no
     rw [nodePathAux_spec n (q.concat i).dropLast _ (by simp at h ⊢; omega)]
     simp
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `node_path` [PROVEN] ScanTree.nodePath_eq
 /-- **PROVEN**: `node_path` computes the structural path. -/
 theorem nodePath_eq (p : List Nat) : nodePath p = p := by
   simp [nodePath, nodePathAux_spec p.length p [] rfl]
@@ -269,6 +272,7 @@ theorem nodePath_eq (p : List Nat) : nodePath p = p := by
 /-- `resolve_path`: walk `get_child` from the root. -/
 def resolvePath (t : PT) (p : List Nat) : Option (List Nat) := (getAt t p).map (fun _ => p)
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `resolve_path` [PROVEN] ScanTree.resolve_nodePath, pruneAt_parent
 /-- **PROVEN** (round trip): resolving the path of an existing node gives that
 node back; a path into a removed subtree gives `None`. -/
 theorem resolve_nodePath (t : PT) (p : List Nat) :
@@ -336,6 +340,9 @@ theorem scanDepth_spec : ∀ (t : PT) (k : Nat), scanDepth t = some k →
         · cases h
       · cases h
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `is_planner_scan_subtree` [PROVEN] ScanTree.plannerScan_agree, scanDepth_spec
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `planner_scan_alias` [PROVEN] ScanTree.plannerScan_agree, scanDepth_spec (returns (id, scope_id) since #2981, as ScanTree.plannerScanAlias : Option Var already did)
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `planner_scan_idx` [PROVEN] ScanTree.plannerScan_agree, scanDepth_spec
 /-- **PROVEN**: the three walkers agree — a planner scan subtree has a scan at
 `planner_scan_idx`, whose alias is `planner_scan_alias`. -/
 theorem plannerScan_agree (t : PT) :
@@ -365,6 +372,7 @@ def argumentLeafOf : PT → Option IRk
     | .argument v => some (.argument v)
     | _ => match cs with | [c] => argumentLeafOf c | _ => none
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `argument_leaf_of` [PROVEN] ScanTree.argumentLeafOf_spec
 theorem argumentLeafOf_spec : ∀ (t : PT) (a : IRk), argumentLeafOf t = some a →
     ∃ k v, a = .argument v ∧ (getAt t (List.replicate k 0)).map PT.ir = some (.argument v)
   | .node ir cs, a, h => by
@@ -390,6 +398,7 @@ def makeScanSubtree (alias : Var) (labels : List Nat) (pending : Bool)
   let s1 := if pending then PT.node .includePending [s0] else s0
   filters.foldr (fun vs t => PT.node (.filter vs) [t]) s1
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `filters_of` [PROVEN] ScanTree.filtersOf: filtersOf_wrap, filtersOf_makeScanSubtree; ScanOrder.salvage_wellScoped, boundAfter_hop; Salvage.salvaged_wellScoped, premise_of_spine (filters' variable sets from the model); premise REFUTED for an Unwind child: Salvage.premise_fails
 /-- `filters_of` (`select_scan_node.rs`): the `Filter`s on a subtree's single-child spine,
     outermost first. -/
 def filtersOf : PT → List (List Var)
@@ -408,6 +417,7 @@ theorem plannerScanAlias_filter (alias : Var) (vs : List Var) (t : PT) (ht : pla
     simp only [plannerScanAlias, plannerScanIdx, e, Option.map_some, Option.bind_some, List.replicate_succ]
     exact ht
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `make_scan_subtree` [PROVEN] ScanTree.makeScanSubtree_planner, filtersOf_makeScanSubtree, filtersOf_makeScanSubtree_tree (#3594: the argument is a whole subtree, push_child_tree); ScanOrder.run_append
 /-- **PROVEN**: `make_scan_subtree` builds exactly the shape the planner-scan walkers accept, with the
 node's alias at the bottom, whatever filters are salvaged onto it. -/
 theorem makeScanSubtree_planner (alias : Var) (labels : List Nat) (pend : Bool)
@@ -493,6 +503,7 @@ def contOK : IRk → Bool
   | .filter _ => true
   | ir => transparent ir
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `Optimizer::collect_filter_variables` [PROVEN] ScanTree.filterVars (a Filter is modelled as its Variable list; the BFS collect is that list): collectLoop_eq, spineVars_eq; its collect_equalities call: filterEqOf, filterEqOf_honest, eqLoop_sub
 /-- The nested `collect` (`select_scan_node.rs`): every `Variable` of the filter expression,
     which is how a `Filter` is modelled here (`IRk.filter vars`). -/
 def filterVars : IRk → List Var
@@ -531,6 +542,7 @@ def spineEqs (eqOf : List Var → List Var) : PT → List Var
   | .node ir cs =>
     if contOK ir then filterEqs eqOf ir ++ (match cs with | [c] => spineEqs eqOf c | _ => []) else []
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `Optimizer::collect_filtered_vars` [PROVEN] ScanTree.filteredVars: collectLoop_eq (above), spineVars_eq (downward spine), filteredVars_above_sub; equality (#3821): eqLoop_sub, spineEqs_sub, filteredVars_equality_sub_all
 /-- `collect_filtered_vars` (`select_scan_node.rs`). A `Filter` is modelled by its variable
     list `vs`; `eqOf vs` is what `collect_equalities` records for its expression (instantiated by
     `filterEqOf`, an expression per filter). -/
@@ -627,6 +639,7 @@ def inMergeLoop : List (IRk × Nat × Nat) → Bool
   | [] => false
   | (ir, n, i) :: rest => if ir = .merge then i == n - 1 else inMergeLoop rest
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `in_merge_match_branch` [PROVEN] ScanTree.inMergeLoop_spec
 theorem inMergeLoop_spec (l : List (IRk × Nat × Nat)) :
     inMergeLoop l = true ↔ ∃ pre n i rest, l = pre ++ (.merge, n, i) :: rest ∧
       (∀ x ∈ pre, x.1 ≠ .merge) ∧ i = n - 1 := by
@@ -662,6 +675,7 @@ theorem inMergeLoop_spec (l : List (IRk × Nat × Nat)) :
 
 /-! ## `collect_output_aliases` and `child_subtree_binds` -/
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `projected_outputs` [PROVEN] ScanTree.projectedOutputs: collectOutputAliases_projected, collectOutputAliases_aggregate, collectOutputPairs_spec
 /-- `projected_outputs` (`select_scan_node.rs`, #3594): the `(id, scope)` a projection or a
     known `Argument` writes — a `Project`'s expression aliases and each copy's `new` end, an
     `Aggregate`'s names and each projection's `new` end, a known `Argument`'s variables. -/
@@ -678,6 +692,7 @@ def copiesOf : IRk → List (Var × Var)
   | .aggregate _ ps => ps
   | _ => []
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `collect_output_pairs` [PROVEN] ScanTree.collectOutputPairs (projectedOutputs plus the copies' sources): collectOutputPairs_spec
 def collectOutputPairs (ir : IRk) : List Var :=
   projectedOutputs ir ++ (copiesOf ir).map Prod.fst
 
@@ -692,6 +707,7 @@ def collectOutputAliases : IRk → List Nat
   | .argument (some vs) => (projectedOutputs (.argument (some vs))).map (·.1)
   | _ => []
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `collect_output_aliases` [PROVEN] ScanTree.collectOutputAliases_spec, collectOutputAliases_aggregate, collectOutputAliases_projected (#3594: a Project/Aggregate/known Argument gives the ids of projected_outputs)
 theorem collectOutputAliases_spec (a : Var) (vs : List Var) (s : Option Var) :
     collectOutputAliases (.labelScan a []) = [a.1] ∧ collectOutputAliases (.indexScan a) = [a.1] ∧
     collectOutputAliases (.project vs []) = vs.map (·.1) ∧ collectOutputAliases (.argument none) = [] ∧
@@ -786,6 +802,7 @@ theorem childBindsLoop_spec (gv : PT → List Var) (a : Var) : ∀ (cs : List PT
           · simp [ha]
           · exact Or.inr ⟨c', hc', ha⟩
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `Optimizer::child_subtree_binds` [PROVEN] ScanTree.childSubtreeBinds_spec
 /-- **PROVEN**: `child_subtree_binds` is true iff no child subtree contains an
 opaque `Argument(None)` and some child binds the alias (full `(id, scope)` pair). -/
 theorem childSubtreeBinds_spec (gv : PT → List Var) (t : PT) (a : Var) :
@@ -817,6 +834,7 @@ theorem tr_tr (R : Nat → Nat → Prop) : tr (tr R) = R := rfl
 theorem reach_reverse_iff (R : Nat → Nat → Prop) (k a b : Nat) : Reach R k a b ↔ Reach (tr R) k b a :=
   ⟨Reach.reverse, fun h => by have := Reach.reverse h; rwa [tr_tr] at this⟩
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `Optimizer::select_var_len_scan_node` [PROVEN] ScanTree.vl_reverse_sound, reach_reverse_iff, vlNonLeaf_keeps_wrappers, vlLeaf_guards, vlLeaf_keeps_filter, vlNonLeaf_attrs, vl_reverse_sound_symm, vlLeaf_bidir, vlLeaf_over_input, vl_leaf_never_rebinds_to, leafScan_keeps_below (#3593: undirected walks allowed, all children kept under the new scan, refuses when edge attrs read an endpoint or a kept child may bind `to`), vl_never_drops_filter, vl_leaf_bug_case_fixed (#3264: the leaf rewrite never prunes a Filter wrapper)
 /-- **PROVEN** (`select_var_len_scan_node` is sound): scanning `to` and walking
 backwards (`CondVarLenTraverseOp` with a bound `to`, enforcing `from`'s labels as
 the destination filter) binds exactly the `(from, to)` pairs of the original
@@ -847,6 +865,7 @@ theorem vl_reverse_sound_symm (R : Nat → Nat → Prop) (hs : ∀ a b, R a b �
 def subtreeMayBind (getVars : PT → List Var) (t : PT) (alias : Var) : Bool :=
   t.cs.any fun c => c.walk.contains (.argument none) || (getVars c).contains alias
 
+-- RUST graph/src/planner/optimizer/select_scan_node.rs `subtree_may_bind` [PROVEN] ScanTree.subtreeMayBind_spec, childSubtreeBinds_mayBind, vl_leaf_never_rebinds_to (the leaf rewrite refuses when a kept child may bind `to`)
 /-- **PROVEN**: `subtree_may_bind` is true iff a child holds an `Argument(None)` or binds `alias`. -/
 theorem subtreeMayBind_spec (gv : PT → List Var) (t : PT) (a : Var) :
     subtreeMayBind gv t a = true ↔ ∃ c ∈ t.cs, IRk.argument none ∈ c.walk ∨ a ∈ gv c := by

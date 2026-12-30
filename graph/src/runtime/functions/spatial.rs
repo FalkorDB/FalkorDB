@@ -21,16 +21,14 @@
 //! - Reject inputs of mismatched dimension with `"Vector dimension mismatch"`.
 //! - Are pinned by `tests/flow/test_vecsim.py::test01_vector_distance`.
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_precision_loss)]
+use std::convert::Infallible;
 
 use super::{FnType, Functions, Type};
 use crate::runtime::{
     runtime::Runtime,
-    value::{Point, Value},
+    value::{Point, SharedVector, Value},
     vec_distance,
 };
-use std::sync::Arc;
 
 /// Build a point from the `latitude` / `longitude` entries of its map, with
 /// C's checks and messages: exactly two keys, both present, both numeric, both
@@ -94,9 +92,10 @@ pub fn register(funcs: &mut Functions) {
                             return Err("vecf32 expects an array of numbers".to_string());
                         }
                     }
-                    Ok(Value::VecF32(Arc::new(
-                        vec.iter().map(|v| v.get_numeric() as f32).collect(),
-                    )))
+                    let Ok(vector) = SharedVector::try_from_fn(vec.len(), |i| {
+                        Ok::<_, Infallible>(vec[i].get_numeric() as f32)
+                    });
+                    Ok(Value::VecF32(vector))
                 }
                 Some(Value::Null) => Ok(Value::Null),
                 _ => unreachable!(),
@@ -156,7 +155,7 @@ pub fn register(funcs: &mut Functions) {
                     // SIMD path delegates to `simsimd` (AVX-512 / AVX2 /
                     // NEON / scalar runtime dispatch). `None` only on
                     // length mismatch, ruled out above.
-                    Ok(Value::Float(vec_distance::euclidean(a.as_slice(), b.as_slice()).unwrap_or(0.0)))
+                    Ok(Value::Float(vec_distance::euclidean(a, b).unwrap_or(0.0)))
                 }
                 (Some(Value::Null), _) | (_, Some(Value::Null)) => Ok(Value::Null),
                 _ => unreachable!(),
@@ -183,7 +182,7 @@ pub fn register(funcs: &mut Functions) {
                             a.len(), b.len()
                         ));
                     }
-                    Ok(Value::Float(vec_distance::cosine(a.as_slice(), b.as_slice()).unwrap_or(1.0)))
+                    Ok(Value::Float(vec_distance::cosine(a, b).unwrap_or(1.0)))
                 }
                 (Some(Value::Null), _) | (_, Some(Value::Null)) => Ok(Value::Null),
                 _ => unreachable!(),

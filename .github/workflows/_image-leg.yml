@@ -2,9 +2,11 @@
 #
 # Builds the RC images for ONE server (redis or valkey) and runs the suites
 # against them: e2e/TCK/MVCC on the service (test-image), the release flow
-# matrix, and Trivy. _ci-pipeline.yml calls it once per server, so the two
+# matrix, Trivy, and in the merge queue the bundled browser (browser-check).
+# _ci-pipeline.yml calls it once per server, so the two
 # servers' legs are separate jobs: one leg failing does not stop the other from
-# running, and each call gets its own 256-cell matrix budget for the flow cells.
+# running. The flow cells run in one _flow-flavour.yml call per architecture,
+# each a few shards of files (tests/flow/test_matrix_split.py packs them).
 #
 # Tags: rc-<ci_key>-<server> (multi-arch manifest) and rc-<ci_key>-<server>-<arch>,
 # in both falkordb (with the browser) and falkordb-server.
@@ -30,20 +32,48 @@ on:
         description: "Toolchain image used as the job container and the chef stage base"
         required: true
         type: string
-      services_files:
-        description: "JSON array of services-bucket flow test files"
+      services_shards:
+        description: "JSON array of the release flavour's services-bucket shards"
         required: true
         type: string
-      spawn_files:
-        description: "JSON array of spawn-bucket flow test files"
+      spawn_shards:
+        description: "JSON array of the release flavour's spawn-bucket shards"
         required: true
         type: string
       flow_archs:
         description: >
-          JSON array of the architectures the flow cells run on. Both are always
-          built; an architecture left out here is built and not tested.
+          JSON array of the architectures the flow cells run on. Every built
+          architecture may be listed; one left out here is built and not
+          tested. Without all_images only amd64 is built, so only amd64 may
+          be listed.
         required: true
         type: string
+      all_images:
+        description: >
+          Build all four images: x64 and arm64, `server` and `full`. False on a
+          pull request (unless labelled `ci-all-images`): only the x64 `server`
+          image, which is the one the suites run on. The merge queue, whose
+          images ship, always builds all four.
+        required: false
+        type: boolean
+        default: true
+      browser_tag:
+        description: >
+          falkordb-browser tag the `full` images bundle: `latest` (the released
+          browser) for a version branch X.Y, which a release re-tags; `edge`
+          for main, which becomes falkordb/falkordb:edge.
+        required: false
+        type: string
+        default: edge
+      browser_check:
+        description: >
+          What browser-check does with the `full` images: `off` (not run, on a
+          pull request), `block` (a failure fails this leg: a version branch's
+          merge queue, whose images a release re-tags) or `report` (a failure
+          goes to Chat and the leg passes: main's merge queue).
+        required: false
+        type: string
+        default: "off"
 
 permissions:
   contents: read
@@ -59,15 +89,22 @@ jobs:
       server: ${{ inputs.server }}
       tag: rc-${{ inputs.ci_key }}-${{ inputs.server }}
       commit_sha: ${{ inputs.commit_sha }}
-      cells: '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"full","repo":"falkordb"},{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"full","repo":"falkordb"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"server","repo":"falkordb-server"}]'
-      browser_tag: edge
+      # All four images, or on a pull request only the x64 `server` one (all_images).
+      cells: ${{ inputs.all_images && '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"full","repo":"falkordb"},{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"full","repo":"falkordb"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"server","repo":"falkordb-server"}]' || '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"}]' }}
+      browser_tag: ${{ inputs.browser_tag }}
       build_image: ${{ inputs.build_image }}
       # push_to_dockerhub left at default false — PR RC builds stay on GHCR.
       # create_manifest defaults true (release is multi-arch).
 
+  # One call per architecture, each running the same shards: the shards' jobs
+  # of one architecture are grouped under its call.
   flow-release-image:
     needs: [build-rc-image]
     if: ${{ !cancelled() && needs.build-rc-image.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJson(inputs.flow_archs) }}
     uses: ./.github/workflows/_flow-flavour.yml
     permissions:
       contents: read
@@ -76,9 +113,9 @@ jobs:
       flavour: release
       server: ${{ inputs.server }}
       image: ghcr.io/falkordb/falkordb-server:rc-${{ inputs.ci_key }}-${{ inputs.server }}
-      archs: ${{ inputs.flow_archs }}
-      services_files: ${{ inputs.services_files }}
-      spawn_files: ${{ inputs.spawn_files }}
+      archs: ${{ format('["{0}"]', matrix.arch) }}
+      services_shards: ${{ inputs.services_shards }}
+      spawn_shards: ${{ inputs.spawn_shards }}
       build_image: ${{ inputs.build_image }}
     secrets: inherit
 
@@ -96,6 +133,9 @@ jobs:
   # both repos. The per-arch tags are single-platform manifests, so one amd64
   # runner fetches the arm64 image from the registry with no emulation.
   #
+  # Without all_images (a pull request) only the x64 `server` image exists, so
+  # that is the one scanned; the merge queue scans all of them.
+  #
   # What Trivy sees here is the base OS's packages and the browser's
   # node_modules. It cannot see the Rust crates linked into libfalkordb.so or
   # the server built from source: neither carries package metadata.
@@ -110,9 +150,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, arm64v8]
+        arch: ${{ fromJson(inputs.all_images && '["x64", "arm64v8"]' || '["x64"]') }}
     env:
-      IMAGE: ghcr.io/falkordb/falkordb:rc-${{ inputs.ci_key }}-${{ inputs.server }}-${{ matrix.arch }}
+      IMAGE: ghcr.io/falkordb/${{ inputs.all_images && 'falkordb' || 'falkordb-server' }}:rc-${{ inputs.ci_key }}-${{ inputs.server }}-${{ matrix.arch }}
     steps:
       - name: Login to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -125,6 +165,10 @@ jobs:
       # checksums file. setup-trivy (which trivy-action calls by default)
       # downloads through get.trivy.dev, and a DNS outage there failed every
       # scan, so both trivy-action steps skip it.
+      #
+      # Both also leave the Actions cache alone. It would keep a copy of the 107 MiB
+      # vulnerability database per ref and per day, and downloading it takes seconds. The
+      # second scan reuses the copy the first one left on disk.
       - name: Install Trivy
         env:
           TRIVY_VERSION: '0.76.1'
@@ -148,6 +192,7 @@ jobs:
           output: trivy-report.json
           exit-code: '0'
           skip-setup-trivy: true
+          cache: 'false'
 
       - name: Upload report
         if: ${{ !cancelled() }}
@@ -167,6 +212,7 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           skip-setup-trivy: true
+          cache: 'false'
 
       # master posts these as a PR comment. That needs `pull-requests: write`
       # and has no pull request to land on in the merge queue; the run summary
@@ -185,7 +231,98 @@ jobs:
               trivy-report.json
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # e2e, TCK, MVCC and concurrency suites against the RC image, amd64 only.
+  # The bundled browser on the `full` images this leg built, as a user meets
+  # it: start the image, sign in as the default user, run a query through the
+  # browser (build/browser-check.sh). 6.2.0 shipped a browser no one could sign
+  # in to, and nothing here had ever started it.
+  #
+  # Merge queue only, where the images that ship are built. In a version
+  # branch's queue (`block`) a failure fails this leg and so ci-gate: a release
+  # re-tags these images. In main's queue (`report`) the leg still passes:
+  # main bundles falkordb-browser:edge, so a break there usually comes from
+  # the browser repository rather than from the change in the queue. Either
+  # way rust-pr.yml's browser-report posts the failure to the core team's Chat
+  # space.
+  browser-check:
+    needs: [build-rc-image]
+    if: ${{ !cancelled() && inputs.browser_check != 'off' && needs.build-rc-image.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64v8
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE: ghcr.io/falkordb/falkordb:rc-${{ inputs.ci_key }}-${{ inputs.server }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit_sha }}
+          sparse-checkout: build
+          persist-credentials: false
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A browser that never answers fails this step at its own timeout, which
+      # continue-on-error covers; the job's timeout would fail the leg in
+      # report mode too.
+      - name: Check the bundled browser
+        id: check
+        timeout-minutes: 10
+        continue-on-error: ${{ inputs.browser_check != 'block' }}
+        run: |
+          docker pull --quiet "$IMAGE"
+          BROWSER_CHECK_OUTPUT="$GITHUB_OUTPUT" build/browser-check.sh "$IMAGE"
+
+      # browser-report in rust-pr.yml reads every cell's result and posts one
+      # Chat line for the run.
+      - name: Record the result
+        if: ${{ !cancelled() }}
+        env:
+          CELL: ${{ inputs.server }}/${{ matrix.arch }}
+          CHECK: ${{ steps.check.outcome }}
+          FAILED_STEP: ${{ steps.check.outputs.failed_step }}
+          BROWSER_VERSION: ${{ steps.check.outputs.browser_version }}
+          BROWSER_TAG: ${{ inputs.browser_tag }}
+          MODE: ${{ inputs.browser_check }}
+          FILE: browser-check-${{ inputs.server }}-${{ matrix.arch }}.json
+        run: |
+          set -euo pipefail
+          failed=""
+          if [ "$CHECK" != success ]; then
+            failed=${FAILED_STEP:-check}
+            what="the bundled browser failed at $failed on $CELL (falkordb-browser:$BROWSER_TAG, ${BROWSER_VERSION:-version unknown})"
+            if [ "$MODE" = block ]; then outcome="this blocks the merge"; else outcome="reported only, the merge goes ahead"; fi
+            echo "::warning::$what; $outcome. The check step's log says why."
+            echo "### Browser check: $what; $outcome" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          mkdir -p "$RUNNER_TEMP/result"
+          jq -n --arg cell "$CELL" --arg failed "$failed" --arg browser "${BROWSER_VERSION:-}" \
+            '{cell: $cell, failed: $failed, browser: $browser}' > "$RUNNER_TEMP/result/$FILE"
+
+      - name: Upload the result
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-check-${{ inputs.server }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/result/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The TCK suite against the RC image, amd64 only.
   test-image:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -231,16 +368,11 @@ jobs:
             docker exec "$SERVICE_CONTAINER" test -s "/usr/local/share/licenses/falkordb/$license"
           done
       # The Rust unit tests run once, in build-engine (_ci-pipeline.yml).
-      - name: Run pytest tests against the RC image
-        id: pytest
-        run: |
-          . /data/venv/bin/activate
-          pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
       - name: Run TCK tests against the RC image
         id: tck
         run: |
           . /data/venv/bin/activate
-          TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          pytest tests/tck/test_tck.py -s
       # Capture the GHA service container's stdout/stderr so the run carries
       # the server lifecycle, module RedisModule_Log output, and any
       # ASAN/LSan reports off the runner. The service container is named

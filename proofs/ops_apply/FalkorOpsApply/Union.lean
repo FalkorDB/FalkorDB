@@ -22,10 +22,12 @@ variable {ε β : Type}
 /-- One child as `run_batch` sees it. -/
 abbrev Child (ε β : Type) := Except ε (List (Except ε β))
 
+-- RUST graph/src/runtime/ops/union.rs `UnionOp::new` [PROVEN] Union.St initial state in union_drain
 structure St (ε β : Type) where
   current : Option (List (Except ε β))
   rest : List (Child ε β)
 
+-- RUST graph/src/runtime/ops/union.rs `<UnionOp as Iterator>::next` [PROVEN] Union.next; next_spec; drain_eq; union_drain; stream_all_ok; next_none_stays
 /-- `UnionOp::next` (`union.rs`), the `loop` unrolled by well-founded
 recursion. -/
 def next : St ε β → Option (Except ε β) × St ε β

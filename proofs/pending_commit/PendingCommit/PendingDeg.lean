@@ -54,6 +54,8 @@ theorem pendingDegRaw_spec (p : P) (sel : Nat × Nat × Nat → Bool) (types : L
     | none => simp [ih]
     | some es => simp [List.countP_append, ih]
 
+-- RUST graph/src/runtime/pending.rs `Pending::pending_indegree` [PROVEN] PS.pendingDeg_spec, pendingDeg_skips_deleted (#3520: an edge created and deleted since the last commit is not counted)
+-- RUST graph/src/runtime/pending.rs `Pending::pending_outdegree` [PROVEN] PS.pendingDeg_spec, pendingDeg_skips_deleted (#3520: an edge created and deleted since the last commit is not counted)
 /-- **`pendingDeg_spec`**. -/
 theorem pendingDeg_spec (p : P) (sel : Nat × Nat × Nat → Bool) (types : List Nat) (h : types ≠ []) :
     pendingDeg p sel types = (types.map (fun t => (grp p t).countP (liveSel p sel))).sum :=
@@ -106,6 +108,8 @@ theorem deletedDeg_aux (ep : Nat → Option (Nat × Nat)) (ty : Nat → Nat) (ty
         · simp only [hc, ite_false, decide_false]; simp
       · simp [hall]
 
+-- RUST graph/src/runtime/pending.rs `Pending::pending_deleted_indegree` [PROVEN] PS.deletedDeg_some, deletedDeg_none (only an id neither created here nor committed), deletedDeg_skips_created, fixed2769_created_deleted (#2769 fixed by #3520: created edges are skipped, no panic)
+-- RUST graph/src/runtime/pending.rs `Pending::pending_deleted_outdegree` [PROVEN] PS.deletedDeg_some, deletedDeg_none (only an id neither created here nor committed), deletedDeg_skips_created, fixed2769_created_deleted (#2769 fixed by #3520: created edges are skipped, no panic)
 /-- **`deletedDeg_some`**: when every committed deleted edge has endpoints, the count is that of the
 matching ones among them. -/
 theorem deletedDeg_some (p : P) (ep : Nat → Option (Nat × Nat)) (ty : Nat → Nat) (types : List Nat)
@@ -145,7 +149,7 @@ theorem deletedDeg_skips_created (p : P) (ep : Nat → Option (Nat × Nat)) (ty 
     intro r hr; simp [h r hr]
   rw [this]; rfl
 
-def P0 : P := ⟨[], [], [], [], [], [], [], [], [], [], [], [], [], [], 0⟩
+def P0 : P := ⟨[], [], [], [], [], [], [], [], [], [], [], [], [], [], 0, []⟩
 
 /-- **`fixed2769_created_deleted`** (#2769, fixed by #3520): create edge 0 between nodes 0 and 1 in this
 batch, delete it, ask for `indegree(1)`: no panic (the committed graph is not asked about edge 0), the
@@ -168,8 +172,10 @@ theorem fixed2769_created_deleted :
 def committedLabel (p : P) (C : Nat → Nat → Bool) (n l : Nat) : Bool :=
   !decide (n ∈ p.created) && !((fget p.remL n).any (fun r => decide (l ∈ r))) && C n l
 
-/-- `get_pending_nodes_with_labels(label_ids, g)` (:1114): the nodes of `set_labels` that are live and gain
-a pattern label (all of them carried after the pending changes, at least one only staged). -/
+/-- The first loop of `get_pending_nodes_with_labels(label_ids, g, attr_matters)`: the nodes of `set_labels`
+that are live and gain a pattern label (all of them carried after the pending changes, at least one only
+staged); `[]` pattern = the created nodes. The attribute-updated candidates are added by
+`pendingWithLabelsA` below. -/
 def pendingWithLabels (p : P) (C : Nat → Nat → Bool) (ls : List Nat) : List Nat :=
   if ls = [] then p.created else
     (p.setL.filter (fun e =>
@@ -207,6 +213,101 @@ theorem pendingWithLabels_spec (p : P) (C : Nat → Nat → Bool) (hk : (p.setL.
         simp only [Bool.eq_false_iff, ne_eq, List.all_eq_true]; intro hall; have := hall l hl'; simp [hc] at this
       simp [this]
 
+/-- The nodes `existing_nodes_by_attr` lists under an attribute that `attr_matters`
+(`updated |= nodes`, duplicate-free). -/
+def staleCandidates (p : P) (am : Nat → Bool) : List Nat :=
+  ((p.byAttr.filter (fun e => am e.1)).flatMap (·.2)).foldl sins []
+
+theorem mem_staleCandidates (p : P) (am : Nat → Bool) (n : Nat) :
+    n ∈ staleCandidates p am ↔ ∃ k ns, am k = true ∧ (k, ns) ∈ p.byAttr ∧ n ∈ ns := by
+  unfold staleCandidates
+  rw [foldl_sins]
+  simp only [List.not_mem_nil, false_or, List.mem_flatMap, List.mem_filter]
+  constructor
+  · rintro ⟨⟨k, ns⟩, ⟨hm, hk⟩, hn⟩; exact ⟨k, ns, hk, hm, hn⟩
+  · rintro ⟨k, ns, hk, hm, hn⟩; exact ⟨(k, ns), ⟨hm, hk⟩, hn⟩
+
+/-- The second loop's `has_labels`: every pattern label is staged on the node, or committed there and not
+pending removal (no `created` test: the node is an existing one). -/
+def hasLabelsUpd (p : P) (C : Nat → Nat → Bool) (ls : List Nat) (n : Nat) : Bool :=
+  ls.all (fun l => decide (l ∈ (fget p.setL n).getD []) ||
+    (!((fget p.remL n).any (fun r => decide (l ∈ r))) && C n l))
+
+-- RUST graph/src/runtime/pending.rs `Pending::get_pending_nodes_with_labels` [PROVEN] PS.pendingWithLabelsA (the first loop PS.pendingWithLabels, then the attribute-updated candidates from existing_nodes_by_attr under `attr_matters`): pendingWithLabelsA_spec, pendingWithLabelsA_none (attr_matters = false is the first loop alone), pendingWithLabelsA_staged (a staged attribute that matters on a live node carrying every pattern label is listed, given ByAttrInv), pendingWithLabelsA_live; first loop: PS.pendingWithLabels_spec (#3467: takes the graph; live nodes gaining a pattern label, committed labels from the graph, empty list = created); StagedBugs.pendingWithLabels_live, fixed3453_deleted_not_pending, fixed3453_resets_committed_label, fixed3453_split_multilabel (#3453 fixed); composed IncludePendingExact proven in proofs/ops_aggregate
+/-- `get_pending_nodes_with_labels(label_ids, g, attr_matters)` (#3751): `pendingWithLabels`, then every
+committed node whose attributes were set in this segment on an attribute that `attr_matters` (found per
+attribute in `existing_nodes_by_attr`), that is not deleted, not already listed, still has a staged
+attribute entry, and carries every pattern label. -/
+def pendingWithLabelsA (p : P) (C : Nat → Nat → Bool) (ls : List Nat) (am : Nat → Bool) : List Nat :=
+  if ls = [] then p.created else
+    let r := pendingWithLabels p C ls
+    r ++ (staleCandidates p am).filter (fun n =>
+      !decide (n ∈ p.deletedN) && !decide (n ∈ r) && (fget p.existN n).isSome && hasLabelsUpd p C ls n)
+
+/-- **`pendingWithLabelsA_spec`**: for a non-empty pattern, the result is the first loop's nodes plus the
+attribute-updated ones (live, with a staged entry and every pattern label). -/
+theorem pendingWithLabelsA_spec (p : P) (C : Nat → Nat → Bool) (ls : List Nat) (am : Nat → Bool)
+    (hls : ls ≠ []) (n : Nat) :
+    n ∈ pendingWithLabelsA p C ls am ↔
+      n ∈ pendingWithLabels p C ls ∨
+      (∃ k ns, am k = true ∧ (k, ns) ∈ p.byAttr ∧ n ∈ ns ∧ n ∉ p.deletedN ∧
+        (fget p.existN n).isSome = true ∧ hasLabelsUpd p C ls n = true) := by
+  unfold pendingWithLabelsA
+  simp only [hls, ite_false, List.mem_append, List.mem_filter, mem_staleCandidates, Bool.and_eq_true,
+    Bool.not_eq_true', decide_eq_false_iff_not]
+  constructor
+  · rintro (h | ⟨⟨k, ns, hk, hm, hn⟩, ⟨⟨hd, -⟩, he⟩, hl⟩)
+    · exact .inl h
+    · exact .inr ⟨k, ns, hk, hm, hn, hd, he, hl⟩
+  · rintro (h | ⟨k, ns, hk, hm, hn, hd, he, hl⟩)
+    · exact .inl h
+    · by_cases hr : n ∈ pendingWithLabels p C ls
+      · exact .inl hr
+      · exact .inr ⟨⟨k, ns, hk, hm, hn⟩, ⟨⟨hd, hr⟩, he⟩, hl⟩
+
+/-- Nothing matters (no attribute is indexed for the scan): the second loop adds nothing. -/
+theorem pendingWithLabelsA_none (p : P) (C : Nat → Nat → Bool) (ls : List Nat) :
+    pendingWithLabelsA p C ls (fun _ => false) = pendingWithLabels p C ls := by
+  have hs : staleCandidates p (fun _ => false) = [] := by
+    unfold staleCandidates
+    have : p.byAttr.filter (fun e => false) = [] := List.filter_eq_nil_iff.2 (by simp)
+    simp [this]
+  unfold pendingWithLabelsA
+  by_cases h : ls = []
+  · subst h; simp [pendingWithLabels]
+  · simp [h, hs]
+
+/-- **Reachability**: a committed node with a staged attribute `k` that matters, not deleted and carrying
+every pattern label after the staged changes, is listed, as long as the `existing_nodes_by_attr` invariant
+holds (every `set_node_attribute(s)` keeps it). -/
+theorem pendingWithLabelsA_staged (p : P) (C : Nat → Nat → Bool) (ls : List Nat) (am : Nat → Bool)
+    (hls : ls ≠ []) (hI : ByAttrInv p) (n k : Nat) (v : Val) (a : List Entry)
+    (hne : fget p.existN n = some a) (hka : (k, v) ∈ a) (hm : am k = true) (hd : n ∉ p.deletedN)
+    (hl : hasLabelsUpd p C ls n = true) : n ∈ pendingWithLabelsA p C ls am := by
+  rw [pendingWithLabelsA_spec p C ls am hls]
+  right
+  have h1 := hI n a (k, v) hne hka
+  simp only at h1
+  cases hg : fget p.byAttr k with
+  | none => rw [hg] at h1; simp at h1
+  | some ns =>
+    rw [hg] at h1
+    exact ⟨k, ns, hm, mem_of_fget _ _ _ hg, h1, hd, by simp [hne], hl⟩
+
+/-- Every node listed for a non-empty pattern is live. -/
+theorem pendingWithLabelsA_live (p : P) (C : Nat → Nat → Bool) (hk : (p.setL.map (·.1)).Nodup)
+    (ls : List Nat) (am : Nat → Bool) (hls : ls ≠ []) :
+    ∀ n ∈ pendingWithLabelsA p C ls am, n ∉ p.deletedN := by
+  intro n hn
+  rw [pendingWithLabelsA_spec p C ls am hls] at hn
+  rcases hn with h | ⟨-, -, -, -, -, hd, -, -⟩
+  · have := (pendingWithLabels_spec p C hk ls n).1 h
+    rcases this with ⟨h1, -⟩ | ⟨-, hd, -⟩
+    · exact absurd h1 hls
+    · exact hd
+  · exact hd
+
+-- RUST graph/src/runtime/pending.rs `Pending::nodes_with_pending_label_removes` [PROVEN] PS.withLabelRemoves_spec
 theorem withLabelRemoves_spec (p : P) (hk : (p.remL.map (·.1)).Nodup) (ls : List Nat) (n : Nat) :
     n ∈ withLabelRemoves p ls ↔ ls ≠ [] ∧ ∃ rem, fget p.remL n = some rem ∧ ∃ l ∈ ls, l ∈ rem := by
   unfold withLabelRemoves

@@ -16,11 +16,13 @@ def paramValueErrors : List String :=
   ["Invalid parameter expression.", "Map parameter key must be a string",
    "ArgumentError: integer overflow in unary minus"]
 def isParamValueError (e : String) : Bool := paramValueErrors.contains e
+-- RUST graph/src/parser/cypher.rs `is_param_value_error` [PROVEN] C.Params isParamValueError_spec
 theorem isParamValueError_spec (e : String) : isParamValueError e = true ↔ e ∈ paramValueErrors := by
   simp [isParamValueError]
 
 /-- `TOO_DEEP`, `too_deep` (message prefix + limit) and `is_too_deep` (prefix test). -/
 def tooDeepPrefix : String := "Query nesting exceeds the maximum depth of"
+-- RUST graph/src/parser/cypher.rs `Parser::too_deep` [PROVEN] C.Params tooDeep / isTooDeep_tooDeep
 def tooDeep (limit : Nat) : String := tooDeepPrefix ++ " " ++ toString limit
 /-- `err.starts_with(TOO_DEEP)`, as a prefix test on characters. -/
 def isTooDeep (e : String) : Bool := tooDeepPrefix.toList.isPrefixOf e.toList
@@ -29,6 +31,7 @@ theorem isPrefixOf_append_self (a b : List Char) : a.isPrefixOf (a ++ b) = true 
   induction a with
   | nil => rfl
   | cons x a ih => simp [ih]
+-- RUST graph/src/parser/cypher.rs `is_too_deep` [PROVEN] C.Params isTooDeep_tooDeep (every too_deep message is recognised)
 /-- Every `too_deep` message is recognised by `is_too_deep` (so it survives
 the parameter-error summary, cypher.rs). `format_error` wraps the
 message; that wrapper is `proofs/lexer`'s `format_error`, which keeps the
@@ -43,6 +46,7 @@ inductive ELT | oneOrMore | closedBy (t : CT)
 def ELT.isEnd : ELT → CT → Bool
   | .oneOrMore, _ => false
   | .closedBy t, c => c == t
+-- RUST graph/src/parser/cypher.rs `ExpressionListType::is_end_token` [PROVEN] C.Params ELT.isEnd_spec; exprList/argsP use it
 theorem ELT.isEnd_spec (e : ELT) (c : CT) :
     e.isEnd c = true ↔ ∃ t, e = .closedBy t ∧ c = t := by
   cases e <;> simp [ELT.isEnd]
@@ -52,14 +56,17 @@ theorem ELT.isEnd_spec (e : ELT) (c : CT) :
 /-- `Parser::new`: the counter starts at 0 (and depth / heights at 0, the
 pattern-comprehension flag unset). -/
 def newState (ts : List CT) : PS := (ts, 0)
+-- RUST graph/src/parser/cypher.rs `Parser::new` [PROVEN] C.Params newState_spec (counter starts at 0); Model parseExpr initial frame; `legacy_signs: false` (#3525): the expression path's initial state, see C.Params legacySigns
 theorem newState_spec (ts : List CT) : (newState ts).1 = ts ∧ (newState ts).2 = 0 := ⟨rfl, rfl⟩
 
 /-- `save_state` / `restore_state`: position and anonymous counter. -/
 def saveState : P PS := getS
 def restoreState (st : PS) : P Unit := setS st
+-- RUST graph/src/parser/cypher.rs `Parser::restore_state` [PROVEN] C.Params restore_state_spec
 /-- **Backtracking restores the counter**: `restore_state(st)` puts back
 exactly the saved position and counter, whatever state it is run in. -/
 theorem restore_state_spec (st s : PS) : restoreState st s = .ok () st := rfl
+-- RUST graph/src/parser/cypher.rs `Parser::save_state` [PROVEN] C.Params save_state_spec
 theorem save_state_spec (s : PS) : saveState s = .ok s s := rfl
 
 /-- `with_child_height(parse)`: the outer tally is saved, the inner one starts
@@ -67,6 +74,7 @@ at 0 and is returned with the result, and the outer tally is put back. -/
 def withChildHeight {α} (outer : Nat) (parse : Nat → α × Nat) : (α × Nat) × Nat :=
   let r := parse 0
   ((r.1, r.2), outer)
+-- RUST graph/src/parser/cypher.rs `Parser::with_child_height` [PROVEN] C.Params withChildHeight_spec (outer tally restored, inner starts at 0); depth side: proofs/lexer height_sound (the tally is the `Reach` estimate)
 theorem withChildHeight_spec {α} (outer : Nat) (parse : Nat → α × Nat) :
     (withChildHeight outer parse).2 = outer ∧ (withChildHeight outer parse).1 = parse 0 := ⟨rfl, rfl⟩
 
@@ -79,6 +87,7 @@ def heightL : List ET → Nat
   | c :: cs => max (height c) (heightL cs)
 end
 
+-- RUST graph/src/parser/cypher.rs `Parser::tree_height` [PROVEN] C.Params thLoop/treeHeight_spec (iterative walk = recursive height); depth side: proofs/lexer `height` (the `Reach` height spec)
 /-- `tree_height` (cypher.rs): the explicit stack of (node, depth),
 with a budget. -/
 def thLoop : Nat → List (ET × Nat) → Nat → Option Nat
@@ -162,6 +171,7 @@ def negLit : LV → Option LV
   | _ => some .null
 
 mutual
+-- RUST graph/src/parser/cypher.rs `Parser::parse_literal` [PROVEN] C.Params litP: lit_sound (GLit), lit_min_neg/lit_min_pos, np_lit; proofs/lexer int_literal_correct
 /-- `parse_literal` (cypher.rs). -/
 def litP : Nat → P LV
   | 0 => fuelP
@@ -177,6 +187,7 @@ def litP : Nat → P LV
       match v with
       | .int i => if i = minI64 then fail else pure v
       | _ => pure v
+-- RUST graph/src/parser/cypher.rs `Parser::parse_unsigned_literal` [PROVEN] C.Params ulitP: lit_sound (GULit), np_lit; integer literal values: proofs/lexer int_literal_correct, litExpr_min
 /-- `parse_unsigned_literal` (cypher.rs). -/
 def ulitP : Nat → P LV
   | 0 => fuelP
@@ -192,6 +203,7 @@ def ulitP : Nat → P LV
     | .lbrack => listLitV n
     | .lbrace => mapLitV n
     | _ => fail
+-- RUST graph/src/parser/cypher.rs `Parser::parse_literal_list` [PROVEN] C.Params listLitV/listItems: lit_sound (GLItems)
 /-- `parse_literal_list` (cypher.rs). -/
 def listLitV : Nat → P LV
   | 0 => fuelP
@@ -207,6 +219,7 @@ def listItems : Nat → List LV → P LV
     if e then pure (.list (acc ++ [v])) else do
       tok .comma
       listItems n (acc ++ [v])
+-- RUST graph/src/parser/cypher.rs `Parser::parse_literal_map` [PROVEN] C.Params mapLitV/mapItems: lit_sound (GMItems), omInsert_replaces
 /-- `parse_literal_map` (cypher.rs). -/
 def mapLitV : Nat → P LV
   | 0 => fuelP
@@ -269,9 +282,9 @@ inductive GLItems : PS → List LV → List LV → PS → Prop
       GLItems s acc out s'
 inductive GMItems : PS → List (Nat × LV) → List (Nat × LV) → PS → Prop
   | empty {s acc} : acc = [] → s.cur = .rbrace → GMItems s acc acc s.adv
-  | last {s acc k v s1} : identOf s.cur = some k → s.adv.cur = .colon → GLit s.adv.adv v s1 →
+  | last {s acc k v s1} : identAt s = some k → s.adv.cur = .colon → GLit s.adv.adv v s1 →
       s1.cur = .rbrace → GMItems s acc (omInsert k v acc) s1.adv
-  | more {s acc k v s1 out s'} : identOf s.cur = some k → s.adv.cur = .colon → GLit s.adv.adv v s1 →
+  | more {s acc k v s1 out s'} : identAt s = some k → s.adv.cur = .colon → GLit s.adv.adv v s1 →
       s1.cur = .comma → GMItems s1.adv (omInsert k v acc) out s' → GMItems s acc out s'
 end
 
@@ -387,6 +400,7 @@ def endsLiteral : CT → Bool
   | .ident _ | .kw _ | .eof => true
   | _ => false
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_param_value` [PROVEN] C.Params paramValueP: paramValue_fast, np_paramValueP; #3525 legacy_signs: C.Params legacySigns, legacySigns_runs, legacySigns_neg_le (the expression fallback accepts only `+`, `-`, `+-` as a sign run)
 /-- `parse_param_value`; `evp` is `evaluate_param` (runtime evaluation of a
 non-literal value, outside this model). -/
 def paramValueP (o : Oracle) (evp : ET → Option LV) (n : Nat) : P LV := do
@@ -427,6 +441,7 @@ def paramPairs (o : Oracle) (evp : ET → Option LV) (n : Nat) :
         let v ← paramValueP o evp n
         paramPairs o evp n f (hmInsert id v acc)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_parameters` [PROVEN] C.Params paramsP/paramPairs: np_paramsP, params_stop_at_query, hmInsert_lookup
 /-- `parse_parameters` (cypher.rs): the parameters and the rest of
 the query (here: the remaining tokens). -/
 def paramsP (o : Oracle) (evp : ET → Option LV) (n : Nat) :

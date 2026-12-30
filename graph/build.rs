@@ -43,8 +43,13 @@ fn main() {
 
     link_openmp_search_paths();
     link_graphblas(graphblas, lagraph);
-    link_cxx_and_openssl();
     link_redisearch(redisearch);
+    // The C++ runtime and OpenSSL go LAST, after every static archive that uses them:
+    // rustc links with `--as-needed`, so GNU ld drops a shared library that comes before
+    // the archives needing it (undefined `std::` / `SSL_` symbols in the test binaries).
+    // lld, Rust's default linker on x86_64 Linux, doesn't care about the order, which is
+    // why only GNU ld (e.g. on arm64 Linux) hits it.
+    link_cxx_and_openssl();
 }
 
 /// Cross-check `REDISEARCH_SAN` against the sanitizer the Rust side is actually
@@ -220,9 +225,27 @@ fn link_redisearch(redisearch: &Resolved) {
         main.display()
     );
     link_static(&main);
-    for archive in
-        find_archives(&redisearch.lib().join("deps")).unwrap_or_else(|e| panic!("native-deps: {e}"))
-    {
+    let deps_dir = redisearch.lib().join("deps");
+    let mut archives = find_archives(&deps_dir).unwrap_or_else(|e| panic!("native-deps: {e}"));
+    // Dependents before dependencies here too, which the alphabetical listing doesn't give:
+    // `_deps/` (fmt, spdlog, cpu_features) sorts before the VecSim that uses them, and
+    // `deps/libuv` before the coordinator in `src/`. So: RediSearch's own archives, then
+    // hiredis, then its vendored deps, then the third-party libraries those use.
+    archives.sort_by_key(|a| {
+        let top = a
+            .strip_prefix(&deps_dir)
+            .ok()
+            .and_then(|r| r.components().next());
+        let layer = match top.and_then(|c| c.as_os_str().to_str()) {
+            Some("src") => 0,
+            Some("hiredis") => 1,
+            Some("deps") => 2,
+            Some("_deps") => 4,
+            _ => 3,
+        };
+        (layer, a.clone())
+    });
+    for archive in archives {
         link_static(&archive);
     }
 

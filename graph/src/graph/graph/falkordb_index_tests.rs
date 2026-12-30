@@ -6,17 +6,22 @@ use super::{Graph, NodeId, Plan, RelationshipId};
 use crate::entity_type::EntityType;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
 use crate::index::Field;
-use crate::index::falkordb::encode::{KeyKind, encode_numeric, for_each_stored_key};
+use crate::index::falkordb::encode::{ColumnKey, KeyKind, encode_numeric, for_each_stored_key};
 use crate::index::falkordb::falkordb_index::{BuildCursor, IndexColumn, IndexKey};
 use crate::index::falkordb::graph_writes;
 use crate::index::falkordb::online_build::{
     self, BuildHost, Builder, Job, LocalHost, Sizing, Step,
 };
+#[cfg(feature = "vector-index")]
+use crate::index::falkordb::vector::version::VectorIndexVersion;
 use crate::index::falkordb::versioned::{
     BuildState, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch, REFRESH_COST,
     VersionedIndex,
 };
 use crate::index::index_docs::IndexDocs;
+#[cfg(feature = "vector-index")]
+use crate::index::indexer::IndexOptions;
+use crate::index::vector_index_options::VectorIndexOptions;
 use crate::index::{IndexInfo, IndexQuery, IndexType};
 use crate::locks::WriteEscalation;
 use crate::planner::IR;
@@ -24,6 +29,7 @@ use crate::runtime::functions::init_functions;
 use crate::runtime::orderset::OrderSet;
 use crate::runtime::runtime::Runtime;
 use crate::runtime::value::Value;
+use arcstr::ArcStr;
 use orx_tree::{Dfs, NodeRef};
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
@@ -76,7 +82,7 @@ fn build_to_end(
 
 /// `attr = v`, as the read path asks it.
 fn eq(
-    attr: &Arc<String>,
+    attr: &ArcStr,
     v: i64,
 ) -> IndexQuery<Value> {
     IndexQuery::Equal {
@@ -104,8 +110,8 @@ fn ensure_graphblas() {
 #[test]
 fn new_version_isolates_the_falkordb_index() {
     ensure_graphblas();
-    let label = Arc::new("Person".to_string());
-    let attr = Arc::new("age".to_string());
+    let label = ArcStr::from("Person");
+    let attr = ArcStr::from("age");
 
     let mut committed = Graph::new(64, 64, 10, 1, "t");
     committed
@@ -146,8 +152,8 @@ fn new_version_isolates_the_falkordb_index() {
 fn create_index_leaves_the_node_column_to_its_batches() {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let label = Arc::new("Person".to_string());
-    let attr = Arc::new("age".to_string());
+    let label = ArcStr::from("Person");
+    let attr = ArcStr::from("age");
 
     // Register the label and activate three nodes (ids 0,1,2 on a fresh graph).
     let lid = g.get_label_id_mut("Person");
@@ -238,7 +244,7 @@ fn create_index_leaves_the_node_column_to_its_batches() {
 #[test]
 fn rdb_load_populate_builds_each_column() {
     let (mut g, label, v, ty, w) = scan_fixture();
-    let range = |attr: &Arc<String>| -> HashMap<Arc<String>, Vec<Arc<Field>>> {
+    let range = |attr: &ArcStr| -> HashMap<ArcStr, Vec<Arc<Field>>> {
         let field = Field::new(CString::new(attr.as_str()).unwrap(), IndexType::Range, None);
         HashMap::from([(attr.clone(), vec![Arc::new(field)])])
     };
@@ -278,8 +284,8 @@ fn rdb_load_populate_builds_each_column() {
 fn create_index_leaves_the_edge_column_to_its_batches() {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let ty = Arc::new("R".to_string());
-    let attr = Arc::new("w".to_string());
+    let ty = ArcStr::from("R");
+    let attr = ArcStr::from("w");
     let aid = g.get_or_create_rel_attr_id(&attr);
     let nodes = reserve_nodes(&mut g, 3);
     g.create_nodes(&nodes.iter().copied().collect())
@@ -347,11 +353,11 @@ fn create_index_leaves_the_edge_column_to_its_batches() {
 
 /// A graph with a index on `(:Person, v)` and `n` labeled Person nodes
 /// (ids `0..n`), no attrs yet.
-fn graph_with_index(n: usize) -> (Graph, Arc<String>, Arc<String>, Vec<u64>) {
+fn graph_with_index(n: usize) -> (Graph, ArcStr, ArcStr, Vec<u64>) {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let label = Arc::new("Person".to_string());
-    let attr = Arc::new("v".to_string());
+    let label = ArcStr::from("Person");
+    let attr = ArcStr::from("v");
     g.falkordb_index
         .create_column(EntityType::Node, &label, &attr);
     let lid = g.get_label_id_mut("Person");
@@ -371,7 +377,7 @@ fn graph_with_index(n: usize) -> (Graph, Arc<String>, Arc<String>, Vec<u64>) {
 fn set_attr(
     g: &mut Graph,
     id: u64,
-    attr: &Arc<String>,
+    attr: &ArcStr,
     value: Value,
 ) {
     let aid = g.get_or_create_node_attr_id(attr);
@@ -384,8 +390,8 @@ fn set_attr(
 
 fn range_scan(
     g: &Graph,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
     lo: i64,
     hi: i64,
 ) -> Vec<u64> {
@@ -463,11 +469,11 @@ fn delete_then_reuse_id_and_value_stays_correct() {
 }
 
 /// A graph with the `(:Person, v)` index and one node that is NOT labeled `:Person`.
-fn unlabeled_graph_with_index() -> (Graph, Arc<String>, Arc<String>, u64) {
+fn unlabeled_graph_with_index() -> (Graph, ArcStr, ArcStr, u64) {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let label = Arc::new("Person".to_string());
-    let attr = Arc::new("v".to_string());
+    let label = ArcStr::from("Person");
+    let attr = ArcStr::from("v");
     g.falkordb_index
         .create_column(EntityType::Node, &label, &attr);
     let _lid = g.get_label_id_mut("Person"); // register the label matrix
@@ -554,8 +560,8 @@ fn remove_label_drops_tuple_and_no_resurrect_on_reuse() {
 fn edge_writes_maintain_the_index() {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let ty = Arc::new("R".to_string());
-    let attr = Arc::new("w".to_string());
+    let ty = ArcStr::from("R");
+    let attr = ArcStr::from("w");
     g.falkordb_index
         .create_column(EntityType::Relationship, &ty, &attr);
     let aid = g.get_or_create_rel_attr_id(&attr);
@@ -619,12 +625,12 @@ fn edge_writes_maintain_the_index() {
 /// `:Person` nodes carrying `attr` with `values`, set before any index exists, so indexer batches are
 /// their only way into the column.
 fn people_with(
-    attr: &Arc<String>,
+    attr: &ArcStr,
     values: &[i64],
-) -> (Graph, Arc<String>, Vec<u64>) {
+) -> (Graph, ArcStr, Vec<u64>) {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let label = Arc::new("Person".to_string());
+    let label = ArcStr::from("Person");
     let lid = g.get_label_id_mut("Person");
     let ids = reserve_nodes(&mut g, values.len());
     g.create_nodes(&ids.iter().copied().collect())
@@ -644,7 +650,7 @@ fn people_with(
 /// One more `:Person` node with `attr = value`, created through the write path.
 fn add_person(
     g: &mut Graph,
-    attr: &Arc<String>,
+    attr: &ArcStr,
     value: i64,
 ) -> u64 {
     let lid = g.get_label_id_mut("Person");
@@ -665,8 +671,8 @@ fn add_person(
 /// before its indexer batches.
 fn create_index_on(
     g: &mut Graph,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
 ) {
     g.falkordb_index
         .create_building(EntityType::Node, label, attr);
@@ -676,8 +682,8 @@ fn create_index_on(
 /// once RediSearch has confirmed the drop.
 fn drop_index_on(
     g: &mut Graph,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
 ) {
     g.falkordb_index.drop_index(
         &IndexType::Range,
@@ -691,8 +697,8 @@ fn drop_index_on(
 fn cursor(
     g: &Graph,
     entity: EntityType,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
 ) -> Option<BuildCursor> {
     g.falkordb_index
         .column_state(entity, label, attr)
@@ -711,8 +717,8 @@ type Contents = (Vec<(i64, Vec<u64>)>, Vec<u64>, Vec<(i64, Vec<u64>)>);
 fn contents(
     g: &Graph,
     entity: EntityType,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
     values: &[i64],
 ) -> Contents {
     let idx = g
@@ -750,8 +756,8 @@ fn contents(
 fn one_pass(
     g: &Graph,
     entity: EntityType,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
     values: &[i64],
 ) -> Contents {
     let mut tuples: Vec<(u64, u64)> = Vec::new();
@@ -815,7 +821,7 @@ fn one_pass(
 /// reaches the node, which reads its value then.
 #[test]
 fn batched_build_matches_a_one_pass_build_under_concurrent_node_writes() {
-    let attr = Arc::new("v".to_string());
+    let attr = ArcStr::from("v");
     let (mut g, label, ids) = people_with(&attr, &[10, 20, 30, 40, 50, 60]);
     create_index_on(&mut g, &label, &attr);
 
@@ -869,8 +875,8 @@ fn batched_build_matches_a_one_pass_build_under_concurrent_node_writes() {
 fn batched_build_matches_a_one_pass_build_under_concurrent_edge_writes() {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let ty = Arc::new("R".to_string());
-    let attr = Arc::new("w".to_string());
+    let ty = ArcStr::from("R");
+    let attr = ArcStr::from("w");
     let aid = g.get_or_create_rel_attr_id(&attr);
     let nodes = reserve_nodes(&mut g, 4);
     g.create_nodes(&nodes.iter().copied().collect())
@@ -955,8 +961,8 @@ fn batched_build_matches_a_one_pass_build_under_concurrent_edge_writes() {
 fn an_edge_write_is_placed_by_its_source_then_its_destination() {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let ty = Arc::new("R".to_string());
-    let attr = Arc::new("w".to_string());
+    let ty = ArcStr::from("R");
+    let attr = ArcStr::from("w");
     let aid = g.get_or_create_rel_attr_id(&attr);
     let nodes = reserve_nodes(&mut g, 4);
     g.create_nodes(&nodes.iter().copied().collect())
@@ -1028,8 +1034,8 @@ fn an_edge_id_reused_ahead_of_the_cursor_leaves_no_tuple_behind() {
     for new_w in [9, 1] {
         ensure_graphblas();
         let mut g = Graph::new(64, 64, 10, 1, "t");
-        let ty = Arc::new("R".to_string());
-        let attr = Arc::new("w".to_string());
+        let ty = ArcStr::from("R");
+        let attr = ArcStr::from("w");
         let aid = g.get_or_create_rel_attr_id(&attr);
         let nodes = reserve_nodes(&mut g, 4);
         g.create_nodes(&nodes.iter().copied().collect())
@@ -1096,11 +1102,11 @@ fn an_edge_id_reused_ahead_of_the_cursor_leaves_no_tuple_behind() {
 /// `Person` nodes 0..10 with `v = 10 * id`, node 4 deleted (a gap in the rows), and `R` edges with
 /// several per source node and one multi-edge pair, so batches stop inside and between rows and
 /// inside the pair. Both columns are created, and `Building`.
-fn scan_fixture() -> (Graph, Arc<String>, Arc<String>, Arc<String>, Arc<String>) {
-    let v = Arc::new("v".to_string());
+fn scan_fixture() -> (Graph, ArcStr, ArcStr, ArcStr, ArcStr) {
+    let v = ArcStr::from("v");
     let (mut g, label, ids) = people_with(&v, &(0..10).map(|i| i * 10).collect::<Vec<_>>());
-    let ty = Arc::new("R".to_string());
-    let w = Arc::new("w".to_string());
+    let ty = ArcStr::from("R");
+    let w = ArcStr::from("w");
     let aid = g.get_or_create_rel_attr_id(&w);
     // Five edges out of node 1 (three of them 1->2), two out of node 7, one out of node 8.
     let (srcs, dsts) = ([1u64, 1, 1, 1, 1, 7, 7, 8], [2u64, 2, 2, 3, 9, 8, 9, 9]);
@@ -1165,24 +1171,23 @@ fn any_batch_size_builds_the_one_pass_column() {
 fn a_building_columns_scan_keeps_what_the_built_column_answers() {
     let (mut g, label, v, ty, w) = scan_fixture();
     let int = Value::Int;
-    let range = |key: &Arc<String>, min: Option<i64>, max: Option<i64>, inclusive: bool| {
-        IndexQuery::Range {
+    let range =
+        |key: &ArcStr, min: Option<i64>, max: Option<i64>, inclusive: bool| IndexQuery::Range {
             key: key.clone(),
             min: min.map(int),
             max: max.map(int),
             include_min: inclusive,
             include_max: inclusive,
-        }
-    };
-    let in_list = |key: &Arc<String>, values: &[Value]| IndexQuery::InList {
+        };
+    let in_list = |key: &ArcStr, values: &[Value]| IndexQuery::InList {
         key: key.clone(),
         list: Value::List(Arc::new(values.iter().cloned().collect())),
     };
-    let equal = |key: &Arc<String>, value: Value| IndexQuery::Equal {
+    let equal = |key: &ArcStr, value: Value| IndexQuery::Equal {
         key: key.clone(),
         value,
     };
-    let bounds = |key: &Arc<String>, min: Value, max: Value| IndexQuery::Range {
+    let bounds = |key: &ArcStr, min: Value, max: Value| IndexQuery::Range {
         key: key.clone(),
         min: Some(min),
         max: Some(max),
@@ -1218,7 +1223,7 @@ fn a_building_columns_scan_keeps_what_the_built_column_answers() {
         IndexQuery::Or(vec![eq(&w, 1), eq(&w, 7)]),
         IndexQuery::Or(vec![eq(&w, 1), equal(&w, Value::Null)]),
     ];
-    let labels: OrderSet<Arc<String>> = std::iter::once(label.clone()).collect();
+    let labels: OrderSet<ArcStr> = std::iter::once(label.clone()).collect();
     let sorted = |mut ids: Vec<u64>| {
         ids.sort_unstable();
         ids
@@ -1304,7 +1309,7 @@ fn a_building_columns_scan_keeps_what_the_built_column_answers() {
 /// would leave nodes at or above the cursor in the column.
 #[test]
 fn a_node_batch_reads_at_most_its_size() {
-    let attr = Arc::new("v".to_string());
+    let attr = ArcStr::from("v");
     for (batch, batches) in [(1usize, 9usize), (2, 5), (4, 3), (9, 1), (10, 1)] {
         let (mut g, label, ids) = people_with(&attr, &(1..=9).collect::<Vec<_>>());
         create_index_on(&mut g, &label, &attr);
@@ -1373,7 +1378,7 @@ fn a_batch_of_size_zero_reads_nothing() {
 /// one they have not reached: neither the old value nor the SET's value may survive the DELETE.
 #[test]
 fn set_then_delete_in_one_batch_during_a_build() {
-    let attr = Arc::new("v".to_string());
+    let attr = ArcStr::from("v");
     let (mut g, label, ids) = people_with(&attr, &[1, 2, 3]);
     create_index_on(&mut g, &label, &attr);
     assert!(graph_writes::run_indexer_batch(&mut g, 1));
@@ -1407,7 +1412,7 @@ fn set_then_delete_in_one_batch_during_a_build() {
 /// Writes after the drop stage nothing.
 #[test]
 fn dropping_a_building_column_leaves_nothing_behind() {
-    let attr = Arc::new("v".to_string());
+    let attr = ArcStr::from("v");
     let (mut g, label, ids) = people_with(&attr, &[10, 20]);
     create_index_on(&mut g, &label, &attr);
     assert!(graph_writes::run_indexer_batch(&mut g, 1));
@@ -1443,7 +1448,7 @@ fn dropping_a_building_column_leaves_nothing_behind() {
 /// so a value that changed while no index existed is indexed as it is now, and the old one is gone.
 #[test]
 fn recreating_a_building_column_restarts_its_build() {
-    let attr = Arc::new("v".to_string());
+    let attr = ArcStr::from("v");
     let (mut g, label, ids) = people_with(&attr, &[10, 20]);
     create_index_on(&mut g, &label, &attr);
     assert!(graph_writes::run_indexer_batch(&mut g, 1));
@@ -1468,8 +1473,8 @@ fn recreating_a_building_column_restarts_its_build() {
 /// column ends up with its own values.
 #[test]
 fn indexing_a_second_attribute_leaves_the_first_build_alone() {
-    let v = Arc::new("v".to_string());
-    let w = Arc::new("w".to_string());
+    let v = ArcStr::from("v");
+    let w = ArcStr::from("w");
     let (mut g, label, ids) = people_with(&v, &[10, 20]);
     for (&id, value) in ids.iter().zip([1, 2]) {
         set_attr(&mut g, id, &w, Value::Int(value));
@@ -1507,8 +1512,8 @@ fn indexing_a_second_attribute_leaves_the_first_build_alone() {
 fn replica_node_rows_maintain_the_index() {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let label = Arc::new("Person".to_string());
-    let attr = Arc::new("v".to_string());
+    let label = ArcStr::from("Person");
+    let attr = ArcStr::from("v");
     g.falkordb_index
         .create_column(EntityType::Node, &label, &attr);
     let lid = g.get_label_id_mut("Person").0 as u64;
@@ -1570,8 +1575,8 @@ fn replica_set_labels_indexes_existing_attrs() {
 fn replica_edge_update_of_type_maintains_the_index() {
     ensure_graphblas();
     let mut g = Graph::new(64, 64, 10, 1, "t");
-    let ty = Arc::new("R".to_string());
-    let attr = Arc::new("w".to_string());
+    let ty = ArcStr::from("R");
+    let attr = ArcStr::from("w");
     g.falkordb_index
         .create_column(EntityType::Relationship, &ty, &attr);
     let aid = g.get_or_create_rel_attr_id(&attr);
@@ -1656,8 +1661,8 @@ fn set_then_delete_in_one_batch_leaves_no_entry() {
 
 /// An MVCC graph of `:Person` nodes with `v` = each of `values`, and a `Building` column on
 /// `(:Person, v)`.
-fn mvcc_building(values: &[i64]) -> (Arc<MvccGraph>, Arc<String>, Arc<String>, Vec<u64>) {
-    let attr = Arc::new("v".to_string());
+fn mvcc_building(values: &[i64]) -> (Arc<MvccGraph>, ArcStr, ArcStr, Vec<u64>) {
+    let attr = ArcStr::from("v");
     let (mut g, label, ids) = people_with(&attr, values);
     create_index_on(&mut g, &label, &attr);
     (MvccGraph::from_graph(g), label, attr, ids)
@@ -1919,6 +1924,84 @@ fn an_indexer_batch_after_a_writer_catches_up_on_its_changes() {
     }
 }
 
+/// The ids of the `:Person` nodes whose `attr` is the string `value`, sorted.
+fn tag_scan(
+    g: &Graph,
+    label: &ArcStr,
+    attr: &ArcStr,
+    value: &str,
+) -> Vec<u64> {
+    let value = Value::String(ArcStr::from(value));
+    let mut ids: Vec<u64> = g
+        .falkordb_index
+        .column(EntityType::Node, label, attr)
+        .unwrap()
+        .range(Some(&value), Some(&value), true, true)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// A batch read on an older version goes into the published copy by an insert catch-up, after a
+/// writer changed one string below the batch's range (applied) and one inside it (read again).
+/// The batch's string tuples land as they were read, the written entity with its published
+/// value, and a reader on a version from before the writer still sees that version.
+#[test]
+fn an_insert_catch_up_adds_the_batchs_strings_to_the_published_copy() {
+    let attr = ArcStr::from("v");
+    let (mut g, label, ids) = people_with(&attr, &[0, 0, 0, 0]);
+    for (i, &id) in ids.iter().enumerate() {
+        set_attr(
+            &mut g,
+            id,
+            &attr,
+            Value::String(ArcStr::from(format!("s{i}"))),
+        );
+    }
+    create_index_on(&mut g, &label, &attr);
+    let mvcc = MvccGraph::from_graph(g);
+    let id = IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
+
+    // The first batch publishes `s0` and `s1`.
+    let (prepared, batch) = prepare(&mvcc, &id, 2);
+    assert_eq!(
+        mvcc.commit_indexer_batch(prepared, &batch),
+        Ok(IndexerCommit::Same)
+    );
+    let before = mvcc.read();
+
+    // The second batch reads `s2` and `s3` on its own build version.
+    let (prepared, batch) = prepare(&mvcc, &id, 2);
+    // The writer's `w` lands below the cursor, so it is applied. Its `x` is in the batch's range,
+    // so the catch-up reads it again.
+    commit_write(&mvcc, |g| {
+        set_attr(g, ids[0], &attr, Value::String(ArcStr::from("w")));
+        set_attr(g, ids[2], &attr, Value::String(ArcStr::from("x")));
+    });
+    assert_eq!(
+        mvcc.commit_indexer_batch(prepared, &batch),
+        Ok(IndexerCommit::CatchUp(CatchUp::Insert))
+    );
+
+    let published = mvcc.read();
+    for (value, want) in [
+        ("w", vec![ids[0]]),
+        ("s1", vec![ids[1]]),
+        ("x", vec![ids[2]]),
+        ("s3", vec![ids[3]]),
+        ("s0", vec![]),
+        ("s2", vec![]),
+    ] {
+        assert_eq!(tag_scan(&published, &label, &attr, value), want, "{value}");
+    }
+    assert_eq!(tag_scan(&before, &label, &attr, "s0"), vec![ids[0]]);
+    assert_eq!(tag_scan(&before, &label, &attr, "w"), [] as [u64; 0]);
+    assert!(
+        tag_scan(&before, &label, &attr, "s2").is_empty(),
+        "not built there yet"
+    );
+}
+
 /// When writers committed after a batch was read, the batch refreshes the entities they changed if
 /// that is cheaper than inserting the batch, counting each entity as [`REFRESH_COST`] tuples, and
 /// inserts the batch otherwise.
@@ -1956,14 +2039,14 @@ fn a_batch_refreshes_writers_changes_only_when_that_costs_less_than_inserting_it
 #[test]
 fn what_a_build_has_read_moves_with_its_cursor() {
     let (mvcc, label, v, ids) = mvcc_building(&(0..30).collect::<Vec<_>>());
-    let w = Arc::new("w".to_string());
+    let w = ArcStr::from("w");
     commit_write(&mvcc, |g| {
         for &id in &ids {
             set_attr(g, id, &w, Value::Int(id as i64));
         }
         create_index_on(g, &label, &w);
     });
-    let on = |attr: &Arc<String>| IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
+    let on = |attr: &ArcStr| IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
     let (vid, wid) = (on(&v), on(&w));
     let read = |id: &IndexId| mvcc.read().index_build_read(id);
     assert_eq!((read(&vid), read(&wid)), (Some(0), Some(0)));
@@ -2084,8 +2167,8 @@ fn a_batch_publishes_nothing_rather_than_catch_up_past_its_limit() {
 #[test]
 fn an_insert_catch_up_counts_the_written_entities_it_reads_again() {
     let n = 20;
-    let w = Arc::new("w".to_string());
-    let v = Arc::new("v".to_string());
+    let w = ArcStr::from("w");
+    let v = ArcStr::from("v");
     for limit in [n as u64 - 1, n as u64] {
         let (mut g, label, ids) = people_with(&w, &(0..n as i64).collect::<Vec<_>>());
         create_index_on(&mut g, &label, &v);
@@ -2192,8 +2275,8 @@ fn an_edge_id_reused_across_a_batchs_cursor_is_right_in_either_commit_order() {
         ] {
             ensure_graphblas();
             let mut g = Graph::new(64, 64, 10, 1, "t");
-            let ty = Arc::new("R".to_string());
-            let attr = Arc::new("w".to_string());
+            let ty = ArcStr::from("R");
+            let attr = ArcStr::from("w");
             let aid = g.get_or_create_rel_attr_id(&attr);
             let nodes = reserve_nodes(&mut g, 4 + extra);
             g.create_nodes(&nodes.iter().copied().collect())
@@ -2340,9 +2423,9 @@ fn an_edge_id_reused_by_another_type_stays_out_of_the_column_in_either_commit_or
     ] {
         ensure_graphblas();
         let mut g = Graph::new(64, 64, 10, 1, "t");
-        let ty = Arc::new("R".to_string());
-        let other = Arc::new("S".to_string());
-        let attr = Arc::new("w".to_string());
+        let ty = ArcStr::from("R");
+        let other = ArcStr::from("S");
+        let attr = ArcStr::from("w");
         let aid = g.get_or_create_rel_attr_id(&attr);
         let nodes = reserve_nodes(&mut g, 4 + extra);
         g.create_nodes(&nodes.iter().copied().collect())
@@ -2594,8 +2677,8 @@ fn relabel_to_other(
     ));
 }
 
-fn attr_named(name: &str) -> Arc<String> {
-    Arc::new(name.to_string())
+fn attr_named(name: &str) -> ArcStr {
+    ArcStr::from(name)
 }
 
 /// Every order in which `actors` actors each do two things, the first before the second: each
@@ -2650,8 +2733,8 @@ fn model_of(g: &Graph) -> Model {
 /// else.
 fn check_rules(
     g: &Graph,
-    label: &Arc<String>,
-    attrs: [&Arc<String>; 2],
+    label: &ArcStr,
+    attrs: [&ArcStr; 2],
     what: &str,
 ) {
     let model = model_of(g);
@@ -2659,6 +2742,10 @@ fn check_rules(
         let Some(state) = g.falkordb_index.column_state(EntityType::Node, label, attr) else {
             panic!("{what}: no column on {attr}");
         };
+        let column = g
+            .falkordb_index
+            .column(EntityType::Node, label, attr)
+            .expect("a column");
         let mut expected = BTreeSet::new();
         for (&id, (person, v, w)) in &model {
             let below = match state.next() {
@@ -2667,18 +2754,12 @@ fn check_rules(
                 Some(_) => unreachable!("a node column"),
             };
             if let (true, true, Some(value)) = (*person, below, if i == 0 { v } else { w }) {
-                for_each_stored_key(value, |kind, key| {
+                column.for_each_stored_key(value, |kind, key| {
                     expected.insert((kind, key, id));
                 });
             }
         }
-        let held: BTreeSet<(KeyKind, u64, u64)> = g
-            .falkordb_index
-            .column(EntityType::Node, label, attr)
-            .expect("a numeric column")
-            .tuples()
-            .into_iter()
-            .collect();
+        let held: BTreeSet<(KeyKind, ColumnKey, u64)> = column.tuples().into_iter().collect();
         assert_eq!(held, expected, "{what}: {attr} ({state:?})");
     }
 }
@@ -2687,8 +2768,8 @@ fn check_rules(
 /// `None` if there is no such column.
 fn build_progress(
     g: &Graph,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
 ) -> Option<u64> {
     match g
         .falkordb_index
@@ -2992,8 +3073,8 @@ fn delete_node_with_edges(
 /// `first + 1`, and so on. Returns their ids.
 fn add_edges(
     g: &mut Graph,
-    ty: &Arc<String>,
-    attr: &Arc<String>,
+    ty: &ArcStr,
+    attr: &ArcStr,
     srcs: &[u64],
     dsts: &[u64],
     first: i64,
@@ -3019,7 +3100,7 @@ fn add_edges(
 fn set_edge_attr(
     g: &mut Graph,
     eid: u64,
-    attr: &Arc<String>,
+    attr: &ArcStr,
     value: Value,
 ) {
     g.open_id_batches().expect("a consistent space");
@@ -3077,11 +3158,11 @@ fn check_column(
         };
         if let (true, Some(value)) = (below, value) {
             for_each_stored_key(&value, |kind, key| {
-                expected.insert((kind, key, id));
+                expected.insert((kind, ColumnKey::Encoded(key), id));
             });
         }
     }
-    let held: BTreeSet<(KeyKind, u64, u64)> = g
+    let held: BTreeSet<(KeyKind, ColumnKey, u64)> = g
         .falkordb_index
         .column(entity, label, attr)
         .expect("a numeric column")
@@ -3159,9 +3240,9 @@ fn writers_and_indexer_batches_on_threads_keep_every_column_right() {
     }
     add_edges(&mut g, &ty, &x, &ids[..ids.len() - 1], &ids[1..], 0);
     let columns: Vec<(EntityType, IndexKey)> = vec![
-        (EntityType::Node, (Arc::clone(&label), Arc::clone(&v))),
-        (EntityType::Node, (Arc::clone(&label), Arc::clone(&w))),
-        (EntityType::Relationship, (Arc::clone(&ty), Arc::clone(&x))),
+        (EntityType::Node, (label.clone(), v.clone())),
+        (EntityType::Node, (label.clone(), w.clone())),
+        (EntityType::Relationship, (ty.clone(), x.clone())),
     ];
     for (entity, (l, a)) in &columns {
         g.falkordb_index.create_building(*entity, l, a);
@@ -3573,9 +3654,9 @@ fn job_on(
 #[test]
 fn a_commit_hands_the_builder_each_index_it_brings_in_building() {
     let (mvcc, label, v, _) = mvcc_building(&[10, 20]);
-    let w = Arc::new("w".to_string());
-    let u = Arc::new("u".to_string());
-    let id = |attr: &Arc<String>| IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
+    let w = ArcStr::from("w");
+    let u = ArcStr::from("u");
+    let id = |attr: &ArcStr| IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
     let before = mvcc.read();
     let v_was = building_generation(&before, &id(&v)).expect("v is Building");
     let mut after = before.new_version();
@@ -4068,15 +4149,14 @@ fn the_builder_finishes_its_builds_under_sustained_writes() {
     let nodes = online_build::SIZING.floor * 3 / 2;
     let values: Vec<i64> = (0..nodes as i64).collect();
     let (mvcc, label, v, ids) = mvcc_building(&values);
-    let w = Arc::new("w".to_string());
+    let w = ArcStr::from("w");
     let host = TestHost::new(mvcc);
     host.write(|g| {
         for &id in &ids {
             set_attr(g, id, &w, Value::Int(id as i64));
         }
     });
-    let index =
-        |attr: &Arc<String>| IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
+    let index = |attr: &ArcStr| IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
     let builder = builder_on(&host, online_build::SIZING);
 
     let built = || {
@@ -4171,6 +4251,7 @@ impl WriteEscalation for ReadOnly {
     fn upgrade_to_write(
         &self,
         _fork: &mut Graph,
+        _shared: bool,
     ) -> Result<(), String> {
         Err("a read query does not write".into())
     }
@@ -4226,7 +4307,7 @@ fn plans_index_scan(plan: &Plan) -> bool {
 #[test]
 fn the_planner_uses_a_column_only_once_this_version_built_it() {
     let _ = init_functions();
-    let v = Arc::new("v".to_string());
+    let v = ArcStr::from("v");
     let (mut g, label, _) = people_with(&v, &[10, 20, 30]);
     let query = "MATCH (n:Person) WHERE n.v = 20 RETURN n.v";
     let planned = |g: &Graph| plans_index_scan(&g.get_plan(query).expect("plans"));
@@ -4316,8 +4397,8 @@ fn a_plan_made_on_a_ready_column_reads_right_while_it_builds_again() {
 fn native_build_progress(
     g: &Graph,
     entity: EntityType,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
 ) -> Option<(u64, u64)> {
     let read = g.falkordb_index.building_read(entity, label, attr)?;
     let total = g.native_build_total(entity, label);
@@ -4365,7 +4446,7 @@ fn a_building_columns_progress_counts_what_its_batches_have_read() {
 /// Counting the nodes below the cursor would give 2 of 4, then 1 of 2.
 #[test]
 fn a_building_columns_progress_stays_with_what_it_read_up_to_the_labels_entities() {
-    let attr = Arc::new("v".to_string());
+    let attr = ArcStr::from("v");
     let (mut g, label, ids) = people_with(&attr, &(0..6).collect::<Vec<_>>());
     create_index_on(&mut g, &label, &attr);
     assert!(graph_writes::run_indexer_batch(&mut g, 4));
@@ -4387,16 +4468,15 @@ fn a_building_columns_progress_stays_with_what_it_read_up_to_the_labels_entities
 /// One more batch on each: `v` is `Ready` and `w` has read four, so 4 of 6, one pending.
 #[test]
 fn a_labels_progress_is_its_slowest_building_column_out_of_its_nodes() {
-    let v = Arc::new("v".to_string());
-    let w = Arc::new("w".to_string());
+    let v = ArcStr::from("v");
+    let w = ArcStr::from("w");
     let (mut g, label, ids) = people_with(&v, &(0..6).collect::<Vec<_>>());
     for &id in &ids {
         set_attr(&mut g, id, &w, Value::Int(id as i64));
     }
-    let column =
-        |attr: &Arc<String>| IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
+    let column = |attr: &ArcStr| IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
     let info = |g: &Graph| {
-        let range = |attr: &Arc<String>| {
+        let range = |attr: &ArcStr| {
             let field = Field::new(CString::new(attr.as_str()).unwrap(), IndexType::Range, None);
             (attr.clone(), vec![Arc::new(field)])
         };
@@ -4430,7 +4510,7 @@ fn a_labels_progress_is_its_slowest_building_column_out_of_its_nodes() {
 /// pending, what it last reported no longer counts.
 #[test]
 fn a_labels_progress_is_the_slower_of_its_column_and_redisearch() {
-    let v = Arc::new("v".to_string());
+    let v = ArcStr::from("v");
     let (mut g, label, _) = people_with(&v, &(0..6).collect::<Vec<_>>());
     let column = IndexId::Column(EntityType::Node, (label.clone(), v.clone()));
     // What `db.indexes()` shows for the label, given what RediSearch reports for it.
@@ -4465,6 +4545,516 @@ fn a_labels_progress_is_the_slower_of_its_column_and_redisearch() {
     assert_eq!(info(&g, 0, 1), (1, 4, 6), "RediSearch done");
 }
 
+// --- Vector indexes ---
+
+/// A `Building` vector index counts in its label's build, beside a Range column that is further
+/// on. No indexer batch builds it.
+#[test]
+fn a_building_vector_index_counts_in_its_labels_build() {
+    let v = ArcStr::from("v");
+    let (mut g, label, _) = people_with(&v, &(0..6).collect::<Vec<_>>());
+    let key = (label.clone(), v.clone());
+    let options = VectorIndexOptions::default();
+    g.falkordb_index
+        .create_vector_index(EntityType::Node, key.clone(), &options, true);
+    create_index_on(&mut g, &label, &v);
+    let vector = IndexId::Vector(EntityType::Node, key.clone());
+    assert!(g.indexer_prepare(&vector, 4).is_none());
+    let column = IndexId::Column(EntityType::Node, key);
+    assert!(g.indexer_prepare(&column, 4).is_some());
+    let field = |ty| Arc::new(Field::new(CString::default(), ty, None));
+    let both = vec![field(IndexType::Range), field(IndexType::Vector)];
+    let mut info = IndexInfo {
+        label,
+        pending: 0,
+        progress: 0,
+        total: 0,
+        fields: HashMap::from([(v.clone(), both)]),
+        field_order: vec![v],
+        language: None,
+        stopwords: None,
+        entity_type: String::from("NODE"),
+    };
+    g.add_native_build(EntityType::Node, &mut info);
+    assert_eq!((info.pending, info.progress, info.total), (2, 0, 6));
+}
+
+/// Under the feature a vector index takes a Range index's route, on nodes and on relationships, for
+/// CREATE and for a load: the `Indexer` has its definition, the native index is `Building` with
+/// entities and built without, and RediSearch has nothing, so a graph with no other index still
+/// lets writes run beside the readers.
+#[cfg(feature = "vector-index")]
+#[test]
+fn vector_ddl_takes_the_range_route() {
+    let v = ArcStr::from("v");
+    let (mut g, person, ids) = people_with(&v, &[0, 1, 2]);
+    let knows = ArcStr::from("KNOWS");
+    add_edges(&mut g, &knows, &v, &ids[..1], &ids[1..2], 0);
+    let attributes = vec![ArcStr::from("embedding"), ArcStr::from("picture")];
+    let vector = IndexType::Vector;
+    for (entity, label, entities) in [
+        (EntityType::Node, &person, 3),
+        (EntityType::Relationship, &knows, 1),
+        (EntityType::Node, &ArcStr::from("New"), 0),
+        (EntityType::Relationship, &ArcStr::from("NEW"), 0),
+    ] {
+        let names = [0, 1].map(|at: usize| (entity, (label.clone(), attributes[at].clone())));
+        let index = |g: &Graph, at: usize| {
+            let entry = VectorIndexVersion::entry(&g.falkordb_index, &names[at])?;
+            Some((entry.is_building(), entry.index.options().m))
+        };
+        let first = IndexId::Vector(entity, names[0].1.clone());
+        let mut generations = Vec::new();
+        let creates = [Graph::create_index, Graph::create_index_sync];
+        // `create_index` leaves one more build to wait for: the `Indexer`'s, which has nothing to do.
+        for (create, indexer_builds) in creates.into_iter().zip([1, 0]) {
+            let mut create = |m| {
+                let options = IndexOptions::Vector(VectorIndexOptions {
+                    dimension: 4,
+                    m: Some(m),
+                    ..VectorIndexOptions::default()
+                });
+                create(&mut g, &vector, &entity, label, &attributes, Some(options))
+            };
+            let refused = "failed to configure vector field 'vector:embedding'";
+            assert_eq!(create(1), Err(refused.to_owned()));
+            create(8).unwrap();
+            let refused = "Attribute 'embedding' is already indexed";
+            assert_eq!(create(8), Err(refused.to_owned()));
+
+            generations.push(g.index_generation(&first).unwrap().0);
+            let building = entities > 0;
+            assert_eq!([0, 1].map(|at| index(&g, at)), [Some((building, 8)); 2]);
+            let builds = indexer_builds + 2 * i32::from(building);
+            let infos = g.index_info();
+            assert_eq!((infos.len(), infos[0].pending), (1, builds), "{label}");
+            assert!(!g.has_redisearch_indexes());
+
+            let mut drop = || g.drop_index(&vector, &entity, label, &attributes);
+            assert_eq!(drop(), Ok(2));
+            let refused =
+                format!("Unable to drop index on :{label}(embedding, picture): no such index.");
+            assert_eq!(drop(), Err(refused));
+            assert_eq!([0, 1].map(|at| index(&g, at)), [None; 2]);
+        }
+        assert!(generations[0] < generations[1], "another index");
+    }
+}
+
+/// What each write path stages for the graph's vector indexes, on a graph with no other index.
+///
+/// Labels `:Person` and `:City` and type `KNOWS` have a vector index on `v`; `:Other` and `LIKES`
+/// have none. Each test makes its writes as `Pending::commit`, `GRAPH.BULK` or the replica does.
+#[cfg(feature = "vector-index")]
+mod staged_vectors {
+    use super::*;
+    use crate::graph::graph::{LabelId, TypeId};
+    use crate::graph::shared_vector::SharedVector;
+    use std::iter::once;
+
+    const PERSON: u64 = 0;
+    const CITY: u64 = 1;
+    const OTHER: u64 = 2;
+    const KNOWS: TypeId = TypeId(0);
+    /// The attribute ids of `v` and `name`.
+    const V: u16 = 0;
+    const NAME: u16 = 1;
+
+    type Attributes = Vec<(u16, Value)>;
+
+    fn vector(elements: &[f32]) -> Value {
+        Value::VecF32(SharedVector::new(elements))
+    }
+
+    fn name() -> Value {
+        Value::String(ArcStr::from("Ann"))
+    }
+
+    fn only(
+        id: u64,
+        attributes: Attributes,
+    ) -> FxHashMap<u64, Attributes> {
+        once((id, attributes)).collect()
+    }
+
+    fn set_of(id: u64) -> RoaringTreemap {
+        once(id).collect()
+    }
+
+    /// The entities `write` stages in one unit of work, as "label ids" for each index with any, in
+    /// order. Applying the unit leaves nothing staged.
+    fn staged(
+        g: &mut Graph,
+        write: impl FnOnce(&mut Graph, &mut IndexDocs),
+    ) -> String {
+        let mut docs = IndexDocs::default();
+        write(g, &mut docs);
+        let mut indexes: Vec<String> = docs
+            .native
+            .vectors
+            .iter()
+            .map(|((_, (label, _)), ids)| format!("{label} {:?}", ids.iter().collect::<Vec<_>>()))
+            .collect();
+        indexes.sort();
+        g.apply_index_writes(&mut docs);
+        assert!(docs.native.is_empty(), "applied once");
+        indexes.join(", ")
+    }
+
+    fn set(
+        g: &mut Graph,
+        id: u64,
+        attributes: Attributes,
+    ) -> String {
+        staged(g, |g, docs| {
+            g.set_nodes_attributes(&only(id, attributes), docs).unwrap();
+        })
+    }
+
+    fn set_edge(
+        g: &mut Graph,
+        id: u64,
+        attributes: Attributes,
+    ) -> String {
+        staged(g, |g, docs| {
+            g.set_relationships_attributes(&only(id, attributes), docs)
+                .unwrap();
+        })
+    }
+
+    /// DELETE of a node without relationships.
+    fn delete_node(
+        g: &mut Graph,
+        id: u64,
+    ) -> String {
+        staged(g, |g, docs| {
+            g.delete_nodes(&set_of(id), docs).unwrap();
+        })
+    }
+
+    /// CREATE one node per `(labels, attributes)`.
+    fn create_nodes(
+        g: &mut Graph,
+        docs: &mut IndexDocs,
+        nodes: &[(&[u64], Attributes)],
+    ) {
+        let ids = reserve_nodes(g, nodes.len());
+        g.create_nodes(&ids.iter().copied().collect()).unwrap();
+        let (mut rows, mut columns) = (Vec::new(), Vec::new());
+        for (&id, (labels, _)) in ids.iter().zip(nodes) {
+            rows.extend(labels.iter().map(|_| id));
+            columns.extend_from_slice(labels);
+        }
+        g.set_nodes_labels_bulk(&rows, &columns, docs, true);
+        let created = || ids.iter().copied().zip(nodes);
+        let labels = created().map(|(id, node)| (id, node.0.to_vec())).collect();
+        let attributes = created().map(|(id, node)| (id, node.1.clone())).collect();
+        g.import_node_attrs(&attributes, &labels, docs);
+    }
+
+    /// Edges of `ty` from node 0 to node 1, without attributes.
+    fn new_edges(
+        g: &mut Graph,
+        ty: &str,
+        count: usize,
+    ) -> Vec<u64> {
+        g.begin_query_ids();
+        let held = RoaringTreemap::new();
+        let ids = g.relationship_id_space().reserve(count, &held).unwrap();
+        let ends = |node: u64| vec![node; count];
+        g.create_relationships_bulk(&ArcStr::from(ty), &ends(0), &ends(1), &ids)
+            .unwrap();
+        ids
+    }
+
+    /// The nodes `0 (:Person)`, `1 (:Person:City)` and `2 (:Other)`, each with a vector and a name,
+    /// and `3 (:Person)` with a name only; the edges `0 KNOWS` and `2 LIKES`, each with a vector,
+    /// and `1 KNOWS` without one. With what creating them staged.
+    fn graph() -> (Graph, String) {
+        ensure_graphblas();
+        let mut g = Graph::new(64, 64, 10, 1, "t");
+        let labels = ["Person", "City", "Other"].map(|label| g.get_label_id_mut(label).0 as u64);
+        assert_eq!(labels, [PERSON, CITY, OTHER]);
+        assert_eq!(["KNOWS", "LIKES"].map(|ty| g.get_type_id_mut(ty).0), [0, 1]);
+        let attributes = ["v", "name"].map(|a| g.get_or_create_node_attr_id(&ArcStr::from(a)));
+        assert_eq!(attributes, [V, NAME]);
+        for (entity, label) in [
+            (EntityType::Node, "Person"),
+            (EntityType::Node, "City"),
+            (EntityType::Relationship, "KNOWS"),
+        ] {
+            let key = (ArcStr::from(label), ArcStr::from("v"));
+            let options = VectorIndexOptions::default();
+            g.falkordb_index
+                .create_vector_index(entity, key, &options, false);
+        }
+        let created = staged(&mut g, |g, docs| {
+            let both = |x| vec![(V, vector(&[x, 0.0])), (NAME, name())];
+            create_nodes(
+                g,
+                docs,
+                &[
+                    (&[PERSON], both(0.0)),
+                    (&[PERSON, CITY], both(1.0)),
+                    (&[OTHER], both(2.0)),
+                    (&[PERSON], vec![(NAME, name())]),
+                ],
+            );
+            assert_eq!(new_edges(g, "KNOWS", 2), [0, 1]);
+            assert_eq!(new_edges(g, "LIKES", 1), [2]);
+            let attributes = [0, 2].map(|id| (id, both(id as f32)));
+            g.import_relationship_attrs(&attributes.into_iter().collect(), docs);
+        });
+        (g, created)
+    }
+
+    #[test]
+    fn create() {
+        let (_, created) = graph();
+        assert_eq!(created, "City [1], KNOWS [0], Person [0, 1]");
+    }
+
+    /// Every way a SET changes a vector: over none, over another vector or value, and by another
+    /// value. The dimension is not checked here: applying the change does.
+    #[test]
+    fn set_vector() {
+        let (mut g, _) = graph();
+        let (a, b) = (vector(&[5.0, 6.0]), vector(&[5.0, 6.0, 7.0]));
+        for value in [a, b, Value::Int(1), vector(&[f32::NAN])] {
+            assert_eq!(set(&mut g, 3, vec![(V, value.clone())]), "Person [3]");
+            let both = "City [1], Person [1]";
+            assert_eq!(set(&mut g, 1, vec![(V, value.clone())]), both);
+            assert_eq!(set(&mut g, 2, vec![(V, value.clone())]), "");
+            assert_eq!(set_edge(&mut g, 1, vec![(V, value.clone())]), "KNOWS [1]");
+            assert_eq!(set_edge(&mut g, 2, vec![(V, value)]), "");
+        }
+        assert_eq!(set(&mut g, 0, vec![(NAME, vector(&[1.0]))]), "");
+        set(&mut g, 0, vec![(V, Value::Int(1))]);
+        assert_eq!(set(&mut g, 0, vec![(V, name())]), "", "neither is a vector");
+    }
+
+    /// Constraint 10: a SET of the vector the entity has in the write, bit for bit, stages nothing.
+    #[test]
+    fn set_unchanged_vector() {
+        let (mut g, _) = graph();
+        let elements = [0.0, 1.5, f32::NAN, f32::INFINITY];
+        set(&mut g, 0, vec![(V, vector(&elements))]);
+        set_edge(&mut g, 0, vec![(V, vector(&elements))]);
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&elements))]), "");
+        assert_eq!(set_edge(&mut g, 0, vec![(V, vector(&elements))]), "");
+        // -0.0 equals 0.0, but its bits differ.
+        let negative = [-0.0, 1.5, f32::NAN, f32::INFINITY];
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&negative))]), "Person [0]");
+        let edge = set_edge(&mut g, 0, vec![(V, vector(&negative))]);
+        assert_eq!(edge, "KNOWS [0]");
+        // A longer or a shorter vector with the same first elements is another vector.
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&[-0.0]))]), "Person [0]");
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&negative))]), "Person [0]");
+    }
+
+    /// `SET n.v = w`, then `SET n.v = v` with the vector n had before the query, in a later commit
+    /// of it: the second SET changes the write's own value, so it stages n too.
+    #[test]
+    fn set_back_in_a_later_commit() {
+        let (mut g, _) = graph();
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&[9.0, 9.0]))]), "Person [0]");
+        assert_eq!(set(&mut g, 0, vec![(V, vector(&[0.0, 0.0]))]), "Person [0]");
+    }
+
+    #[test]
+    fn set_label() {
+        let (mut g, _) = graph();
+        let mut label = |id| {
+            staged(&mut g, |g, docs| {
+                g.set_nodes_labels_bulk(&[id], &[CITY], docs, false);
+            })
+        };
+        assert_eq!(label(0), "City [0]", "not :Person, which node 0 had");
+        assert_eq!(label(3), "", "no vector");
+        // Constraint 10: `SET n:City, n.v = v` with the vector n has.
+        let unchanged = staged(&mut g, |g, docs| {
+            g.set_nodes_labels_bulk(&[2], &[CITY], docs, false);
+            let v = vec![(V, vector(&[2.0, 0.0]))];
+            g.set_nodes_attributes(&only(2, v), docs).unwrap();
+        });
+        assert_eq!(unchanged, "City [2]");
+    }
+
+    #[test]
+    fn remove_label() {
+        let (mut g, _) = graph();
+        let mut remove = |id, label| {
+            staged(&mut g, |g, docs| {
+                g.remove_nodes_labels(&[id], &[label], docs);
+            })
+        };
+        assert_eq!(remove(1, CITY), "City [1]");
+        assert_eq!(remove(2, OTHER), "");
+        assert_eq!(remove(3, PERSON), "", "no vector");
+    }
+
+    /// REMOVE n.v, which sets it to null.
+    #[test]
+    fn remove_attribute() {
+        let (mut g, _) = graph();
+        let null = || vec![(V, Value::Null)];
+        assert_eq!(set(&mut g, 1, null()), "City [1], Person [1]");
+        assert_eq!(set(&mut g, 1, null()), "", "it is gone already");
+        assert_eq!(set_edge(&mut g, 0, null()), "KNOWS [0]");
+        assert_eq!(set(&mut g, 0, vec![(NAME, Value::Null)]), "");
+    }
+
+    /// SET n = {...}: the attributes the map leaves out are set to null.
+    #[test]
+    fn replace_attributes() {
+        let (mut g, _) = graph();
+        let v = vector(&[0.0, 0.0]);
+        assert_eq!(set(&mut g, 0, vec![(V, v), (NAME, Value::Null)]), "");
+        let without = vec![(V, Value::Null), (NAME, name())];
+        assert_eq!(set(&mut g, 0, without), "Person [0]");
+    }
+
+    #[test]
+    fn delete() {
+        let (mut g, _) = graph();
+        assert_eq!([2, 3].map(|id| delete_node(&mut g, id)), ["", ""]);
+        let mut edge = |id| {
+            staged(&mut g, |g, docs| {
+                g.delete_relationships(&set_of(id), docs).unwrap();
+            })
+        };
+        assert_eq!([0, 1, 2].map(&mut edge), ["KNOWS [0]", "", ""]);
+        assert_eq!(delete_node(&mut g, 1), "City [1], Person [1]");
+    }
+
+    /// DETACH DELETE of node 0 deletes its relationships, which the query does not name.
+    #[test]
+    fn detach_delete() {
+        let (mut g, _) = graph();
+        let deleted = staged(&mut g, |g, docs| {
+            g.delete_nodes(&set_of(0), docs).unwrap();
+            let named = RoaringTreemap::new();
+            g.delete_implicit_edges(&set_of(0), &named, docs).unwrap();
+        });
+        assert_eq!(deleted, "KNOWS [0], Person [0]");
+    }
+
+    /// A CREATE that reuses a deleted id stages it, even with the vector the id had.
+    #[test]
+    fn create_with_a_reused_id() {
+        let (mut g, _) = graph();
+        let v = || vec![(V, vector(&[0.0, 0.0]))];
+        let deleted = staged(&mut g, |g, docs| {
+            g.delete_implicit_edges(&set_of(0), &RoaringTreemap::new(), docs)
+                .unwrap();
+            g.delete_nodes(&set_of(0), docs).unwrap();
+        });
+        assert_eq!(deleted, "KNOWS [0], Person [0]");
+        let created = staged(&mut g, |g, docs| create_nodes(g, docs, &[(&[PERSON], v())]));
+        assert_eq!(created, "Person [0]");
+        let created = staged(&mut g, |g, docs| {
+            assert_eq!(new_edges(g, "KNOWS", 1), [0]);
+            g.import_relationship_attrs(&only(0, v()), docs);
+        });
+        assert_eq!(created, "KNOWS [0]");
+    }
+
+    #[test]
+    fn bulk_insert() {
+        let (mut g, _) = graph();
+        let rows = |ids: &[u64]| -> Vec<(u64, Attributes)> {
+            let v = |id| vec![(V, vector(&[id as f32]))];
+            ids.iter()
+                .map(|&id| (id, v(id)))
+                .chain([(9, vec![(NAME, name())])])
+                .collect()
+        };
+        let mut nodes = |labels: &[u64]| {
+            let labels: Vec<LabelId> = labels.iter().map(|&id| LabelId(id as usize)).collect();
+            staged(&mut g, |g, docs| {
+                g.import_node_attrs_resolved(&mut rows(&[7, 8]), &labels, docs);
+            })
+        };
+        assert_eq!(nodes(&[PERSON, CITY]), "City [7, 8], Person [7, 8]");
+        assert_eq!(nodes(&[OTHER]), "");
+        let mut edges = |ty| {
+            staged(&mut g, |g, docs| {
+                g.import_relationship_attrs_resolved(&mut rows(&[7, 8]), ty, docs);
+            })
+        };
+        assert_eq!([KNOWS, TypeId(1)].map(&mut edges), ["KNOWS [7, 8]", ""]);
+    }
+
+    /// The effects a replica applies, by the calls `effects::v3::apply` makes for each record.
+    /// Every DELETE and REMOVE makes the calls tested above.
+    #[test]
+    fn replica() {
+        let (mut g, _) = graph();
+        let mut rows = |id, labels: &[u64], v: Value| {
+            staged(&mut g, |g, docs| {
+                g.set_nodes_attributes_rows_of_labels(
+                    &[id],
+                    labels,
+                    &[V, NAME],
+                    &[v, name()],
+                    docs,
+                )
+                .unwrap();
+            })
+        };
+        // UPDATE_NODE.
+        let (same, other) = (|| vector(&[1.0, 0.0]), || vector(&[-1.0, 0.0]));
+        assert_eq!(rows(1, &[PERSON, CITY], same()), "");
+        assert_eq!(rows(1, &[PERSON, CITY], other()), "City [1], Person [1]");
+        assert_eq!(
+            rows(1, &[PERSON, CITY], Value::Null),
+            "City [1], Person [1]"
+        );
+        assert_eq!(rows(2, &[OTHER], other()), "");
+        // SET_LABELS.
+        let mut labels = |ids: &[u64]| {
+            staged(&mut g, |g, docs| {
+                g.set_node_labels_product(ids, &[CITY, OTHER], docs, false);
+            })
+        };
+        assert_eq!(labels(&[0, 3]), "City [0]");
+        // CREATE_NODE, over the id of a deleted node with the same vector.
+        g.open_id_batches().unwrap();
+        assert_eq!(delete_node(&mut g, 2), "");
+        let created = staged(&mut g, |g, docs| {
+            g.create_nodes(&set_of(2)).unwrap();
+            g.set_node_labels_product(&[2], &[PERSON], docs, true);
+            g.set_nodes_attributes_rows_of_labels(
+                &[2],
+                &[PERSON],
+                &[V],
+                &[vector(&[-1.0, 0.0])],
+                docs,
+            )
+            .unwrap();
+        });
+        assert_eq!(created, "Person [2]");
+        // UPDATE_EDGE.
+        let mut edge = |id, ty, v: Value| {
+            staged(&mut g, |g, docs| {
+                g.set_relationships_attributes_of_type(ty, &only(id, vec![(V, v)]), docs)
+                    .unwrap();
+            })
+        };
+        assert_eq!(edge(0, KNOWS, vector(&[0.0, 0.0])), "");
+        assert_eq!(edge(0, KNOWS, vector(&[-0.0, 0.0])), "KNOWS [0]");
+        assert_eq!(edge(2, TypeId(1), vector(&[0.0, 0.0])), "");
+        // CREATE_EDGE, over the id of a deleted edge with the same vector.
+        let deleted = staged(&mut g, |g, docs| {
+            g.delete_relationships(&set_of(0), docs).unwrap();
+        });
+        assert_eq!(deleted, "KNOWS [0]");
+        assert_eq!(new_edges(&mut g, "KNOWS", 1), [0]);
+        let created = set_edge(&mut g, 0, vec![(V, vector(&[-0.0, 0.0]))]);
+        assert_eq!(created, "KNOWS [0]");
+    }
+}
+
 // --- List values: the array tree ---
 
 fn ints(xs: &[i64]) -> Value {
@@ -4474,8 +5064,8 @@ fn ints(xs: &[i64]) -> Value {
 /// `v IN n.attr`, answered from the column's array tree.
 fn contains(
     g: &Graph,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
     v: i64,
 ) -> Vec<u64> {
     g.falkordb_index
@@ -4556,7 +5146,7 @@ fn a_kind_change_and_a_delete_in_one_batch_leave_nothing() {
 /// collapsed without its kind, leaves a tuple in the wrong tree or none at all.
 #[test]
 fn batched_build_carries_list_values_under_concurrent_writes() {
-    let attr = Arc::new("v".to_string());
+    let attr = ArcStr::from("v");
     let (mut g, label, ids) = people_with(&attr, &[1, 0, 0, 0, 4, 0]);
     // Before the index exists, so the batches are their only way in.
     set_attr(&mut g, ids[1], &attr, ints(&[1, 2]));
@@ -4637,10 +5227,10 @@ fn batched_build_carries_list_values_under_concurrent_writes() {
 /// nothing else checks the scan's rows.
 fn building_scans_and_built_answers(
     g: &mut Graph,
-    label: &Arc<String>,
+    label: &ArcStr,
     queries: &[IndexQuery<Value>],
 ) -> (Vec<(usize, Vec<u64>)>, Vec<Vec<u64>>) {
-    let labels: OrderSet<Arc<String>> = std::iter::once(label.clone()).collect();
+    let labels: OrderSet<ArcStr> = std::iter::once(label.clone()).collect();
     let mut kept = Vec::new();
     loop {
         for (i, q) in queries.iter().enumerate() {
@@ -4683,7 +5273,7 @@ fn building_scans_and_built_answers(
 /// list value as one number would keep no list at all, answering `1 IN n.v` with nothing.
 #[test]
 fn a_building_columns_scan_keeps_what_the_array_tree_answers() {
-    let attr = Arc::new("v".to_string());
+    let attr = ArcStr::from("v");
     let (mut g, label, ids) = people_with(&attr, &[1, 0, 0, 3, 0, 0, 5]);
     set_attr(&mut g, ids[1], &attr, ints(&[1, 2]));
     set_attr(&mut g, ids[2], &attr, ints(&[2, 3]));
@@ -4695,7 +5285,7 @@ fn a_building_columns_scan_keeps_what_the_array_tree_answers() {
         Value::List(Arc::new(
             [
                 Value::Int(5),
-                Value::String(Arc::new("x".to_string())),
+                Value::String(ArcStr::from("x")),
                 Value::Int(1),
             ]
             .into_iter()
@@ -4743,12 +5333,18 @@ fn a_building_columns_scan_keeps_what_the_array_tree_answers() {
 }
 
 /// `query_column` serves `v IN n.attr` from the array tree and `n.attr = v` from the scalar tree,
-/// and declines a probe the encoder cannot represent.
+/// and declines a probe no kind can represent.
 #[test]
 fn array_contains_is_routed_to_the_array_tree() {
-    let (mut g, label, attr, ids) = graph_with_index(2);
+    let (mut g, label, attr, ids) = graph_with_index(3);
     set_attr(&mut g, ids[0], &attr, Value::Int(5));
     set_attr(&mut g, ids[1], &attr, ints(&[5, 6]));
+    let strings = |xs: &[&str]| {
+        Value::List(Arc::new(
+            xs.iter().map(|x| Value::String(ArcStr::from(*x))).collect(),
+        ))
+    };
+    set_attr(&mut g, ids[2], &attr, strings(&["x", "y"]));
     let probe = |v: Value| IndexQuery::ArrayContains {
         key: attr.clone(),
         value: v,
@@ -4762,9 +5358,21 @@ fn array_contains_is_routed_to_the_array_tree() {
     assert_eq!(rows(&probe(Value::Int(5))), Some(vec![ids[1]]));
     assert_eq!(rows(&eq(&attr, 5)), Some(vec![ids[0]]));
     assert_eq!(
-        rows(&probe(Value::String(Arc::new("x".to_string())))),
+        rows(&probe(Value::String(ArcStr::from("x")))),
+        Some(vec![ids[2]]),
+        "a string probe reads the tag kind's array tree"
+    );
+    assert_eq!(
+        rows(&probe(Value::String(ArcStr::from("z")))),
+        Some(vec![]),
+        "a string no list holds"
+    );
+    assert_eq!(
+        rows(&probe(Value::Point(crate::runtime::value::Point::new(
+            1.0, 2.0
+        )))),
         None,
-        "a non-numeric probe is not this column's to answer"
+        "no kind indexes a point inside a list"
     );
 }
 
@@ -4777,25 +5385,25 @@ fn array_contains_is_routed_to_the_array_tree() {
 /// cross-attribute conjunction would keep rows the other excludes.
 #[test]
 fn a_building_columns_scan_keeps_what_a_conjunction_answers() {
-    let (a, b) = (Arc::new("a".to_string()), Arc::new("b".to_string()));
+    let (a, b) = (ArcStr::from("a"), ArcStr::from("b"));
     let (mut g, label, ids) = people_with(&a, &[1, 1, 2, 2, 1, 3, 1]);
     for (i, &id) in ids.iter().enumerate() {
         set_attr(&mut g, id, &b, Value::Int(10 * (i as i64 + 1)));
     }
     create_index_on(&mut g, &label, &a);
     create_index_on(&mut g, &label, &b);
-    let range = |key: &Arc<String>, min: Option<i64>, max: Option<i64>| IndexQuery::Range {
+    let range = |key: &ArcStr, min: Option<i64>, max: Option<i64>| IndexQuery::Range {
         key: key.clone(),
         min: min.map(Value::Int),
         max: max.map(Value::Int),
         include_min: true,
         include_max: true,
     };
-    let null = |key: &Arc<String>| IndexQuery::Equal {
+    let null = |key: &ArcStr| IndexQuery::Equal {
         key: key.clone(),
         value: Value::Null,
     };
-    let null_bound = |key: &Arc<String>| IndexQuery::Range {
+    let null_bound = |key: &ArcStr| IndexQuery::Range {
         key: key.clone(),
         min: Some(Value::Null),
         max: Some(Value::Int(50)),

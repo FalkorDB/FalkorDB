@@ -23,6 +23,17 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # An agent-only pull request (rust-pr.yml's `agent_only`): nothing here reads
+    # these files. A filter skips only when EVERY changed file matches. Keep the
+    # list in step with AGENT_PATTERN in rust-pr.yml. CodeQL is not a required
+    # check; if it ever becomes one, this filter must go.
+    paths-ignore:
+      - "**/CLAUDE.md"
+      - "REVIEW.md"
+      - "**/AGENTS.md"
+      - ".claude/**"
+      - ".github/copilot-instructions.md"
+      - ".github/instructions/**"
   schedule:
     # Weekly, matching the cadence default setup was configured with. Offset
     # from master's Monday 05:33 scan so the two do not contend for runners.
@@ -68,13 +79,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           category: "/language:${{ matrix.language }}"

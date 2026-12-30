@@ -1,14 +1,14 @@
 ---
 name: build
-description: Build FalkorDB (Rust code plus its native GraphBLAS/RediSearch dependencies), and run formatting/lint checks. Use when asked to build or compile the project, set up native dependencies for the first time, fix a build/compile/lint error, or run cargo fmt/clippy.
+description: Build FalkorDB (Rust code plus its native GraphBLAS, LAGraph and RediSearch dependencies), and run formatting/lint checks. Use when asked to build or compile the project, set up native dependencies for the first time, regenerate the GraphBLAS PreJIT kernels, fix a build/compile/lint error, or run cargo fmt/clippy.
 allowed-tools: Bash
 ---
 
 # Build
 
-FalkorDB-rs is a Redis module: the Rust crates link against two native C
-libraries (GraphBLAS and RediSearch) that must be compiled and installed
-*before* `cargo build` will succeed.
+FalkorDB-rs is a Redis module: the Rust crates link against three native
+libraries (GraphBLAS, LAGraph and RediSearch), which `cargo build` compiles the first time
+from the submodules under `deps/`.
 
 ## 1. First-time native dependency setup
 
@@ -47,6 +47,21 @@ build). To build one dep only, name it, e.g. `... -- graphblas`; add
 is diffable: each entry's
 `.stamp` records the full key manifest after a `--- manifest ---` marker.
 
+### PreJIT kernels (`build/graphblas/PreJIT/`)
+
+`native-deps prejit` generates the `GB_jit__*.c` files there from GraphBLAS's
+runtime JIT. Never hand-edit them. Regenerate them inside the Linux Docker
+toolchain image (`ghcr.io/falkordb/falkordb-build`, the production/CI target):
+
+```bash
+cargo run --manifest-path native-deps/Cargo.toml -- prejit
+```
+
+Kernels generated on macOS can embed platform-specific JIT defn strings (Apple's
+fortify headers rewrite `memcpy` to `__builtin___memcpy_chk`). Their `_query`
+hash check then fails on Linux, and GraphBLAS silently falls back to slow
+generic kernels.
+
 ## 2. Build
 
 ```bash
@@ -59,14 +74,12 @@ cargo build --release  # release build -> target/release/libfalkordb.{so,dylib}
 ```bash
 cargo fmt --all -- --check
 CXX=clang++ cargo clippy --workspace --all-targets -- -D warnings
-CXX=clang++ cargo clippy -p falkordb-rs -p graph --all-targets --features index-falkordb -- -D warnings
 cargo clippy --all-targets --manifest-path native-deps/Cargo.toml -- -D warnings
 ```
 
 - The lint set is strict: pedantic, nursery and cargo, from `[workspace.lints]`
   in `Cargo.toml` (and `[lints]` in `native-deps/Cargo.toml`), so a plain
-  `cargo clippy` shows what CI fails on. The `index-falkordb` run lints the
-  native index, which the default build does not compile.
+  `cargo clippy` shows what CI fails on.
 - In `native-deps`, `src/recipes/`, `src/toolchain.rs` and `src/util.rs` feed
   the dependency cache key: a style edit there rebuilds all three native deps
   everywhere. Allow their lints on the `mod` line in `src/lib.rs` instead.
@@ -89,5 +102,7 @@ cargo clippy --all-targets --manifest-path native-deps/Cargo.toml -- -D warnings
 - Cross-platform release *artifacts* (Linux `.so`, macOS `.dylib`) and
   multi-arch Docker image publishing are handled entirely in CI — these need
   GH-hosted secrets/registries and are not meant to be reproduced locally.
-
-If any step fails, report the errors clearly and help fix them.
+- `could not find native static library redisearch_rs` after a rebase or merge is
+  a stale build-script output: `touch graph/build.rs` and build again.
+- To build a second ref for a comparison, give it its own `CARGO_TARGET_DIR`. A
+  shared one can finish in under a second and hand back the other ref's module.

@@ -6,7 +6,7 @@ Line numbers refer to `origin/main` (`3fec7d7c9`).
 The Redis RDB is modelled as the ordered list of buffers `RedisModule_SaveStringBuffer`
 stored; `RedisModule_LoadStringBuffer` hands them back in order (the Redis module API
 contract — the only FFI fact used, and it enters as the definition of `listSrc`, not as an
-axiom). `f64`/`f32`/`i64` payloads are carried as their bit patterns: `to_le_bytes` /
+axiom). `f64`/`i64` payloads are carried as their bit patterns: `to_le_bytes` /
 `from_le_bytes` are bit-exact, so NaN payloads and `-0.0` survive by construction.
 
 `pos` is folded into `rest = buf[pos..]`: every read only inspects `buf[pos..]`; `pos`
@@ -49,7 +49,6 @@ theorem ofU_toU (i : Int) (h : i64ok i) : ofU (toU i) = i := by
 
 /-! ## Tags -/
 def TYPE_BYTES := 0
-def TYPE_FLOAT := 1
 def TYPE_DOUBLE := 2
 def TYPE_SIGNED := 3
 def TYPE_UNSIGNED := 4
@@ -60,7 +59,6 @@ inductive W where
   | u (n : Nat)        -- write_unsigned
   | s (i : Int)        -- write_signed
   | d (bits : Nat)     -- write_double (f64 bits)
-  | f (bits : Nat)     -- write_float  (f32 bits)
   | buf (data : Bytes) -- write_buffer
   deriving DecidableEq, Repr
 
@@ -68,7 +66,6 @@ def W.ok : W → Prop
   | .u n => n < 256^8
   | .s i => i64ok i
   | .d b => b < 256^8
-  | .f b => b < 256^4
   | .buf ds => ds.length < 256^8
 
 /-- The inline record a write pushes into the buffer. -/
@@ -76,7 +73,6 @@ def record : W → Bytes
   | .u n => TYPE_UNSIGNED :: le 8 n
   | .s i => TYPE_SIGNED :: le 8 (toU i)
   | .d b => TYPE_DOUBLE :: le 8 b
-  | .f b => TYPE_FLOAT :: le 4 b
   | .buf ds => TYPE_BYTES :: le 8 ds.length ++ ds
 
 theorem rec_ne (x : W) : record x ≠ [] := by cases x <;> simp [record]
@@ -102,13 +98,23 @@ structure BW where
   buf : Bytes
   deriving Repr
 
+-- RUST src/serializers/buffered_io.rs `BufferedWriter::flush` [PROVEN] BufferedIO.flush: flat_flush, flush_buf, G_bound (never emits an empty chunk)
 /-- `flush`. -/
 def flush (w : BW) : BW := if w.buf.isEmpty then w else ⟨w.out ++ [w.buf], []⟩
+-- RUST src/serializers/buffered_io.rs `BufferedWriter::accommodate` [PROVEN] BufferedIO.accommodate: flat_accommodate, writer_layout (records never straddle chunks)
 /-- `accommodate`. -/
 def accommodate (w : BW) (needed : Nat) : BW :=
   if w.buf.length + needed > B then flush w else w
 def push (w : BW) (bs : Bytes) : BW := ⟨w.out, w.buf ++ bs⟩
 
+-- RUST src/serializers/buffered_io.rs `BufferedWriter::write_unsigned` [PROVEN] BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+-- RUST src/serializers/buffered_io.rs `BufferedWriter::write_signed` [PROVEN] BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+-- RUST src/serializers/buffered_io.rs `BufferedWriter::write_double` [PROVEN] BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+-- RUST src/serializers/buffered_io.rs `BufferedWriter::write_buffer` [PROVEN] BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+-- RUST src/serializers/buffered_io.rs `<BufferedWriter as Writer>::write_unsigned` [PROVEN] BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+-- RUST src/serializers/buffered_io.rs `<BufferedWriter as Writer>::write_signed` [PROVEN] BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+-- RUST src/serializers/buffered_io.rs `<BufferedWriter as Writer>::write_double` [PROVEN] BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+-- RUST src/serializers/buffered_io.rs `<BufferedWriter as Writer>::write_buffer` [PROVEN] BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
 /-- One writer call (`write_unsigned` … `write_buffer`). -/
 def write (w : BW) (x : W) : BW :=
   if inl B x then push (accommodate B w (record x).length) (record x)
@@ -116,12 +122,14 @@ def write (w : BW) (x : W) : BW :=
     let w := flush (push (accommodate B w 1) [TYPE_BLOB])
     ⟨w.out ++ [payload x], w.buf⟩
 
+-- RUST src/serializers/buffered_io.rs `BufferedWriter::finish` [PROVEN] BufferedIO.finish/G: writeAll_flatten, rdb_roundtrip
 /-- `finish`: flush the tail; the result is the RDB buffer list. -/
 def finish (w : BW) : List Bytes := (flush w).out
 
 /-- What a writer starting with pending buffer `buf` emits for `xs`. -/
 def G (buf : Bytes) (xs : List W) : List Bytes := finish (xs.foldl (write B) ⟨[], buf⟩)
 
+-- RUST src/serializers/buffered_io.rs `BufferedWriter::new` [PROVEN] BufferedIO.writeAll starts from ⟨[],[]⟩: writeAll_flatten
 def writeAll (xs : List W) : List Bytes := G B [] xs
 
 /-! ### Concatenation: chunking is invisible -/

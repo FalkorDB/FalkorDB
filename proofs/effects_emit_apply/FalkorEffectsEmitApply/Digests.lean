@@ -50,6 +50,7 @@ def mkEdgeRec (rel : Nat) (attrIds : List Nat) (look : Nat → Option (List (Nat
 def attrIdsOf (look : Nat → Option (List (Nat × Val))) (id : Nat) : List Nat :=
   ((look id).getD []).map (·.1)
 
+-- RUST graph/src/effects/v3/emit.rs `digest_created_edges` [PROVEN] Digests.digestCreatedEdges/mkEdgeRec: digestCreatedEdges_perm, digestCreatedEdges_keyed, mkEdgeRec_shape (FxHashMap order abstracted; theorems order-insensitive)
 /-- `digest_created_edges`: per registered type, group by attribute-id vector. -/
 def digestCreatedEdges (types : List Name) (byType : List (Name × List (Nat × Nat × Nat)))
     (look : Nat → Option (List (Nat × Val))) : List EdgeRec :=
@@ -214,6 +215,7 @@ theorem digestUpdates_shape (attrs deleted node labelsOf typeOf) :
 
 /-! ### `digest_labels` -/
 
+-- RUST graph/src/effects/v3/emit.rs `digest_labels` [PROVEN] Digests.digestLabels: digestLabels_perm, digestLabels_nonempty; called with skip=None for remove_labels (emit.rs:370): no stale remove_labels entry of a cancelled node is staged since #3459 (CancelGap.fixed3448_replay_applies)
 /-- `digest_labels`: skip `skip`ped and empty; group by the sorted-dedup'd shape. -/
 def digestLabels (labels : List (Nat × List Nat)) (skip : Nat → Bool) : List (List Nat × List Nat) :=
   let keep := labels.filter fun q => !skip q.1 && !q.2.isEmpty
@@ -266,6 +268,7 @@ theorem filterMap_flatMap_perm {α β γ} (F : α → Option β) (T : β → Lis
       simp only [h0, List.nil_append]; exact ih
     | some b => simp only [hF] at hx; simp only [List.flatMap_cons]; exact hx.append ih
 
+-- RUST graph/src/effects/v3/emit.rs `digest_cancelled` [PROVEN] Digests.digestCancelledF: digestCancelled_pairs; Emit.digestCancelled (gate); digestCancelled_pairs only covers cancelled edges of registered types; since #3461 Pending::commit registers every cancelled type (CancelGap.typesAfterCommit), so RelIdsCovered holds: CancelGap.relIdsCovered_after_commit, fixed3447_cancelled_edge_id_gap (#3447 fixed), via relIdsCovered_of_registered
 /-- `digest_cancelled`, columns included: cancelled nodes created bare, every
 cancelled edge of a registered type created and deleted (grouped by type,
 sorted by id, types ordered by relation id), the nodes deleted last. -/

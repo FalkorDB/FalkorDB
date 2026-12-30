@@ -120,20 +120,20 @@ See [`../FINDINGS.md`](../FINDINGS.md) for the repro of each.
 | `TensorResize.lean` | `resize` (grow-only), `nrows`/`ncols`, encode's inline values, `EdgeIds::size_hint`, `Iter::new`/`seek` |
 | `Cow.lean` | Copy-on-write handles and the MVCC history: `snapshot_isolation`, `refused_commit_publishes_nothing`, the isolation limits |
 | `CowGlue.lean` | `Cow::new`, `Cow::deref`, `MvccGraph::new`/`from_graph`/`drop` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `Pinned.lean` | Facts mutation testing found no other theorem checked |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile has no path dependencies. Other projects rely on its results by citing them: `graph_queries` treats a matrix as its coordinate set because of `run_repr`.
 
 ## Coverage
 
-`COVERAGE.tsv` has 135 rows: 69 in `versioned_matrix.rs`, 51 in `tensor.rs`, 10 in `mvcc_graph.rs` and 5 in `cow.rs`.
+The project has 131 coverage rows: 69 in `versioned_matrix.rs`, 51 in `tensor.rs`, 9 in `mvcc_graph.rs` and 2 in `cow.rs`.
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 134 |
-| CONDITIONAL | 1 |
+| PROVEN | 131 |
 
-- **CONDITIONAL:** `VersionedMatrix::count_in_rows`, on `LayerCount` (above).
+`VersionedMatrix::count_in_rows` is PROVEN: its counter hypothesis `LayerCount` is discharged by `proofs/graphblas_wrappers` (`CountLink.vmCountInRows_linked`). `MvccGraph::commit` and `MvccGraph::prepare` (#3751 made the native index's publish bookkeeping unconditional) keep their models: the index's per-publish work is not logical graph data and is `proofs/native_index`'s.
 
 ## What the model does not cover
 
@@ -153,7 +153,7 @@ bash proofs/coverage.sh                     # repo-wide coverage report
 
 **When you change `versioned_matrix.rs`, `tensor.rs`, `cow.rs` or `mvcc_graph.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

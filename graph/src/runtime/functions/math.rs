@@ -28,13 +28,9 @@
 //! `apply_pow` is the only `pub` item (re-exported from `mod.rs`) because
 //! the runtime expression evaluator uses it directly for the `^` operator.
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::cast_precision_loss)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
+use arcstr::ArcStr;
 use rand::RngExt;
 use std::sync::Arc;
 use thin_vec::thin_vec;
@@ -163,7 +159,7 @@ pub fn register(funcs: &mut Functions) {
                 u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
             );
 
-            Ok(Value::String(Arc::new(uuid)))
+            Ok(Value::String(ArcStr::from(uuid)))
         }
     );
 

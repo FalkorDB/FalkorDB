@@ -73,8 +73,8 @@ mod tests {
 
     #[test]
     fn copies_entries_in_order() {
-        let a = CString::new("A=1").unwrap();
-        let b = CString::new("KMP_BLOCKTIME=0").unwrap();
+        let a = c"A=1";
+        let b = c"KMP_BLOCKTIME=0";
         let src = [
             a.as_ptr().cast_mut(),
             b.as_ptr().cast_mut(),
@@ -89,8 +89,8 @@ mod tests {
     /// `setenv` realloc, would) must not change what the copy reads.
     #[test]
     fn survives_source_being_freed_and_overwritten() {
-        let a = CString::new("PUTENV_OWNED=yes").unwrap().into_raw();
-        let b = CString::new("B=2").unwrap();
+        let a = c"PUTENV_OWNED=yes".to_owned().into_raw();
+        let b = c"B=2";
         let mut src = vec![a, b.as_ptr().cast_mut(), std::ptr::null_mut()];
         let copy = unsafe { leak_deep_copy(src.as_ptr()) };
         assert_ne!(unsafe { *copy }, a, "strings must be copied, not borrowed");

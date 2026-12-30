@@ -32,9 +32,11 @@ theorem Var.eq_spec (a b : Var) : (a == b) = true ↔ a.id = b.id := by
 variables hash alike (the `Hash`/`Eq` contract). The hash is modelled as
 the hashed key. -/
 def Var.hashKey (a : Var) : Nat := a.id
+-- RUST graph/src/parser/ast.rs `<Variable as Hash>::hash` [PROVEN] C.Graph Var.hash_eq (equal variables hash alike)
 theorem Var.hash_eq (a b : Var) (h : (a == b) = true) : a.hashKey = b.hashKey :=
   (Var.eq_spec a b).1 h
 
+-- RUST graph/src/parser/ast.rs `Variable::name` [PROVEN] C.Graph Var.name, Var.name_spec (alias.and_then(Alias::name))
 /-- `Variable::name` (ast.rs): the name the query wrote, `None` for an unnamed pattern
 entity or a planner temporary. Names are ids. -/
 def Var.name (a : Var) : Option Nat := a.alias.bind Alias.name
@@ -47,6 +49,7 @@ theorem Var.name_spec (a : Var) (n k : Nat) :
 def Var.asStr (a : Var) : Option Nat := a.name
 theorem Var.asStr_spec (a : Var) : a.asStr = a.name := rfl
 
+-- RUST graph/src/parser/ast.rs `<Variable as Display>::fmt` [PROVEN] C.Graph Var.fmt (alias: `@anon_<n>` via write_anon, else `?<id>`), Var.fmt_named, Var.fmt_unnamed, Var.fmt_temp (#3890: Variable.alias)
 /-- `impl Display for Variable` (ast.rs): the alias if there is one (a name, or
 `@anon_<n>` through `write_anon`), else `?<id>` for a planner temporary. -/
 def Var.fmt (a : Var) : String :=
@@ -110,6 +113,7 @@ structure QPath (V : Type) where
 
 /-- `QueryNode::new` (ast.rs). -/
 def QNode.new {V} (alias : V) (labels : List Nat) (attrs : ET) : QNode V := ⟨alias, labels, attrs⟩
+-- RUST graph/src/parser/ast.rs `QueryNode::new` [PROVEN] C.Graph QNode.new_spec
 theorem QNode.new_spec {V} (a : V) (l : List Nat) (t : ET) :
     (QNode.new a l t).alias = a ∧ (QNode.new a l t).labels = l ∧ (QNode.new a l t).attrs = t :=
   ⟨rfl, rfl, rfl⟩
@@ -117,6 +121,7 @@ theorem QNode.new_spec {V} (a : V) (l : List Nat) (t : ET) :
 /-- `QueryRelationship::new` (ast.rs): `all_shortest_paths = No`. -/
 def QRel.new {V} (alias : V) (types : List Nat) (attrs : ET) (src dst : QNode V) (bidir : Bool)
     (minH maxH : Option Nat) : QRel V := ⟨alias, types, attrs, src, dst, bidir, minH, maxH, .no⟩
+-- RUST graph/src/parser/ast.rs `QueryRelationship::new` [PROVEN] C.Graph QRel.new_spec (all_shortest_paths = No)
 theorem QRel.new_spec {V} (a : V) ts t (s d : QNode V) b mn mx :
     let r := QRel.new a ts t s d b mn mx
     r.alias = a ∧ r.types = ts ∧ r.src.alias = s.alias ∧ r.dst.alias = d.alias ∧ r.bidir = b ∧
@@ -125,6 +130,7 @@ theorem QRel.new_spec {V} (a : V) ts t (s d : QNode V) b mn mx :
 
 /-- `QueryPath::new` (ast.rs). -/
 def QPath.new {V} (var : V) (vars : List V) : QPath V := ⟨var, vars⟩
+-- RUST graph/src/parser/ast.rs `QueryPath::new` [PROVEN] C.Graph QPath.new_spec
 theorem QPath.new_spec {V} (v : V) (vs : List V) :
     (QPath.new v vs).var = v ∧ (QPath.new v vs).vars = vs := ⟨rfl, rfl⟩
 
@@ -158,18 +164,21 @@ def QG.addPath (g : QG V) (p : QPath V) : Bool × QG V :=
   if g.paths.any (fun m => m.var == p.var) then (false, g)
   else (true, { g with paths := g.paths ++ [p] })
 
+-- RUST graph/src/parser/ast.rs `QueryGraph::add_node` [PROVEN] C.Graph QG.addNode_spec, QG.addNode_distinct
 theorem QG.addNode_spec (g : QG V) (n : QNode V) :
     (g.nodes.any (fun m => m.alias == n.alias) = true ∧ g.addNode n = (false, g)) ∨
     (g.nodes.any (fun m => m.alias == n.alias) = false ∧
       g.addNode n = (true, { g with nodes := g.nodes ++ [n] })) := by
   unfold QG.addNode; cases h : g.nodes.any (fun m => m.alias == n.alias) <;> simp
 
+-- RUST graph/src/parser/ast.rs `QueryGraph::add_relationship` [PROVEN] C.Graph QG.addRel_spec, QG.addRel_distinct
 theorem QG.addRel_spec (g : QG V) (r : QRel V) :
     (g.rels.any (fun m => m.alias == r.alias) = true ∧ g.addRel r = (false, g)) ∨
     (g.rels.any (fun m => m.alias == r.alias) = false ∧
       g.addRel r = (true, { g with rels := g.rels ++ [r] })) := by
   unfold QG.addRel; cases h : g.rels.any (fun m => m.alias == r.alias) <;> simp
 
+-- RUST graph/src/parser/ast.rs `QueryGraph::add_path` [PROVEN] C.Graph QG.addPath_spec
 theorem QG.addPath_spec (g : QG V) (p : QPath V) :
     (g.paths.any (fun m => m.var == p.var) = true ∧ g.addPath p = (false, g)) ∨
     (g.paths.any (fun m => m.var == p.var) = false ∧
@@ -313,6 +322,7 @@ theorem QG.mergeNode_rels (g : QG V) (n : QNode V) :
   · exact ⟨rfl, rfl⟩
   · split <;> exact ⟨rfl, rfl⟩
 
+-- RUST graph/src/parser/ast.rs `QueryGraph::replace_node` [PROVEN] C.Graph QG.replaceNode_spec
 theorem QG.replaceNode_spec (g : QG V) (a : V) (n : QNode V) :
     (g.nodes.any (fun m => m.alias == a) = false ∧ g.replaceNode a n = g) ∨
     (∃ pos, pos < g.nodes.length ∧ (g.replaceNode a n).nodes = g.nodes.set pos n) := by
@@ -332,6 +342,11 @@ end ops
 
 /-! Accessors (ast.rs): `nodes`, `nodes_mut`, `relationships`,
 `relationships_mut`, `paths` return the field itself. -/
+-- RUST graph/src/parser/ast.rs `QueryGraph::nodes` [PROVEN] C.Graph QG.accessors
+-- RUST graph/src/parser/ast.rs `QueryGraph::nodes_mut` [PROVEN] C.Graph QG.accessors
+-- RUST graph/src/parser/ast.rs `QueryGraph::relationships` [PROVEN] C.Graph QG.accessors
+-- RUST graph/src/parser/ast.rs `QueryGraph::relationships_mut` [PROVEN] C.Graph QG.accessors
+-- RUST graph/src/parser/ast.rs `QueryGraph::paths` [PROVEN] C.Graph QG.accessors
 theorem QG.accessors {V} (g : QG V) :
     g.nodes = QG.nodes g ∧ g.rels = QG.rels g ∧ g.paths = QG.paths g := ⟨rfl, rfl, rfl⟩
 

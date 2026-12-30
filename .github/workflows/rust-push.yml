@@ -27,45 +27,62 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Keep this the same as rust-pr.yml's `env`: rust-cache hashes it into the key of the
+# coverage entry that the pull requests restore.
 env:
   CARGO_TERM_COLOR: always
-  CARGO_FUZZ_VERSION: 0.13.2
 
 jobs:
   check-files:
     runs-on: ubuntu-latest
     outputs:
-      file_changed: ${{ steps.check.outputs.changed }}
+      # The newest commit of the last day that changed the toolchain; empty when
+      # there is none.
+      toolchain_sha: ${{ steps.check.outputs.toolchain_sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Check if specific file changed
+      # The queue can merge several entries in one push, and a later push cancels
+      # an earlier run (the concurrency group), so the toolchain change to promote
+      # may not be in HEAD, or even in this push. Look at the last day's commits:
+      # promoting an image that is already :latest changes nothing. Not further
+      # back, so that a :latest rebuilt by hand (build-toolchain.yml) stays once
+      # the last toolchain change is a day old.
+      # Keep the pattern and the period in step with rust-pr.yml's check.
+      - name: Find the newest toolchain change to promote
         id: check
+        if: ${{ github.ref == 'refs/heads/main' }}
         run: |
-          if git diff --name-only HEAD~1 HEAD | grep -qE "^(build/Dockerfile|build/build-server\.sh|build/libomp\.sh|build/graphblas/.*|native-deps/.*|deps/native-deps\.lock|deps/(GraphBLAS|LAGraph|RediSearch)|\.gitmodules|\.dockerignore|\.github/workflows/build-toolchain\.yml)$"; then
-            echo "changed=true"
-            echo "changed=true" >> $GITHUB_OUTPUT
-          else
-            echo "changed=false"
-            echo "changed=false" >> $GITHUB_OUTPUT
-          fi
+          set -euo pipefail
+          PATTERN="^(build/Dockerfile|build/build-server\.sh|build/libomp\.sh|build/graphblas/.*|native-deps/.*|deps/native-deps\.lock|deps/(GraphBLAS|LAGraph|RediSearch)|\.gitmodules|\.dockerignore|\.github/workflows/build-toolchain\.yml)$"
+          # Assigned first: a failure inside `for ... in $(...)` would not stop the step.
+          # --first-parent: one commit per merged pull request, as the queue squashes them
+          commits=$(git rev-list --first-parent --since="24 hours ago" HEAD)
+          toolchain_sha=""
+          for commit in $commits; do
+            git diff --name-only --no-renames "$commit^1" "$commit" > /tmp/changed-files.txt
+            if grep -qE "$PATTERN" /tmp/changed-files.txt; then
+              toolchain_sha="$commit"
+              break
+            fi
+          done
+          echo "toolchain_sha=$toolchain_sha" | tee -a "$GITHUB_OUTPUT"
 
   # Promote the toolchain image the MERGE QUEUE built (falkordb-build:mg-<sha>)
   # to :latest by retagging the existing manifest — no rebuild, so what was
   # validated is byte-identically what becomes :latest.
   #
-  # Keyed on the commit SHA, not a PR number. The queue tests the merge
-  # candidate and that commit is what lands, so github.sha here is the same SHA
-  # the queue built under. The old commit->PR lookup existed because squash
-  # merges produced SHAs that were never built; the queue makes that false.
-  # Gated on file_changed because the toolchain only gets a per-PR tag when
-  # build/Dockerfile actually changed in that PR.
+  # Keyed on the commit SHA, not a PR number: the queue tests the merge
+  # candidate, and that commit is what lands. Runs only for a commit that changed
+  # the toolchain (check-files), since the queue builds mg-<sha> only when the
+  # toolchain changed. No later commit changed it, so that image is also the right
+  # one for HEAD.
   docker:
     needs: check-files
-    if: ${{ needs.check-files.outputs.file_changed == 'true' && github.ref == 'refs/heads/main' }}
+    if: ${{ needs.check-files.outputs.toolchain_sha != '' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -80,9 +97,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Promote :mg-${{ github.sha }} → :latest
+      - name: Promote :mg-${{ needs.check-files.outputs.toolchain_sha }} → :latest
         env:
-          CI_KEY: mg-${{ github.sha }}
+          CI_KEY: mg-${{ needs.check-files.outputs.toolchain_sha }}
         run: |
           set -euo pipefail
           docker buildx imagetools create \
@@ -115,10 +132,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The walk below looks at up to 50 commits and each one's parent.
+          fetch-depth: 51
+
+      # A commit that changes only agent instruction files skipped the merge
+      # queue's code pipeline (rust-pr.yml's `agent_only`), so it has no
+      # rc-mg-<sha> images to retag. The queue can merge several entries in one
+      # push, and a later push cancels an earlier run that is still promoting
+      # (the concurrency group), so HEAD being agent-only does not mean there is
+      # nothing to promote: walk back to the newest commit that is not agent-only
+      # and promote that one. Retagging :edge to the image it already points at
+      # changes nothing, so this run covers an earlier run that was cancelled.
+      # Keep the pattern in step with rust-pr.yml's AGENT_PATTERN.
+      - name: Find the newest code commit to promote
+        id: target
+        run: |
+          set -euo pipefail
+          AGENT_PATTERN='^((.*/)?CLAUDE\.md|REVIEW\.md|(.*/)?AGENTS\.md|\.claude/.*|\.github/copilot-instructions\.md|\.github/instructions/.*)$'
+          target=""
+          # --first-parent: one commit per merged pull request, as the queue squashes them
+          for commit in $(git rev-list --first-parent --max-count=50 HEAD); do
+            if git rev-parse --quiet --verify "$commit^1" > /dev/null; then
+              git diff --name-only --no-renames "$commit^1" "$commit" > /tmp/changed-files.txt
+            else
+              # no parent: the first commit of the history, which is not agent-only
+              echo "(first commit)" > /tmp/changed-files.txt
+            fi
+            # an empty list is not "only agent files"; grep -q -v succeeds when some file does not match
+            if [ ! -s /tmp/changed-files.txt ] || grep -qvE "$AGENT_PATTERN" /tmp/changed-files.txt; then
+              target="$commit"
+              break
+            fi
+          done
+          if [ -z "$target" ]; then
+            echo "::notice::None of the last 50 commits on this push changes more than agent files: there is nothing to promote."
+          elif [ "$target" != "$GITHUB_SHA" ]; then
+            echo "::notice::$GITHUB_SHA changes only agent files; promoting the newest code commit, $target."
+          fi
+          echo "sha=$target" | tee -a "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: ${{ steps.target.outputs.sha != '' }}
 
       - name: Login to GHCR
+        if: ${{ steps.target.outputs.sha != '' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -126,13 +183,17 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Login to Docker Hub
+        if: ${{ steps.target.outputs.sha != '' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Promote rc-mg-${{ github.sha }}-<server> to the rolling tags
-        run: python3 build/publish_tags.py edge --sha "$GITHUB_SHA" --execute
+      - name: Promote the newest code commit's rc-mg-<sha>-<server> to the rolling tags
+        if: ${{ steps.target.outputs.sha != '' }}
+        env:
+          TARGET_SHA: ${{ steps.target.outputs.sha }}
+        run: python3 build/publish_tags.py edge --sha "$TARGET_SHA" --execute
 
   flow-test-matrix:
     runs-on: ubuntu-latest
@@ -143,7 +204,7 @@ jobs:
       - name: Generate test matrix
         id: set-matrix
         run: |
-          echo "test_files=$(jq -Rc '[., inputs] | map(select(length > 0))' flow_tests_done.txt)" >> $GITHUB_OUTPUT
+          python3 tests/flow/test_matrix_split.py >> "$GITHUB_OUTPUT"
   coverage:
     runs-on: ubuntu-latest
     container: ghcr.io/falkordb/falkordb-build:latest
@@ -156,10 +217,14 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # Not on a version branch: only main's entry can be restored by every ref.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run code coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
           RUSTDOCFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p graph
+          # The root crate's own unit tests (src/), which `-p graph` skips.
+          RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p falkordb-rs --lib
           # `cargo build` only produces libfalkordb.so's coverage map, which is
           # blind to code with no caller reachable from the cdylib (e.g.
           # graph/src/index/falkordb's cow_btree, not wired into the runtime
@@ -168,34 +233,33 @@ jobs:
           # anything) so llvm-cov can also credit coverage recorded by
           # test-only call paths, not just the shared library's. Cargo prints
           # "  Executable <target> (<path>)" to stderr for every test binary
-          # it builds (one per test target; today that's just the lib's own
+          # it builds (one per test target: graph's lib and the root crate's lib
           # unit tests) — no jq/python needed to find it.
           TEST_OBJECTS=""
-          for bin in $(RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p graph --no-run 2>&1 | grep -w Executable | grep -oE 'target/debug/deps/[^)]+'); do
+          for bin in $( (RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p graph --no-run && RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p falkordb-rs --lib --no-run) 2>&1 | grep -w Executable | grep -oE 'target/debug/[^)]+'); do
             TEST_OBJECTS="$TEST_OBJECTS -object $bin"
           done
           echo "Additional coverage objects: $TEST_OBJECTS"
-          # Snapshot coverage here, before the e2e/TCK suites run below, so
+          # Snapshot coverage here, before the TCK suite runs below, so
           # cargo test's own profraw can be reported as its own Codecov flag
-          # (unit-tests) instead of being indistinguishable from e2e coverage.
+          # (unit-tests) instead of being indistinguishable from TCK coverage.
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov-unit.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov-unit.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov-unit.txt.all
           lcov --ignore-errors unused -r codecov-unit.txt.all -o codecov-unit.txt
           . /data/venv/bin/activate
-          pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
-          TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          pytest tests/tck/test_tck.py -s
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so $TEST_OBJECTS > codecov.txt.all
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
       - name: Upload unit test coverage to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./codecov-unit.txt
           flags: unit-tests
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
   build-coverage:
@@ -212,6 +276,9 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # `coverage` saves this key. This job finishes first and compiles no test
+          # dependencies, so an entry from here would lack them.
+          save-if: false
       - name: Build with coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
@@ -243,12 +310,42 @@ jobs:
       - name: Run coverage - ${{ matrix.test_file }}
         env:
           TEST_FILE: ${{ matrix.test_file }}
+          # Tells tests/infra to write coverage profiles under the workspace
+          # instead of a server temp dir that is deleted on stop.
+          CODE_COVERAGE: '1'
         run: |
           . /data/venv/bin/activate
           TEST="$TEST_FILE" FAIL_FAST=1 ./flow.sh
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so > codecov.txt.all
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
+      # This file's coverage, for auryn-record below: only the engine's own
+      # sources (not the crates it pulls in), named relative to the repository,
+      # since auryn-record runs outside this container's workspace path. Only
+      # after the test passed: a failed file uploads nothing and counts as
+      # failed there, so pull requests keep running it.
+      - name: Keep the coverage for Auryn
+        id: auryn-lcov
+        if: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          TEST_FILE: ${{ matrix.test_file }}
+        run: |
+          set -euo pipefail
+          name=$(basename "${TEST_FILE%.py}")
+          mkdir -p auryn-lcov
+          awk -v root="$GITHUB_WORKSPACE/" '
+            /^SF:/ { keep = index($0, "SF:" root) == 1; if (keep) sub("^SF:" root, "SF:") }
+            keep { print }
+            /^end_of_record/ { keep = 0 }
+          ' codecov.txt > "auryn-lcov/$name.info"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Upload the coverage for Auryn
+        if: ${{ steps.auryn-lcov.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: auryn-lcov-${{ steps.auryn-lcov.outputs.name }}
+          path: auryn-lcov/
+          retention-days: 1
       - name: Upload flow logs on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -257,7 +354,45 @@ jobs:
           path: |
             tests/flow/logs/
           if-no-files-found: ignore
+      # Under the merge queue's flag: every file ran, so pull requests can carry
+      # this commit's flow coverage forward (codecov.yml), queued or not.
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          flags: flow-coverage
+
+  # Auryn test impact (FalkorDB/auryn-test-impact): move the code graph pull
+  # requests select from (rust-pr.yml, select-tests) to this commit, and record
+  # the lines each flow file ran. Nothing runs again for it: "running" a flow
+  # file copies the LCOV coverage-flow above uploaded (.auryn/tests.toml), so
+  # every push records every file (run-all-above 0). A file whose coverage job
+  # failed has none and is recorded as failed, which pull requests then run.
+  # Pinned as in rust-pr.yml.
+  auryn-record:
+    needs: [coverage-flow]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.coverage-flow.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # the action deletes the graph's older cache entries
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the flow files' coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: auryn-lcov-*
+          path: ${{ runner.temp }}/flow-lcov
+          merge-multiple: true
+      - name: Record the coverage
+        uses: FalkorDB/auryn-test-impact@08a161a17f3c18303771403d185eb41caa44b826 # v1.16.6
+        env:
+          FLOW_LCOV_DIR: ${{ runner.temp }}/flow-lcov
+        with:
+          auryn-version: "1.15.5"
+          runners: flow
+          run-all-above: "0"

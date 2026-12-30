@@ -39,6 +39,7 @@ def Rget {α} : R α → Except String α
 
 /-- `MAX_UDF_VALUE_NESTING` (`type_convert.rs`). -/
 def MAX : Nat := 1024
+-- RUST graph/src/udf/type_convert.rs `udf_nesting_error` [PROVEN] Nesting.nestErr, nestErr_eq; MarshalCap.self_array_error, fromJs_nestArr_past, toJs_nestList_past
 /-- `udf_nesting_error()` (`type_convert.rs`). -/
 def nestErr : String := "UDF value nesting exceeds the maximum depth of 1024"
 

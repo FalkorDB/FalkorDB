@@ -125,6 +125,7 @@ inductive QOut
   | timeoutErr
 deriving DecidableEq, Repr
 
+-- RUST src/graph_core.rs `execute_query` [PROVEN] Exec.execQuery: execQuery_ro_refused, execQuery_write_keeps_slot, execQuery_read (read releases its admission slot before it runs, on the Mvcc Ev.read snapshot), execQuery_read_flag_free; isWritePlan_commit/isWritePlan_read
 /-- `execute_query` for a plan: `write` is the command's flag (`GRAPH.QUERY` vs
 `RO_QUERY`), `admission` whether the query still holds its `QueueSlot`, `tmo` whether the timeout
 computation succeeds. Returns the outcome and the admission slot afterwards. -/
@@ -161,6 +162,7 @@ inductive PDetect
   | timeoutErr
 deriving DecidableEq, Repr
 
+-- RUST src/graph_core.rs `execute_profile` [PROVEN] Exec.execProfile: execProfile_write, execProfile_read, execProfile_agrees_execQuery (same write test and slot hand-off as execute_query)
 /-- `execute_profile`: a write is not executed here (it goes through the write queue and
 `execute_query_write` replies it in profile mode); a read releases its slot, profiles and replies. -/
 def execProfile (plan : List Node) (admission tmo : Bool) : PDetect × Bool :=
@@ -179,11 +181,13 @@ theorem execProfile_agrees_execQuery (plan : List Node) (adm tmo : Bool) :
   by_cases h : isWritePlan plan = true <;> simp [execProfile, execQuery, h] <;> split <;> rfl
 
 open SC.Locks in
+-- RUST src/graph_core.rs `profile_sync` [PROVEN] Exec.profileSyncProg (conc), profileSync_ordered (read path takes and drops the read lock; #4133 the write path begins as a reader then escalates, Locks.inlineWriterProg, or stays a concurrent writer, Locks.inlineConcurrentProg: inline_concurrent_ordered; so Mvcc.inline_write_ok applies to a profiled write)
 /-- `profile_sync` as a lock program: the detect phase takes the read lock in
-`QuerySession::begin` and drops it with the session (the block ); a write then runs
-under `begin_writer` (GIL, write lock) and commits like an inline `GRAPH.QUERY` write. -/
-def profileSyncProg : PDetect → List Op
-  | .write => [.acq graphR, .rel graphR] ++ inlineWriterProg
+`QuerySession::begin` and drops it with the session (the block); a write then runs from a new
+`QuerySession::begin` (#4133, no longer `begin_writer`) through `execute_query_write`, like an
+inline `GRAPH.QUERY` write: escalated (`conc = false`) or as a concurrent writer (`conc`). -/
+def profileSyncProg (conc : Bool) : PDetect → List Op
+  | .write => [.acq graphR, .rel graphR] ++ (if conc then inlineConcurrentProg else inlineWriterProg)
   | _ => [.acq graphR, .rel graphR]
 
 open SC.Locks in
@@ -191,9 +195,11 @@ open SC.Locks in
 write path is exactly the inline writer of `all_programs_ordered`, so `Mvcc.inline_write_ok`
 applies to a profiled write. -/
 theorem profileSync_ordered :
-    (∀ d, okProg [] (profileSyncProg d) = true) ∧ profileSyncProg .write = [.acq graphR, .rel graphR] ++ inlineWriterProg := by
-  refine ⟨fun d => ?_, rfl⟩
-  cases d <;> decide
+    (∀ c d, okProg [] (profileSyncProg c d) = true ∧ noReacquire [] (profileSyncProg c d) = true) ∧
+      profileSyncProg false .write = [.acq graphR, .rel graphR] ++ inlineWriterProg ∧
+      profileSyncProg true .write = [.acq graphR, .rel graphR] ++ inlineConcurrentProg := by
+  refine ⟨fun c d => ?_, rfl, rfl⟩
+  cases c <;> cases d <;> decide
 
 /-! ## `compute_effective_timeout` -/
 
@@ -203,6 +209,7 @@ structure TCfg where
   tdef : Int
   legacy : Int
 
+-- RUST src/graph_core.rs `compute_effective_timeout` [PROVEN] Exec.effTimeout: effTimeout_exceeds, effTimeout_pq (per-query timeout applies to reads, and to writes under new-style configs), effTimeout_legacy_write, effTimeout_fallback, effTimeout_unlimited
 /-- `compute_effective_timeout`, `Err` as `none`. -/
 def effTimeout (c : TCfg) (pq : Option Int) (isWrite : Bool) : Option (Option Nat) :=
   let rw := decide (c.tmax > 0 ∨ c.tdef > 0)
@@ -272,6 +279,7 @@ deriving DecidableEq, Repr
 /-- `reply_invalid_graph_version`: `[error, current_version]`. -/
 def invalidVersionReply (v : Int) : List R := [.arr 2, .err "ERR invalid graph version", .int v]
 
+-- RUST src/graph_core.rs `reply_invalid_graph_version` [PROVEN] Exec.invalidVersionReply_shape ([error, current_version]: array 2), versionMismatch_iff (query_mut replies exactly on a mismatch), versionMismatch_none
 /-- The array header counts exactly the two elements that follow. -/
 theorem invalidVersionReply_shape (v : Int) :
     invalidVersionReply v = [.arr 2, .err "ERR invalid graph version", .int v] ∧
@@ -303,6 +311,7 @@ def profileLine (fmt : Nat → String) (d : Nat → Option (Nat × Nat)) (o : PO
   String.join (List.replicate o.depth "    ") ++ o.name ++ " | Records produced: " ++
     toString (pdata d o.idx).1 ++ ", Execution time: " ++ fmt (pdata d o.idx).2 ++ " ms"
 
+-- RUST src/graph_core.rs `reply_profile` [PROVEN] Exec.replyProfile: replyProfile_every_op (one line per operator, the array header is their number; #2390), pdata_missing/pdata_present (an operator with no profile entry is listed with 0 records); also redis_layer GraphCore.profileOps_all, profileDepth_eq
 /-- `reply_profile`: the array length, then one string per operator in DFS order. -/
 def replyProfile (fmt : Nat → String) (d : Nat → Option (Nat × Nat)) (ops : List POp) :
     Nat × List String :=

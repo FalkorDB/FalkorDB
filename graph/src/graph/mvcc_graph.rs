@@ -71,10 +71,9 @@ use arc_swap::ArcSwap;
 use thiserror::Error;
 
 use crate::graph::graph::{Graph, NodeOpError};
-#[cfg(feature = "index-falkordb")]
 use crate::index::falkordb::online_build;
-#[cfg(feature = "index-falkordb")]
 use crate::index::falkordb::versioned::{IndexerCommit, PreparedBatch};
+use crate::mvcc_stats::{self, Event};
 
 /// MVCC coordinator for concurrent graph access.
 ///
@@ -167,7 +166,6 @@ impl MvccGraph {
     /// For a writer that forked before it held the write lock, as it escalates, right after
     /// [`Self::is_stale`]: what it publishes and reads from then on has the batches' progress, and
     /// nothing else publishes before its own commit.
-    #[cfg(feature = "index-falkordb")]
     pub fn rebase_onto_indexer_batches(
         &self,
         fork: &mut Graph,
@@ -178,6 +176,36 @@ impl MvccGraph {
         if fork.overtaken_by_indexer_batches(&published) {
             fork.rebase_onto_indexer_batches(&published);
         }
+    }
+
+    /// Publish a concurrent writer's `fork`: one built beside the readers and the other
+    /// writers, with no write lock held, and so checked only now.
+    ///
+    /// Refused as [`CommitError::Stale`] when another version was published since `fork` was
+    /// made: its caller runs the write again. Otherwise brought onto the indexer batches
+    /// published meanwhile ([`Self::rebase_onto_indexer_batches`]) and committed. Under the
+    /// host's global lock, as [`Self::commit`], which keeps every other publisher out until it
+    /// returns. Whether the graph may be written beside the readers at all (no Fulltext or
+    /// Vector index) is the caller's to know: it decided to build the version that way.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::commit`].
+    pub fn commit_concurrent(
+        self: &Arc<Self>,
+        mut fork: Graph,
+    ) -> Result<Arc<Graph>, CommitError> {
+        let result = if self.is_stale(&fork) {
+            Err(CommitError::Stale)
+        } else {
+            self.rebase_onto_indexer_batches(&mut fork);
+            self.commit(fork)
+        };
+        mvcc_stats::record(match result {
+            Ok(_) => Event::ConcurrentPublish,
+            Err(_) => Event::ConcurrentPublishRefused,
+        });
+        result
     }
 
     /// Publish `fork` as the current version, and return it.
@@ -209,13 +237,11 @@ impl MvccGraph {
         let published = self.graph.load_full();
         Self::prepare(&published, &mut fork, true)?;
         // The indexes to build, asked of the version this one replaces before it is replaced.
-        #[cfg(feature = "index-falkordb")]
         let to_build = fork.indexes_to_build_since(&published);
         let version = self.publish(&published, Arc::new(fork))?;
         // Each `Building` index this version brings in, new or created again, starts its build: a
         // job per generation, started only by the commit that brings it in, so a commit made during
         // the build, an indexer batch's included, starts nothing.
-        #[cfg(feature = "index-falkordb")]
         for (id, generation) in to_build {
             online_build::enqueue(Arc::downgrade(self), id, generation);
         }
@@ -258,7 +284,6 @@ impl MvccGraph {
     /// [`CommitError::Invalid`] if [`Graph::validate`] refuses the version, [`CommitError::Stale`]
     /// if another version was published while this commit ran (only a host publishing without the
     /// global lock lets that happen). Nothing is published.
-    #[cfg(feature = "index-falkordb")]
     pub(crate) fn commit_indexer_batch(
         &self,
         mut prepared: Graph,
@@ -303,7 +328,6 @@ impl MvccGraph {
         }
         debug_assert!(writer || published.version == new_graph.version);
         new_graph.validate()?;
-        #[cfg(feature = "index-falkordb")]
         {
             new_graph
                 .falkordb_index
@@ -362,6 +386,9 @@ impl MvccGraph {
         }
         // After the swap, so a refused version is never handed to the indexers.
         version.set_indexer_graph(Arc::clone(&version));
+        // The version is published, so what its index DDL held back may happen now: the
+        // indexes it built start populating, from `version`, which the indexers now hold.
+        version.publish_indexes(&previous);
         Ok(version)
     }
 }

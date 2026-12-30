@@ -7,10 +7,16 @@
 # startup failure, not a skipped job.
 #
 # No service containers and no registry read: the caller built the engine and
-# uploaded it, RLTest spawns `<server>-server` (redis-server or valkey-server, from the
+# uploaded it, the tests spawn `<server>-server` (redis-server or valkey-server, from the
 # toolchain image) locally with --loadmodule, and coverage profiles land straight in the
 # workspace. That is what lets a fork — and a
 # stacked pull request — run the flow suite at all.
+#
+# One job per shard: a list of files run one `./flow.sh` each
+# (tests/flow/run_shard.py), packed by tests/flow/test_matrix_split.py at about
+# five minutes of tests. Every Env() starts its own server here, so the files
+# of a shard share nothing; the coverage of the shard's files goes up as one
+# report.
 
 name: Flow tests (flavour, artifact)
 
@@ -25,8 +31,11 @@ on:
         description: "JSON array of architectures"
         required: true
         type: string
-      test_files:
-        description: "JSON array of all flow test files. One matrix: there is no docker split to make."
+      shards:
+        description: >
+          JSON array of this flavour's shards of all the flow test files, each
+          {index, count, seconds, files} (flow-test-matrix's `shards` output,
+          `all`). One matrix: there is no docker split to make.
         required: true
         type: string
       build_image:
@@ -35,7 +44,7 @@ on:
         type: string
       server:
         description: >
-          Server RLTest starts: redis or valkey, from the toolchain image (flow.sh's
+          Server the tests start: redis or valkey, from the toolchain image (flow.sh's
           FALKORDB_SERVER).
         required: true
         type: string
@@ -59,13 +68,40 @@ on:
         required: false
         type: boolean
         default: false
+      flow_scope:
+        description: >
+          `all` when the shards hold every flow file, `selected` when they hold a pull
+          request's selection. Picks the Codecov flag: codecov.yml carries
+          flow-<flavour> forward from the parent commit, so a selected run
+          uploads under flow-<flavour>-selected and leaves it whole.
+        required: false
+        type: string
+        default: all
+      ledger:
+        description: >
+          A strict ledger (tests/ledger/check_ledger.py) to reconcile each shard against,
+          instead of run_shard.py's pass or fail. Set, every file runs to its end, not to its
+          first failure, the shard fails only if its results disagree with the ledger, and each
+          file's results (JUnit, and flow.sh's exit status) go up as <flavour>-results-flow-*
+          for the caller's job over every shard. A flaky failure is then a red shard, which
+          "Re-run failed jobs" runs again.
+        required: false
+        type: string
+        default: ""
+      features:
+        description: >
+          The cargo features the module was built with, comma-separated, as FALKORDB_FEATURES:
+          a test that holds only under a feature checks for it there.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   #  No service containers, no registry read: the caller has
-  # already built the engine and uploaded it, RLTest spawns redis locally with
+  # already built the engine and uploaded it, the tests spawn the server locally with
   # --loadmodule, and coverage profiles land straight in the workspace. This is
   # what lets a fork — and a stacked pull request — run the flow suite at all.
   #
@@ -73,12 +109,23 @@ jobs:
   # that split exists to decide which cells can share a docker service, and
   # there is no docker here.
   flow:
-    name: ${{ inputs.flavour }}-flow ${{ matrix.test_file }} (${{ inputs.server }}, ${{ matrix.arch }})
+    # A pull request may select no flow file (rust-pr.yml, select-tests): an
+    # empty matrix is an error, so the job skips instead.
+    if: ${{ inputs.shards != '[]' }}
+    name: ${{ inputs.flavour }}-flow shard ${{ matrix.shard.index }}/${{ matrix.shard.count }} (${{ inputs.server }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    container: ${{ inputs.build_image }}
+    container:
+      image: ${{ inputs.build_image }}
+      # --init makes docker-init the container's first process, and it reaps
+      # exited processes. Without it that is `tail -f /dev/null`, which never
+      # does: what a stopped file leaves would stay in its process group, and
+      # run_shard.py would wait out its whole grace period for it.
+      options: --init
     permissions:
       contents: read
-    timeout-minutes: 30
+    # A shard holds about five minutes of tests, and each file has a timeout
+    # of its own (run_shard.py --file-timeout, 15 minutes).
+    timeout-minutes: 60
     env:
       SANITIZER: ${{ inputs.sanitizer_env }}
       CODE_COVERAGE: ${{ inputs.collect_coverage && '1' || '' }}
@@ -92,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test_file: ${{ fromJson(inputs.test_files) }}
+        shard: ${{ fromJson(inputs.shards) }}
         arch: ${{ fromJson(inputs.archs) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,12 +153,72 @@ jobs:
           name: ${{ inputs.artifact_name }}
           path: ${{ inputs.artifact_path }}
       - run: chmod +x ${{ inputs.artifact_path }}/libfalkordb.so
-      - name: Run Flow test - ${{ matrix.test_file }} (${{ inputs.flavour }}, ${{ matrix.arch }})
+      - name: Run the shard's flow tests (${{ inputs.flavour }}, ${{ matrix.arch }})
+        if: ${{ inputs.ledger == '' }}
         env:
-          TEST_FILE: ${{ matrix.test_file }}
+          SHARD_FILES: ${{ toJSON(matrix.shard.files) }}
+          SHARD_NAME: ${{ inputs.flavour }}-flow shard ${{ matrix.shard.index }}/${{ matrix.shard.count }} (${{ inputs.server }}, ${{ matrix.arch }})
         run: |
           . /data/venv/bin/activate
-          TEST="$TEST_FILE" FAIL_FAST=1 ./flow.sh
+          python3 tests/flow/run_shard.py --name "$SHARD_NAME" \
+            --results tests/flow/shard-results.json --logs tests/flow/shard-logs
+      - name: Run the shard's flow tests against the ledger (${{ inputs.flavour }}, ${{ matrix.arch }})
+        if: ${{ inputs.ledger != '' }}
+        env:
+          SHARD_FILES: ${{ toJSON(matrix.shard.files) }}
+          LEDGER: ${{ inputs.ledger }}
+          # run_shard.py's --file-timeout: a file that hangs gets SIGINT, as Ctrl-C, so pytest's
+          # exit hooks stop what it spawned, and SIGKILL two minutes later. Its exit status (124
+          # or 137) is neither a pass nor a failure, so the check reports the file as one that
+          # cannot be reconciled.
+          FILE_TIMEOUT: "900"
+          # And one per test (tests/ledger/time_limit.py): a test that hangs fails, which the ledger
+          # can list, and its file goes on. The slowest test on 12-17 took 40 s.
+          TEST_TIME_LIMIT: "300"
+          FALKORDB_FEATURES: ${{ inputs.features }}
+        # bash: the container's `sh` has no ${var//}.
+        shell: bash
+        run: |
+          . /data/venv/bin/activate
+          mkdir -p ledger-results ledger-logs
+          : > "$RUNNER_TEMP/suites.txt"
+          while IFS= read -r file; do
+            slug=${file//\//_}
+            slug=${slug%.py}
+            status=0
+            echo "::group::$file"
+            # No FAIL_FAST: a ledgered failure must not hide the results after it. Its stdin is
+            # /dev/null, not this loop's list of files.
+            PYTEST_ADDOPTS="-p time_limit --junitxml=ledger-results/$slug.xml" TEST="$file" \
+              PYTHONPATH="$PWD/tests/ledger${PYTHONPATH:+:$PYTHONPATH}" timeout -s INT -k 120 "$FILE_TIMEOUT" ./flow.sh < /dev/null || status=$?
+            echo "::endgroup::"
+            printf '{"suite": "%s", "exit": %d}\n' "$file" "$status" > "ledger-results/$slug.json"
+            echo "$file" >> "$RUNNER_TEMP/suites.txt"
+            # flow.sh empties tests/flow/logs at every start.
+            if [ "$status" != 0 ] && [ -d tests/flow/logs ]; then
+              mkdir -p "ledger-logs/$slug"
+              find tests/flow/logs -mindepth 1 -maxdepth 1 -exec mv {} "ledger-logs/$slug/" \;
+            fi
+          done < <(python3 -c 'import json, os; print(*json.loads(os.environ["SHARD_FILES"]), sep="\n")')
+          # --partial: the ledger's entries in other shards' files are theirs.
+          python3 tests/ledger/check_ledger.py --ledger "$LEDGER" --results ledger-results \
+            --expect "$RUNNER_TEMP/suites.txt" --partial
+      - name: Upload the results for the ledger
+        if: ${{ !cancelled() && inputs.ledger != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.flavour }}-results-flow-${{ matrix.arch }}-${{ matrix.shard.index }}
+          path: ledger-results/
+          if-no-files-found: error
+          # A re-run of the shard replaces its results.
+          overwrite: true
+      - name: Upload the shard's results
+        if: ${{ !cancelled() && inputs.ledger == '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-results-${{ matrix.arch }}-${{ matrix.shard.index }}
+          path: tests/flow/shard-results.json
+          if-no-files-found: ignore
       - name: Collect coverage (profraw -> lcov)
         if: ${{ !cancelled() && inputs.collect_coverage }}
         env:
@@ -120,8 +227,11 @@ jobs:
           set -euo pipefail
           # The module ran in-process, so LLVM has already flushed on exit and
           # the profiles are in the workspace — no container to stop and copy
-          # out of. Still fail loudly on an empty set: a silent skip here is how
-          # coverage quietly stops being collected (see #2521).
+          # out of: one per server the shard's files started
+          # (target/profraw/falkordb-%p-%m.profraw, tests/infra/local.py), all
+          # merged into the shard's one report. Still fail loudly on an empty
+          # set: a silent skip here is how coverage quietly stops being
+          # collected (see #2521).
           PROFRAW=$(find . -type f -name "*.profraw" -size +0c 2>/dev/null || true)
           if [ -z "$PROFRAW" ]; then
             echo "::error::no profraw files produced"
@@ -133,16 +243,19 @@ jobs:
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && inputs.collect_coverage }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./codecov.txt
-          flags: flow-${{ inputs.flavour }}
+          flags: flow-${{ inputs.flavour }}${{ inputs.flow_scope == 'selected' && '-selected' || '' }}
           disable_search: true
       - name: Upload flow logs on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-logs-${{ matrix.arch }}-${{ strategy.job-index }}
-          path: tests/flow/logs/
+          name: ${{ inputs.flavour }}-${{ inputs.server }}-flow-logs-${{ matrix.arch }}-${{ matrix.shard.index }}
+          path: |
+            tests/flow/shard-logs/
+            tests/flow/logs/
+            ledger-logs/
           if-no-files-found: ignore

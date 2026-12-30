@@ -99,6 +99,7 @@ def isInl (ids : List Nat) : D → Bool
 
 def containsInlineVar (ids : List Nat) (e : Ex) : Bool := anyN (isInl ids) e
 
+-- RUST graph/src/planner/mod.rs `Planner::contains_inline_var` [PROVEN] E.containsInlineVar_iff (by id only: containsInlineVar_ignores_scope)
 theorem containsInlineVar_iff (ids : List Nat) (e : Ex) :
     containsInlineVar ids e = true ↔ ∃ v, D.var v ∈ nodes e ∧ v.id ∈ ids := by
   unfold containsInlineVar
@@ -136,6 +137,7 @@ def hasPatternExprL : List Ex → Bool
 end
 
 mutual
+-- RUST graph/src/planner/mod.rs `Planner::has_pattern_expr` [PROVEN] E.hasPatternExpr_eq (= some node is Pattern/PatternComprehension)
 theorem hasPatternExpr_eq : ∀ e, hasPatternExpr e = (nodes e).any isPat
   | .node d cs => by
     cases d <;> simp [hasPatternExpr, nodes, isPat, hasPatternExprL_eq cs]
@@ -171,6 +173,7 @@ theorem findSome_patScope_ne (l : List D) (h : (l.findSome? patScope).isSome = f
   cases hh : l.findSome? patScope <;> simp_all
 
 mutual
+-- RUST graph/src/planner/mod.rs `Planner::pattern_expr_scope` [PROVEN] E.patternExprScope_eq (scope of first variable of first pattern in pre-order)
 /-- The scope is the scope of the first variable of the first pattern in
 pre-order (when patterns are named). -/
 theorem patternExprScope_eq : ∀ e, PatsNamed (nodes e) →
@@ -214,6 +217,7 @@ def isConn : D → Bool
 def Mode.descend (m : Mode) (parent : D) : Mode :=
   if m = .semiApply ∧ isConn parent = false then .exists_ else m
 
+-- RUST graph/src/planner/mod.rs `PatternMode::descend` [PROVEN] E.descend_table (SemiApply survives only under AND/OR/NOT, else Exists; Paren dropped by #3335 since the binder removes it — Decomp.needs_of_exists keeps collect_value/collect_wf for a Paren)
 theorem descend_table (m : Mode) (p : D) :
     m.descend p = (if m = .semiApply then (if isConn p then .semiApply else .exists_) else m) := by
   unfold Mode.descend; cases m <;> cases h : isConn p <;> simp
@@ -230,6 +234,7 @@ def needsExtractionL : List Ex → Mode → Bool
 end
 
 mutual
+-- RUST graph/src/planner/mod.rs `Planner::extract_filter_comprehensions::needs_extraction` [PROVEN] E.needsExtraction_exists (= has_pattern_expr outside SemiApply mode), needs_le_exists, needs_semi_pat/xor
 /-- Outside SemiApply mode, extraction is needed exactly when the tree has a
 pattern or pattern comprehension. -/
 theorem needsExtraction_exists : ∀ e, needsExtraction e .exists_ = hasPatternExpr e
@@ -271,14 +276,17 @@ def flatBody (op : D) (identity : Bool) (xs : List Ex) : Ex :=
   | [c] => c
   | cs => .node op cs
 
+-- RUST graph/src/parser/ast.rs `ExprIR::flat` [PROVEN] E.flat/flatBody/spliceOp: flat_eq_body (early return is a shortcut), flat_nil (identity), flat_single, flat_single_same, flat_many (splice in order, take_out keeps position), spliceOp_other (other operators never merged); optimizer_rewrites AndOf.flatT_eq_body, scL_splice (associativity with errors/nulls/short-circuit), flat_eval
 /-- `ExprIR::flat` (ast.rs). -/
 def flat (op : D) (identity : Bool) (xs : List Ex) : Ex :=
   match xs with
   | [x] => if isOp op x then flatBody op identity [x] else x
   | xs => flatBody op identity xs
 
+-- RUST graph/src/parser/ast.rs `ExprIR::and_of` [PROVEN] E.andOf = flat .and true (Expr.lean); AndOf.tv_andOf (three-valued value = Kleene AND of the operands), passes_andOf; andOf_nested_in_order, andOf_keeps_or (the Rust unit tests); with runtime errors: optimizer_rewrites AndOf.flat_eval, flat_passes
 /-- `ExprIR::and_of` (ast.rs). -/
 def andOf (xs : List Ex) : Ex := flat .and true xs
+-- RUST graph/src/parser/ast.rs `ExprIR::or_of` [PROVEN] E.orOf = flat .or false; AndOf.tv_orOf (three-valued value = Kleene OR of the operands); with runtime errors: optimizer_rewrites AndOf.flat_eval (o = true)
 /-- `ExprIR::or_of` (ast.rs). -/
 def orOf (xs : List Ex) : Ex := flat .or false xs
 
@@ -353,6 +361,7 @@ theorem andOf_keeps_or (a b c : Ex) (hc : c.d ≠ .and) :
 def attrEq (alias : V) (kv : String × Ex) : Ex :=
   .node .eq [.node (.prop kv.1) [Ex.v alias], kv.2]
 
+-- RUST graph/src/planner/mod.rs `inline_attrs_to_filter` [PROVEN] E.inlineAttrsToFilter = and_of of the equalities; inlineAttrsToFilter_eq (and_of = the pre-#3335 f / And(fs) split, an equality is never an AND), inlineAttrsToFilter_none, inlineAttrsToFilter_conj, Rename.inlineAttrs_passes (passes iff every n.k = v is true)
 /-- Since #3335: `None` for no attributes, else `ExprIR::and_of` of the equalities. -/
 def inlineAttrsToFilter (alias : V) (attrs : List (String × Ex)) : Option Ex :=
   match attrs.map (attrEq alias) with
@@ -407,6 +416,7 @@ theorem inlineAttrsToFilter_conj (alias : V) (attrs : List (String × Ex)) (f : 
 def hasLabelsFilter (v : V) (labels : List String) : Ex :=
   .node (.func "hasLabels") [Ex.v v, .node .list (labels.map fun l => .node (.const (.str l)) [])]
 
+-- RUST graph/src/planner/mod.rs `has_labels_filter` [PROVEN] E.hasLabelsFilter_shape (hasLabels(var, [labels...]) exactly)
 theorem hasLabelsFilter_shape (v : V) (labels : List String) :
     (hasLabelsFilter v labels).cs.length = 2 ∧ (hasLabelsFilter v labels).d = .func "hasLabels" ∧
     nodes (hasLabelsFilter v labels) =
@@ -506,6 +516,7 @@ theorem pevL_nodup (acc : List V) (h : acc.Nodup) : ∀ l, (pevL acc l).Nodup
   | c :: cs => pev_nodup _ (pevL_nodup acc h cs) c
 end
 
+-- RUST graph/src/planner/mod.rs `Planner::pattern_expr_variables` [PROVEN] E.patternExprVariables_spec (each mentioned variable exactly once); order of variables found only in attribute maps abstracted (Expr.lean)
 /-- `pattern_expr_variables` lists every mentioned variable exactly once. -/
 theorem patternExprVariables_spec (e : Ex) :
     (patternExprVariables e).Nodup ∧ ∀ w, w ∈ patternExprVariables e ↔ w ∈ mentioned e := by

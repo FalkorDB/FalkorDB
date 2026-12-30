@@ -24,10 +24,10 @@
 //! by an earlier row, the cached entity IDs are reused and `ON MATCH SET`
 //! is applied instead.
 
+use arcstr::ArcStr;
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
 
 use crate::graph::graph::LabelId;
 use crate::parser::ast::{QueryGraph, SetItem, Variable};
@@ -57,11 +57,11 @@ pub struct MergeOp<'a> {
     /// `next()` and then processed in input order.
     matched: Option<VecDeque<(Row, Vec<Row>)>>,
     merge_child_idx: NodeIdx<Dyn<IR>>,
-    pattern: &'a QueryGraph<Arc<String>, Arc<String>, Variable>,
-    resolved_pattern: OnceCell<QueryGraph<Arc<String>, LabelId, Variable>>,
-    on_create_set_items: &'a [SetItem<Arc<String>, Variable>],
+    pattern: &'a QueryGraph<ArcStr, ArcStr, Variable>,
+    resolved_pattern: OnceCell<QueryGraph<ArcStr, LabelId, Variable>>,
+    on_create_set_items: &'a [SetItem<ArcStr, Variable>],
     resolved_on_create_set_items: OnceCell<Vec<SetItem<LabelId, Variable>>>,
-    on_match_set_items: &'a [SetItem<Arc<String>, Variable>],
+    on_match_set_items: &'a [SetItem<ArcStr, Variable>],
     resolved_on_match_set_items: OnceCell<Vec<SetItem<LabelId, Variable>>>,
     is_error: bool,
     pub(crate) idx: NodeIdx<Dyn<IR>>,
@@ -71,9 +71,9 @@ impl<'a> MergeOp<'a> {
     pub fn new(
         runtime: &'a Runtime<'a>,
         child: Box<BatchOp<'a>>,
-        pattern: &'a QueryGraph<Arc<String>, Arc<String>, Variable>,
-        on_create_set_items: &'a [SetItem<Arc<String>, Variable>],
-        on_match_set_items: &'a [SetItem<Arc<String>, Variable>],
+        pattern: &'a QueryGraph<ArcStr, ArcStr, Variable>,
+        on_create_set_items: &'a [SetItem<ArcStr, Variable>],
+        on_match_set_items: &'a [SetItem<ArcStr, Variable>],
         idx: NodeIdx<Dyn<IR>>,
     ) -> Self {
         let merge_child_idx = if runtime.plan.node(idx).num_children() == 1 {
@@ -99,7 +99,7 @@ impl<'a> MergeOp<'a> {
         }
     }
 
-    fn resolve_pattern(&self) -> &QueryGraph<Arc<String>, LabelId, Variable> {
+    fn resolve_pattern(&self) -> &QueryGraph<ArcStr, LabelId, Variable> {
         self.resolved_pattern
             .get_or_init(|| self.runtime.resolve_pattern(self.pattern))
     }
@@ -183,49 +183,58 @@ impl<'a> MergeOp<'a> {
 
     fn compute_merge_pattern_hash(
         &self,
-        pattern: &QueryGraph<Arc<String>, LabelId, Variable>,
+        pattern: &QueryGraph<ArcStr, LabelId, Variable>,
         vars: &Row,
     ) -> Result<u64, String> {
         let mut hasher = rustc_hash::FxHasher::default();
 
-        // Hash nodes in the pattern
-        for node in pattern.nodes() {
-            if let Some(value) = vars.get_by_id(node.alias.id) {
-                value.hash(&mut hasher);
-            } else {
-                for label in node.labels.iter() {
-                    label.hash(&mut hasher);
-                }
-                let attrs = ExprEval::from_runtime(self.runtime).eval(
-                    &node.attrs,
-                    node.attrs.root().idx(),
-                    Some(vars),
-                    None,
-                )?;
+        // Which entities are bound is the plan's to say, not the row's: the
+        // planner strips every variable an earlier clause bound from the
+        // create pattern (`filter_visited`), so each node here is one this
+        // MERGE creates, as `create_batch` assumes too. Its slot in the input
+        // row is not evidence either way: it can hold a value that is not
+        // this node's (an unbound in-range slot reads as `Null`, a slot leaked
+        // from an earlier scope reads as whatever was there). Hashing that
+        // value instead of the node's labels and properties gave every row
+        // the same hash, so the first row's node was reused for all (#4072).
+        let nodes = pattern.nodes();
+        for node in nodes {
+            for label in node.labels.iter() {
+                label.hash(&mut hasher);
+            }
+            let attrs = ExprEval::from_runtime(self.runtime).eval(
+                &node.attrs,
+                node.attrs.root().idx(),
+                Some(vars),
+                None,
+            )?;
 
-                if let Value::Map(ref map) = attrs {
-                    for (key, value) in map.iter() {
-                        if matches!(value, Value::Null) {
-                            return Err(format!(
-                                "Cannot merge node using null property value for key '{key}'"
-                            ));
-                        }
+            if let Value::Map(ref map) = attrs {
+                for (key, value) in map.iter() {
+                    if matches!(value, Value::Null) {
+                        return Err(format!(
+                            "Cannot merge node using null property value for key '{key}'"
+                        ));
                     }
                 }
-
-                attrs.hash(&mut hasher);
             }
+
+            attrs.hash(&mut hasher);
         }
 
         // Hash relationships in the pattern
         for rel in pattern.relationships() {
             rel.types.hash(&mut hasher);
 
-            if let Some(value) = vars.get_by_id(rel.from.alias.id) {
-                value.hash(&mut hasher);
-            }
-            if let Some(value) = vars.get_by_id(rel.to.alias.id) {
-                value.hash(&mut hasher);
+            // An endpoint this MERGE creates is identified by its place in
+            // the pattern (its labels and properties are hashed above); only
+            // an endpoint bound by an earlier clause is read from the row.
+            for endpoint in [&rel.from, &rel.to] {
+                if let Some(pos) = nodes.iter().position(|n| n.alias.id == endpoint.alias.id) {
+                    pos.hash(&mut hasher);
+                } else {
+                    vars.get_by_id(endpoint.alias.id).hash(&mut hasher);
+                }
             }
 
             let attrs = ExprEval::from_runtime(self.runtime).eval(

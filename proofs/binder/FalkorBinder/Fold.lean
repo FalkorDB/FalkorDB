@@ -54,6 +54,7 @@ def mapEntries : List FE → Option (List (String × Val))
   | _ :: _ => none
 end
 
+-- RUST graph/src/planner/binder.rs `expr_tree_to_value` [PROVEN] Fold.exprTreeToValue = nodeToValue: nodeToValue_sound, nodeToValue_complete, fold_dup_key
 def exprTreeToValue (t : FE) : Option Val := nodeToValue t
 
 /-! ## Runtime evaluation of constant trees (eval.rs) -/
@@ -80,6 +81,7 @@ def evMap : List FE → Option (List (String × Val))
 end
 
 mutual
+-- RUST graph/src/planner/binder.rs `expr_tree_to_value::node_to_value` [PROVEN] Fold.nodeToValue_sound (folded value = runtime value), nodeToValue_complete
 /-- Folding is sound: whatever folds evaluates (at runtime, in any row) to that value. -/
 theorem nodeToValue_sound : ∀ e v, nodeToValue e = some v → ev ρ e = some v
   | .node (.const c) _, v, h => by simpa [nodeToValue, ev] using h
@@ -203,6 +205,7 @@ def collectConstArgs : List FE → Option (List Val)
     | some v, some vs => some (v :: vs)
     | _, _ => none
 
+-- RUST graph/src/planner/binder.rs `collect_constant_args` [PROVEN] Fold.collectConstArgs_spec, foldCall_sound
 theorem collectConstArgs_spec (cs : List FE) (vs : List Val) (h : collectConstArgs cs = some vs) :
     cs.length = vs.length ∧ evL ρ cs = some vs := by
   induction cs generalizing vs with
@@ -306,6 +309,7 @@ theorem rewriteStruct_unknown (slots : List String) (entries : List FE) (es : Li
     exact ⟨kv, hkv, by simpa using hs⟩
   rw [this]; rfl
 
+-- RUST graph/src/planner/binder.rs `rewrite_struct_constructor` [PROVEN] Fold.rewriteStruct_shape, rewriteStruct_slots, rewriteStruct_unknown
 /-- What the rewrite produces: each slot's (last) entry, `Null` when absent, all
 keys known. Under the constructor contract (`struct_fn` applied to these slot
 values = the map-taking function applied to the literal map) the call's value
@@ -347,6 +351,7 @@ def rewriteRegex (compiles : String → Bool) (name : String) (cs : List FE) :
     | c0 :: .node (.const (.str pat)) _ :: rest => if compiles pat then some (k, pat, c0 :: rest) else none
     | _ => none
 
+-- RUST graph/src/planner/binder.rs `rewrite_compiled_regex` [PROVEN] Fold.rewriteRegex_spec, rewriteRegex_bad
 theorem rewriteRegex_spec (compiles : String → Bool) (name : String) (cs : List FE)
     (k : RegexKind) (pat : String) (cs' : List FE) (h : rewriteRegex compiles name cs = some (k, pat, cs')) :
     regexKind name = some k ∧ compiles pat = true ∧

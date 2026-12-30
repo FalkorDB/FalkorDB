@@ -48,6 +48,7 @@ def encRoarMain (r : RSet) (count offset : Nat) : Stream :=
 theorem encRoarMain_eq (r : RSet) (count offset : Nat) :
     encRoarMain r count offset = encRoar (r.elems) count offset := rfl
 
+-- RUST graph/src/graph/graphblas/serialization.rs `<RoaringTreemap as Encode<19>>::encode_with_range` [PROVEN] SaveLayout.encRoarPR_eq (select/advance_to/take seek = skip/take = graph_persist encRoar, every count/offset), encRoarMain_eq; encodeGraphPR_eq, load_encode_pr, multi_load_pr (whole stream = pre-#3438's, so graph_persist's round trips hold); RSet.select/iterFrom (SaveRoaring)
 /-- **Claim 3.** The seek writes main's bytes, for every `count` and `offset`. -/
 theorem encRoarPR_eq (r : RSet) (count offset : Nat) :
     encRoarPR r count offset = encRoarMain r count offset := by

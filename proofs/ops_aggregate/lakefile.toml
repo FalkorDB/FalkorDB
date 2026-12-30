@@ -8,3 +8,8 @@ name = "FalkorAggOps"
 [[require]]
 name = "falkor-value-order"
 path = "../value_order"
+
+# `PendingInv` instantiates `IdSpace::reserve`/`cancel` (id_space requires nothing: no cycle).
+[[require]]
+name = "falkor-id-space"
+path = "../id_space"

@@ -9,8 +9,8 @@ ARG SERVER=redis
 # `--build-arg VALKEY_VERSION=X.Y.Z` to ship against a different release
 # without editing the Dockerfile. Every Dockerfile that builds a server pins
 # the same versions; build/check-server-pins.sh enforces it in CI.
-ARG REDIS_VERSION=8.10.2
-ARG VALKEY_VERSION=9.2.0
+ARG REDIS_VERSION=8.10.5
+ARG VALKEY_VERSION=9.2.2
 
 FROM $BUILD_IMAGE AS chef
 RUN cargo install cargo-chef --locked

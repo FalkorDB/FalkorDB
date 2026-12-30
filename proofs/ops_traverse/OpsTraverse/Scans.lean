@@ -15,6 +15,7 @@ treated as an input; its correctness belongs to the optimizer.
 
 namespace OpsTraverse.Scans
 
+-- RUST graph/src/runtime/ops/node_by_label_scan.rs `<NodeByLabelScanOp as Iterator>::next` [PROVEN] Scans.labelScan: mem_labelScan, length_labelScan (get_nodes axiomatised as sorted list)
 def labelScan {α : Type} (rows : List α) (nodes : List Nat) : List (α × Nat) :=
   rows.flatMap fun r => nodes.map fun n => (r, n)
 
@@ -30,6 +31,7 @@ theorem length_labelScan {α : Type} (rows : List α) (nodes : List Nat) :
     simp only [labelScan, List.flatMap_cons, List.length_append, List.length_map] at ih ⊢
     rw [ih, List.length_cons, Nat.succ_mul, Nat.add_comm]
 
+-- RUST graph/src/runtime/ops/node_by_id_seek.rs `<NodeByIdSeekOp as Iterator>::next` [PROVEN] Scans.idSeek: mem_idSeek (evaluate_id_filter taken as input)
 def idSeek (range deleted : List Nat) : List Nat := range.filter fun i => !(deleted.contains i)
 
 theorem mem_idSeek {range deleted : List Nat} {i : Nat} :
@@ -62,6 +64,7 @@ theorem filter_takeWhile_sorted (max : Nat) (P : Nat → Bool) (hP : ∀ x, P x 
       have hnil : (a :: l).filter P = [] := List.filter_eq_nil_iff.2 (by simpa using hnone)
       simp [ha, hnil]
 
+-- RUST graph/src/runtime/ops/node_by_label_and_id_scan.rs `<NodeByLabelAndIdScanOp as Iterator>::next` [PROVEN] Scans.labelIdScan_correct (take_while + filter = labelled ∩ range, given sorted get_nodes)
 /-- **The id-range label scan returns exactly the labelled nodes in the range**,
 given a sorted `get_nodes` and a range inside `[min, max]`. -/
 theorem labelIdScan_correct (labelled range : List Nat) (min max : Nat)

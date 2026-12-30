@@ -23,6 +23,7 @@ termination_by buf.length
 decreasing_by simp; have : buf.length ≠ 0 := by simpa using h
               omega
 
+-- RUST graph/src/effects/mod.rs `EffectsPayload::describe` [PROVEN] ModRs.describeTop/chunks32: describeTop_spec, chunks32_flatten
 /-- `EffectsPayload::describe` (`effects/mod.rs`): size line, the format's
 own lines for version 3 (`v3lines`), the first 2 KiB as hex, and a tail note. -/
 def describeTop (v3lines : Bytes → List Line) (buf : Bytes) : List DLine :=
@@ -50,6 +51,8 @@ theorem describeTop_spec (v3lines : Bytes → List Line) (buf : Bytes) :
   · intro h; subst h; rfl
   · unfold describeTop; split <;> simp
 
+-- RUST graph/src/effects/mod.rs `EffectsPayload::apply` [PROVEN] ModRs.applyTop: applyTop_spec
+-- RUST graph/src/effects/mod.rs `EffectsPayload::apply_beside_readers` [PROVEN] ModRs.applyTop with v3apply := apply_effects_beside_readers (#4133; same version dispatch): applyTop_spec
 /-- `EffectsPayload::apply` (`effects/mod.rs`): empty is a no-op, version 3
 goes to the v3 format, any other version is `UnsupportedVersion`. -/
 def applyTop {G E} (v3apply : G → Bytes → Except E G) (unsupported : Nat → E) (g : G) (buf : Bytes) : Except E G :=
@@ -65,15 +68,22 @@ theorem applyTop_spec {G E} (f : G → Bytes → Except E G) (u : Nat → E) (g 
 
 /-! ### `EffectsBuffer` -/
 
+-- RUST graph/src/effects/mod.rs `<EffectsBuffer as std::io::Write>::write` [PROVEN] ModRs.ebWrite: ebWrite_spec
 /-- `std::io::Write for EffectsBuffer`: append all, report all. -/
 def ebWrite (buf b : Bytes) : Bytes × Nat := (buf ++ b, b.length)
+-- RUST graph/src/effects/mod.rs `<EffectsBuffer as std::io::Write>::flush` [PROVEN] ModRs.ebFlush: ebWrite_spec
 def ebFlush (buf : Bytes) : Bytes := buf
+-- RUST graph/src/effects/mod.rs `<EffectsBuffer as EffectWrite>::bytes` [PROVEN] ModRs.ebEffectWrite = vecWrite: eb_is_vec, vec_bytes
 /-- `EffectWrite for EffectsBuffer`: the same as `Vec<u8>`'s. -/
 def ebEffectWrite : EffectWrite Bytes := vecWrite
 
 theorem ebWrite_spec (buf b : Bytes) : ebWrite buf b = (buf ++ b, b.length) ∧ ebFlush buf = buf := ⟨rfl, rfl⟩
+-- RUST graph/src/effects/mod.rs `<EffectsBuffer as EffectWrite>::written` [PROVEN] eb_is_vec, vec_written
+-- RUST graph/src/effects/mod.rs `<EffectsBuffer as EffectWrite>::reserve` [PROVEN] eb_is_vec, vec_reserve
 theorem eb_is_vec : ebEffectWrite = vecWrite := rfl
 
+-- RUST graph/src/effects/mod.rs `<EffectsBuffer as Default>::default` [PROVEN] ModRs.ebNew: ebNew_eq
+-- RUST graph/src/effects/mod.rs `EffectsBuffer::new` [PROVEN] ModRs.ebNew: ebNew_eq, ebNew_isEmpty
 /-- `EffectsBuffer::new` / `default` = `new_buffer()`;
 `is_empty` = the format's; `build*`/`replicate` delegate. -/
 def ebNew : Bytes := fmtNewBuffer
@@ -92,6 +102,7 @@ theorem tags_roundtrip (e : Entity) (c : CType) (s : CStatus) :
     ctypeFromTag (ctypeTag c) = .ok c ∧ statusFromTag (statusTag s) = .ok s := by
   cases e <;> cases c <;> cases s <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
+-- RUST graph/src/effects/v3/mod.rs `update_opcode` [PROVEN] ModRs.updateOpcode: updateOpcode_batchable
 /-- `update_opcode`. -/
 def updateOpcode : Entity → Nat | .node => 1 | .rel => 2
 theorem updateOpcode_batchable (e : Entity) : isBatchable (updateOpcode e) = true := by
@@ -112,6 +123,7 @@ theorem setBits_spec (ft b : Nat) : b ∈ setBits ft ↔ ∃ i, i < 32 ∧ b = 2
 theorem indexTypeOf_mixed : (indexTypeOf 0x11).toOption = none ∧ (indexTypeOf 0x12).toOption = none ∧
     (indexTypeOf 0x18).toOption = none := by decide
 
+-- RUST graph/src/effects/v3/mod.rs `seal` [PROVEN] ModRs.sealBuf: seal_transparent
 /-- `seal` (`v3/mod.rs`) — `sealBuf` (`seal` is a Lean keyword): `maybe_compress(buf, compression_min_bytes())`. -/
 def sealBuf (Z : Codec) (setting : Int) (buf : Bytes) : Bytes := (maybeCompress Z buf (compressionMinBytes setting)).1
 theorem seal_transparent (Z : Codec) (hZ : CodecOK Z) (v : Int) (body : Bytes) :

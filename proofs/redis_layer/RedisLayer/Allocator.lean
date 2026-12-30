@@ -32,6 +32,11 @@ inductive Ev where
   | reset
   deriving Repr
 
+-- RUST src/allocator.rs `<ThreadCountingAllocator as GlobalAlloc>::alloc` [PROVEN] Allocator.step (.alloc ok n): null_alloc_uncounted, run_traffic, query_accounting, alloc_passthrough (RedisAlloc = FFI input)
+-- RUST src/allocator.rs `<ThreadCountingAllocator as GlobalAlloc>::dealloc` [PROVEN] Allocator.step (.dealloc n): run_traffic, query_accounting, disabled_frozen (RedisAlloc::dealloc = FFI effect)
+-- RUST src/allocator.rs `enable_tracking` [PROVEN] Allocator.step .enable: enable_sets, query_accounting
+-- RUST src/allocator.rs `disable_tracking` [PROVEN] Allocator.step .disable: disable_clears, disabled_frozen
+-- RUST src/allocator.rs `reset_counter` [PROVEN] Allocator.step .reset: reset_zero, query_accounting
 /-- One event on the calling thread's cells. -/
 def step (t : TLS) : Ev → TLS
   | .alloc ok n => if ok && t.enabled then { t with allocated := (t.allocated + n) % U } else t
@@ -48,8 +53,10 @@ def allocRet (p : Option Nat) : Option Nat := p
 
 theorem alloc_passthrough (p : Option Nat) : allocRet p = p := rfl
 
+-- RUST src/allocator.rs `current_thread_usage` [PROVEN] Allocator.usage: query_accounting, other_thread_invisible, fresh_thread_counts
 /-- `current_thread_usage`. -/
 def usage (t : TLS) : Nat × Nat := (t.allocated, t.deallocated)
+-- RUST src/allocator.rs `net_thread_usage` [PROVEN] Allocator.net: net_saturates, query_accounting, other_thread_invisible
 /-- `net_thread_usage`: `allocated.saturating_sub(deallocated)` (Nat `-` is saturating). -/
 def net (t : TLS) : Nat := t.allocated - t.deallocated
 

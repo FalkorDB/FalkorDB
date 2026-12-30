@@ -36,6 +36,7 @@ def errMsg (e : Caught) (includeName : Bool) : List Char :=
     else msg
   | .value s d => (s.getD d).toList
 
+-- RUST graph/src/udf/js_context.rs `caught_error_message` [PROVEN] UdfContext.norm_example, norm_quoted, norm_other, norm_idem_example, errMsg_name, errMsg_plain_error
 /-- The rewrite matches C QuickJS's ReferenceError text. -/
 theorem norm_example : normNotDefined "foo is not defined".toList = "'foo' is not defined".toList := by
   decide
@@ -68,6 +69,7 @@ def validateCap : Int := 10000
 def effTimeout (t : Int) : Int := if t > 0 then min t absCap else absCap
 def validateTimeout (t : Int) : Int := if t > 0 then min t validateCap else validateCap
 
+-- RUST graph/src/udf/js_context.rs `compute_effective_js_timeout_ms` [PROVEN] UdfContext.effTimeout_bounds, effTimeout_spec
 /-- Every UDF call and every traversal deadline is in `(0, 30 s]`; `0`
 ("unlimited") and negative settings fall back to the 30 s cap. -/
 theorem effTimeout_bounds (t : Int) : 0 < effTimeout t ∧ effTimeout t ≤ absCap := by
@@ -93,6 +95,7 @@ def validateScript (setup : Except String Unit) (eval : Except Caught Unit)
     | .error c => .error (String.ofList (errMsg c true))
     | .ok () => collect
 
+-- RUST graph/src/udf/js_context.rs `validate_script` [PROVEN] UdfContext.validateScript_spec, validateTimeout_bounds (QuickJS eval AXIOMATISED oracle)
 theorem validateScript_spec (eval : Except Caught Unit) (collect : Except String (List String)) :
     (∀ c, eval = .error c → validateScript (.ok ()) eval collect = .error (String.ofList (errMsg c true))) ∧
     (eval = .ok () → validateScript (.ok ()) eval collect = collect) := by
@@ -131,6 +134,7 @@ def ensureCurrent (low : String → String) (st : Option Cache) (repoVersion : N
     | .ok c => (.ok (), some c)
     | .error e => (.error e, none)
 
+-- RUST graph/src/udf/js_context.rs `ensure_context_current` [PROVEN] UdfContext.ensureCurrent_version
 /-- After a successful `ensure_context_current` the cache carries the version
 that was read from the repository. -/
 theorem ensureCurrent_version (low : String → String) (st : Option Cache) (v : Nat) (libs : List Lib)
@@ -152,6 +156,7 @@ theorem ensureCurrent_version (low : String → String) (st : Option Cache) (v :
       · cases hc; rfl
     · intro h; cases h
 
+-- RUST graph/src/udf/js_context.rs `rebuild_context` [PROVEN] UdfContext.rebuild_keys, rebuild_fail, threadJsState_drop_safe; Repo.keys
 /-- Cached keys are exactly the (`low` of the) qualified names the scripts really
 registered; case-sensitive (`low = id`). -/
 theorem rebuild_keys (low : String → String) (libs : List Lib) (ev : Lib → Except Caught Unit)
@@ -209,6 +214,7 @@ def mapCallErr (msg : List Char) : String :=
     "out of memory"
   else "UDF Exception: " ++ String.ofList msg
 
+-- RUST graph/src/udf/js_context.rs `call_udf_bridge` [PROVEN] UdfContext.bridge (call inside with_graph, #2976): bridge_restores, bridge_clears, bridge_timeout, bridge_not_found
 /-- `call_udf_bridge`: lookup by exact name (`low = id`), then convert args, call, convert
 back, all inside `with_graph(&graph, ..)` (js_context.rs): the graph is lent to the JS
 helpers for this call only, and `with_graph` puts back whichever graph was lent before (null for an

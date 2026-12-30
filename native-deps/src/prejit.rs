@@ -134,16 +134,6 @@ fn workload() -> Vec<Step> {
                 "prejit_harvest",
             ],
         ),
-        (
-            "pytest e2e + functions",
-            "pytest",
-            vec!["tests/test_e2e.py", "tests/test_functions.py", "-vv"],
-        ),
-        (
-            "pytest mvcc + concurrency",
-            "pytest",
-            vec!["tests/test_mvcc.py", "tests/test_concurrency.py", "-vv"],
-        ),
         ("TCK", "pytest", vec!["tests/tck/test_tck.py", "-s"]),
         // Includes test_harmonic_centrality.py, whose tiny and 200-node graphs
         // are the only source of LAGraph's HLL dot4 kernels.
@@ -215,7 +205,6 @@ fn workload_env(root: &Path) -> BTreeMap<String, String> {
     // tests/common.py loads target/release when RELEASE=1, which is the build
     // the JIT is enabled in.
     env.insert("RELEASE".into(), "1".into());
-    env.insert("TCK_DONE".into(), "tck_done.txt".into());
     // JIT-compiled kernels link their own libomp; next to the module's static
     // one, OpenMP aborts on the duplicate runtime unless told to tolerate it.
     env.insert("KMP_DUPLICATE_LIB_OK".into(), "TRUE".into());

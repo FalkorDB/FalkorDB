@@ -21,23 +21,31 @@ namespace FalkorRuntimeDS.OrderSetModel
 
 variable {α : Type}
 
+-- RUST graph/src/runtime/orderset.rs `<OrderSet<T> as Default>::default` [PROVEN] emptyS: containsS_emptyS, emptyS_nodup
 /-- orderset.rs -/
 def emptyS : List α := []
+-- RUST graph/src/runtime/orderset.rs `OrderSet::iter` [PROVEN] iterS: iterS_eq, iterS_insert_fresh
 /-- orderset.rs -/
 def iterS (l : List α) : List α := l
+-- RUST graph/src/runtime/orderset.rs `OrderSet::len` [PROVEN] lenS: lenS_insertS, lenS_removeS
 /-- orderset.rs -/
 def lenS (l : List α) : Nat := l.length
+-- RUST graph/src/runtime/orderset.rs `OrderSet::is_empty` [PROVEN] isEmptyS: isEmptyS_iff
 /-- orderset.rs -/
 def isEmptyS (l : List α) : Bool := l.isEmpty
+-- RUST graph/src/runtime/orderset.rs `OrderSet::clear` [PROVEN] clearS: clearS_eq, containsS_clearS, lenS_clearS
 /-- orderset.rs -/
 def clearS (_l : List α) : List α := []
+-- RUST graph/src/runtime/orderset.rs `OrderSet::get` [PROVEN] getS: getS_eq, getS_indexOf, getS_none_iff
 /-- orderset.rs -/
 def getS (l : List α) (i : Nat) : Option α := l[i]?
+-- RUST graph/src/runtime/orderset.rs `<OrderSet<T> as Index<usize>>::index` [PROVEN] indexS: indexS_ok_iff, indexS_panics_iff
 /-- orderset.rs — `self.vec.get(index).expect("no entry found for key")`. -/
 def indexS (l : List α) (i : Nat) : Except String α :=
   match l[i]? with
   | some x => .ok x
   | none => .error "no entry found for key"
+-- RUST graph/src/runtime/orderset.rs `<OrderSet<T> as IntoIterator>::into_iter` [PROVEN] intoIterS: intoIterS_eq
 /-- orderset.rs -/
 def intoIterS (l : List α) : List α := l
 
@@ -82,6 +90,7 @@ theorem foldl_insertS_unique (acc l : List α) (h : Nodup (acc ++ l)) :
 section FromVec
 variable [EquivBEq α]
 
+-- RUST graph/src/runtime/orderset.rs `OrderSet::from_vec` [PROVEN] fromVecGo/fromVec: fromVec_nodup, fromVec_of_nodup, fromVec_sublist, containsS_fromVec, containsS_removeS_fromVec, fromVec_eq_fromListS, fromVec_drops_duplicates (#2905 dedup, first wins)
 /-- orderset.rs, the `while i < vec.len()` loop. `acc` is the kept
 prefix `vec[..i]`, the second list the unvisited suffix: a visited element
 already `contains`ed in the prefix is `vec.remove(i)`d, else `i += 1`. -/

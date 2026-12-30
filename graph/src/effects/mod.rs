@@ -304,6 +304,27 @@ impl EffectsPayload {
             other => Err(DecodeError::UnsupportedVersion(other).into()),
         }
     }
+
+    /// [`Self::apply`] onto a version built beside the readers, with no write lock held:
+    /// refused with [`ApplyError::NeedsWriteLock`], before it changes anything, at a record
+    /// that changes an index or a constraint, which every version shares. The caller then
+    /// drops the version and applies the buffer with [`Self::apply`] under the lock.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::apply`], and [`ApplyError::NeedsWriteLock`].
+    pub fn apply_beside_readers(
+        graph: &mut Graph,
+        buf: &[u8],
+    ) -> Result<(), ApplyError> {
+        let Some(&version) = buf.first() else {
+            return Ok(());
+        };
+        match version {
+            v3::EFFECTS_VERSION => v3::apply::apply_effects_beside_readers(graph, buf),
+            other => Err(DecodeError::UnsupportedVersion(other).into()),
+        }
+    }
 }
 
 /// Types that can write themselves into an effects payload of a given version.

@@ -123,6 +123,7 @@ theorem runM_L (mk : Nat → List B → Except String B) :
       cases recL mk ts <;> simp
 end
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::run_batch` [PROVEN] RunBatch.runBatch_eq_rec, RunBatch.runBatch_ok_single
 /-- **PROVEN** (headline): the iterative post-order `run_batch` builds exactly what the
 recursive build would — same operator tree, same first error — for every plan tree and
 every `build_batch_op`. The heap-allocated work stack is a pure stack-safety change. -/
@@ -148,6 +149,7 @@ inductive K where
   | union | argument | createIndex | dropIndex | cartesianProduct | valueHashJoin
   | optional | merge | forEach | other
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::children_to_recurse` [PROVEN] RunBatch.childrenToRecurse: childrenToRecurse_spec
 /-- Which IR children `run_batch` builds before the node itself. `ValueHashJoin` takes
 children 0 and 1 (orx `child(i)` panics if absent; the planner always gives it two).
 `Optional`/`Merge`/`ForEach` with a single child treat that child as their body (built

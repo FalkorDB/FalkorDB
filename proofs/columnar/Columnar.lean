@@ -19,7 +19,9 @@ import Columnar.HasLabelsFn
 import Columnar.LaneWF
 import Columnar.CoreBridge
 import Columnar.RuntimeReads
+import Columnar.IntLane
 import Columnar.EvalBatch
+import Columnar.Pinned
 
 /-
 # Columnar batch layer: every columnar operation = its row-at-a-time definition
@@ -28,5 +30,5 @@ Lean 4 model of `runtime/batch.rs`, `runtime/vectorized.rs`, `runtime/vector_exp
 `runtime/row.rs` and `runtime/ops/batched_result_emitter.rs`, with proofs that each columnar
 operation (gather, compaction, selection, concat, comparison and arithmetic lanes, `VectorEval`)
 equals its per-row definition. `f64` is abstract (`FloatModel`).
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/

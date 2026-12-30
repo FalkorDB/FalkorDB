@@ -26,26 +26,32 @@ variable {α : Type}
 section Defs
 variable [BEq α]
 
+-- RUST graph/src/runtime/orderset.rs `OrderSet::insert` [PROVEN] insertS: containsS_insertS, insertS_nodup, indexOf_insertS
 /-- orderset.rs -/
 def insertS : List α → α → List α × Option α
   | [], x => ([x], none)
   | v :: t, x => if v == x then (x :: t, some v) else let r := insertS t x; (v :: r.1, r.2)
 
+-- RUST graph/src/runtime/orderset.rs `OrderSet::remove` [PROVEN] removeS: containsS_removeS, removeS_nodup, removeS_sublist, indexOf_removeS
 /-- orderset.rs -/
 def removeS : List α → α → List α
   | [], _ => []
   | v :: t, x => if v == x then t else v :: removeS t x
 
+-- RUST graph/src/runtime/orderset.rs `OrderSet::contains` [PROVEN] containsS: containsS_eq_any
 /-- orderset.rs -/
 def containsS : List α → α → Bool
   | [], _ => false
   | v :: t, x => if v == x then true else containsS t x
 
+-- RUST graph/src/runtime/orderset.rs `OrderSet::get_index_of` [PROVEN] indexOf: indexOf_spec, indexOf_insertS, indexOf_removeS
 /-- orderset.rs -/
 def indexOf : List α → α → Option Nat
   | [], _ => none
   | v :: t, x => if v == x then some 0 else (indexOf t x).map (· + 1)
 
+-- RUST graph/src/runtime/orderset.rs `OrderSet::extend` [PROVEN] fromListS (repeated insertS): fromListS_nodup
+-- RUST graph/src/runtime/orderset.rs `<OrderSet<T> as FromIterator<T>>::from_iter` [PROVEN] fromListS: fromListS_nodup
 def fromListS (l : List α) : List α := l.foldl (fun acc x => (insertS acc x).1) []
 
 def Nodup (l : List α) : Prop := l.Pairwise (fun a b => (a == b) = false)

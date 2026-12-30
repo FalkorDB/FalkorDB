@@ -358,6 +358,7 @@ theorem and_split (cs : List Ex) (y : R) :
       simpa using this
 
 mutual
+-- RUST graph/src/planner/mod.rs `Planner::expr_to_plan` [PROVEN] E.toPlan_correct (exact with two-valued atoms; no Paren unwrap since #3335 — a Paren is a non-connective, planned as a Filter), toPlan_gen; toPlan_not_null_bug (3VL counterexample, CONFIRMED bug mod.rs:1530-1537 NOT(complex) as AntiSemiApply)
 theorem toPlan_correct : ∀ (e : Ex) (inp : FP) (r : R), shapeOK e = true → wfI ι e = true →
     run atom sub ι up (toPlan ι e inp) r =
       (run atom sub ι up inp r).filter (fun y => passes (tv atom sub ι e y))
@@ -406,6 +407,7 @@ theorem toPlan_correct : ∀ (e : Ex) (inp : FP) (r : R), shapeOK e = true → w
             simp only [run, tv, passes_not3 atom sub ι H2]
             cases hp : passes (tv atom sub ι c y) <;> simp [List.filter, hp]
           all_goals exact (wfI_nonconn ι _ cs rfl h1 h2 h3 hw).elim
+-- RUST graph/src/planner/mod.rs `Planner::or_expr_to_plan` [PROVEN] E.orClass_correct (row passes OrApplyMultiplexer iff some disjunct is true), anyBr_append
 theorem orClass_correct : ∀ (cs : List Ex) (y : R), shapeOKL cs = true → wfIL ι cs = true →
     (anyBr atom sub ι up ((orClass ι cs).1.map (fun _ => false)) (orClass ι cs).1 y ||
       anyBr atom sub ι up ((orClass ι cs).2.map Prod.snd) ((orClass ι cs).2.map Prod.fst) y) =
@@ -447,6 +449,7 @@ theorem orClass_correct : ∀ (cs : List Ex) (y : R), shapeOKL cs = true → wfI
           generalize anyBr atom sub ι up ((orClass ι cs).1.map (fun _ => false)) (orClass ι cs).1 y = A
           generalize anyBr atom sub ι up ((orClass ι cs).2.map Prod.snd) ((orClass ι cs).2.map Prod.fst) y = B
           cases hp : passes (tv atom sub ι c y) <;> cases A <;> cases B <;> simp [List.filter, hp]
+-- RUST graph/src/planner/mod.rs `Planner::and_expr_to_plan` [PROVEN] E.andFold_correct, scalarFilter_correct (scalars as Filter(and_of(..)) via AndOf.passes_andOf), and_split (scalars first then non-scalars = all conjuncts)
 theorem andFold_correct : ∀ (cs : List Ex) (p : FP) (r : R), shapeOKL cs = true → wfIL ι cs = true →
     run atom sub ι up (andFold ι cs p) r =
       (run atom sub ι up p r).filter

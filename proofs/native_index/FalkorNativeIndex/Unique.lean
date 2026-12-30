@@ -22,6 +22,7 @@ namespace NI
 
 /-! ## `native_unique_query` (`unique.rs`) -/
 
+-- RUST graph/src/index/falkordb/unique.rs `native_unique_query` [PROVEN] nativeUniqueQuery: nativeUniqueQuery_some (exactly the answerable lookups, at least one), nativeUniqueQuery_none_iff (declines exactly when no column can answer exactly), nativeUniqueQuery_mem
 /-- `native_unique_query`: the lookups of the properties a column can answer for (`properties.zip(values)`
     truncates to the shorter), or `None` when there are none. -/
 def nativeUniqueQuery (x : FalkorDbIndex) (e : EntityType) (label : String) (props : List String)
@@ -86,6 +87,7 @@ def fewestLoop : Nat → List (List Nat × List Nat) → List Nat
     | .error r => r
     | .ok ps' => fewestLoop n ps'
 
+-- RUST graph/src/index/falkordb/unique.rs `fewest_candidates` [PROVEN] fewest/fewestLoop/roundGo: fewest_eq_minRow (the first shortest lookup, ties to the earlier), fewest_mem, fewest_minimal. Precondition: at least one lookup (the Rust loops forever on none; native_unique_query guarantees it: nativeUniqueQuery_some)
 /-- `fewest_candidates`: one lookup returns its rows as they are; otherwise the round-robin loop.
     Precondition (the Rust loops forever on none): at least one lookup, which `native_unique_query`
     guarantees (`nativeUniqueQuery_some`). -/
@@ -335,6 +337,7 @@ abbrev LookupId := (EntityType × String × String) × KeyKind × Nat
 structure ReadOnce where
   seen : List (List LookupId)
 
+-- RUST graph/src/index/falkordb/unique.rs `ReadOnce::candidates` [PROVEN] ReadOnce.candidates (the sorted id list = a permutation test): readOnce_first (a new set is read and recorded), readOnce_repeat (a seen set yields nothing, state unchanged), readOnce_twice, readOnce_skip_sound (skipped lookups have the same rows as the earlier set), rows_eq_of_id_eq
 /-- `ReadOnce::candidates`: the candidates of `lookups` (`fewest_candidates`), or none when an earlier
     member had the same lookups; the set is recorded (`HashSet::insert`). -/
 def ReadOnce.candidates (st : ReadOnce) (lookups : List EqualCandidates) : List Nat × ReadOnce :=

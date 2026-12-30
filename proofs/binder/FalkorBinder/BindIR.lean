@@ -254,6 +254,7 @@ def seqE {A : Type} (f : St → A → Except String St) : St → List A → Exce
 
 variable (S : Subs)
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_ir` [PROVEN] BindIR.bindIR (every arm) : shortestOk_iff, match_shortest_unbound, match_nonbool, match_rel_reused / match_records_rels / relReused_fresh / relReused_unnamed (#2981: a named relationship variable of an earlier MATCH is rejected; aliases are Table.Alias, unnamed ones skipped), optional_labels_restored, mergeOk_*, unwind_order, delete_nonentity, return_star_empty, yieldLoop_ok/yield_duplicate/yield_requires_entity, bindYield_alias/hidden, query_seq, union_columns/union_state; foreachRestore_covers; unionCheck_ok_iff
 def bindIR : St → RC → Except String St
   | st, .union bs =>
     match unionCheck (bs.map S.columns) with
@@ -437,6 +438,7 @@ def isInternal (n : Name) : Bool := internalPrefixes.any fun p => n.startsWith p
 (`subquery_env.keys()` / `.iter()`, binder.rs) minus internal reservations. -/
 def subqueryReturns (inner : Env) : List (Name × Var) := inner.named.filter fun kv => !isInternal kv.1
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_call_subquery` [PROVEN] BindIR.bindCallSubquery: callSubquery_nonreturning, callSubquery_collision, subqueryReturns_noInternal, callSubquery_covers; Scopes.callBody_query_disjoint; #2981 pruneMatchRels_spec (the body's MATCH relationship aliases do not leak out); #3891 pruneVarlen_spec, pruneVarlen_prop_on_path (the body's [r*] marks do not leak out: a later path with the same key still rejects p.prop); #3641 union_body_never_relabelled, query_body_relabelled (step 2b skips a UNION body)
 /-- Steps 3-4 of `bind_call_subquery`: restore the outer table, reject a returned
 name the outer scope already has, then project each returned name to a fresh
 outer id. Returns the new outer table and the inner→outer remap. -/
@@ -545,6 +547,7 @@ named (`project_name`), so `getD ""` loses nothing. -/
 def sortProj (ps : List (Var × Var)) : List (Var × Var) :=
   ps.mergeSort fun a b => decide (a.1.name.getD "" ≤ b.1.name.getD "")
 
+-- RUST graph/src/planner/binder.rs `Binder::build_import_projections` [PROVEN] BindIR.importProjections_covers (fresh inner ids), sortProj_spec (sorted by name, permutation); Pr2845.importProj_spec, entry_ids_below
 theorem importProjections_covers (imported : List (Name × Var)) (d : Nat) (hd : (imported.map (·.1)).Nodup) :
     (importProjections imported d).1.Covers := by
   unfold importProjections
@@ -599,6 +602,7 @@ def createCheck (env : Env) (nodes rels : List Alias) (endpoints : List Alias) :
   | .error e => .error e
   | .ok _ => .ok ()
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_graph_create` [PROVEN] BindIR.createCheck_fresh, createCheck_bare_bound, createCheck_endpoint, createCheck_anon, bindGraphCreate_selfRef; Pattern.fold, Scopes.labels_leak_fixed
 theorem createCheck_fresh (env : Env) (nodes rels endpoints : List Alias) (h : ∀ n, env.has n = false) :
     createCheck env nodes rels endpoints = .ok () := by
   have hN : ∀ (l : List Alias) (d : List Name), ∃ d', l.foldl (createStepN env endpoints) (.ok d) = .ok d' := by

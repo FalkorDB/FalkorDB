@@ -16,6 +16,7 @@ theorem new_spec : SInv emptyD ∧ ∀ id, dread emptyD id = [] := by
   simp [dread, blockOf, blockAt, emptyD, span, emptyB, slotAt, spanOf, Slot.empty]
 
 def newVersion (d : D) : D := d
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::new_version` [PROVEN] Content.newVersion_eq (value copy)
 theorem newVersion_eq (d : D) : newVersion d = d := rfl
 
 /-- Every span strictly sorted and null-free. -/
@@ -23,6 +24,7 @@ def SOK (d : D) : Prop := ∀ id, Sorted (dread d id) ∧ NoNull (dread d id)
 
 def getAttr (d : D) (key k : Nat) : Option Val := (dget d key).bind (fun es => spanGet es k)
 
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::get_attr_by_idx` [PROVEN] Content.getAttr_eq
 /-- **`getAttr_eq`**: `get_attr_by_idx` is first-match lookup in the span. -/
 theorem getAttr_eq (d : D) (h : SInv d) (hs : SOK d) (key k : Nat) : getAttr d key k = get (dread d key) k := by
   unfold getAttr; rw [dget_eq d h]
@@ -33,6 +35,7 @@ theorem getAttr_eq (d : D) (h : SInv d) (hs : SOK d) (key k : Nat) : getAttr d k
 def getBatch (d : D) (keys : List Nat) (k : Nat) (dflt : Val) (out : List Val) : List Val :=
   out ++ keys.map (fun key => (getAttr d key k).getD dflt)
 
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::get_attrs_by_idx_batch_into` [PROVEN] Content.getBatch_spec
 theorem getBatch_spec (d : D) (h : SInv d) (hs : SOK d) (keys : List Nat) (k : Nat) (dflt : Val) (out : List Val) :
     getBatch d keys k dflt out = out ++ keys.map (fun key => (get (dread d key) k).getD dflt) := by
   simp only [getBatch, getAttr_eq d h hs]
@@ -44,6 +47,12 @@ def allAttrs (d : D) (key : Nat) : List Entry := (dget d key).getD []
 /-- `entity_memory_usage`: `SpanRef::heap_bytes` (`hb`, `Pack.heapBytes_eq`) or 0. -/
 def entityMem (hb : List Entry → Nat) (d : D) (key : Nat) : Nat := ((dget d key).map hb).getD 0
 
+-- RUST graph/src/graph/attribute_store.rs `SpanRef::iter` [PROVEN] Content.reads_spec (allAttrs = span)
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::has_attributes` [PROVEN] Content.reads_spec
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::attr_count` [PROVEN] Content.reads_spec
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::entity_memory_usage` [PROVEN] Content.reads_spec (+Pack.heapBytes_eq)
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::get_attr_ids` [PROVEN] Content.reads_spec
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::get_all_attrs_by_id` [PROVEN] Content.reads_spec
 theorem reads_spec (d : D) (h : SInv d) (key : Nat) (hb : List Entry → Nat) :
     (hasAttrs d key = true ↔ dread d key ≠ []) ∧ attrCount d key = (dread d key).length ∧
       attrIds d key = (dread d key).map (·.1) ∧ allAttrs d key = dread d key ∧
@@ -62,6 +71,7 @@ theorem lk_unit (keys : List Nat) (id : Nat) : lk (keys.map (·, ())) id = if id
   | nil => rfl
   | cons k ks ih => simp only [List.map_cons, lk, ih, List.mem_cons]; by_cases h : id = k <;> simp [h]
 
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::remove_all` [PROVEN] Content.removeAll_spec
 /-- **`removeAll_spec`**: every key reads empty, everything else is unchanged. -/
 theorem removeAll_spec (d : D) (h : SInv d) (keys : List Nat) (hk : keys.Nodup) :
     SInv (removeAll d keys) ∧ ∀ id, dread (removeAll d keys) id = if id ∈ keys then [] else dread d id := by
@@ -76,6 +86,8 @@ theorem removeAll_spec (d : D) (h : SInv d) (keys : List Nat) (hk : keys.Nodup) 
 def insertAttrs (d : D) (items : List (Nat × List Entry)) : D × Nat × Nat :=
   runOps (fun d id ps => dmerge d id ps) d items
 
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::insert_attrs_rows` [PROVEN] Content.insertAttrs_spec on insertRows (zip view: attrUpdates_view)
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::insert_attrs` [PROVEN] Content.insertAttrs_spec
 /-- **`insertAttrs_spec`**: for any visiting order of distinct ids (Rust sorts
 by id), each entity reads its own merge and the counts are the per-entity
 `Span.mergeSpan` counts summed — which `Span.mergeSpan_correct` identifies
@@ -105,6 +117,15 @@ def rowLen (ids : List Nat) (_vals : List Val) : Nat := ids.length
 def rowId (ids : List Nat) (_vals : List Val) (i : Nat) : Option Nat := ids[i]?
 def rowValue (_ids : List Nat) (vals : List Val) (i : Nat) : Option Val := vals[i]?
 
+-- RUST graph/src/graph/attribute_store.rs `AttrUpdates::len` [PROVEN] Content.attrUpdates_view (trait decl)
+-- RUST graph/src/graph/attribute_store.rs `AttrUpdates::id` [PROVEN] Content.attrUpdates_view (trait decl)
+-- RUST graph/src/graph/attribute_store.rs `AttrUpdates::value` [PROVEN] Content.attrUpdates_view (trait decl)
+-- RUST graph/src/graph/attribute_store.rs `<&[(u16, Value)] as AttrUpdates>::len` [PROVEN] Content.attrUpdates_view (slice impl)
+-- RUST graph/src/graph/attribute_store.rs `<&[(u16, Value)] as AttrUpdates>::id` [PROVEN] Content.attrUpdates_view (slice impl)
+-- RUST graph/src/graph/attribute_store.rs `<&[(u16, Value)] as AttrUpdates>::value` [PROVEN] Content.attrUpdates_view (slice impl)
+-- RUST graph/src/graph/attribute_store.rs `<RowUpdates as AttrUpdates>::len` [PROVEN] Content.attrUpdates_view (RowUpdates)
+-- RUST graph/src/graph/attribute_store.rs `<RowUpdates as AttrUpdates>::id` [PROVEN] Content.attrUpdates_view (RowUpdates)
+-- RUST graph/src/graph/attribute_store.rs `<RowUpdates as AttrUpdates>::value` [PROVEN] Content.attrUpdates_view (RowUpdates)
 theorem attrUpdates_view (ids : List Nat) (vals : List Val) (h : vals.length = ids.length) (i : Nat) :
     rowLen ids vals = sliceLen (ids.zip vals) ∧ rowId ids vals i = sliceId (ids.zip vals) i ∧
       rowValue ids vals i = sliceValue (ids.zip vals) i := by
@@ -162,6 +183,7 @@ theorem nodup_filter_map (m : List (Nat × List Entry)) (f : List Entry → List
     simpa [List.map_map, Function.comp_def] using this
   exact hnd.sublist hs
 
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::import_attrs` [PROVEN] Content.importAttrs_spec
 /-- **`importAttrs_spec`**: each new entity reads its non-null attributes
 (nothing if all were null) and `nset` counts exactly those. -/
 theorem importAttrs_spec (d : D) (h : SInv d) (m : List (Nat × List Entry)) (hnd : (m.map (·.1)).Nodup)
@@ -205,6 +227,7 @@ def dropNone (l : List Entry) : List Entry :=
 
 def normResolved (es : List Entry) : List Entry := dropNone (dedupId (sortById es))
 
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::import_attrs_resolved` [PROVEN] Content.importResolved (#3063: sort, dedup_by_key, drop trailing ATTRIBUTE_ID_NONE): importResolved_spec (no length precondition, u16 ids), normResolved_fits (≤ 65535 entries, set_span cast exact; #2539), normResolved_get (first column of a repeated id wins; NONE dropped), normResolved_sorted, importResolved_reads, resolved_duplicate_fixed
 /-- `import_attrs_resolved` (:1388). -/
 def importResolved (d : D) (data : List (Nat × List Entry)) : D × Nat :=
   let items := (data.map (fun p => (p.1, normResolved p.2))).filter (fun p => !p.2.isEmpty)

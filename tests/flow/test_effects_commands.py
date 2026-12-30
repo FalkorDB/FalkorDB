@@ -32,9 +32,10 @@ class testEffects_01_RecordCommand(_EffectsBase):
 
     GRAPH_ID = "effects_record"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT', 'GRAPH.RECORD', 'graph.RECORD')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT', 'GRAPH.RECORD', 'graph.RECORD')
 
     def record(self, query):
         return self.master.execute_command("GRAPH.RECORD", self.GRAPH_ID, query)
@@ -47,14 +48,17 @@ class testEffects_01_RecordCommand(_EffectsBase):
         window = self.monitor_mark()
 
         # One effect, and the command itself did not go verbatim.
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
-        self.env.assertEqual(
-            sum(1 for c in window if 'GRAPH.RECORD' in c.upper()), 0)
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
+        assert sum(1 for c in window if 'GRAPH.RECORD' in c.upper()) == 0
         self.assert_agree("MATCH (n:R) RETURN count(n), sum(n.v)", [[2, 3]])
         self.assert_graph_eq()
 
     def test02_recorded_updates_and_deletes(self):
         self.set_effects_config()
+        self.start_over()
+        self.record("CREATE (:R {v: 1}), (:R {v: 2})")
+        self.wait_for_replica_offset()
+
         self.record("MATCH (n:R) SET n.v = n.v * 10, n.tag = 'set'")
         self.wait_for_replica_offset()
         self.assert_agree("MATCH (n:R) RETURN sum(n.v), count(n.tag)", [[30, 2]])
@@ -79,16 +83,14 @@ class testEffects_01_RecordCommand(_EffectsBase):
         self.record("CREATE INDEX FOR (n:R) ON (n.v)")
         self.wait_for_replica_offset()
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
         wait_for_indices_to_sync(self.master_graph)
         wait_for_indices_to_sync(self.replica_graph)
-        self.env.assertEqual(list_indicies(self.replica_graph).result_set,
-                             list_indicies(self.master_graph).result_set)
+        assert list_indicies(self.replica_graph).result_set == list_indicies(self.master_graph).result_set
 
         self.record("DROP INDEX FOR (n:R) ON (n.v)")
         self.wait_for_replica_offset()
-        self.env.assertEqual(list_indicies(self.replica_graph).result_set,
-                             list_indicies(self.master_graph).result_set)
+        assert list_indicies(self.replica_graph).result_set == list_indicies(self.master_graph).result_set
 
     def test04_a_recorded_write_that_fails_replicates_nothing(self):
         # `record_mut` routes a failed write to `abandon_write`, which drops the
@@ -107,8 +109,7 @@ class testEffects_01_RecordCommand(_EffectsBase):
         create_node_range_index(self.master_graph, 'Guard', 'u', sync=True)
         create_unique_node_constraint(self.master_graph, 'Guard', 'u')
         rows = self.wait_for_constraint_settled(self.master_graph, 'Guard')
-        self.env.assertEqual(rows[0][4], 'OPERATIONAL',
-                             message="the constraint has to be enforcing for this to prove anything")
+        assert rows[0][4] == 'OPERATIONAL', "the constraint has to be enforcing for this to prove anything"
         self.wait_for_constraint_settled(self.replica_graph, 'Guard')
         self.wait_for_replica_offset()
 
@@ -116,12 +117,12 @@ class testEffects_01_RecordCommand(_EffectsBase):
         trace, _plan = self.record("CREATE (:Guard {u: 1})")
         # the violation is reported, inside the trace
         failures = [row for row in trace if row[1] == 0]
-        self.env.assertEqual(len(failures), 1)
-        self.env.assertContains("unique constraint violation", failures[0][2])
+        assert len(failures) == 1
+        assert "unique constraint violation" in failures[0][2]
 
         self.wait_for_replica_offset()
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 0)
+        assert self.count_in(window, 'GRAPH.EFFECT') == 0
         self.assert_agree("MATCH (n:Guard) RETURN count(n)", [[1]])
         self.assert_graph_eq()
 
@@ -159,19 +160,19 @@ class testEffects_01_RecordCommand(_EffectsBase):
 
         trace, _plan = self.record("MATCH ()-[r:RT]->() DELETE r")
         edges = self.recorded_entities(trace, "type")
-        self.env.assertGreater(len(edges), 0)
+        assert len(edges) > 0
         for e in edges:
-            self.env.assertEqual(e["type"], "RT")
-            self.env.assertEqual(e["properties"], [["w", 1]])
+            assert e["type"] == "RT"
+            assert e["properties"] == [["w", 1]]
 
         # the scan before the filter records `b` too; every row, `a` included,
         # renders with its labels and properties
         trace, _plan = self.record("MATCH (n:Rec {name: 'a'}) DELETE n")
         nodes = self.recorded_entities(trace, "labels")
-        self.env.assertContains(["name", "a"], [p for n in nodes for p in n["properties"]])
+        assert ["name", "a"] in [p for n in nodes for p in n["properties"]]
         for n in nodes:
-            self.env.assertEqual(n["labels"], ["Rec"])
-            self.env.assertEqual(len(n["properties"]), 1)
+            assert n["labels"] == ["Rec"]
+            assert len(n["properties"]) == 1
 
         self.wait_for_replica_offset()
         self.assert_agree("MATCH (n:Rec) RETURN count(n)", [[1]])
@@ -189,17 +190,17 @@ class testEffects_01_RecordCommand(_EffectsBase):
         self.monitor_mark()
         trace, _plan = self.record("CREATE (a)-[r:RT_PENDING]->(b) SET a.x = 1/0")
         failures = [row for row in trace if row[1] == 0]
-        self.env.assertGreater(len(failures), 0)
+        assert len(failures) > 0
         for f in failures:
-            self.env.assertContains("Division by zero", f[2])
+            assert "Division by zero" in f[2]
         edges = self.recorded_entities(trace, "type")
-        self.env.assertGreater(len(edges), 0)
+        assert len(edges) > 0
         for e in edges:
-            self.env.assertEqual(e["type"], "RT_PENDING")
+            assert e["type"] == "RT_PENDING"
 
         self.wait_for_replica_offset()
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 0)
+        assert self.count_in(window, 'GRAPH.EFFECT') == 0
         self.assert_agree("MATCH ()-[r:RT_PENDING]->() RETURN count(r)", [[0]])
         self.assert_graph_eq()
 
@@ -231,22 +232,38 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
 
     GRAPH_ID = "effects_verbatim"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        # The graph the tests copy and read. None of them writes to it: each
+        # writes to a copy under a key of its own.
+        cls.query_and_sync(
+            "CREATE (:P {a: 1, b: 'x'})-[:E {w: 2}]->(:Q {c: 3})")
+
+    def _copy(self, src, dst):
+        # COPY forks, and a fork can be refused under memory pressure; the
+        # retry is what test_graph_copy.py does for the same reason.
+        deadline = time.time() + 60
+        while True:
+            try:
+                self.master.execute_command("GRAPH.COPY", src, dst)
+                break
+            except ResponseError as e:
+                if "fork" not in str(e).lower() or time.time() > deadline:
+                    raise
+                time.sleep(1)
+        self.wait_for_replica_offset()
 
     def _nothing_was_refused(self, full_before, diverged_before, failures_before):
-        self.env.assertEqual(
-            self.master.info()["sync_full"], full_before,
-            message="an effect was refused after a verbatim command, forcing a resync")
+        assert self.master.info()["sync_full"] == full_before, "an effect was refused after a verbatim command, forcing a resync"
         # `replica_log_diverged` is None where the server logs are unreadable
         # (CI's services mode). Comparing None to None asserts nothing, so the
         # refusal count carries the check in that mode — it comes back over the
         # connection and is available everywhere.
-        self.env.assertEqual(self.effect_failures(), failures_before,
-            message="a GRAPH.EFFECT was refused after a verbatim command")
+        assert self.effect_failures() == failures_before, "a GRAPH.EFFECT was refused after a verbatim command"
         diverged_now = self.replica_log_diverged()
         if diverged_now is not None:
-            self.env.assertEqual(diverged_now, diverged_before)
+            assert diverged_now == diverged_before
 
     @staticmethod
     def udf_names(con):
@@ -262,25 +279,12 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
     def test01_copy_replicates_as_restore_and_effects_follow(self):
         self.set_effects_config()
         src, dst = self.GRAPH_ID, self.GRAPH_ID + "_copy"
-        self.query_and_sync(
-            "CREATE (:P {a: 1, b: 'x'})-[:E {w: 2}]->(:Q {c: 3})")
 
         full_before = self.master.info()["sync_full"]
         diverged_before = self.replica_log_diverged()
         failures_before = self.effect_failures()
 
-        # COPY forks, and a fork can be refused under memory pressure; the
-        # retry is what test_graph_copy.py does for the same reason.
-        deadline = time.time() + 60
-        while True:
-            try:
-                self.master.execute_command("GRAPH.COPY", src, dst)
-                break
-            except ResponseError as e:
-                if "fork" not in str(e).lower() or time.time() > deadline:
-                    raise
-                time.sleep(1)
-        self.wait_for_replica_offset()
+        self._copy(src, dst)
 
         m_dst, r_dst = Graph(self.master, dst), Graph(self.replica, dst)
         for q, expected in (
@@ -290,8 +294,8 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
                 ("CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey",
                  [['a'], ['b'], ['c'], ['w']])):
             mv = m_dst.ro_query(q).result_set
-            self.env.assertEqual(mv, expected)
-            self.env.assertEqual(r_dst.ro_query(q).result_set, mv)
+            assert mv == expected
+            assert r_dst.ro_query(q).result_set == mv
 
         # Now effects into the copy, introducing a new attribute and a new
         # label — the ids the replica has to agree about.
@@ -303,9 +307,8 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
                   "MATCH (n:NewLabel) RETURN n.brandnew",
                   "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey"):
             mv = m_dst.ro_query(q).result_set
-            self.env.assertEqual(r_dst.ro_query(q).result_set, mv,
-                                 message=f"disagreed after RESTORE: {q}")
-        self.env.assertTrue(graph_eq(m_dst, r_dst))
+            assert r_dst.ro_query(q).result_set == mv, f"disagreed after RESTORE: {q}"
+        assert graph_eq(m_dst, r_dst)
         self._nothing_was_refused(full_before, diverged_before, failures_before)
 
     def test02_delete_reaches_the_replica_and_the_rebuild_replays(self):
@@ -313,15 +316,25 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
         # writes that recreate it must land in the *new* graph rather than
         # against the dictionaries of the old one.
         self.set_effects_config()
-        key = self.GRAPH_ID + "_copy"
+        key = self.GRAPH_ID + "_deleted"
+
+        # The old graph: a copy, so the replica built its dictionaries from the
+        # blob, then extended by effects.
+        self._copy(self.GRAPH_ID, key)
+        old = Graph(self.master, key)
+        old.query("MATCH (n:P) SET n.zzz = 9, n.b = 'y'")
+        old.query("CREATE (:NewLabel {brandnew: 1})")
+        self.wait_for_replica_offset()
+        assert self.replica.exists(key) == 1
+
         full_before = self.master.info()["sync_full"]
         diverged_before = self.replica_log_diverged()
         failures_before = self.effect_failures()
 
         self.master.execute_command("GRAPH.DELETE", key)
         self.wait_for_replica_offset()
-        self.env.assertEqual(self.master.exists(key), 0)
-        self.env.assertEqual(self.replica.exists(key), 0)
+        assert self.master.exists(key) == 0
+        assert self.replica.exists(key) == 0
 
         m, r = Graph(self.master, key), Graph(self.replica, key)
         m.query("UNWIND range(1, 50) AS i CREATE (:Fresh {q: i})")
@@ -331,13 +344,10 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
                   "CALL db.labels() YIELD label RETURN label",
                   "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey"):
             mv = m.ro_query(q).result_set
-            self.env.assertEqual(r.ro_query(q).result_set, mv,
-                                 message=f"disagreed after GRAPH.DELETE: {q}")
+            assert r.ro_query(q).result_set == mv, f"disagreed after GRAPH.DELETE: {q}"
         # the old graph's labels are gone rather than inherited
-        self.env.assertEqual(
-            m.ro_query("CALL db.labels() YIELD label RETURN label").result_set,
-            [['Fresh']])
-        self.env.assertTrue(graph_eq(m, r))
+        assert m.ro_query("CALL db.labels() YIELD label RETURN label").result_set == [['Fresh']]
+        assert graph_eq(m, r)
         self._nothing_was_refused(full_before, diverged_before, failures_before)
 
     def test03_udf_libraries_reach_the_replica(self):
@@ -356,18 +366,17 @@ class testEffects_02_VerbatimCommands(_EffectsBase):
         self.db.udf_load("EffectsV3Udf", script, True)
         self.wait_for_replica_offset()
 
-        self.env.assertContains("EffectsV3Udf", self.udf_names(self.master))
+        assert "EffectsV3Udf" in self.udf_names(self.master)
         # `GRAPH.UDF` carries Redis's `write` flag for every subcommand, LIST
         # included, so reading the replica's libraries needs the read-only flag
         # lifted — the same dance `testEffects_05_IndexDDLMechanism` (test_effects_ddl.py) does for
         # GRAPH.EXPLAIN, and lifted only for the read.
-        self.env.assertContains("EffectsV3Udf", self.replica_udf_names())
+        assert "EffectsV3Udf" in self.replica_udf_names()
         # and it is callable there, not merely listed
         self.assert_agree("RETURN EffectsV3Udf.Doubled(21)", [[42]])
 
         self.db.udf_delete("EffectsV3Udf")
         self.wait_for_replica_offset()
-        self.env.assertEqual(self.replica_udf_names(),
-                             self.udf_names(self.master))
-        self.env.assertTrue("EffectsV3Udf" not in self.replica_udf_names())
+        assert self.replica_udf_names() == self.udf_names(self.master)
+        assert "EffectsV3Udf" not in self.replica_udf_names()
         self._nothing_was_refused(full_before, diverged_before, failures_before)

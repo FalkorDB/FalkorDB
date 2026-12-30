@@ -2,8 +2,8 @@
 # artifact, for the artifact vehicle (_flow-artifact.yml) to run against.
 #
 # One definition for every build of the engine a CI job tests: the release build, the coverage
-# build and the native-index build differ only in the inputs below. Another build is another call
-# of this file, not another copy of it.
+# build and the `vector-index` feature's builds differ only in the inputs below. Another build is
+# another call of this file, not another copy of it.
 
 name: Build engine artifact (reusable)
 
@@ -36,11 +36,19 @@ on:
         required: true
         type: string
       artifact_name:
-        description: "Name of the uploaded artifact"
-        required: true
+        description: "Name of the uploaded artifact. Required unless cache_only"
+        required: false
         type: string
+        default: ""
       unit_tests:
         description: "Also run the Rust unit tests here, where the compiled tree already exists"
+        required: false
+        type: boolean
+        default: false
+      cache_only:
+        description: >
+          Only fill the rust-cache entry, for rust-deps-cache.yml: build nothing when the entry
+          exists, compile the unit tests without running them, and upload nothing.
         required: false
         type: boolean
         default: false
@@ -59,9 +67,13 @@ jobs:
           persist-credentials: false
       - run: rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cache
         with:
           shared-key: ${{ inputs.cache_key }}
+          # Saved only on main (rust-deps-cache.yml), where every ref can restore it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
+        if: ${{ !inputs.cache_only || steps.cache.outputs.cache-hit != 'true' }}
         env:
           PROFILE: ${{ inputs.profile }}
           FEATURES: ${{ inputs.features }}
@@ -74,17 +86,27 @@ jobs:
           if [ -n "$FEATURES" ]; then set -- "$@" --features "$FEATURES"; fi
           cargo "$@"
       - name: Run unit tests
-        if: ${{ inputs.unit_tests }}
+        if: ${{ inputs.unit_tests && (!inputs.cache_only || steps.cache.outputs.cache-hit != 'true') }}
+        env:
+          PROFILE: ${{ inputs.profile }}
+          FEATURES: ${{ inputs.features }}
+          CACHE_ONLY: ${{ inputs.cache_only }}
         run: |
+          # The build's own profile and features: a debug build's tests run its debug_assert!s.
+          set -- test
+          if [ "$PROFILE" = release ]; then set -- "$@" --release; fi
+          if [ -n "$FEATURES" ]; then set -- "$@" --features "$FEATURES"; fi
+          if [ "$CACHE_ONLY" = true ]; then set -- "$@" --no-run; fi
           # Doctests are linked separately by rustdoc, which ignores RUSTFLAGS and
           # the .cargo rustflags, so the duplicate-symbol allowance for
           # libredisearch_rs.a's bundled std has to come via RUSTDOCFLAGS. Release
           # LTO is off for the test build: the embedded C/Rust archives carry no
           # LLVM bitcode, so a release-LTO doctest fails on a missing .llvmbc.
-          CARGO_PROFILE_RELEASE_LTO=false RUSTDOCFLAGS="-C link-arg=-Wl,--allow-multiple-definition" cargo test --release -p graph
+          CARGO_PROFILE_RELEASE_LTO=false RUSTDOCFLAGS="-C link-arg=-Wl,--allow-multiple-definition" cargo "$@" -p graph
           # The module crate's own unit tests (the RDB codec); `--lib` skips doctests.
-          CARGO_PROFILE_RELEASE_LTO=false cargo test --release -p falkordb-rs --lib
+          CARGO_PROFILE_RELEASE_LTO=false cargo "$@" -p falkordb-rs --lib
       - name: Upload the engine
+        if: ${{ !inputs.cache_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ inputs.artifact_name }}

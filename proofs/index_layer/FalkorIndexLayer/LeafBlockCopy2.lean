@@ -196,6 +196,7 @@ theorem slot_present (h : Hdr) (dv idx docs : List Nat) (ok : CIOk h dv idx docs
     obtain ⟨t, ht, hv⟩ := hk
     exact absurd hv (hne t ht)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::block_copy_merge` [PROVEN] Leaf.ciBcm_spec, bcmL_eq_merge, bcmL_spec
 /-- **PROVEN** (`CompactIndexedLeaf::block_copy_merge` = merge of the entry
 lists): when every batch key is already in the distinct table (the caller's
 `distinct_slot(k).is_ok()` gate), the block-copied page reads back as

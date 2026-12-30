@@ -24,12 +24,14 @@
 //! provided for graph access (e.g. resolving node labels from the
 //! label matrices).
 
-#![allow(clippy::unnecessary_wraps)]
-
 use super::{FnType, Functions, Type};
 use crate::graph::graph::NodeId;
 use crate::runtime::value::ValueGetType;
-use crate::runtime::{runtime::Runtime, value::Value};
+use crate::runtime::{
+    runtime::Runtime,
+    value::{Value, check_nesting},
+};
+use arcstr::ArcStr;
 use std::sync::Arc;
 use thin_vec::ThinVec;
 
@@ -40,8 +42,13 @@ pub fn register(funcs: &mut Functions) {
         fn labels(runtime, args) {
             match args.first() {
                 Some(&Value::Node(id)) => {
-                    let labels = runtime.get_node_labels(id);
-                    Ok(Value::List(Arc::new(labels.into_iter().map(Value::String).collect())))
+                    if runtime.node_differs_from_committed(id) {
+                        let labels = runtime.get_node_labels(id);
+                        return Ok(Value::List(Arc::new(
+                            labels.into_iter().map(Value::String).collect(),
+                        )));
+                    }
+                    Ok(Value::List(Arc::new(runtime.committed_node_labels(id))))
                 }
                 Some(Value::Null) => Ok(Value::Null),
 
@@ -55,7 +62,7 @@ pub fn register(funcs: &mut Functions) {
         ret: Type::String,
         fn type_of(_runtime, args) {
             let type_name = args.first().map_or_else(|| unreachable!(), Value::name);
-            Ok(Value::String(Arc::new(String::from(type_name))))
+            Ok(Value::String(ArcStr::from(type_name)))
         }
     );
 
@@ -136,9 +143,16 @@ pub fn register(funcs: &mut Functions) {
         fn properties(runtime, args) {
             match args.first() {
                 Some(Value::Map(map)) => Ok(Value::Map(map.clone())),
-                Some(&Value::Node(id)) => Ok(Value::Map(Arc::new(runtime.get_node_attrs(id)))),
+                // A map around stored values: one level above the deepest.
+                Some(&Value::Node(id)) => {
+                    let attrs = runtime.get_node_attrs(id);
+                    check_nesting(attrs.values())?;
+                    Ok(Value::Map(Arc::new(attrs)))
+                }
                 Some(Value::Relationship(rel)) => {
-                    Ok(Value::Map(Arc::new(runtime.get_relationship_attrs(*rel))))
+                    let attrs = runtime.get_relationship_attrs(*rel);
+                    check_nesting(attrs.values())?;
+                    Ok(Value::Map(Arc::new(attrs)))
                 }
                 Some(Value::Null) => Ok(Value::Null),
 
@@ -293,7 +307,7 @@ pub fn register(funcs: &mut Functions) {
 fn parse_degree_args(
     fn_name: &str,
     args: &[Value],
-) -> Result<(Option<NodeId>, Vec<Arc<String>>), String> {
+) -> Result<(Option<NodeId>, Vec<ArcStr>), String> {
     if args.is_empty() {
         return Err(format!(
             "Received 0 arguments to function '{fn_name}', expected at least 1"
@@ -370,6 +384,7 @@ fn parse_degree_args(
 mod tests {
     use super::parse_degree_args;
     use crate::runtime::value::Value;
+    use arcstr::ArcStr;
     use std::sync::Arc;
     use thin_vec::ThinVec;
 
@@ -382,7 +397,7 @@ mod tests {
     }
 
     fn s(v: &str) -> Value {
-        Value::String(Arc::new(v.to_string()))
+        Value::String(ArcStr::from(v))
     }
 
     // `indegree`/`outdegree` are var-len, so `validate_args_type` is a no-op
@@ -433,7 +448,7 @@ mod tests {
         );
         assert_eq!(
             parse_degree_args("outdegree", &[Value::Null, list(vec![s("R")])]).unwrap(),
-            (None, vec![Arc::new("R".to_string())])
+            (None, vec![ArcStr::from("R")])
         );
     }
 }

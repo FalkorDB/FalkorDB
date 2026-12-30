@@ -129,6 +129,8 @@ def Res.isPanic : Res → Bool
   | .panic => true
   | _ => false
 
+-- RUST graph/src/runtime/functions/math.rs `register::exp` [PROVEN] unary_no_panic (libm exp abstract)
+-- RUST graph/src/runtime/functions/math.rs `register::log10` [PROVEN] unary_no_panic (libm log10 abstract)
 /-- **No numeric function panics after argument validation** (their `_ =>
 unreachable!()` arms are dead): validation against `Int | Float | Null` leaves only the
 three handled variants. -/
@@ -140,12 +142,16 @@ theorem unary_no_panic (v : V FC) (h : validateArgsType (.fixed [numArg]) [v] = 
     simp [mAbs, mCeil, mFloor, mRound, mExp, mLog, mLog10, mSign, mSqrt] <;>
     (split <;> simp)
 
+-- RUST graph/src/runtime/functions/math.rs `register::ceil` [PROVEN] int_rounding_identity, unary_no_panic
+-- RUST graph/src/runtime/functions/math.rs `register::floor` [PROVEN] int_rounding_identity, unary_no_panic
+-- RUST graph/src/runtime/functions/math.rs `register::round` [PROVEN] int_rounding_identity (Float: libm round, half away from zero, same as C live)
 /-- Integer inputs of `ceil`/`floor`/`round` are returned unchanged and stay Integers
 (no f64 round trip, so `ceil(2^53+1) = 2^53+1`; C agrees, live). -/
 theorem int_rounding_identity (n : Int) :
     mCeil m (.int n) = .ok (.int n) ∧ mFloor m (.int n) = .ok (.int n) ∧ mRound m (.int n) = .ok (.int n) :=
   ⟨rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/functions/math.rs `register::sqrt` [PROVEN] sqrt_float_eq_ieee, sqrt_int_eq_sqrt_float, sqrt_nan_iff, sqrt_nzero
 /-- The pre-check in `sqrt` never changes the IEEE answer (class-wise): Rust's
 `sqrt(x)` is exactly `f64::sqrt(x)` and C's `sqrt(x)` on Floats. -/
 theorem sqrt_float_eq_ieee (f : FC) : mSqrt (.float f) = .ok (.float (ieeeSqrt f)) := by
@@ -177,6 +183,7 @@ def cAbs : V FC → Res
   | .null => .ok .null
   | _ => .panic
 
+-- RUST graph/src/runtime/functions/math.rs `register::abs` [PROVEN] abs_agree_except, abs_min_diverges, abs_nzero_diverges, unary_no_panic
 /-- Rust and C `abs` agree on every Float class except `-0.0` (Rust `0`, C `-0`; live)
 and on every Integer except `i64::MIN` (Rust errors, C returns `MIN`; live). -/
 theorem abs_agree_except (v : V FC) (h1 : v ≠ .float .nzero) (h2 : v ≠ .int I64MIN)
@@ -204,6 +211,7 @@ theorem abs_min_diverges :
 
 /-! ## `sign` -/
 
+-- RUST graph/src/runtime/functions/math.rs `register::sign` [PROVEN] sign_float_is_int, sign_float_nan, sign_zero_is_int, sign_float_agrees_int, sign_ret, sign_int (#2906 fixed by #2907 f04c3557a)
 /-- `sign` of every Float is an *Integer* — `1`
 for positive (incl. `+inf`), `-1` for negative (incl. `-inf`), `0` for `±0.0` and NaN —
 matching the declared `Integer | Null` return type and C's `AR_SIGN`. -/
@@ -239,6 +247,7 @@ theorem sign_int (n : Int) : mSign (.int n) = .ok (.int (signumI n)) := rfl
 
 /-! ## `log` of non-positive Integers -/
 
+-- RUST graph/src/runtime/functions/math.rs `register::log` [PROVEN] log_int_nonpos, unary_no_panic
 /-- `log(0)` goes through `ln(+0)`, `log(-n)` through `ln(negative)`: with IEEE
 `ln(±0) = -∞` and `ln(neg) = NaN` this is `-inf`/`nan` in both engines (live). -/
 theorem log_int_nonpos (n : Int) (hn : n ≤ 0) (hz : m.ln .pzero = .ninf) (hneg : m.ln .neg = .nan) :
@@ -267,6 +276,7 @@ def coalesce : List (V FC) → V FC
   | [] => .null
   | a :: rest => if cmpWithNull a = .eq then coalesce rest else a
 
+-- RUST graph/src/runtime/functions/math.rs `register::coalesce` [PROVEN] coalesce_spec, eq_null_iff; coalesce_zero_args_rejected (#2956 fixed 648b41c5c: zero args rejected at validate)
 /-- `coalesce` returns the first non-null argument, or null. -/
 theorem coalesce_spec (args : List (V FC)) :
     coalesce args = ((args.find? (fun a => !a.isNull)).getD .null) := by
@@ -320,6 +330,7 @@ def uuidLayout (bs : List Nat) : List (Option Nat) :=
    ([hi (n 8), lo (n 8), hi (n 9), lo (n 9)].map some) ++ [none] ++
    ((List.range 12).map (fun i => some (if i % 2 = 0 then hi (n (10 + i / 2)) else lo (n (10 + i / 2))))))
 
+-- RUST graph/src/runtime/functions/math.rs `register::random_uuid` [PROVEN] uuid_shape, uuid_version_nibble, uuid_variant_nibble, hex4_be16, hex8_be32
 /-- Length 36, hyphens at 8/13/18/23, `4` at 14, variant nibble at 19 (the live
 `substring(randomUUID(), 14, 1) = '4'`). -/
 theorem uuid_shape (bs : List Nat) (b6 b8 : Fin 256)
@@ -347,6 +358,7 @@ def numFC : V FC → FC
 /-- The type error `apply_pow` raises for a non-numeric, non-null operand. -/
 def powMsg (v : V FC) : String := s!"Type mismatch: expected Integer, Float, or Null but was {v.name}"
 
+-- RUST graph/src/runtime/functions/math.rs `apply_pow` [PROVEN] MathFns.applyPow (#2904: non-numeric non-null operand is a type error): pow_nonnumeric_base_errors, pow_nonnumeric_exp_errors, pow_bool_errors, pow_null
 /-- `apply_pow` (math.rs): reject a non-numeric non-null operand
 (base first), then `null` if either side is null, else `powf` of both operands
 converted to `f64` (C's `pow(SI_GET_NUMERIC(base), SI_GET_NUMERIC(exp))`). -/
@@ -382,6 +394,7 @@ theorem pow_null (powf : FC → FC → FC) (a b : V FC)
     applyPow powf a b = .ok .null := by
   simp [applyPow, ha, hb, h]
 
+-- RUST graph/src/runtime/functions/math.rs `register::pow` [PROVEN] MathFns.pow_fn_in_domain (declared Int|Float|Null args: apply_pow is Ok)
 /-- `pow()` (math.rs) declares `Int | Float | Null` arguments, so the function
 form never reaches the type error: on its domain it returns `Ok`. -/
 theorem pow_fn_in_domain (powf : FC → FC → FC) (a b : V FC)

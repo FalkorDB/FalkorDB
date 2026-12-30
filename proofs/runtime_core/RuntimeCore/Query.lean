@@ -54,6 +54,8 @@ theorem capLoop_flatten (limit : Nat) (write : Bool) :
       rw [capLoop_flatten limit write (total + b.length) bs (by omega), e]
       rw [List.take_length_add_append]
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::query` [PROVEN] Query.query_rows, Query.capLoop_flatten, Query.keep_exact, Query.query_write_pulls_all (= query_inner run under with_plan_stack, which returns f(): planner_build PlanStack.withPlanStack_eq)
+-- RUST graph/src/runtime/runtime.rs `Runtime::query_inner` [PROVEN] Query.query (the body Runtime::query ran before #3305): query_rows, capLoop_flatten, keep_exact, query_write_pulls_all
 /-- **PROVEN** (headline): with `result_set_size = n ≥ 0` the rows returned are exactly
 the first `n` rows the plan produces; with a negative size, all of them. -/
 theorem query_rows (rss : Int) (write : Bool) (bs : List (List α)) :

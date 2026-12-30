@@ -30,16 +30,21 @@
 //! [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
 //! [`MvccGraph::commit_indexer_batch`]: crate::graph::mvcc_graph::MvccGraph::commit_indexer_batch
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::iter;
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
+use super::versioned::CatchUp;
 use super::versioned::{Discarded, IndexId, IndexerCommit, PreparedBatch};
 use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
+use crate::mvcc_stats::{self, Event};
 use crate::threadpool::ThreadPool;
+use parking_lot::Mutex;
 #[cfg(test)]
-use parking_lot::{FairMutex, FairMutexGuard, Mutex};
+use parking_lot::{FairMutex, FairMutexGuard};
 
 /// What the builder needs of the host its graphs live in: one for every graph, given to the builder
 /// as it starts ([`start`]). The Redis module's takes the GIL; this crate's tests have one of
@@ -131,6 +136,35 @@ pub(crate) const SIZING: Sizing = Sizing {
     catch_up_max: 10_000,
 };
 
+/// The largest batch [`set_test_sizing`] is given: the builder's own largest, [`SIZING`]'s
+/// cap, so a test's batch holds no more in memory than a build's own does.
+pub const MAX_TEST_BATCH: usize = SIZING.cap;
+
+/// The batch size every builder uses instead of its own sizing, or 0 for its own
+/// ([`set_test_sizing`]).
+static TEST_BATCH: AtomicUsize = AtomicUsize::new(0);
+
+/// How long each batch holds its read before it publishes, in milliseconds ([`set_test_sizing`]).
+static TEST_BATCH_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Make batches read `batch` entities ([`Sizing::test`]) and then sleep `delay_ms` before they
+/// publish, or with a `batch` of 0 go back to the builder's own sizing (and no sleep).
+///
+/// For a concurrency test of a whole server (`GRAPH.DEBUG INDEX_BUILD`). A graph small enough
+/// for a test builds in one batch of [`SIZING`]'s floor, so no write ever lands between two of
+/// its batches; small batches put many writes between them. The sleep is a large batch's read
+/// time: the batch holds the version it read, no lock, while writers commit and the index is
+/// dropped or created again, which its publish then catches up on or finds gone. Slower builds
+/// are all it costs: every size keeps the index right, which is what the builder's own tests
+/// check over sizes ([`Sizing::fixed`]).
+pub fn set_test_sizing(
+    batch: usize,
+    delay_ms: u64,
+) {
+    TEST_BATCH.store(batch, Ordering::Relaxed);
+    TEST_BATCH_DELAY_MS.store(if batch == 0 { 0 } else { delay_ms }, Ordering::Relaxed);
+}
+
 impl Sizing {
     /// How many entities a batch reads, when its index's batches have read `read` and its job's
     /// [`Job::limit`] is `limit`: `read`, between `floor` and `limit`.
@@ -212,6 +246,15 @@ impl Builder {
         })
     }
 
+    /// The sizing a batch uses now: the test's ([`set_test_sizing`]) while one is set, otherwise
+    /// the builder's own.
+    fn sizing(&self) -> Sizing {
+        match TEST_BATCH.load(Ordering::Relaxed) {
+            0 => self.sizing,
+            batch => Sizing::test(batch),
+        }
+    }
+
     /// Start the pool with `threads` workers (at least one). Once: a later start does nothing, and
     /// a start after the stop runs nothing.
     pub(crate) fn start(
@@ -285,6 +328,73 @@ impl Builder {
     }
 }
 
+/// Runs a task on the build pool (`Builder::spawn`, #4321). It must not wait for the task.
+pub type Spawn = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+/// How many items one [`fan_out`] task takes.
+pub const TASK_ITEMS: usize = 16;
+
+/// What one fan-out's tasks share besides the work.
+struct FanOut<R> {
+    /// Each task's result, by task, until the last task takes them all.
+    results: Box<[Mutex<Option<R>>]>,
+    /// Tasks not finished.
+    left: AtomicUsize,
+    then: Mutex<Option<Box<dyn FnOnce(Vec<R>) + Send>>>,
+}
+
+/// Runs `work` on the pool over `0..items`, then `then` with what each task returned.
+///
+/// One task takes [`TASK_ITEMS`] items, and the task that finishes last runs `then` on its thread,
+/// as a [`Job`] submits its next batch. The pool has `spawn` and no join, and no task waits for
+/// another, so a pool of one thread finishes. With no items, `then` runs at once, with none.
+///
+/// `then` gets the results in task order (the task over the first items first), whatever order
+/// the tasks finish in. The work, and what it captured, is freed before `then` runs. A task that
+/// panics stops the fan-out, and `then` is dropped, never run.
+pub fn fan_out<R: Send + 'static>(
+    spawn: &Spawn,
+    items: usize,
+    work: impl Fn(Range<usize>) -> R + Send + Sync + 'static,
+    then: impl FnOnce(Vec<R>) + Send + 'static,
+) {
+    let tasks = items.div_ceil(TASK_ITEMS);
+    if tasks == 0 {
+        then(Vec::new());
+        return;
+    }
+    let fan_out = Arc::new(FanOut {
+        results: (0..tasks).map(|_| Mutex::new(None)).collect(),
+        left: AtomicUsize::new(tasks),
+        then: Mutex::new(Some(Box::new(then))),
+    });
+    for (task, work) in iter::repeat_n(Arc::new(work), tasks).enumerate() {
+        let fan_out = Arc::clone(&fan_out);
+        let range = task * TASK_ITEMS..items.min((task + 1) * TASK_ITEMS);
+        spawn(Box::new(move || {
+            let result = work(range);
+            // Dropped before the count, so by the last count every task has let go of the work.
+            drop(work);
+            *fan_out.results[task].lock() = Some(result);
+            // AcqRel: the last task sees every other task's result.
+            if fan_out.left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let take = |result: &Mutex<Option<R>>| result.lock().take().expect("a result");
+                let results = fan_out.results.iter().map(take).collect();
+                let then = fan_out.then.lock().take();
+                then.expect("the last task runs `then` once")(results);
+            }
+        }));
+    }
+}
+
+/// A pool of `threads` threads, as the builder's.
+#[cfg(test)]
+#[must_use]
+pub fn test_spawn(threads: usize) -> Spawn {
+    let pool = ThreadPool::new(threads);
+    Arc::new(move |task| pool.spawn(task, None))
+}
+
 /// The build of one generation of one index: one batch at a time on its builder's pool, until that
 /// generation is `Ready` or gone, or a batch's version is refused ([`Step::Failed`]).
 pub(crate) struct Job {
@@ -334,7 +444,7 @@ impl Job {
     /// batch larger than the floor publishes nothing if its commit would catch up on more than
     /// [`Sizing::catch_up_max`] of writers' changes ([`Step::TooLarge`]).
     pub(crate) fn step(&mut self) -> Step {
-        let sizing = self.builder.sizing;
+        let sizing = self.builder.sizing();
         let Read {
             mvcc,
             prepared,
@@ -374,7 +484,18 @@ impl Job {
                 return;
             };
             _replaced = Some(mvcc.read());
-            step = match builder.commit(&mvcc, prepared, &batch) {
+            let committed = builder.commit(&mvcc, prepared, &batch);
+            mvcc_stats::record(match &committed {
+                Ok(IndexerCommit::Same) => Event::BatchSame,
+                Ok(IndexerCommit::Swap) => Event::BatchSwap,
+                Ok(IndexerCommit::CatchUp(CatchUp::Refresh)) => Event::BatchCatchUpRefresh,
+                Ok(IndexerCommit::CatchUp(CatchUp::Insert)) => Event::BatchCatchUpInsert,
+                Ok(IndexerCommit::Discarded(Discarded::Gone)) => Event::BatchGone,
+                Ok(IndexerCommit::Discarded(Discarded::AnotherBatch)) => Event::BatchAnotherBatch,
+                Ok(IndexerCommit::Discarded(Discarded::CatchUpTooLarge)) => Event::BatchTooLarge,
+                Err(_) => Event::BatchFailed,
+            });
+            step = match committed {
                 Ok(IndexerCommit::Discarded(Discarded::CatchUpTooLarge)) => Step::TooLarge,
                 Ok(_) => standing(&mvcc.read(), id, generation).unwrap_or(Step::More),
                 // Validation refused the version, or another was published while this commit ran,
@@ -400,7 +521,7 @@ impl Job {
     /// The batch's read, with no lock of the host's held, or what the job does instead if there is
     /// nothing to read.
     fn read(&self) -> Result<Read, Step> {
-        let sizing = self.builder.sizing;
+        let sizing = self.builder.sizing();
         if self.builder.stopped() {
             return Err(Step::Cancelled);
         }
@@ -412,7 +533,9 @@ impl Job {
             return Err(step);
         }
         let read = prepared.index_build_read(&self.id).unwrap_or(0);
-        let entities = sizing.batch(read, self.limit);
+        // The cap too: a test's sizing ([`set_test_sizing`]) can be smaller than the limit the job
+        // grew to under another.
+        let entities = sizing.batch(read, self.limit.min(sizing.cap));
         // Never `None`: the index is `Building` in this version.
         let Some(mut batch) = prepared.indexer_prepare(&self.id, entities) else {
             return Err(Step::Cancelled);
@@ -420,6 +543,10 @@ impl Job {
         // A batch at the floor catches up on whatever writers changed: none can be smaller.
         if entities > sizing.floor {
             batch.limit_catch_up(sizing.catch_up_max);
+        }
+        let delay_ms = TEST_BATCH_DELAY_MS.load(Ordering::Relaxed);
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
         }
         #[cfg(test)]
         let hold = self.builder.while_reading.lock().take();
@@ -505,10 +632,25 @@ pub(crate) fn enqueue(
     }
 }
 
-#[cfg(test)]
 impl Sizing {
+    /// A test's sizing ([`set_test_sizing`]): batches of `batch` entities. Up to the builder's
+    /// floor that is [`Self::fixed`], as a test wants: a batch at the floor never limits its
+    /// catch-up anyway. Above it, the builder's own sizing ([`SIZING`]) with `batch` as its cap:
+    /// a batch limits its catch-up as a build's own does, and one that would catch up on too much
+    /// halves, so a test's batch holds no more than a build's own and never retries at one size.
+    pub(crate) const fn test(batch: usize) -> Self {
+        if batch <= SIZING.floor {
+            Self::fixed(batch)
+        } else {
+            Self {
+                cap: batch,
+                ..SIZING
+            }
+        }
+    }
+
     /// Every batch reads `n` entities, and none limits its catch-up: for tests that set where
-    /// batches stop.
+    /// batches stop (`set_test_sizing` too).
     pub(crate) const fn fixed(n: usize) -> Self {
         Self {
             floor: n,
@@ -520,9 +662,55 @@ impl Sizing {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::channel;
     use std::thread;
 
     use super::*;
+
+    /// Each item once, and `then` after all of them, with the tasks' results in task order and the
+    /// work freed (its `counted` handle dropped). It starts the next fan-out, which a pool of one
+    /// thread runs once the last task returns. The first starts from a task on the pool, as a build
+    /// job's does: a fan-out that waited for its tasks would hold the only thread.
+    #[test]
+    fn the_last_task_runs_what_comes_next() {
+        for threads in [1, 2, 4] {
+            let spawn = test_spawn(threads);
+            let (sender, receiver) = channel();
+            let runs: Arc<Vec<AtomicUsize>> =
+                Arc::new((0..33).map(|_| AtomicUsize::new(0)).collect());
+            let (counted, next) = (Arc::clone(&runs), Arc::clone(&spawn));
+            let work = move |range: Range<usize>| {
+                let start = range.start;
+                range.for_each(|item| _ = counted[item].fetch_add(1, Ordering::Relaxed));
+                start
+            };
+            let first = Arc::clone(&spawn);
+            spawn(Box::new(move || {
+                fan_out(&first, 33, work, move |starts| {
+                    let seen: Vec<usize> =
+                        runs.iter().map(|run| run.load(Ordering::Relaxed)).collect();
+                    let seen = (seen, starts, Arc::strong_count(&runs));
+                    fan_out(&next, 16, |_| {}, move |_| sender.send(seen).unwrap());
+                });
+            }));
+            let seen = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(seen, (vec![1; 33], vec![0, 16, 32], 1), "{threads} threads");
+        }
+    }
+
+    /// A test's batch up to the builder's floor is fixed; above it, the builder's own sizing
+    /// capped at it, so its catch-up is limited as a build's own is.
+    #[test]
+    fn a_test_sizing_above_the_floor_limits_its_catch_up() {
+        let small = Sizing::test(25);
+        assert_eq!((small.floor, small.cap), (25, 25));
+        let large = Sizing::test(MAX_TEST_BATCH);
+        assert_eq!(
+            (large.floor, large.cap, large.catch_up_max),
+            (SIZING.floor, MAX_TEST_BATCH, SIZING.catch_up_max)
+        );
+        assert_eq!(large.batch(0, MAX_TEST_BATCH), SIZING.floor);
+    }
 
     /// A batch reads what its index's batches have read, between the floor and its job's limit.
     /// A fixed sizing reads its size whatever the count.

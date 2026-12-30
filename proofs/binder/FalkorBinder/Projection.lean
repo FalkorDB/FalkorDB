@@ -9,6 +9,10 @@ records a `parent_to_child_scope` entry, binder.rs).
 namespace FalkorBinder
 
 structure PExpr where
+  /-- the `ExprIR::Variable` names in DFS order. The parser appends a
+  `__agg_order_by_placeholder__` variable to every aggregate call's arguments (cypher.rs), so an
+  aggregate lists it after its argument names: `count(v)` is `[v, ph]`, `count(*)` is `[ph]`,
+  `max(v.p) + w.q` is `[v, ph, w]`. -/
   vars  : List Name
   agg   : Bool := false
   /-- the expression is exactly `ExprIR::Variable` (binder.rs) -/
@@ -30,11 +34,12 @@ def PExpr.isVar (e : PExpr) : Option Name :=
   | _, _ => none
 
 /-- Bind every name of an expression, left to right, threading the state
-(`bind_expr` → `resolve_name` per `ExprIR::Variable`, binder.rs). -/
+(`bind_expr` → `resolve_name` per `ExprIR::Variable`, binder.rs): the aggregate placeholder
+takes a fresh slot of the scope the items are bound in. -/
 def resolveAll (st : St) : List Name → Except String (St × List Var)
   | [] => .ok (st, [])
   | n :: ns => do
-    let (st, v) ← resolve st [] n
+    let (st, v) ← resolveName st [] n
     let (st, vs) ← resolveAll st ns
     pure (st, v :: vs)
 
@@ -66,6 +71,7 @@ def projectItems (st : St) (seen : List Name) :
         | _, _ => st.p2c
       projectItems { st with cur, p2c } (a :: seen) rest
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_projection` [PROVEN] bindProjection: projectItems_keys, with_plain, orderBy_leaks, where_copy_removed, where_copy_id_reused, orderBy_old_name_of_projected, agg_orderBy_by_name, agg_orderBy_rejects, Projection.agg_placeholder_slot (each aggregate call lists the parser's `__agg_order_by_placeholder__` among its vars, and `resolveAll` mints it a fresh slot via `resolveName`) (the parent-to-child entry is keyed by the projected variable's name, a bare unnamed variable has none; WITH * branch not modelled: its env_copy holds named entries only)
 /-- `Binder::bind_projection` for the non-`*` form, returning the scope the
 next clause sees. -/
 def bindProjection (st : St) (p : Proj) : Except String St := do
@@ -198,5 +204,15 @@ theorem projectItems_keys (st : St) (seen : List Name) (items : List (Name × PE
         simp only [keys, projectName, Env.insert_new_eq hn, Env.keys, List.filterMap_append]; rfl
       have := ih _ _ (by rw [hk', hks]; simp) h
       rw [this, hk']; simp
+
+/-- `MATCH (n) WITH count(*) AS c`: the aggregate's placeholder takes a slot of the scope the items
+are bound in (`__agg_placeholder_1`, id 1, after `n`), one slot per aggregate call. -/
+theorem agg_placeholder_slot :
+    (resolveAll st0 ["__agg_order_by_placeholder__"]).map (fun r => keys r.1) =
+      .ok ["n", "__agg_placeholder_1"] ∧
+    (resolveAll st0 ["n", "__agg_order_by_placeholder__", "__agg_order_by_placeholder__"]).map
+      (fun r => (keys r.1, r.2.map (·.id))) =
+      .ok (["n", "__agg_placeholder_1", "__agg_placeholder_2"], [0, 1, 2]) := by
+  decide
 
 end FalkorBinder

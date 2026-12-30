@@ -3,7 +3,7 @@ defaultTargets = ["FalkorReplication"]
 
 [[lean_lib]]
 name = "FalkorReplication"
-globs = ["FalkorReplication", "FalkorReplication.IdLink"]
+globs = ["FalkorReplication", "FalkorReplication.IdLink", "FalkorReplication.Pinned"]
 
 # effects_emit_apply's memo loop (`FalkorEA.memoGroup`) is imported, not copied.
 [[require]]

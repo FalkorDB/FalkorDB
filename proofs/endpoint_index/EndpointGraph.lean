@@ -14,6 +14,9 @@ What each function does to stores other projects prove is stated as what it pass
 | `Scan`, `scanStep`            | the first pass of `Graph::restore` (`graph.rs`): `max_edge_id` and `starts` over `tensor.iter_edges()` |
 | `restoreLen`, `restoreStarts` | `len`, the monotone clamp loop |
 | `restoreIndex`                | `EndpointIndex::default()` then `prepare_tiers` then `set` per edge |
+| `idBound`, `maxEndpoint`, `restoreCheck` | `Graph::id_bound` and the live-edge count / `max_edge_id` / `max_endpoint` checks that make `restore` an `Err` (#3643) |
+| `restoreT`                    | the same with the type column (#3967): tensor `idx` writes type `edge_type_slot(idx)`, a tensor with no edges skipped |
+| `clearImplicitT`              | `delete_implicit_edges` clearing endpoints and type slot of each removed edge (#3967) |
 | `capOf`, `boundOf`, `Restored` | `node_cap`/`relationship_cap` `next_multiple_of(chunk).max(64)` and `IdSpace::bound` (release `u64` wrap modelled), `schema_version`, `version: 0`, empty indexers/constraints, |
 | `deletedEdges`, `DE`          | the per-type collection and `all_implicit` of `Graph::delete_implicit_edges` |
 | `stagedDocs`                  | `index_remove_edge_docs.entry(type_id).or_default().insert(edge_id, (src, dst))` for an indexed type |
@@ -224,8 +227,9 @@ theorem capOf_spec (bound chunk : Nat) :
 
 /-- **Overflow is modelled, not excluded**: a bound within one chunk of `2^64` makes the release
 build's `next_multiple_of` wrap, and the capacity comes out *below* the bound (here 64 for
-`bound = 2^64 - 1`, `chunk = 1024`; a debug build panics). Reachable only from an RDB whose
-`node_count + deleted` is within `NODE_CREATION_BUFFER` of `2^64`. -/
+`bound = 2^64 - 1`, `chunk = 1024`; a debug build panics). `restoreCheck` still lets such a bound
+through (`id_bound` only refuses an overflowing sum); the loaders' `check_header` caps it at `2^34`
+first, so no payload reaches it. -/
 theorem capOf_wraps : capOf (W - 1) 1024 = some 64 := by decide
 
 /-- The other scalar fields: `schema_version` is the number of labels plus relationship types, the
@@ -245,6 +249,300 @@ theorem restoredFields_zero_chunk (nc nd rc rd labels types : Nat) :
     restoredFields nc nd rc rd 0 labels types = none := by
   simp [restoredFields, capOf, nextMultipleOf]
 
+/-! ### The checks `restore` makes before building anything (#3643)
+
+`Graph::restore` returns `Err` (`none` here) unless the payload's counts account for its ids. -/
+
+-- RUST graph/src/graph/graph.rs `Graph::id_bound` [PROVEN] EndpointGraph.idBound (live.checked_add(deleted.len()), refused when the largest deleted id is >= the bound): restoreCheck_sound, restoreCheck_complete, restoreCheck_refuses_examples
+/-- `Graph::id_bound(kind, live, deleted)`: `live.checked_add(deleted.len())`, and the largest
+deleted id below it. `deleted` is the `RoaringTreemap`, listed without repeats. -/
+def idBound (live : Nat) (deleted : List Nat) : Option Nat :=
+  if live + deleted.length < W ∧ ∀ d ∈ deleted, d < live + deleted.length then
+    some (live + deleted.length) else none
+
+/-- `max_endpoint`: the largest `src.max(dst)` over the edges (0 when there are none). -/
+def maxEndpoint (edges : List (Nat × Nat × Nat)) : Nat :=
+  edges.foldl (fun m e => max m (max e.2.1 e.2.2)) 0
+
+-- RUST graph/src/graph/graph.rs `Graph::restore` [PROVEN] #3643 (returns Result; refuses ids the counts do not account for): EndpointGraph.restoreCheck: restoreCheck_sound, restoreCheck_complete, restoreCheck_refuses_examples; then EndpointGraph: restoreIndex_get (the index restore builds from the first-pass starts answers exactly the edge set; with FalkorEndpointIndex.restore_agrees, view_prepareTiers), restoreStarts_ordered / restore_clamp_noop (starts monotone and <= len, #2905 clamp a no-op), restore_ids_lt_len, restore_tier1_start (an edge needing rank >= 1 has id >= starts[0]: no promotion), restoreIndex_nil, capOf_spec / restoredFields_spec (u64 release wrapping modelled: nextMultipleOf and boundOf wrap mod 2^64; node_cap/relationship_cap >= bound and >= 64 when bound + chunk <= 2^64, schema_version = labels + types, version 0, empty indexers and constraints), capOf_wraps (the overflow case: bound 2^64-1, chunk 1024 gives capacity 64 < bound in release; debug panics), restoredFields_zero_chunk (next_multiple_of(0) panics); IdSpace::restored and the matrices are handed through (id_space, versioned_matrix); #3967 type column restored per tensor (edge_type_slot): EndpointGraph.restoreT, restoreT_ix, restoreT_getType, restoreT_none, restoreT_some (falkordb_index = FalkorDbIndex::new() is rebuilt by populate_indexes_sync: proofs/graph_queries, native_index)
+/-- The checks of `restore`: both id bounds, then the live-edge count equal to
+`relationship_count`, then (with an edge) `max_edge_id < edge_bound` and
+`max_endpoint < node_bound`. `some (node_bound, edge_bound)` is the `Ok` path, which goes on to
+`restoreLen`/`restoreIndex`/`restoredFields` above. -/
+def restoreCheck (nc : Nat) (nd : List Nat) (rc : Nat) (rd : List Nat)
+    (edges : List (Nat × Nat × Nat)) : Option (Nat × Nat) :=
+  match idBound nc nd, idBound rc rd with
+  | some nb, some eb =>
+    if edges.length ≠ rc then none
+    else if edges ≠ [] ∧ ((scanAll edges).maxId ≥ eb ∨ maxEndpoint edges ≥ nb) then none
+    else some (nb, eb)
+  | _, _ => none
+
+theorem maxEndpoint_ge_aux : ∀ (edges : List (Nat × Nat × Nat)) (m : Nat),
+    m ≤ edges.foldl (fun m e => max m (max e.2.1 e.2.2)) m ∧
+    ∀ e ∈ edges, max e.2.1 e.2.2 ≤ edges.foldl (fun m e => max m (max e.2.1 e.2.2)) m
+  | [], m => ⟨Nat.le_refl _, by simp⟩
+  | x :: r, m => by
+    have ih := maxEndpoint_ge_aux r (max m (max x.2.1 x.2.2))
+    refine ⟨by simp only [List.foldl_cons]; omega, fun e he => ?_⟩
+    rcases List.mem_cons.1 he with rfl | he
+    · simp only [List.foldl_cons]; omega
+    · simpa using ih.2 e he
+
+theorem maxEndpoint_lt_aux : ∀ (edges : List (Nat × Nat × Nat)) (m b : Nat), m < b →
+    (∀ e ∈ edges, e.2.1 < b ∧ e.2.2 < b) →
+    edges.foldl (fun m e => max m (max e.2.1 e.2.2)) m < b
+  | [], _, _, hm, _ => hm
+  | x :: r, m, b, hm, h => by
+    have hx := h x (by simp)
+    simp only [List.foldl_cons]
+    exact maxEndpoint_lt_aux r _ b (by omega) (fun e he => h e (by simp [he]))
+
+theorem scan_maxId_lt_aux : ∀ (edges : List (Nat × Nat × Nat)) (a : Scan) (b : Nat), a.maxId < b →
+    (∀ e ∈ edges, e.1 < b) → (edges.foldl scanStep a).maxId < b
+  | [], _, _, ha, _ => ha
+  | x :: r, a, b, ha, h => by
+    have hx := h x (by simp)
+    simp only [List.foldl_cons]
+    exact scan_maxId_lt_aux r _ b (by rw [scanStep_maxId]; omega) (fun e he => h e (by simp [he]))
+
+/-- **What an accepted payload guarantees**: the bounds are the exact `live + deleted` counts
+(no wrap), the payload carries exactly `relationship_count` edges, and every edge id is below the
+edge bound and every endpoint below the node bound; so the index length is at most the edge
+bound. Before #3643 an edge numbered `2^40` sized an index of `2^40 + 1` slots. -/
+theorem restoreCheck_sound (nc rc : Nat) (nd rd : List Nat) (edges : List (Nat × Nat × Nat))
+    (nb eb : Nat) (h : restoreCheck nc nd rc rd edges = some (nb, eb)) :
+    nb = nc + nd.length ∧ eb = rc + rd.length ∧ nb < W ∧ eb < W ∧ edges.length = rc ∧
+    (∀ e ∈ edges, e.1 < eb ∧ e.2.1 < nb ∧ e.2.2 < nb) ∧ restoreLen edges ≤ eb := by
+  unfold restoreCheck at h
+  cases hn : idBound nc nd with
+  | none => simp [hn] at h
+  | some nb' =>
+  cases he : idBound rc rd with
+  | none => simp [hn, he] at h
+  | some eb' =>
+  simp only [hn, he] at h
+  unfold idBound at hn he
+  split at hn <;> simp at hn
+  split at he <;> simp at he
+  rename_i hn1 he1
+  subst hn he
+  by_cases hl : edges.length = rc
+  · by_cases hc : edges ≠ [] ∧ ((scanAll edges).maxId ≥ rc + rd.length ∨
+        maxEndpoint edges ≥ nc + nd.length)
+    · simp [hl, hc] at h
+    · simp only [hl, ne_eq, not_true_eq_false, ite_false, hc, Option.some.injEq,
+        Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      have hall : ∀ e ∈ edges, e.1 < rc + rd.length ∧ e.2.1 < nc + nd.length ∧
+          e.2.2 < nc + nd.length := by
+        intro e hmem
+        have hne : edges ≠ [] := List.ne_nil_of_mem hmem
+        have h1 := scan_maxId_ge edges Scan.init e hmem
+        have h2 := (maxEndpoint_ge_aux edges 0).2 e hmem
+        simp only [scanAll, maxEndpoint] at hc
+        have : ¬ ((edges.foldl scanStep Scan.init).maxId ≥ rc + rd.length ∨
+            edges.foldl (fun m e => max m (max e.2.1 e.2.2)) 0 ≥ nc + nd.length) :=
+          fun hx => hc ⟨hne, hx⟩
+        omega
+      refine ⟨rfl, rfl, hn1.1, he1.1, hl, hall, ?_⟩
+      unfold restoreLen
+      cases edges with
+      | nil => simp
+      | cons x r =>
+        have := scan_maxId_lt_aux (x :: r) Scan.init (rc + rd.length)
+          (by have := hall x (by simp); simp [Scan.init]; omega) (fun e he => (hall e he).1)
+        simp only [List.isEmpty_cons, Bool.false_eq_true, ite_false, scanAll]
+        omega
+  · simp [hl] at h
+
+/-- **Every saved graph passes**: with the id spaces dense (deleted ids distinct and below
+`live + deleted`, the bound below `2^64`), the payload's edge count, and every edge id and
+endpoint inside the bounds, the checks accept with the bounds `IdSpace::bound` would give. -/
+theorem restoreCheck_complete (nc rc : Nat) (nd rd : List Nat) (edges : List (Nat × Nat × Nat))
+    (hnw : nc + nd.length < W) (hew : rc + rd.length < W)
+    (hnd : ∀ d ∈ nd, d < nc + nd.length) (hrd : ∀ d ∈ rd, d < rc + rd.length)
+    (hl : edges.length = rc)
+    (he : ∀ e ∈ edges, e.1 < rc + rd.length ∧ e.2.1 < nc + nd.length ∧ e.2.2 < nc + nd.length) :
+    restoreCheck nc nd rc rd edges = some (nc + nd.length, rc + rd.length) := by
+  have hn : idBound nc nd = some (nc + nd.length) := by
+    unfold idBound; split
+    · rfl
+    · rename_i h; exact absurd ⟨hnw, hnd⟩ h
+  have hr : idBound rc rd = some (rc + rd.length) := by
+    unfold idBound; split
+    · rfl
+    · rename_i h; exact absurd ⟨hew, hrd⟩ h
+  have hc : ¬ (edges ≠ [] ∧ ((scanAll edges).maxId ≥ rc + rd.length ∨
+      maxEndpoint edges ≥ nc + nd.length)) := by
+    cases edges with
+    | nil => simp
+    | cons x r =>
+      have hx := he x (by simp)
+      have h1 := scan_maxId_lt_aux (x :: r) Scan.init _
+        (by simp [Scan.init]; omega) (fun e h => (he e h).1)
+      have h2 := maxEndpoint_lt_aux (x :: r) 0 (nc + nd.length) (by omega)
+        (fun e h => ⟨(he e h).2.1, (he e h).2.2⟩)
+      simp only [scanAll, maxEndpoint]
+      omega
+  simp only [restoreCheck, hn, hr, hl, ne_eq, not_true_eq_false, ite_false]
+  split
+  · rename_i h; exact absurd (by simpa using h) hc
+  · rfl
+
+/-- An edge numbered past the edge bound (the `2^40` of `restore_refuses_ids_the_counts_do_not_
+account_for`) is refused, as is a deleted id outside the id space and a count that overflows. -/
+theorem restoreCheck_refuses_examples :
+    restoreCheck 2 [] 1 [] [(2 ^ 40, 0, 1)] = none ∧
+    restoreCheck 2 [] 1 [] [(0, 0, 9)] = none ∧
+    restoreCheck 2 [] 2 [] [(0, 0, 1)] = none ∧
+    restoreCheck 2 [99] 0 [] [] = none ∧
+    restoreCheck (W - 1) [0] 0 [] [] = none := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide
+
+
+/-! ## `Graph::restore` with the type column (#3967)
+
+The second pass skips a tensor with no edges, takes `edge_type_slot(type_idx).expect(..)` for
+the others (panics past `MAX_TYPE_ID`; the decoder's `check_type_fits` refuses such a
+snapshot first) and `set`s every edge with its tensor's index as the type. `T` are the
+tensors in type order; the edges, in order, are `T.flatten`. -/
+
+/-- The `(edge_id, src, dst, type)` the second pass writes, in order. -/
+def restoreList (T : List (List Edge)) : List (Nat × Nat × Nat × Nat) :=
+  T.zipIdx.flatMap fun p => p.1.map fun x => (x.1, x.2.1, x.2.2, p.2)
+
+def mkSet (x : Nat × Nat × Nat × Nat) : TOp := TOp.set x.1 x.2.1 x.2.2.1 x.2.2.2
+
+/-- Every tensor with edges has a type index `edge_type_slot` accepts. -/
+def restoreFits (T : List (List Edge)) : Bool :=
+  T.zipIdx.all fun p => p.1.isEmpty || decide (p.2 ≤ MAX_TYPE_ID)
+
+/-- The restored `EndpointIndex` (`none` = the `expect` panics). -/
+def restoreT (T : List (List Edge)) : Option TIx :=
+  let st := restoreStarts T.flatten
+  if restoreFits T then
+    some (trun (({} : TIx).prepareTiers st.1 st.2.1 st.2.2 (restoreLen T.flatten)) ((restoreList T).map mkSet))
+  else none
+
+theorem zipIdx_map_fst {α} (T : List α) : T.zipIdx.map Prod.fst = T := by
+  simp [List.zipIdx_eq_zip_range', List.map_fst_zip]
+
+theorem restoreList_mem (T : List (List Edge)) (i s d t : Nat) :
+    (i, s, d, t) ∈ restoreList T ↔ ∃ E, T[t]? = some E ∧ (i, s, d) ∈ E := by
+  simp only [restoreList, List.mem_flatMap, List.mem_map, Prod.mk.injEq]
+  constructor
+  · rintro ⟨⟨E, t'⟩, hm, x, hx, rfl, rfl, rfl, rfl⟩
+    exact ⟨E, List.mem_zipIdx_iff_getElem?.1 hm, hx⟩
+  · rintro ⟨E, hE, hx⟩
+    exact ⟨⟨E, t⟩, List.mem_zipIdx_iff_getElem?.2 hE, (i, s, d), hx, rfl, rfl, rfl, rfl⟩
+
+theorem restoreList_edges (T : List (List Edge)) :
+    (restoreList T).map (fun x => (x.1, x.2.1, x.2.2.1)) = T.flatten := by
+  unfold restoreList
+  rw [List.map_flatMap]
+  simp only [List.map_map, Function.comp_def]
+  have : (fun a : List Edge × Nat => List.map (fun x => (x.fst, x.snd.fst, x.snd.snd)) a.fst) =
+      (fun a => id a.1) := by funext a; simp
+  rw [this, ← List.flatMap_map (f := Prod.fst) (g := id), zipIdx_map_fst, List.flatMap_id]
+
+theorem trefRun_sets_notin (L : List (Nat × Nat × Nat × Nat)) : ∀ (g : Nat → Option Nat) (i : Nat),
+    i ∉ L.map Prod.fst → trefRun g (L.map mkSet) i = g i := by
+  induction L with
+  | nil => intro g i _; rfl
+  | cons x xs ih =>
+    intro g i hi
+    simp only [List.map_cons, List.mem_cons, not_or] at hi
+    simp only [List.map_cons, trefRun, List.foldl_cons] at ih ⊢
+    rw [ih _ _ hi.2]
+    simp only [mkSet, TOp.tref]; rw [ite_eq_right (fun h => absurd h hi.1)]
+
+theorem trefRun_sets_mem (L : List (Nat × Nat × Nat × Nat)) : ∀ (g : Nat → Option Nat) (i s d t : Nat),
+    (L.map Prod.fst).Nodup → (i, s, d, t) ∈ L → trefRun g (L.map mkSet) i = some t := by
+  induction L with
+  | nil => intro _ _ _ _ _ _ h; simp at h
+  | cons x xs ih =>
+    intro g i s d t hn hm
+    simp only [List.map_cons, List.nodup_cons] at hn
+    simp only [List.map_cons, trefRun, List.foldl_cons] at ih ⊢
+    rcases List.mem_cons.1 hm with rfl | hm
+    · have := trefRun_sets_notin xs (TOp.tref g (mkSet (i, s, d, t))) i hn.1
+      simp only [trefRun] at this; rw [this]; simp [mkSet, TOp.tref]
+    · exact ih _ _ _ _ _ hn.2 hm
+
+/-- **The endpoint half of the restored index is the old one** (`restoreIndex` over the edges of
+every tensor): the type column changes nothing `get` answers. -/
+theorem restoreT_ix (T : List (List Edge)) (x : TIx) (h : restoreT T = some x) :
+    x.ix = restoreIndex T.flatten := by
+  unfold restoreT at h
+  split at h
+  · cases h
+    rw [trun_ix]
+    unfold restoreIndex
+    congr 1
+    conv => rhs; rw [← restoreList_edges T]
+    simp [List.map_map, Function.comp_def, mkSet, TOp.ep]
+  · cases h
+
+/-- **The restored type column**: an edge reads its tensor's index as its type (edge ids are
+unique across the tensors, as in a snapshot), and an id no tensor holds reads absent. This is
+what `rebuild_derived_matrices` rebuilt into `relationship_type_matrix` before #3967. -/
+theorem restoreT_getType (T : List (List Edge)) (x : TIx) (h : restoreT T = some x)
+    (hval : ∀ e ∈ T.flatten, Valid e.2.1 e.2.2) (hn : (T.flatten.map Prod.fst).Nodup) (i : Nat) :
+    (∀ t E s d, T[t]? = some E → (i, s, d) ∈ E → x.getType i = some t) ∧
+    (i ∉ T.flatten.map Prod.fst → x.getType i = none) := by
+  unfold restoreT at h
+  split at h
+  · rename_i hfit
+    cases h
+    have hv : ∀ op ∈ (restoreList T).map mkSet, op.valid := by
+      intro op hop
+      obtain ⟨⟨e, s, d, t⟩, hm, rfl⟩ := List.mem_map.1 hop
+      obtain ⟨E, hE, hx⟩ := (restoreList_mem T e s d t).1 hm
+      have := List.all_eq_true.1 hfit (E, t) (List.mem_zipIdx_iff_getElem?.2 hE)
+      have hne : E.isEmpty = false := by
+        cases E with
+        | nil => simp at hx
+        | cons _ _ => rfl
+      simp only [hne, Bool.false_or, decide_eq_true_eq] at this
+      exact ⟨hval (e, s, d) (List.mem_flatten.2 ⟨E, List.mem_of_getElem? hE, hx⟩), this⟩
+    have ht := trun_types ((restoreList T).map mkSet)
+      (({} : TIx).prepareTiers (restoreStarts T.flatten).1 (restoreStarts T.flatten).2.1
+        (restoreStarts T.flatten).2.2 (restoreLen T.flatten)) (fun _ => none)
+      (fun j => by rw [getType_prepareTiers]; exact empty_getType j) hv i
+    have hids : (restoreList T).map Prod.fst = T.flatten.map Prod.fst := by
+      rw [← restoreList_edges T, List.map_map]; rfl
+    refine ⟨fun t E s d hE hx => ?_, fun hi => ?_⟩
+    · rw [ht]; exact trefRun_sets_mem _ _ i s d t (hids ▸ hn) ((restoreList_mem T i s d t).2 ⟨E, hE, hx⟩)
+    · rw [ht]; exact trefRun_sets_notin _ _ i (hids ▸ hi)
+  · cases h
+
+/-- **A snapshot with edges past the type limit panics** (the `expect`); the decoder refuses it
+before `restore` is reached. -/
+theorem restoreT_none (T : List (List Edge)) (t : Nat) (E : List Edge) (hE : T[t]? = some E)
+    (hne : E ≠ []) (ht : MAX_TYPE_ID < t) : restoreT T = none := by
+  unfold restoreT
+  have : restoreFits T = false := by
+    unfold restoreFits
+    rw [List.all_eq_false]
+    refine ⟨(E, t), List.mem_zipIdx_iff_getElem?.2 hE, ?_⟩
+    cases E with
+    | nil => exact absurd rfl hne
+    | cons _ _ => simp; omega
+  simp [this]
+
+theorem restoreT_some (T : List (List Edge)) (h : ∀ t E, T[t]? = some E → E ≠ [] → t ≤ MAX_TYPE_ID) :
+    (restoreT T).isSome := by
+  unfold restoreT
+  have : restoreFits T = true := by
+    unfold restoreFits
+    rw [List.all_eq_true]
+    rintro ⟨E, t⟩ hm
+    have hE := List.mem_zipIdx_iff_getElem?.1 hm
+    cases E with
+    | nil => rfl
+    | cons a b => simp only [List.isEmpty_cons, Bool.false_or, decide_eq_true_eq]; exact h t _ hE (by simp)
+  simp [this]
 
 /-! ## `Graph::delete_implicit_edges` -/
 
@@ -263,6 +561,7 @@ def deletedEdges (N X : List Nat) (T : List (List Edge)) : List DE :=
   if T.isEmpty then []
   else T.zipIdx.flatMap fun p => (collect N X p.1).map fun e => ⟨e.1, e.2.1, e.2.2, p.2⟩
 
+-- RUST graph/src/graph/graph.rs `Graph::delete_implicit_edges` [PROVEN] EndpointGraph: deletedEdges_mem (the returned edges are exactly those of a type's tensor touching a deleted node and not explicit, with their type), tensorAfter_mem, stagedDocs_mem (edge-index removals staged for indexed types only), clearImplicit_get (the index reads absent for every collected id, as before elsewhere), clearedAdj_mem / adj_kept_when_edge_remains / adj_cleared_when_last_gone (adjacency rule, dead pairs unconditional #2771); per type FalkorEndpointIndex.mem_collect, collect_nodup, detach_delete_index; the fallible `relationship_ids.release(&freed, &freed)?` is modelled in EndpointRelease: implicitOutcome_ok (Ok exactly when id_space's ReleaseOk holds and its checked verify passes, carrying the edges and cleared pairs above), implicitOutcome_err (a refusal returns Err, no adjacency cleared, id space untouched), implicitOutcome_recycled (a collected id already recycled, e.g. an inconsistent graph, is Err); the other theorems here describe the Ok result; IdSpace::release itself is id_space's (release_spec), attribute removal and the GraphBLAS masks are other projects' fns (id_space, attribute_store, versioned_matrix); #3967 type slots cleared with the endpoints: EndpointGraph.clearImplicitT, clearImplicitT_spec, trefRun_clears (the native index's `docs.native` staging beside it, graph_writes::edges_deleted, is proofs/native_index's) || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
 /-- **What is returned**: exactly the edges of some type's tensor that touch a deleted node and are not
 explicit, each with its type. -/
 theorem deletedEdges_mem (N X : List Nat) (T : List (List Edge)) (d : DE) :
@@ -391,11 +690,67 @@ theorem clearImplicit_get (ix : Ix) (hwf : WF ix) (N X : List Nat) (T : List (Li
       ((deletedEdges N X T).map DE.id).map Op.clear := by simp [List.map_map, Function.comp_def]
   rw [hm, refRun_clears]
 
+/-- The whole `EndpointIndex` after the clear loop (#3967): `clear_edge_endpoint` vacates the
+endpoints and the type of each collected id (the type-matrix mask is gone). -/
+def clearImplicitT (x : TIx) (N X : List Nat) (T : List (List Edge)) : TIx :=
+  trun x ((deletedEdges N X T).map fun d => TOp.clear d.id)
+
+theorem trefRun_clears (ids : List Nat) : ∀ (g : Nat → Option Nat) (i : Nat),
+    trefRun g (ids.map TOp.clear) i = if i ∈ ids then none else g i := by
+  induction ids with
+  | nil => intro g i; simp [trefRun]
+  | cons x xs ih =>
+    intro g i
+    simp only [List.map_cons, trefRun, List.foldl_cons] at ih ⊢
+    rw [ih]
+    simp only [TOp.tref, List.mem_cons]
+    by_cases h1 : i = x <;> by_cases h2 : i ∈ xs <;> simp [h1, h2]
+
+/-- **The type column after `delete_implicit_edges`**: every collected id reads no type, every
+other id its type as before; the endpoint half is `clearImplicit`. -/
+theorem clearImplicitT_spec (x : TIx) (hwf : WF x.ix) (N X : List Nat) (T : List (List Edge)) (i : Nat) :
+    (clearImplicitT x N X T).ix = clearImplicit x.ix N X T ∧
+    (clearImplicitT x N X T).getType i =
+      if i ∈ (deletedEdges N X T).map DE.id then none else x.getType i := by
+  have hm : (deletedEdges N X T).map (fun d => TOp.clear d.id) =
+      ((deletedEdges N X T).map DE.id).map TOp.clear := by simp [List.map_map, Function.comp_def]
+  refine ⟨?_, ?_⟩
+  · unfold clearImplicitT clearImplicit
+    rw [trun_ix, List.map_map]; rfl
+  · unfold clearImplicitT
+    rw [trun_types _ x x.getType (fun _ => rfl) (by intro op hop; obtain ⟨_, _, rfl⟩ := List.mem_map.1 hop; trivial) i,
+      hm, trefRun_clears]
+
 #print axioms restoreIndex_get
 #print axioms restoreStarts_ordered
 #print axioms restoredFields_spec
+#print axioms restoreCheck_sound
+#print axioms restoreCheck_complete
 #print axioms deletedEdges_mem
 #print axioms clearedAdj_mem
 #print axioms clearImplicit_get
+#print axioms clearImplicitT_spec
+#print axioms restoreT_getType
 
 end Falkor.EndpointIndex
+
+/-! ## Rust functions covered without a declaration of their own -/
+
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::w16_page_ids` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::the_widest_id_of_each_tier_is_not_an_empty_slot` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::early_edges_keep_their_narrow_tier` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::reusing_a_low_id_with_wide_endpoints_promotes_and_preserves` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::promotion_preserves_pairs_and_tombstones_at_every_tier` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::prepare_tiers_rebuilds_the_layout_growth_produced` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::gaps_read_as_absent` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::preparing_first_changes_nothing_but_the_cost` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::xorshift` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::random_edits_and_snapshots_agree_with_a_flat_reference` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::promoting_a_tier_larger_than_a_page_preserves_every_slot` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::a_small_tier_does_not_allocate_a_whole_page` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::a_version_that_writes_one_edge_copies_one_page` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `cow_bench::get_cost_of_paging` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `cow_bench::cow_cost_of_a_version` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::prepare_tiers_clamps_unordered_starts` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::types_round_trip_and_clear_with_the_endpoints` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)
+-- RUST graph/src/graph/endpoint_index.rs `tests::a_type_written_after_a_snapshot_leaves_the_snapshot_alone` [NOT COVERED] TEST-ONLY: #[cfg(test)] (unit test / test helper)

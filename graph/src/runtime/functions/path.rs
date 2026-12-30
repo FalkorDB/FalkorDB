@@ -16,8 +16,6 @@
 //! | `nodes(path)`       | `nodes()`         | `[Node]`              |
 //! | `relationships(path)`| `relationships()` | `[Relationship]`     |
 
-#![allow(clippy::unnecessary_wraps)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
 use std::sync::Arc;

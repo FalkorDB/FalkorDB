@@ -1,9 +1,15 @@
-import os
-
+import re
 from common import *
+from infra.env import uses_existing_service
 from time import sleep
 
-GRAPH_ID = "divergence_report"
+# With a `%`: every line of the report names the graph, and the logger reads the
+# whole message as a printf format.
+GRAPH_ID = "divergence_report_50%d"
+
+# What the replica logs for a refused payload, one message per line of the
+# report (src/divergence_guard.rs); group 1 is the line.
+REPORT_LINE = re.compile(r"Diverged payload on '[^']*': (.*)$")
 
 
 class testDivergenceReport(FlowTestsBase):
@@ -17,18 +23,22 @@ class testDivergenceReport(FlowTestsBase):
     formatting detail.
     """
 
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
         # Makes a replica writable, process-wide, and ends by making that
         # replica resync. On CI's shared services container that would
-        # reconfigure replication for every other class in the cell.
-        if os.getenv("FALKORDB_USE_SERVICE"):
-            Environment.skip(None)
+        # reconfigure replication for every other class in the cell, and on an
+        # existing server (EXISTING_ENV) it would change someone's replica. This
+        # check is also what makes tests/flow/test_matrix_split.py run the file
+        # on a server of its own.
+        if uses_existing_service():
+            pytest.skip("needs a server of its own, not an existing one")
 
-        self.env, self.db = Env(env='oss', useSlaves=True)
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
 
     def _wait_for_sync(self, replica, timeout=30):
         while timeout > 0:
@@ -42,30 +52,60 @@ class testDivergenceReport(FlowTestsBase):
                 return
             sleep(0.5)
             timeout -= 0.5
-        self.env.assertTrue(
-            False, message="replica never reached master_link_status:up")
+        assert False, "replica never reached master_link_status:up"
 
     def _replica_log(self):
-        name = self.env.envRunner._getFileName("slave", ".log")
-        with open(f"{self.env.logDir}/{name}") as f:
+        with open(self.env.replica_log_path) as f:
             return f.read()
 
-    def _wait_for_log(self, needle, timeout=15, since=0):
-        """Wait for `needle` to appear *after* byte `since`.
+    @staticmethod
+    def _report_finished(lines):
+        """Whether `lines`, the report lines in log order, hold all of the first report.
+
+           The replica logs a report one message per line: its size, the
+           header, a line per record, and last the payload's bytes in hex
+           (graph/src/effects/mod.rs, `EffectsPayload::describe`). So it is
+           finished once the hex adds up to the size on its first line, or once
+           it says the rest of the bytes are not shown.
+        """
+        texts = [m.group(1) for m in map(REPORT_LINE.search, lines) if m]
+        if not texts:
+            return False
+        size = re.fullmatch(r"(\d+) bytes on the wire", texts[0])
+        assert size, f"a report starts with its size, not: {texts[0]}"
+        hex_digits = 0
+        for text in texts[1:]:
+            if re.fullmatch(r"\d+ bytes on the wire", text):
+                break  # the next report's first line
+            if text.endswith("more bytes not shown"):
+                return True
+            row = re.fullmatch(r"bytes\[0x[0-9a-f]+\] ([0-9a-f]+)", text)
+            if row:
+                hex_digits += len(row.group(1))
+        return hex_digits == 2 * int(size.group(1))
+
+    def _wait_for_report(self, since, timeout=15):
+        """The report lines the replica logged *after* byte `since`, once the report is finished.
 
            The replica's log is cumulative across the tests in this class, so a
-           match left by an earlier one satisfies the wait immediately and every
-           assertion afterwards reads the wrong payload. Passing the length of
-           the log taken before the write is what keeps each case looking at its
-           own report.
+           report left by an earlier one would satisfy the wait immediately and
+           every assertion afterwards would read the wrong payload. Passing the
+           length of the log taken before the write is what keeps each case
+           looking at its own report.
+
+           Its first line is not enough either: the other lines are logged after
+           it, and a read in between sees the header and none of the records.
         """
+        lines = []
         while timeout > 0:
-            log = self._replica_log()
-            if needle in log[since:]:
-                return log[since:]
+            lines = [l for l in self._replica_log()[since:].splitlines()
+                     if "Diverged payload" in l]
+            if self._report_finished(lines):
+                return "\n".join(lines)
             sleep(0.5)
             timeout -= 0.5
-        return self._replica_log()[since:]
+        assert lines, "nothing was reported"
+        assert False, "the report did not finish:\n" + "\n".join(lines)
 
     def _setup(self, seed=None):
         """A synced master/replica pair, on the effect path, optionally seeded.
@@ -106,12 +146,7 @@ class testDivergenceReport(FlowTestsBase):
             write()
         else:
             graph.query(write)
-        lines = [
-            l for l in self._wait_for_log("Diverged payload", since=since).splitlines()
-            if "Diverged payload" in l
-        ]
-        self.env.assertTrue(len(lines) > 0, message="nothing was reported")
-        return "\n".join(lines)
+        return self._wait_for_report(since)
 
     def _assert_record(self, blob, kind, *fragments):
         """The record is named, and its contents survived into the line.
@@ -122,11 +157,11 @@ class testDivergenceReport(FlowTestsBase):
         """
         env = self.env
         line = next((l for l in blob.splitlines() if kind in l), None)
-        env.assertTrue(line is not None, message=f"no {kind} record in:\n{blob}")
+        assert line is not None, f"no {kind} record in:\n{blob}"
         if line is None:
             return
         for fragment in fragments:
-            env.assertContains(fragment, line)
+            assert fragment in line
 
     # ------------------------------------------------------------------
     # The report's shape. Not per-record: these are properties of the log
@@ -138,27 +173,33 @@ class testDivergenceReport(FlowTestsBase):
         graph, replica_con = self._setup("CREATE (:Seed)")
 
         replica = Graph(replica_con, GRAPH_ID)
-        env.assertEqual(replica.ro_query("MATCH (n) RETURN count(n)").result_set[0][0], 1)
+        assert replica.ro_query("MATCH (n) RETURN count(n)").result_set[0][0] == 1
 
         blob = self._report(graph, replica_con, "RogueShape",
-                            "CREATE (:Diverges {marker: 'find me', n: 42})")
+                            "CREATE (:Diverges {marker: 'find 50%d me', n: 42})")
 
         # What it says: the record rendering is the half a reader compares
         # against the query that ran on the master.
-        self._assert_record(blob, "CreateNode", "find me", "42")
+        self._assert_record(blob, "CreateNode", "find 50%d me", "42")
 
         # What arrived: the bytes are the half that still works when the
         # decoding is the thing that is wrong.
-        env.assertContains("bytes[0x0000] ", blob)
+        assert "bytes[0x0000] " in blob
 
         # Redis truncates a log message at LOG_MAX_LEN, silently. A line that
         # reaches it is a line being cut off with nothing to say so.
         too_long = [l for l in blob.splitlines() if len(l) > 1024]
-        env.assertEqual(too_long, [], message="log lines hit the redis truncation limit")
+        assert too_long == [], "log lines hit the redis truncation limit"
 
         # And the guard still did its job: the report is an addition to the
         # resync, not a replacement for it.
-        env.assertContains("Forced full resync", self._replica_log())
+        log = self._replica_log()
+        assert "Forced full resync" in log
+
+        # Each of its lines names the graph as it is, `%` included.
+        assert f"diverged from master applying GRAPH.EFFECT on graph '{GRAPH_ID}'" in log
+        assert f"Diverged payload on '{GRAPH_ID}': " in blob
+        assert f"after divergence detected on graph '{GRAPH_ID}'" in log
 
     # ------------------------------------------------------------------
     # One record kind each. Every kind renders through the same `{record:?}`,
@@ -259,9 +300,7 @@ class testDivergenceReport(FlowTestsBase):
             "DROP INDEX FOR (n:DroppedIdx) ON (n.title)")
         since = len(self._replica_log())
         graph.query("DROP INDEX FOR (n:DroppedIdx) ON (n.title)")
-        blob = "\n".join(
-            l for l in self._wait_for_log("Diverged payload", since=since).splitlines()
-            if "Diverged payload" in l)
+        blob = self._wait_for_report(since)
         self._assert_record(blob, "DropIndex", "DroppedIdx", "title")
 
     def test15_create_constraint(self):
@@ -296,8 +335,38 @@ class testDivergenceReport(FlowTestsBase):
         con.execute_command(
             "GRAPH.CONSTRAINT", "DROP", GRAPH_ID,
             "MANDATORY", "NODE", "Dropped", "PROPERTIES", "1", "gone")
-        blob = "\n".join(
-            l for l in self._wait_for_log("Diverged payload", since=since).splitlines()
-            if "Diverged payload" in l)
+        blob = self._wait_for_report(since)
         # A drop mirrors the create *without* the status.
         self._assert_record(blob, "DropConstraint", "Dropped", "gone")
+
+    def test17_a_report_is_read_only_once_it_is_finished(self):
+        # What a CI run read when the wait ended at the report's first line:
+        # the size, the header and three of its seven records, and no bytes.
+        prefix = ("1:S 24 Dec 2026 17:58:44.167 # <module> "
+                  "Diverged payload on 'divergence_report': ")
+        read = [prefix + line for line in (
+            "204 bytes on the wire",
+            "v3, flags 0x00, 7 records, all of which decode",
+            'record[0] AddLabel { id: 7, name: "EdgeSrc" }',
+            'record[1] AddLabel { id: 8, name: "EdgeDst" }',
+            'record[2] AddRelType { id: 1, name: "EDGE_MADE" }',
+        )]
+        assert not self._report_finished(read)
+
+        # 40 bytes are two rows of hex: finished at the second, not the first.
+        report = [prefix + line for line in (
+            "40 bytes on the wire",
+            "v3, flags 0x00, 1 records, all of which decode",
+            "record[0] AddLabel { id: 0, name: \"L\" }",
+            "bytes[0x0000] " + "ab" * 32,
+            "bytes[0x0020] " + "cd" * 8,
+        )]
+        assert not self._report_finished(report[:-1])
+        assert self._report_finished(report)
+        # A payload over the byte limit (its rows cut short here) says the rest
+        # are not shown.
+        assert self._report_finished([
+            prefix + "5000 bytes on the wire",
+            prefix + "bytes[0x0000] " + "ab" * 32,
+            prefix + "… 2952 more bytes not shown",
+        ])

@@ -81,6 +81,7 @@ theorem mergeWI_length {α : Type} [DecidableEq α] (le : α → α → Bool) (l
     (last : Option α) : (mergeWI le l k r last).length = (mergeD le l r last).length := by
   rw [← mergeWI_fst le l k r last, List.length_map]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::merge_batch` [PROVEN] <Leaf as Page>::merge_batch = Leaf::merge_batch: Leaf.mergeBatch_spec; list level cow_btree applyBatch_chain
 /-- **PROVEN** (`Leaf::merge_batch`): whichever path runs — AoS byte merge,
 compact merge, indexed block-copy or rebuild merge, or the slow
 `merge_sorted` + `chunks(LEAF_MAX)` + `from_pairs` path — the resulting pages,

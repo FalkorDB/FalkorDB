@@ -5,11 +5,12 @@ from index_utils import *
 GRAPH_ID = "create-clause"
 
 class testCreateClause():
-    def __init__(self):
-        self.env, self.db = Env()
-        self.g = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.g = cls.db.select_graph(GRAPH_ID)
 
-    def tearDown(self):
+    def teardown_method(self):
         self.g.delete()
     
     def test01_create_dependency(self):
@@ -40,9 +41,9 @@ class testCreateClause():
             try:
                 self.g.query(q)
                 # should not reach this point
-                self.env.assertTrue(False)
+                assert False
             except Exception as e:
-                self.env.assertTrue("not defined" in str(e))
+                assert "not defined" in str(e)
 
     def test02_edge_reuse(self):
         queries = ["CREATE ()-[e:R]->()-[e:R]->()",
@@ -55,9 +56,9 @@ class testCreateClause():
             try:
                 self.g.query(q)
                 # should not reach this point
-                self.env.assertTrue(False)
+                assert False
             except Exception as e:
-                self.env.assertTrue("The bound variable 'e' can't be redeclared in a CREATE clause" in str(e))
+                assert "The bound variable 'e' can't be redeclared in a CREATE clause" in str(e)
 
     def test_03_edge_attributes(self):
         """make sure attribute-sets do not get swapped"""
@@ -83,21 +84,21 @@ class testCreateClause():
                ORDER BY e.v"""
         res = self.g.query(q).result_set
 
-        self.env.assertEqual(len(res), 2)
+        assert len(res) == 2
 
         s = res[0][0]
         v = res[0][1]
         d = res[0][2]
-        self.env.assertEqual(s, "C")
-        self.env.assertEqual(v, 1)
-        self.env.assertEqual(d, "D")
+        assert s == "C"
+        assert v == 1
+        assert d == "D"
 
         s = res[1][0]
         v = res[1][1]
         d = res[1][2]
-        self.env.assertEqual(s, "A")
-        self.env.assertEqual(v, 2)
-        self.env.assertEqual(d, "B")
+        assert s == "A"
+        assert v == 2
+        assert d == "B"
 
     def test04_named_path_in_create(self):
         """
@@ -111,32 +112,32 @@ class testCreateClause():
         # Test 1: Single-node named path
         q = "CREATE p=(n:Person {name: 'Alice'}) RETURN p"
         res = self.g.query(q).result_set
-        self.env.assertEqual(len(res), 1)
+        assert len(res) == 1
         path = res[0][0]
-        self.env.assertEqual(len(path.nodes()), 1)
-        self.env.assertEqual(len(path.edges()), 0)
-        self.env.assertEqual(path.first_node().properties["name"], "Alice")
+        assert len(path.nodes()) == 1
+        assert len(path.edges()) == 0
+        assert path.first_node().properties["name"] == "Alice"
 
         # Test 2: Multi-node relationship named path
         q = "CREATE p=(a:Person {name: 'Bob'})-[r:KNOWS {since: 2026}]->(b:Person {name: 'Charlie'}) RETURN p"
         res = self.g.query(q).result_set
-        self.env.assertEqual(len(res), 1)
+        assert len(res) == 1
         path = res[0][0]
-        self.env.assertEqual(len(path.nodes()), 2)
-        self.env.assertEqual(len(path.edges()), 1)
-        self.env.assertEqual(path.nodes()[0].properties["name"], "Bob")
-        self.env.assertEqual(path.nodes()[1].properties["name"], "Charlie")
-        self.env.assertEqual(path.edges()[0].relation, "KNOWS")
-        self.env.assertEqual(path.edges()[0].properties["since"], 2026)
+        assert len(path.nodes()) == 2
+        assert len(path.edges()) == 1
+        assert path.nodes()[0].properties["name"] == "Bob"
+        assert path.nodes()[1].properties["name"] == "Charlie"
+        assert path.edges()[0].relation == "KNOWS"
+        assert path.edges()[0].properties["since"] == 2026
 
         # Test 3: Path functions length() and nodes() on created path
         q = "CREATE p=(x:Item {id: 1})-[r:LINK]->(y:Item {id: 2}) RETURN length(p), nodes(p)"
         res = self.g.query(q).result_set
-        self.env.assertEqual(len(res), 1)
+        assert len(res) == 1
         path_len = res[0][0]
         path_nodes = res[0][1]
-        self.env.assertEqual(path_len, 1)
-        self.env.assertEqual(len(path_nodes), 2)
+        assert path_len == 1
+        assert len(path_nodes) == 2
 
 
 
@@ -172,7 +173,7 @@ class testCreateClause():
 
         # a, c, d, e — b was created and deleted inside the one query.
         res = g.query("MATCH (n) RETURN count(n)").result_set
-        self.env.assertEqual(res[0][0], 4)
+        assert res[0][0] == 4
 
         # b's id is *not* reused inside the same query, so the live ids skip it
         # and the two later nodes are allocated fresh. Reusing it would put that
@@ -181,7 +182,7 @@ class testCreateClause():
         # refuses the whole buffer as "already live".
         res = g.query("MATCH (n) RETURN id(n) ORDER BY id(n)").result_set
         ids = [row[0] for row in res]
-        self.env.assertEqual(ids, [0, 2, 3, 4])
+        assert ids == [0, 2, 3, 4]
 
     def test17_create_after_deleting_a_pending_node_with_an_edge(self):
         # The same, with an unrelated edge in the pattern, so the relationship
@@ -190,13 +191,13 @@ class testCreateClause():
         g.query("CREATE (a), (b), (c)-[:R]->(z) DELETE b CREATE (d), (e)")
 
         res = g.query("MATCH (n) RETURN count(n)").result_set
-        self.env.assertEqual(res[0][0], 5)
+        assert res[0][0] == 5
 
         res = g.query("MATCH (n) RETURN id(n) ORDER BY id(n)").result_set
-        self.env.assertEqual([row[0] for row in res], [0, 2, 3, 4, 5])
+        assert [row[0] for row in res] == [0, 2, 3, 4, 5]
 
         res = g.query("MATCH ()-[r]->() RETURN id(r) ORDER BY id(r)").result_set
-        self.env.assertEqual([row[0] for row in res], [0])
+        assert [row[0] for row in res] == [0]
 
     def test18_create_after_deleting_a_pending_node_with_a_pending_edge(self):
         # Deleting a pending node cascades to the edges it holds, so this hands
@@ -213,19 +214,19 @@ class testCreateClause():
         # b, c, d, x, y — a was created and deleted inside the one query, and
         # its id is left in the bin rather than reused.
         res = g.query("MATCH (n) RETURN id(n) ORDER BY id(n)").result_set
-        self.env.assertEqual([row[0] for row in res], [1, 2, 3, 4, 5])
+        assert [row[0] for row in res] == [1, 2, 3, 4, 5]
 
         # Two edges survive: (c)->(d) and (x)->(y), on two distinct ids. Before
         # the fix both came back as id 1.
         res = g.query("MATCH ()-[r]->() RETURN id(r) ORDER BY id(r)").result_set
-        self.env.assertEqual([row[0] for row in res], [1, 2])
+        assert [row[0] for row in res] == [1, 2]
 
         # And they really are two edges, between the endpoints asked for.
         res = g.query(
                 "MATCH (s)-[r]->(t) RETURN id(s), id(r), id(t) ORDER BY id(r)"
         ).result_set
-        self.env.assertEqual(len(res), 2)
-        self.env.assertEqual(len(set(row[1] for row in res)), 2)
+        assert len(res) == 2
+        assert len(set(row[1] for row in res)) == 2
 
     def test19_id_pool_never_reissues_a_live_id(self):
         # The property behind the three cases above, over sequences nobody
@@ -274,16 +275,12 @@ class testCreateClause():
                 trace = "\n  ".join(history)
                 nodes = [r[0] for r in
                          g.query("MATCH (n) RETURN id(n)").result_set]
-                self.env.assertEqual(
-                        len(nodes), len(set(nodes)),
-                        message=f"trial {trial}: two live nodes share an id\n"
+                assert len(nodes) == len(set(nodes)), (f"trial {trial}: two live nodes share an id\n"
                                 f"  ids: {sorted(nodes)}\n  {trace}")
 
                 edges = [r[0] for r in
                          g.query("MATCH ()-[e]->() RETURN id(e)").result_set]
-                self.env.assertEqual(
-                        len(edges), len(set(edges)),
-                        message=f"trial {trial}: two live edges share an id\n"
+                assert len(edges) == len(set(edges)), (f"trial {trial}: two live edges share an id\n"
                                 f"  ids: {sorted(edges)}\n  {trace}")
 
                 # A fused id leaves the graph wrong for every later step, which
@@ -298,8 +295,8 @@ class testCreateClause():
         # constraint: every matched node must still produce a row.
         self.g.query("CREATE (:A {v:1})-[:R]->(:B {v:0}), (:B {v:5})")
         res = self.g.query("MATCH (a) CREATE (a:Z)-[:T]->(:C) RETURN count(*)")
-        self.env.assertEqual(res.result_set, [[3]])
-        self.env.assertEqual(res.relationships_created, 3)
+        assert res.result_set == [[3]]
+        assert res.relationships_created == 3
 
     def test21_create_labels_do_not_constrain_an_optional_match(self):
         # An OPTIONAL MATCH alias is already in scope: a label written on it
@@ -308,6 +305,6 @@ class testCreateClause():
         self.g.query("CREATE (:B)")
         q = "OPTIONAL MATCH (b) CREATE (b:Z)-[:T]->()"
         plan = self.g.explain(q)
-        self.env.assertNotIn("Node By Label Scan", str(plan))
+        assert "Node By Label Scan" not in str(plan)
         res = self.g.query(q)
-        self.env.assertGreaterEqual(res.relationships_created, 1)
+        assert res.relationships_created >= 1

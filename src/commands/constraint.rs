@@ -1,12 +1,16 @@
 use crate::dispatch::must_run_inline;
 use crate::query_session::{QuerySession, WriteAbort, WriteFacts};
+use crate::redis_type::log_text;
 use crate::{
     config::CONFIGURATION_CACHE_SIZE,
     graph_core::{
         BlockedClient, CtxSink, ThreadedGraph, c_graph_key, c_graph_name, ffi, register_graph,
+        registered_location, select_db,
     },
+    graph_registry::KeyName,
     redis_type::{GRAPH_TYPE, key_holds_graph, wrong_type_compat},
 };
+use arcstr::ArcStr;
 use graph::effects::EffectsBuffer;
 use graph::effects::announce::{AnnouncedConstraint, SchemaBaseline};
 use graph::entity_type::EntityType;
@@ -70,8 +74,8 @@ fn is_valid_identifier(name: &str) -> bool {
 fn register_constraint_schema(
     g: &mut graph::graph::graph::Graph,
     entity_type: EntityType,
-    label: &Arc<String>,
-    properties: &[Arc<String>],
+    label: &ArcStr,
+    properties: &[ArcStr],
 ) {
     match entity_type {
         EntityType::Node => {
@@ -90,8 +94,8 @@ fn find_status(
     g: &graph::graph::graph::Graph,
     ct: ConstraintType,
     entity_type: EntityType,
-    label: &Arc<String>,
-    properties: &[Arc<String>],
+    label: &ArcStr,
+    properties: &[ArcStr],
 ) -> Option<ConstraintStatus> {
     g.constraints()
         .iter()
@@ -149,8 +153,8 @@ fn find_status(
 pub struct Settling {
     pub ct: ConstraintType,
     pub entity_type: EntityType,
-    pub label: Arc<String>,
-    pub properties: Vec<Arc<String>>,
+    pub label: ArcStr,
+    pub properties: Vec<ArcStr>,
 }
 
 /// How long a settling thread will keep trying before it gives up.
@@ -181,12 +185,8 @@ pub fn settle_constraint(
     key: &[u8],
     was_replicated: bool,
 ) {
-    // Bytes, because this is what the announcement is addressed to. A Redis key
-    // is binary and need not be UTF-8 — `test_binary_key_name_scan_skip` keeps a
-    // graph under `\xc3\x28` — so rendering it through a `String` first and
-    // replicating `as_bytes()` of that would announce the settled constraint
-    // under a key holding U+FFFD instead, which is a key nothing else addresses.
-    // Rendered lossily below for the log lines, where it is only being read.
+    // For the log lines only: the announcement goes to the key that holds the graph by
+    // then, see `attempt_settle`.
     let key_display = String::from_utf8_lossy(key);
     // A detached thread-safe context, made once for this thread and freed at the
     // end — the same shape as `telemetry`'s flusher, which is the other
@@ -217,10 +217,16 @@ pub fn settle_constraint(
             // `attempt_settle` has dropped its session, and with it the GIL and
             // the write lock — so sleeping is safe. A pause or failover ends, and
             // a stale version is rebuilt on top of the commit that overtook it.
-            Err(reason @ (WriteAbort::ReplicaTrafficPaused | WriteAbort::Stale)) => {
+            // (`NeedsWriteLock` is a concurrent writer's, which this never is; were it
+            // one, running again would take the lock.)
+            Err(
+                reason @ (WriteAbort::ReplicaTrafficPaused
+                | WriteAbort::Stale
+                | WriteAbort::NeedsWriteLock),
+            ) => {
                 if Instant::now() >= deadline {
                     for c in announce {
-                        log_warning(format!(
+                        log_warning(log_text(&format!(
                             "constraint on {:?} {} ({}) is stuck UNDER CONSTRUCTION: writes were \
                              refused for {}s across {attempts} attempts, so validation could not \
                              publish its result. It is not being enforced. Recover with \
@@ -229,11 +235,11 @@ pub fn settle_constraint(
                             c.label,
                             c.properties
                                 .iter()
-                                .map(|p| p.as_str())
+                                .map(arcstr::ArcStr::as_str)
                                 .collect::<Vec<_>>()
                                 .join(", "),
                             RETRY_BUDGET.as_secs(),
-                        ));
+                        )));
                     }
                     break;
                 }
@@ -244,11 +250,11 @@ pub fn settle_constraint(
                 // which is what lets a test assert it was exercised rather
                 // than pass because the window was never hit.
                 if attempts == 1 {
-                    log_notice(format!(
+                    log_notice(log_text(&format!(
                         "constraint announcement on graph '{key_display}' is deferred ({reason}); \
                          retrying for up to {}s",
                         RETRY_BUDGET.as_secs(),
-                    ));
+                    )));
                 }
                 std::thread::sleep(BACKOFF);
             }
@@ -262,10 +268,10 @@ pub fn settle_constraint(
             // Logged loudly because the constraint is left unenforced and the id
             // space it was refused over is an engine fault, not a user error.
             Err(WriteAbort::Invalid(e)) => {
-                log_warning(format!(
+                log_warning(log_text(&format!(
                     "constraint announcement on graph '{key_display}' was refused: {e}. \
                      The constraint is not being enforced."
-                ));
+                )));
                 break;
             }
         }
@@ -309,7 +315,20 @@ fn attempt_settle(
     // Escalation takes the global lock before the write lock (#726) and keeps the
     // commit Arc-swap under it, so it cannot race a BGSAVE fork (#452) — the same
     // shape as bulk_insert's Phase 2.
-    session.upgrade_to_write(None)?;
+    session.upgrade_to_write(None, true)?;
+    // Announce into the graph's own database, under the key it is at now. This
+    // context is detached, so it starts out in database 0, and a replicated command
+    // applies to the database its context has selected: a graph anywhere else had
+    // its settled status sent to the same key name in database 0 (#2782). Read
+    // here, with the GIL held from `upgrade_to_write`, so a `MOVE`, `SWAPDB` or
+    // `RENAME` cannot move it in between. `None` when no key holds the graph any
+    // more: the settle is then not announced, so no effect reaches a key that does
+    // not hold this graph. The context is this thread's own, and every attempt
+    // selects before it announces, so the database is not put back.
+    let announce_key = registered_location(graph).and_then(|(db, name)| {
+        let selected = unsafe { select_db(ctx.ctx, db) };
+        (selected && key_holds_graph(ctx, name.as_bytes(), graph)).then_some(name)
+    });
     // A refusal from `commit` comes back as the `WriteAbort` it maps to, not
     // flattened: the retry loop treats a stale version (retry) and an invalid
     // one (permanent) as opposites. Answering one bool for refusals once made
@@ -354,14 +373,23 @@ fn attempt_settle(
                     },
                     &SchemaBaseline::of(&g),
                 ) {
-                    Ok(()) => buf.replicate(&CtxSink(ctx), key),
+                    Ok(()) => match &announce_key {
+                        Some(key) => buf.replicate(&CtxSink(ctx), key.as_bytes()),
+                        // The settled status stays local: say so, as for a failed build.
+                        None => log_warning(log_text(&format!(
+                            "constraint on {:?} {} settled locally, but no key holds graph \
+                             '{key_display}' any more; the settled status is not announced \
+                             to replicas.",
+                            c.entity_type, c.label,
+                        ))),
+                    },
                     // Swallowing this left the replica's constraint UNDER
                     // CONSTRUCTION permanently: the master has settled it, the
                     // announcement that would carry that never went out, and
                     // nothing can re-drive it because `GRAPH.CONSTRAINT CREATE`
                     // answers "already exists". Silent, and only visible as a
                     // replica that enforces a constraint the master does not.
-                    Err(e) => log_warning(format!(
+                    Err(e) => log_warning(log_text(&format!(
                         "constraint on {:?} {} ({}) settled locally but could not be \
                          announced ({e}); replicas will keep reporting it UNDER \
                          CONSTRUCTION. Recover with GRAPH.CONSTRAINT DROP on graph \
@@ -370,10 +398,10 @@ fn attempt_settle(
                         c.label,
                         c.properties
                             .iter()
-                            .map(|p| p.as_str())
+                            .map(arcstr::ArcStr::as_str)
                             .collect::<Vec<_>>()
                             .join(", "),
-                    )),
+                    ))),
                 }
             }
             Ok(())
@@ -432,7 +460,7 @@ pub fn graph_constraint(
             "Label name {label_str} is invalid"
         )));
     }
-    let label = Arc::new(label_str.to_string());
+    let label = ArcStr::from(label_str);
 
     // PROPERTIES keyword
     let props_kw = args.next_str()?;
@@ -460,7 +488,7 @@ pub fn graph_constraint(
                 "Property name {prop_str} is invalid"
             )));
         }
-        let prop = Arc::new(prop_str.to_string());
+        let prop = ArcStr::from(prop_str);
         if properties.contains(&prop) {
             return Err(ValkeyError::String(
                 "Properties cannot contain duplicates".into(),
@@ -500,7 +528,7 @@ pub fn graph_constraint(
         create_key
             .set_value(&GRAPH_TYPE, g.clone())
             .map_err(wrong_type_compat)?;
-        register_graph(name, g.clone());
+        register_graph(ctx, KeyName::new(created_at.as_slice()), g.clone());
         (g, created_at.as_slice().to_vec())
     };
 
@@ -539,7 +567,7 @@ pub fn graph_constraint(
     // (#3763).
     //
     // That check asks the module's registry, which can still list the graph
-    // after a RENAME, an async FLUSHALL, MOVE or SWAPDB during the wait. The
+    // after a RENAME, MOVE or SWAPDB during the wait, at another key. The
     // command announces under the key it was sent to, so the worker also asks
     // the keyspace whether that key still holds the graph: an announcement for
     // a key that doesn't would create a graph there on a replica, or on an AOF
@@ -551,7 +579,7 @@ pub fn graph_constraint(
             let ctx = Context::new(ts_ctx);
             let result = {
                 let session = QuerySession::begin(&graph);
-                match session.upgrade_to_write(None) {
+                match session.upgrade_to_write(None, true) {
                     // Under the GIL `upgrade_to_write` took, which nothing that
                     // moves or drops the key can pass until this command has
                     // committed and announced.
@@ -590,8 +618,8 @@ struct ConstraintRequest {
     is_create: bool,
     ct: ConstraintType,
     entity_type: EntityType,
-    label: Arc<String>,
-    properties: Vec<Arc<String>>,
+    label: ArcStr,
+    properties: Vec<ArcStr>,
 }
 
 /// Create or drop the constraint, commit, and announce it. The caller holds the
@@ -654,7 +682,7 @@ fn apply_constraint(
             if needs_background_validation {
                 std::thread::spawn({
                     let graph = graph.clone();
-                    let label = Arc::clone(label);
+                    let label = ArcStr::clone(label);
                     let properties = properties.clone();
                     let key = key.to_vec();
                     let was_replicated = is_replayed;
@@ -706,13 +734,13 @@ fn apply_constraint(
                     find_status(&mutated, ct, entity_type, label, properties).map(Some)
                 };
                 let Some(status) = status else {
-                    log_warning(format!(
+                    log_warning(log_text(&format!(
                         "constraint CREATE on {entity_type:?} '{label}' was applied but its \
                          status could not be read back, so it was not announced; it will not \
                          reach replicas or the AOF. Recover with GRAPH.CONSTRAINT DROP on \
                          graph '{}' followed by CREATE.",
                         String::from_utf8_lossy(key),
-                    ));
+                    )));
                     return if is_create {
                         Ok(ValkeyValue::SimpleStringStatic("PENDING"))
                     } else {
@@ -742,11 +770,11 @@ fn apply_constraint(
                     // AOF. Same shape as `graph_core`'s "modified but produced
                     // no effects payload", and loud for the same reason: it is
                     // divergence that nothing else will report.
-                    Err(e) => log_warning(format!(
+                    Err(e) => log_warning(log_text(&format!(
                         "constraint {} on {entity_type:?} '{label}' was applied but could \
                          not be announced ({e}); it will not reach replicas or the AOF",
                         if is_create { "CREATE" } else { "DROP" },
-                    )),
+                    ))),
                 }
             }
             if is_create {

@@ -241,6 +241,7 @@ theorem firstDiff_self (v : List F) (h : v.any fc.isNan = false) : firstDiff fc 
 theorem compare_self_eq {α} [Ord α] [Std.ReflCmp (compare : α → α → Ordering)] (a : α) :
     compare a a = .eq := Std.ReflCmp.compare_self
 
+-- RUST graph/src/runtime/value.rs `Value::may_fail_self_match` [PROVEN] mayFail_sound
 /-- **Soundness of the pre-filter.** If `may_fail_self_match(v)` is false, the
 self-comparison is conclusive-equal, hence `is_never_equal(v) = false` is correct. -/
 theorem mayFail_sound : ∀ (n : Nat) (v : V F), sizeOf v < n → mayFail fc v = false →
@@ -313,6 +314,7 @@ theorem mayFail_sound : ∀ (n : Nat) (v : V F), sizeOf v < n → mayFail fc v =
     | null => simp [mayFail] at hm
     | point la lo => simp [mayFail] at hm
 
+-- RUST graph/src/runtime/value.rs `Value::is_never_equal` [PROVEN] isNeverEqual_iff
 theorem isNeverEqual_iff (v : V F) :
     isNeverEqual fc v = true ↔ cmpV fc v v ≠ (.eq, .none) := by
   unfold isNeverEqual

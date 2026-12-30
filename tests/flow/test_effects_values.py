@@ -28,8 +28,9 @@ class testEffects_01_NullIsRemove(_EffectsBase):
 
     GRAPH_ID = "effects_null"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def test01_node_property_set_to_null(self):
         self.query_and_sync("CREATE (:N {id: 1, x: 'gone', y: 'kept'})")
@@ -37,7 +38,7 @@ class testEffects_01_NullIsRemove(_EffectsBase):
         self.assert_agree("MATCH (n:N) RETURN count(n.x)", [[1]])
 
         res = self.query_and_sync("MATCH (n:N) SET n.x = NULL")
-        self.env.assertEqual(res.properties_removed, 1)
+        assert res.properties_removed == 1
 
         # count(expr) skips nulls, so a value surviving on either side is a 1
         self.assert_agree("MATCH (n:N) RETURN count(n.x)", [[0]])
@@ -48,8 +49,8 @@ class testEffects_01_NullIsRemove(_EffectsBase):
         # keys() enumerates registered attributes in a deterministic order, so
         # the two sides' whole property shape is comparable
         m, r = self.probe("MATCH (n:N) RETURN keys(n)")
-        self.env.assertEqual(m, [[['id', 'y']]])
-        self.env.assertEqual(r, m)
+        assert m == [[['id', 'y']]]
+        assert r == m
 
         self.assert_graph_eq()
 
@@ -58,7 +59,7 @@ class testEffects_01_NullIsRemove(_EffectsBase):
         self.assert_agree("MATCH ()-[e:R]->() RETURN count(e.x)", [[1]])
 
         res = self.query_and_sync("MATCH ()-[e:R]->() SET e.x = NULL")
-        self.env.assertEqual(res.properties_removed, 1)
+        assert res.properties_removed == 1
 
         self.assert_agree("MATCH ()-[e:R]->() RETURN count(e.x)", [[0]])
         self.assert_agree("MATCH ()-[e:R]->() RETURN 'x' IN keys(e)", [[False]])
@@ -74,8 +75,8 @@ class testEffects_01_NullIsRemove(_EffectsBase):
         res = self.query_and_sync("MATCH (n:M) SET n.a = 10, n.b = NULL, n.c = 30")
         # `a` and `c` are overwrites, which FalkorDB accounts for as a removal
         # plus a set; `b` is the only pure removal. So two sets, three removals.
-        self.env.assertEqual(res.properties_set, 2)
-        self.env.assertEqual(res.properties_removed, 3)
+        assert res.properties_set == 2
+        assert res.properties_removed == 3
 
         self.assert_agree("MATCH (n:M) RETURN n.a, n.c, n.d", [[10, 30, 4]])
         self.assert_agree("MATCH (n:M) RETURN 'b' IN keys(n)", [[False]])
@@ -83,8 +84,8 @@ class testEffects_01_NullIsRemove(_EffectsBase):
 
         # ... and the same via map addition, which reaches the same record
         res = self.query_and_sync("MATCH (n:M) SET n += {a: NULL, e: 5}")
-        self.env.assertEqual(res.properties_set, 1)
-        self.env.assertEqual(res.properties_removed, 1)
+        assert res.properties_set == 1
+        assert res.properties_removed == 1
         self.assert_agree("MATCH (n:M) RETURN n.c, n.d, n.e", [[30, 4, 5]])
         self.assert_agree("MATCH (n:M) RETURN 'a' IN keys(n)", [[False]])
 
@@ -96,17 +97,17 @@ class testEffects_01_NullIsRemove(_EffectsBase):
         self.query_and_sync("CREATE ()-[:WR {a: 1, b: 2}]->()")
 
         res = self.query_and_sync("MATCH (n:W) SET n = {a: NULL, b: NULL, c: NULL}")
-        self.env.assertEqual(res.properties_removed, 3)
+        assert res.properties_removed == 3
         self.assert_agree("MATCH (n:W) RETURN keys(n)", [[[]]])
 
         res = self.query_and_sync("MATCH ()-[e:WR]->() SET e = {a: NULL, b: NULL}")
-        self.env.assertEqual(res.properties_removed, 2)
+        assert res.properties_removed == 2
         self.assert_agree("MATCH ()-[e:WR]->() RETURN keys(e)", [[[]]])
 
         # the empty-map form of the same thing
         self.query_and_sync("MATCH (n:W) SET n.z = 1")
         res = self.query_and_sync("MATCH (n:W) SET n = {}")
-        self.env.assertEqual(res.properties_removed, 1)
+        assert res.properties_removed == 1
         self.assert_agree("MATCH (n:W) RETURN keys(n)", [[[]]])
 
         self.assert_graph_eq()
@@ -118,7 +119,7 @@ class testEffects_01_NullIsRemove(_EffectsBase):
         res = self.master_graph.query("MATCH (n:Param) SET n.v = $new",
                                       {'new': None})
         self.wait_for_replica_offset()
-        self.env.assertEqual(res.properties_removed, 1)
+        assert res.properties_removed == 1
 
         self.assert_agree("MATCH (n:Param) RETURN count(n.v)", [[0]])
         self.assert_agree("MATCH (n:Param) RETURN 'v' IN keys(n)", [[False]])
@@ -139,8 +140,8 @@ class testEffects_01_NullIsRemove(_EffectsBase):
             "MATCH (p:P) SET p.x = CASE WHEN p.id % 2 = 0 THEN NULL ELSE 'v2' END")
         # 500 nulls are pure removals; the 500 overwrites are each accounted
         # for as a removal plus a set.
-        self.env.assertEqual(res.properties_removed, 1000)
-        self.env.assertEqual(res.properties_set, 500)
+        assert res.properties_removed == 1000
+        assert res.properties_set == 500
 
         self.assert_agree("MATCH (p:P) RETURN count(p)", [[1000]])
         self.assert_agree("MATCH (p:P) RETURN count(p.x)", [[500]])
@@ -161,7 +162,7 @@ class testEffects_01_NullIsRemove(_EffectsBase):
         self.query_and_sync(
             "UNWIND range(1, 500) AS i CREATE (:Q {id: i, x: i, y: i})")
         res = self.query_and_sync("MATCH (q:Q) SET q.x = NULL, q.y = NULL")
-        self.env.assertEqual(res.properties_removed, 1000)
+        assert res.properties_removed == 1000
 
         self.assert_agree("MATCH (q:Q) RETURN count(q), count(q.x), count(q.y)",
                           [[500, 0, 0]])
@@ -180,12 +181,13 @@ class testEffects_02_ValueTypes(_EffectsBase):
 
     GRAPH_ID = "effects_value_types"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT')
         # Discard anything setup put on the wire so the first test's window
         # starts empty and `assert_effect_emitted` counts only what it wrote.
-        self.monitor_mark()
+        cls.monitor_mark()
 
     def test01_empty_vector(self):
         # test creation of an empty vector
@@ -195,8 +197,8 @@ class testEffects_02_ValueTypes(_EffectsBase):
 
         q = "CREATE ({v:vecf32([])})"
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.nodes_created, 1)
-        self.env.assertEqual(res.properties_set, 1)
+        assert res.nodes_created == 1
+        assert res.properties_set == 1
 
         self.assert_effect_emitted()
 
@@ -263,8 +265,8 @@ class testEffects_02_ValueTypes(_EffectsBase):
                               })""")
         self.assert_effect_emitted()
         m, r = self.probe("MATCH (n:TEdge) RETURN n.d, n.t, n.dt, n.ts")
-        self.env.assertEqual(len(m), 1)
-        self.env.assertEqual(len(m[0]), 4)
-        self.env.assertEqual(r, m)
+        assert len(m) == 1
+        assert len(m[0]) == 4
+        assert r == m
 
         self.assert_graph_eq()

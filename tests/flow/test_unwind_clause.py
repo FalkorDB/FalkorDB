@@ -1,91 +1,99 @@
 from common import *
+from hypothesis import given, strategies as st
 import re
 
 GRAPH_ID = "unwind"
 
 class testUnwindClause():
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
+
+        # the checked tests write, so they get a graph of their own
+        cls.checked_graph = cls.db.select_graph("unwind_range")
+
+    def setup_method(self):
+        delete_graph(self.db, self.checked_graph)
  
     def test01_unwind_null(self):
         query = """UNWIND null AS x RETURN x"""
         actual_result = self.graph.query(query)
         expected = []
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
     def test02_unwind_input_types(self):
         # map list input
         query = """UNWIND ([{x:3, y:5}]) AS q RETURN q"""
         actual_result = self.graph.query(query)
         expected = [[{'x':3, 'y':5}]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # map input
         query = """UNWIND ({x:3, y:5}) AS q RETURN q"""
         actual_result = self.graph.query(query)
         expected = [[{'x': 3, 'y': 5}]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # map containing a key with the value NULL
         query = """UNWIND ({x:null}) AS q RETURN q"""
         actual_result = self.graph.query(query)
         expected = [[{'x': None}]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # integer input
         query = """UNWIND 5 AS q RETURN q"""
         actual_result = self.graph.query(query)
         expected = [[5]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # string input
         query = """UNWIND 'abc' AS q RETURN q"""
         actual_result = self.graph.query(query)
         expected = [['abc']]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # floating-point input
         query = """UNWIND 7.5 AS q RETURN q"""
         actual_result = self.graph.query(query)
         expected = [[7.5]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # nested list
         query = """WITH [[1, 2], [3, 4], 5] AS nested UNWIND nested AS x RETURN x"""
         actual_result = self.graph.query(query)
         expected = [[[1, 2]], [[3, 4]], [5]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # nested list double unwind
         query = """WITH [[1, 2], [3, 4], 5] AS nested UNWIND nested AS x UNWIND x AS y RETURN y"""
         actual_result = self.graph.query(query)
         expected = [[1], [2], [3], [4], [5]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # empty list
         query = """UNWIND [] AS x RETURN x"""
         actual_result = self.graph.query(query)
         expected = []
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # list with null at the last position
         query = """UNWIND [1, 2, null] AS x RETURN x"""
         actual_result = self.graph.query(query)
         expected = [[1], [2], [None]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # list with null before the last position
         query = """UNWIND [1, null, 2] AS x RETURN x"""
         actual_result = self.graph.query(query)
         expected = [[1], [None], [2]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # list with null at first position
         query = """UNWIND [null, 1, 2] AS x RETURN x"""
         actual_result = self.graph.query(query)
         expected = [[None], [1], [2]]
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
     def test03_unwind_heap_allocated_value(self):
         # make sure access to unwinded heap allocated values is safe
@@ -98,9 +106,9 @@ class testUnwindClause():
                    RETURN n.v
                    ORDER BY n.v"""
         res = self.graph.query(query)
-        self.env.assertEqual(res.nodes_created, 3)
+        assert res.nodes_created == 3
         expected_result = [[['1','2']], [['2','3']], [['3','4']]]
-        self.env.assertEqual(res.result_set, expected_result)
+        assert res.result_set == expected_result
 
     def test04_unwind_set(self):
         # delete property
@@ -108,7 +116,7 @@ class testUnwindClause():
         actual_result = self.graph.query(query)
         query = """UNWIND ({x:null}) AS q MATCH (n:N) SET n.x= q.x RETURN n"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.properties_removed, 1)
+        assert actual_result.properties_removed == 1
 
     def test05_overwrite_var(self):
         queries = ["UNWIND [0, 1] AS i UNWIND [2, 3] AS i RETURN i",
@@ -118,18 +126,18 @@ class testUnwindClause():
             try:
                 self.graph.query(q)
                 # should not reach this point
-                self.env.assertTrue(False)
+                assert False
             except Exception as e:
-                self.env.assertContains("Variable `i` already declared", str(e))
+                assert "Variable `i` already declared" in str(e)
 
     def test06_access_undefined_var(self):
         query = "UNWIND [0, i, 1] AS i RETURN i"
         try:
             self.graph.query(query)
             # should not reach this point
-            self.env.assertTrue(False)
+            assert False
         except Exception as e:
-            self.env.assertTrue("'i' not defined" in str(e))
+            assert "'i' not defined" in str(e)
 
     def test07_nested_unwind(self):
         # n0 is a heap allocated array
@@ -141,6 +149,45 @@ class testUnwindClause():
                    MERGE ({n3:0})"""
         
         result = self.graph.query(query)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(result.properties_set, 1)
+        assert result.nodes_created == 1
+        assert result.properties_set == 1
 
+    # UNWIND over range() and literal lists, checked against Python's range. Every query goes through common.query, which also runs it on GRAPH.RO_QUERY and GRAPH.RECORD.
+    @given(st.integers(-100, 100), st.integers(-100, 100))
+    def test_unwind(self, f, t):
+        res = query(self.checked_graph, f"UNWIND range({f}, {t}) AS x RETURN x")
+        assert res.result_set == [[i] for i in range(f, t + 1)]
+
+        res = query(self.checked_graph, f"UNWIND {list(range(f, t + 1))} AS x RETURN x")
+        assert res.result_set == [[i] for i in range(f, t + 1)]
+
+    @given(st.integers(-100, 100), st.integers(-100, 100), st.integers(-100, 100))
+    def test_unwind_range_step(self, f, t, s):
+        if s == 0:
+            query_exception(self.checked_graph, 
+                f"UNWIND range({f}, {t}, {s}) AS x RETURN x",
+                "ArgumentError: step argument to range() can't be 0",
+            )
+            return
+        res = query(self.checked_graph, f"UNWIND range({f}, {t}, {s}) AS x RETURN x")
+        if s > 0:
+            if f == t:
+                assert res.result_set == [[f]]
+            else:
+                assert res.result_set == [[i] for i in range(f, t + 1, s)]
+        else:
+            assert res.result_set == [[i] for i in range(f, t - 1, s)]
+
+    @given(
+        st.integers(-10, 10),
+        st.integers(-10, 10),
+        st.integers(-10, 10),
+        st.integers(-10, 10),
+    )
+    def test_nested_unwind_range(self, f1, t1, f2, t2):
+        res = query(self.checked_graph, 
+            f"UNWIND range({f1}, {t1}) AS x UNWIND range({f2}, {t2}) AS y RETURN x, y"
+        )
+        assert res.result_set == [
+            [i, j] for i in range(f1, t1 + 1) for j in range(f2, t2 + 1)
+        ]

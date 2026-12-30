@@ -1,5 +1,6 @@
 import FalkorValueMath.Int64
 import FalkorCore.Value
+import FalkorCore.Nesting
 /-!
 # `Value` and its arithmetic (`graph/src/runtime/value.rs`)
 
@@ -74,13 +75,18 @@ which kept the date part and could fail. -/
 def timeAddDur (t dur : Int) : Int := (t % 86400 + dur % 86400) % 86400
 def timeSubDur (t dur : Int) : Int := (t % 86400 - dur % 86400) % 86400
 
-/-- `Value::add_slow` (value.rs), arms in source order. -/
+/-- `Value::add_slow` (value.rs), arms in source order. Appending or prepending one value
+runs `check_nesting([&v])` first (#4471), `Nest.fits [v]` (`FalkorCore.Nest.checkNesting_eq_fits`). -/
 def addSlow (o : FOps F) (t : TOps) : V F → V F → Except String (V F)
   | .null, _ => .ok .null
   | _, .null => .ok .null
   | .list a, .list b => .ok (.list (a ++ b))
-  | .list l, rhs => .ok (.list (l ++ [rhs]))
-  | lhs, .list l => .ok (.list (lhs :: l))
+  | .list l, rhs => match Nest.fits [rhs] with
+    | .ok () => .ok (.list (l ++ [rhs]))
+    | .error e => .error e
+  | lhs, .list l => match Nest.fits [lhs] with
+    | .ok () => .ok (.list (lhs :: l))
+    | .error e => .error e
   | .map a, .map b => .ok (.map (omExtend a b))
   | .str a, .str b => .ok (.str (a ++ b))
   | .str s, .int i => .ok (.str (s ++ toString i))
@@ -229,15 +235,33 @@ theorem add_mixed (a : F) (b : Int) :
 theorem add_list_list (a b : List (V F)) : add o t (.list a) (.list b) = .ok (.list (a ++ b)) := by
   rfl
 
-/-- Appending a non-null, non-list value. -/
+/-- Appending a non-null, non-list value: appended when the list built fits the cap
+(`check_nesting`, #4471), else the nesting error. -/
 theorem add_list_scalar (l : List (V F)) (x : V F) (hn : x ≠ .null) (hl : ∀ m, x ≠ .list m) :
-    add o t (.list l) x = .ok (.list (l ++ [x])) := by
+    add o t (.list l) x = match Nest.fits [x] with
+      | .ok () => .ok (.list (l ++ [x]))
+      | .error e => .error e := by
   cases x <;> first | rfl | (exact absurd rfl hn) | (exact absurd rfl (hl _))
 
-/-- Prepending a non-null, non-list value. -/
+/-- Prepending a non-null, non-list value: likewise. -/
 theorem add_scalar_list (l : List (V F)) (x : V F) (hn : x ≠ .null) (hl : ∀ m, x ≠ .list m) :
-    add o t x (.list l) = .ok (.list (x :: l)) := by
+    add o t x (.list l) = match Nest.fits [x] with
+      | .ok () => .ok (.list (x :: l))
+      | .error e => .error e := by
   cases x <;> first | rfl | (exact absurd rfl hn) | (exact absurd rfl (hl _))
+
+/-- A value that is not a map (nor null nor a list) always fits: appended / prepended as before. -/
+theorem add_list_scalar_ok (l : List (V F)) (x : V F) (hn : x ≠ .null) (hl : ∀ m, x ≠ .list m)
+    (hm : ∀ m, x ≠ .map m) :
+    add o t (.list l) x = .ok (.list (l ++ [x])) ∧ add o t x (.list l) = .ok (.list (x :: l)) := by
+  have hf : Nest.fits [x] = .ok () := by
+    rw [Nest.fits_ok_iff]
+    intro c hc
+    simp only [List.mem_singleton] at hc; subst hc
+    cases c <;> first | (exact absurd rfl (hl _)) | (exact absurd rfl (hm _)) |
+      simp [Nest.height, Nest.MAX_VALUE_NESTING]
+  rw [add_list_scalar o t l x hn hl, add_scalar_list o t l x hn hl, hf]
+  exact ⟨rfl, rfl⟩
 
 /-- `[1] + null = null` — null wins over list append (C agrees, live). -/
 theorem add_list_null (l : List (V F)) : add o t (.list l) .null = .ok .null := rfl
@@ -338,11 +362,15 @@ theorem add_str_map (a : String) (m : List (String × V F)) :
 
 /-- `'a' + date(...)` is a type error in Rust; C concatenates (`"a2020-01-01"`, live). -/
 theorem add_str_date (a : String) (d : Int) :
-    add o t (.str a) (.date d) = .error "Unexpected types for add operator (String, Date)" := rfl
+    add o t (.str a) (.date d) = .error "Unexpected types for add operator (String, Date)" := by
+  simp only [add]
+  rfl
 
 /-- `true + 1` is a type error in Rust; C returns the Float 2 (live). -/
 theorem add_bool_int (b : Bool) (i : Int) :
-    add o t (.bool b) (.int i) = .error "Unexpected types for add operator (Boolean, Integer)" := rfl
+    add o t (.bool b) (.int i) = .error "Unexpected types for add operator (Boolean, Integer)" := by
+  simp only [add]
+  rfl
 
 /-! ## Temporal: `+ Duration` is symmetric, `Duration - temporal` rejected -/
 

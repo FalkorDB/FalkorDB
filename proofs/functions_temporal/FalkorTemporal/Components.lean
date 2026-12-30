@@ -43,6 +43,7 @@ def dayOfQuarter (t : Int) : Int :=
   dayOf t - daysFromCivil (yearOf t) ((quarterOf t - 1) * 3 + 1) 1 + 1
 def weekDayIso (t : Int) : Int := let w := K.dowSun (dayOf t); if w = 0 then 7 else w
 
+-- RUST graph/src/runtime/value.rs `Value::get_datetime_component` [PROVEN] Components.getDatetimeComponent (ChronoDT structure): components_invalid, clock_ranges, calendar_ranges, fields_roundtrip, datetime_unknown
 /-- `get_datetime_component` (value.rs), the `if … else if` chain in source order. -/
 def getDatetimeComponent (t : Int) (c : String) : Except String (Option Int) :=
   if !K.valid t then .ok none else
@@ -63,6 +64,7 @@ def getDatetimeComponent (t : Int) (c : String) : Except String (Option Int) :=
   else if eqIC c "microsecond" || eqIC c "nanosecond" then .ok (some 0)
   else .error s!"unknown datetime component {c}"
 
+-- RUST graph/src/runtime/value.rs `Value::get_date_component` [PROVEN] Components.getDateComponent: components_invalid, calendar_ranges
 /-- `get_date_component` (value.rs). -/
 def getDateComponent (t : Int) (c : String) : Except String (Option Int) :=
   if !K.valid t then .ok none else
@@ -78,6 +80,7 @@ def getDateComponent (t : Int) (c : String) : Except String (Option Int) :=
   else if eqIC c "dayOfQuarter" || eqIC c "quarterDay" then .ok (some (dayOfQuarter t))
   else .error s!"unknown date component {c}"
 
+-- RUST graph/src/runtime/value.rs `Value::get_time_component` [PROVEN] Components.getTimeComponent: components_invalid, clock_ranges, time_component_cases
 /-- `get_time_component` (value.rs). -/
 def getTimeComponent (t : Int) (c : String) : Except String (Option Int) :=
   if !K.valid t then .ok none else
@@ -138,6 +141,7 @@ theorem datetime_unknown (t : Int) (h : K.valid t = true) :
 persisted timestamp has its real year) and `push_date`. They are total: no
 `<invalid timestamp>` branch. `format_time` still uses chrono. -/
 
+-- RUST graph/src/runtime/value.rs `push_date` [PROVEN] Components.pushDate: pushDate_eq, format_wide_years, formatDate_wide_distinct
 /-- `push_date` (value.rs): years `0..=9999` through `write_two_digits` (4 digits), any
 other year as `{sign}{:04}` of its magnitude, so no digit is lost and a negative year keeps
 its `-`. -/
@@ -146,11 +150,13 @@ def pushDate (y : Int) (m d : Nat) : String :=
     twoDigits (y.toNat / 100) ++ twoDigits (y.toNat % 100) ++ "-" ++ twoDigits m ++ "-" ++ twoDigits d
   else (if y < 0 then "-" else "") ++ pad 4 y.natAbs ++ "-" ++ pad 2 m ++ "-" ++ pad 2 d
 
+-- RUST graph/src/runtime/value.rs `Value::format_date` [PROVEN] Components.formatDate: formatDate_spec, pushDate_eq, format_extremes, format_wide_years, formatDate_wide_distinct (#2986/#2746 fixed)
 /-- `format_date` (value.rs). `/` is `div_euclid` on a positive divisor. -/
 def formatDate (t : Int) : String :=
   let (y, m, d) := civilFromDaysI (t / 86400)
   pushDate y m.toNat d.toNat
 
+-- RUST graph/src/runtime/value.rs `Value::format_datetime` [PROVEN] Components.formatDatetime: formatDatetime_spec, format_extremes (total, no chrono since #2986)
 /-- `format_datetime` (value.rs): the date, then `T` and `write_two_digits` of the
 hour, minute, second of `t.rem_euclid(86400)`. -/
 def formatDatetime (t : Int) : String :=
@@ -229,6 +235,7 @@ theorem format_wide_years :
 theorem formatDate_wide_distinct :
     pushDate 12345 1 1 ≠ pushDate 2345 1 1 ∧ pushDate (-5) 1 1 ≠ pushDate 5 1 1 := by decide +kernel
 
+-- RUST graph/src/runtime/value.rs `Value::format_time` [PROVEN] Components.formatTime: formatTime_length, format_invalid, pad2_length
 /-- `format_time` (value.rs), still chrono's validity test. -/
 def formatTime (t : Int) : String :=
   if K.valid t then pad 2 (hourOf t).toNat ++ ":" ++ pad 2 (minuteOf t).toNat ++ ":" ++

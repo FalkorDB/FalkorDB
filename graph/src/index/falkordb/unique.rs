@@ -4,14 +4,15 @@
 //! The check itself, comparing those candidates' keys with the members', is `unique_violated` in
 //! `runtime::pending`; this only says where to look.
 
-use std::{cell::RefCell, sync::Arc};
+use arcstr::ArcStr;
+use std::cell::RefCell;
 
 use itertools::Either;
 use rustc_hash::FxHashSet;
 
 use crate::{entity_type::EntityType, runtime::value::Value};
 
-use super::encode::KeyKind;
+use super::encode::{ColumnKey, KeyKind};
 use super::falkordb_index::{EqualCandidates, FalkorDbIndex};
 
 /// The native lookups for one member of a unique constraint: one per
@@ -23,8 +24,8 @@ use super::falkordb_index::{EqualCandidates, FalkorDbIndex};
 pub(crate) fn native_unique_query<'g>(
     index: &'g FalkorDbIndex,
     entity: EntityType,
-    label: &Arc<String>,
-    properties: &[Arc<String>],
+    label: &ArcStr,
+    properties: &[ArcStr],
     values: &[Value],
 ) -> Option<Vec<EqualCandidates<'g>>> {
     let lookups: Vec<_> = properties
@@ -43,7 +44,7 @@ pub(crate) fn native_unique_query<'g>(
 /// (a tenant): every member looks up only the tenant, and reading it once per
 /// member would make a bulk insert quadratic.
 #[derive(Default)]
-pub(crate) struct ReadOnce(RefCell<FxHashSet<Vec<(usize, KeyKind, u64)>>>);
+pub(crate) struct ReadOnce(RefCell<FxHashSet<Vec<(usize, KeyKind, ColumnKey)>>>);
 
 impl ReadOnce {
     /// The candidates of `lookups` ([`fewest_candidates`]), or none when an

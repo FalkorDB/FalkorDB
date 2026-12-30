@@ -1,0 +1,126 @@
+# Keep the compiled Rust dependencies in the Actions cache that pull requests and the
+# merge queue restore (rust-pr.yml, and _build-engine.yml through _ci-pipeline.yml).
+#
+# Every ref can restore a cache saved on the default branch, and nothing else can restore
+# one saved by a pull request or a queue entry. So `main` is the only ref that saves, and
+# the other runs only restore. rust-cache keeps dependencies, never this repository's
+# crates: an entry stays current until a Cargo file, the environment or the Rust version
+# changes, and a job here builds only when its entry is missing. A new entry starts from
+# the nearest older one, of which rust-cache drops the files older than a week.
+#
+# The daily run picks up what no push here shows: a toolchain image with a newer Rust, and
+# an entry GitHub evicted.
+#
+# The `coverage` entry of rust-pr.yml's coverage job is not here: rust-push.yml runs the
+# same job on `main` and saves it.
+#
+# Its own workflow rather than jobs in rust-push.yml: that workflow cancels its previous run
+# on every push to main, and a build cancelled before it saves leaves the entry missing.
+
+name: Rust deps cache
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/config.toml"
+      - ".github/workflows/rust-deps-cache.yml"
+      - ".github/workflows/_build-engine.yml"
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-deps-cache
+  cancel-in-progress: false
+
+# rust-cache hashes every CARGO*, RUST*, CC*, CXX*, CFLAGS* and CMAKE* variable into its key,
+# so this must stay the same as rust-pr.yml's `env` for the lint jobs to find their entries.
+# _build-engine.yml is a called workflow and sees neither.
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The inputs that decide what is compiled (profile, features, rustflags, unit_tests) and the
+  # cache key are those of the _ci-pipeline.yml job of the same name.
+  build-engine:
+    uses: ./.github/workflows/_build-engine.yml
+    permissions:
+      contents: read
+    with:
+      build_image: ghcr.io/falkordb/falkordb-build:latest
+      cache_key: release
+      unit_tests: true
+      cache_only: true
+
+  build-engine-coverage:
+    uses: ./.github/workflows/_build-engine.yml
+    permissions:
+      contents: read
+    with:
+      build_image: ghcr.io/falkordb/falkordb-build:latest
+      profile: debug
+      rustflags: "-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition"
+      cache_key: coverage
+      cache_only: true
+
+  build-engine-vector-index:
+    uses: ./.github/workflows/_build-engine.yml
+    permissions:
+      contents: read
+    with:
+      build_image: ghcr.io/falkordb/falkordb-build:latest
+      features: vector-index
+      cache_key: vector-index-release
+      cache_only: true
+
+  build-engine-vector-index-debug:
+    uses: ./.github/workflows/_build-engine.yml
+    permissions:
+      contents: read
+    with:
+      build_image: ghcr.io/falkordb/falkordb-build:latest
+      profile: debug
+      features: vector-index
+      cache_key: vector-index-debug
+      unit_tests: true
+      cache_only: true
+
+  # rust-pr.yml's `lint` and `vector-index-lint`: the same clippy selections, without
+  # `-D warnings`, so a lint that fails there cannot keep the entry from being saved.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ghcr.io/falkordb/falkordb-build:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shared_key: clippy
+            selection: --workspace --all-targets
+          - shared_key: vector-index-clippy
+            selection: -p falkordb-rs -p graph --all-targets --features vector-index
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cache
+        with:
+          shared-key: ${{ matrix.shared_key }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check the dependencies
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        env:
+          SELECTION: ${{ matrix.selection }}
+        run: |
+          # Unquoted: the selection is several arguments.
+          # shellcheck disable=SC2086
+          CXX=clang++-23 cargo clippy $SELECTION

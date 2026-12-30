@@ -143,6 +143,7 @@ theorem liveIn_of_inv (b : CB) (h : CInv b) : ∀ s ∈ b.slots, LiveIn b.arena 
   · left; exact ⟨hc, by omega⟩
   · right; exact ⟨hc, by omega⟩
 
+-- RUST graph/src/graph/attribute_store.rs `Block::compact` [PROVEN] Content.compactC_ok, Arena.compact_ok, Pack.compactHeap_unpack
 /-- **`compactC_ok`**: compaction preserves every slot's reads and `CInv`,
 and leaves no dead or slack entries. -/
 theorem compactC_ok (b : CB) (h : CInv b) :
@@ -175,6 +176,7 @@ theorem compactC_ok (b : CB) (h : CInv b) :
 def maybeCompact (b : CB) : CB :=
   if (b.dead + b.slack) * 2 > b.arena.length ∧ b.arena.length > 256 then compactC b else b
 
+-- RUST graph/src/graph/attribute_store.rs `Block::maybe_compact` [PROVEN] Content.maybeCompact_ok
 theorem maybeCompact_ok (b : CB) (h : CInv b) :
     CInv (maybeCompact b) ∧ ∀ j, span (maybeCompact b) j = span b j := by
   unfold maybeCompact
@@ -218,6 +220,7 @@ theorem get_none_of_not_mem (es : List Entry) (k : Nat) (h : k ∉ es.map (·.1)
     simp only [List.map_cons, List.mem_cons, not_or] at h
     simp only [get]; rw [ite_eq_right (fun e' => h.1 e'), ih h.2]
 
+-- RUST graph/src/graph/attribute_store.rs `SpanRef::get` [PROVEN] Content.spanGet_eq
 /-- **`spanGet_eq`**: the binary search returns the first-match lookup. -/
 theorem spanGet_eq (es : List Entry) (h : Sorted es) (k : Nat) : spanGet es k = get es k := by
   unfold spanGet
@@ -241,6 +244,22 @@ theorem spanGet_eq (es : List Entry) (h : Sorted es) (k : Nat) : spanGet es k = 
     · have := hlo j h1; omega
     · have := hhi j h1 hj; omega
 
+/-- `SpanRef::heap_value`: the entry the binary search finds for `k`, if it is an out-of-line
+value (`Tag::Heap`); `none` for a missing attribute or an inline one. -/
+def spanHeap (es : List Entry) (k : Nat) : Option String :=
+  match spanGet es k with
+  | some (.heap s) => some s
+  | _ => none
+
+-- RUST graph/src/graph/attribute_store.rs `SpanRef::heap_value` [PROVEN] Content.spanHeap_eq (first-match lookup, kept when out of line; the vector index's batch read models what it returns as `look`, proofs/vector_index AttributeBatchRead)
+/-- **`spanHeap_eq`**: `heap_value` is the first-match lookup, kept when out of line. -/
+theorem spanHeap_eq (es : List Entry) (h : Sorted es) (k : Nat) :
+    spanHeap es k = match get es k with
+      | some (.heap s) => some s
+      | _ => none := by
+  rw [spanHeap, spanGet_eq es h]
+
+-- RUST graph/src/graph/attribute_store.rs `SpanRef::len` [PROVEN] Content.spanRef_len
 /-- `SpanRef::len` (:851) is the span's length; `entries` (:845) and `iter`
 (:867) are the span itself (values via `Pack.unpack`). -/
 theorem spanRef_len (b : CB) (h : CInv b) (i : Nat) : (slotAt b i).len = (span b i).length :=

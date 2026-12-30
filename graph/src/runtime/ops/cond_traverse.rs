@@ -28,6 +28,7 @@
 //!   (replicating the parent columns once per result via `gather` instead of
 //!   cloning the parent env per result).
 
+use arcstr::ArcStr;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -123,7 +124,7 @@ struct CtState {
     /// reverse half of a bidirectional expansion. Seeking this by destination
     /// replaces what would otherwise be a full edge-matrix scan per input
     /// row (O(V·E) for the whole query).
-    bwd_iter: Option<std::cell::RefCell<BwdIter>>,
+    bwd_iter: Option<std::cell::RefCell<Iter>>,
     /// Multi-type patterns only: per-type iterators streamed as a union
     /// (`fwd_iter`/`rev_iter`/`bwd_iter` then stay empty and unused). Boxed and
     /// optional so single-type operators — the common case — keep exactly
@@ -157,7 +158,7 @@ struct CtState {
 pub struct CondTraverseOp<'a> {
     pub(crate) runtime: &'a Runtime<'a>,
     pub(crate) child: Box<BatchOp<'a>>,
-    relationship_pattern: &'a QueryRelationship<Arc<String>, Arc<String>, Variable>,
+    relationship_pattern: &'a QueryRelationship<ArcStr, ArcStr, Variable>,
     /// Holds the parent batch being expanded and the per-row edge results, and
     /// performs the shared pack-and-gather emit for the per-row fallback path.
     /// Each pushed result is a `(from, to, edge)` triple already mapped onto the
@@ -187,7 +188,7 @@ pub struct CondTraverseOp<'a> {
     /// to chain after this CT in the F·A path. Empty for single-hop. Each
     /// hop's `from` is the previous hop's `to` (anonymous & unreferenced);
     /// only the final hop's `to` alias is bound on the output env.
-    chain: &'a [Arc<QueryRelationship<Arc<String>, Arc<String>, Variable>>],
+    chain: &'a [Arc<QueryRelationship<ArcStr, ArcStr, Variable>>],
     /// OPTIONAL MATCH semantics (fused from an `Optional` wrapper): input rows
     /// producing no expansion are emitted once with the edge and destination
     /// aliases bound to NULL instead of being dropped.
@@ -291,7 +292,7 @@ struct PairIters<I> {
 /// clones: shared handles, no data copied.
 fn relationship_tensors(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
 ) -> Option<Vec<Tensor>> {
     let tensors: Vec<Tensor> = types
         .iter()
@@ -305,7 +306,7 @@ fn relationship_tensors(
 /// pattern; `None` when the type does not exist.
 fn build_unrestricted_iter(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
 ) -> Option<Iter> {
     debug_assert!(types.len() <= 1, "several types stream through UnionIter");
     types.first().map_or_else(
@@ -321,7 +322,7 @@ fn build_unrestricted_iter(
 /// it; `None` when none of the types exist.
 fn build_union_iter(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
 ) -> Option<UnionIter> {
     let iters = relationship_tensors(g, types)?
         .iter()
@@ -334,71 +335,21 @@ fn empty_edge_iter() -> Iter {
     VersionedMatrix::<bool>::new(0, 0).iter(0, u64::MAX)
 }
 
-/// The largest number of relationship types for which an untyped,
-/// destination-bound expansion still streams each type's transpose. Beyond
-/// it, the expansion transposes the adjacency matrix once instead.
-const MAX_STREAMED_BWD_TYPES: usize = 16;
-
-/// The transposed (dst → src) pair stream of an untyped or single-type
-/// pattern: one iterator, or a merge of every type's transpose.
-enum BwdIter {
-    One(Iter),
-    Union(UnionIter),
-}
-
-impl BwdIter {
-    fn seek(
-        &mut self,
-        min_row: u64,
-        max_row: u64,
-    ) {
-        match self {
-            Self::One(it) => it.seek(min_row, max_row),
-            Self::Union(it) => it.seek(min_row, max_row),
-        }
-    }
-}
-
-impl Iterator for BwdIter {
-    type Item = (u64, u64);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::One(it) => it.next(),
-            Self::Union(it) => it.next(),
-        }
-    }
-}
-
-/// Build the stream over the TRANSPOSED (dst → src) pair matrix, for
+/// Build an `Iter` over the TRANSPOSED (dst → src) pair matrix, for
 /// expansions where only the destination is bound. Tensors maintain their
-/// transpose (`mt`) incrementally, so the single-type case is free. The
-/// untyped case has no maintained transpose of the adjacency matrix: building
-/// one is an O(E) GraphBLAS transpose per execution, which made a one-row
-/// lookup cost time proportional to the graph. With few types the merge of
-/// each type's transpose (the same pairs, deduplicated) is used instead, and
-/// only a graph with many types pays the one transpose, amortized over the
-/// operator's rows.
+/// transpose (`mt`) incrementally, so the single-type case is free; the
+/// untyped case pays one O(E) GraphBLAS transpose — amortized over the whole
+/// operator, unlike the per-row full scan this replaces.
 fn build_transposed_iter(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
-) -> Option<BwdIter> {
+    types: &[ArcStr],
+) -> Option<Iter> {
     debug_assert!(types.len() <= 1, "several types stream through UnionIter");
     types.first().map_or_else(
-        || {
-            let tensors = g.relationship_tensors();
-            if tensors.len() <= MAX_STREAMED_BWD_TYPES {
-                let iters = tensors.iter().map(|t| t.matrix_t().iter(0, u64::MAX));
-                Some(BwdIter::Union(UnionIter::new(iters.collect())))
-            } else {
-                Some(BwdIter::One(
-                    g.adjacency_matrix().transpose().iter(0, u64::MAX),
-                ))
-            }
-        },
+        || Some(g.adjacency_matrix().transpose().iter(0, u64::MAX)),
         |t| {
             g.get_relationship_matrix(t)
-                .map(|t| BwdIter::One(t.matrix_t().iter(0, u64::MAX)))
+                .map(|t| t.matrix_t().iter(0, u64::MAX))
         },
     )
 }
@@ -407,7 +358,7 @@ fn build_transposed_iter(
 /// incrementally maintained transpose, merged the same way.
 fn build_transposed_union_iter(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
 ) -> Option<UnionIter> {
     let iters = relationship_tensors(g, types)?
         .iter()
@@ -425,11 +376,11 @@ impl<'a> CondTraverseOp<'a> {
     pub fn new(
         runtime: &'a Runtime<'a>,
         child: Box<BatchOp<'a>>,
-        relationship_pattern: &'a QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        relationship_pattern: &'a QueryRelationship<ArcStr, ArcStr, Variable>,
         emit_relationship: bool,
         sibling_edges: &'a [u32],
         transposed: bool,
-        chain: &'a [Arc<QueryRelationship<Arc<String>, Arc<String>, Variable>>],
+        chain: &'a [Arc<QueryRelationship<ArcStr, ArcStr, Variable>>],
         optional: bool,
         bind_relationship: bool,
         idx: NodeIdx<Dyn<IR>>,
@@ -534,7 +485,7 @@ impl<'a> CondTraverseOp<'a> {
     /// the subtree has executed.
     fn build_state(
         runtime: &Runtime,
-        rp: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
         transposed: bool,
     ) -> CtState {
         let g = runtime.graph();
@@ -562,8 +513,8 @@ impl<'a> CondTraverseOp<'a> {
         };
 
         // Several types stream their union through `union`; the plain
-        // iterators are then left empty. A missing type makes the builder
-        // return `None`, and so `no_match` below.
+        // iterators are then left empty. A builder returns `None` (so
+        // `no_match` below) only when every type it reads is missing.
         let multi_type = rp.types.len() > 1;
         let (fwd_iter_opt, rev_iter_opt, union) = if multi_type {
             let fwd = build_union_iter(&g, &rp.types);
@@ -954,7 +905,7 @@ impl<'a> CondTraverseOp<'a> {
     #[allow(clippy::too_many_arguments)]
     fn expand_row(
         runtime: &Runtime,
-        rp: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
         emit_relationship: bool,
         sibling_edges: &[u32],
         transposed: bool,
@@ -1043,8 +994,7 @@ impl<'a> CondTraverseOp<'a> {
                 state.rev_iter.is_some() && rev_src_id.is_none() && rev_dst_id.is_some();
             if (need_bwd_fwd || need_bwd_rev) && state.bwd_iter.is_none() {
                 state.bwd_iter = Some(std::cell::RefCell::new(
-                    build_transposed_iter(&g, &rp.types)
-                        .unwrap_or_else(|| BwdIter::One(empty_edge_iter())),
+                    build_transposed_iter(&g, &rp.types).unwrap_or_else(empty_edge_iter),
                 ));
             }
 
@@ -1175,7 +1125,7 @@ impl<'a> CondTraverseOp<'a> {
     fn expand_union_row(
         state: &mut CtState,
         g: &crate::graph::graph::Graph,
-        rp: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
         transposed: bool,
         (from_id, to_id): (Option<NodeId>, Option<NodeId>),
         (fwd_src_id, fwd_dst_id): (Option<NodeId>, Option<NodeId>),
@@ -1292,7 +1242,7 @@ impl<'a> CondTraverseOp<'a> {
         from_id: Option<crate::graph::graph::NodeId>,
         to_id: Option<crate::graph::graph::NodeId>,
         g: &crate::graph::graph::Graph,
-        rp: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
         batch: &Batch<'a>,
         row_idx: usize,
         out: &mut Vec<(NodeId, NodeId, RelationshipId)>,

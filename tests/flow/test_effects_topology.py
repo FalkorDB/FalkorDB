@@ -33,8 +33,9 @@ class testEffects_01_DivergenceForcesResync(_EffectsBase):
 
     GRAPH_ID = "effects_divergence"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def test01_a_refused_effect_forces_a_full_resync(self):
         self.set_effects_config()
@@ -49,10 +50,7 @@ class testEffects_01_DivergenceForcesResync(_EffectsBase):
         Graph(self.replica, self.GRAPH_ID).query(
             f"MATCH (n) WHERE id(n) = {target} DELETE n")
         self.replica.config_set("slave-read-only", "yes")
-        self.env.assertEqual(
-            self.replica_graph.ro_query("MATCH (n:P) RETURN count(n)").result_set,
-            [[2]],
-            message="the replica must actually be diverged for this to prove anything")
+        assert self.replica_graph.ro_query("MATCH (n:P) RETURN count(n)").result_set == [[2]], "the replica must actually be diverged for this to prove anything"
 
         full_before = self.master.info()["sync_full"]
 
@@ -101,16 +99,12 @@ class testEffects_01_DivergenceForcesResync(_EffectsBase):
         # than passing vacuously, which is what returning 0 used to do.
         recycled_after = self.replica_log_count(b"already in the recycle bin")
         if recycled_after is None:
-            self.env.assertGreater(
-                self.effect_failures(), failures_before,
-                message="no GRAPH.EFFECT was refused on the replica, so nothing "
+            assert self.effect_failures() > failures_before, ("no GRAPH.EFFECT was refused on the replica, so nothing "
                         "detected the divergence. (Server logs are unreadable in "
                         "this mode, so which check refused it is unchecked here — "
                         "run locally or in spawn mode to pin the mechanism.)")
         else:
-            self.env.assertGreater(
-                recycled_after, recycled_before,
-                message="the resync happened, but not for the reason this test "
+            assert recycled_after > recycled_before, ("the resync happened, but not for the reason this test "
                         "names: no DELETE_NODE was refused for an id in the "
                         "recycle bin. Some other divergence check fired instead")
 
@@ -127,15 +121,15 @@ class testEffects_01_DivergenceForcesResync(_EffectsBase):
         try:
             self.master.execute_command(
                 "GRAPH.EFFECT", self.GRAPH_ID, b"\x03\x00\xff\xff\xff\xff")
-            self.env.assertTrue(False, message="a malformed effect must be refused")
+            assert False, "a malformed effect must be refused"
         except ResponseError:
             pass
 
         # Nothing was scheduled: no resync, and the server is still here.
         time.sleep(1)
-        self.env.assertEqual(self.master.info()["sync_full"], full_before)
-        self.env.assertEqual(self.master.ping(), True)
-        self.env.assertEqual(self.replica.ping(), True)
+        assert self.master.info()["sync_full"] == full_before
+        assert self.master.ping() == True
+        assert self.replica.ping() == True
 
 
 class testEffects_02_PromotedReplica(_EffectsBase):
@@ -166,11 +160,12 @@ class testEffects_02_PromotedReplica(_EffectsBase):
     N = 1_000_000
     PROPS = ('a', 'b', 'c')
 
-    def __init__(self):
-        self._setup()
-        info = self.replica.info("replication")
-        self.replicaof_host = info["master_host"]
-        self.replicaof_port = info["master_port"]
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        info = cls.replica.info("replication")
+        cls.replicaof_host = info["master_host"]
+        cls.replicaof_port = info["master_port"]
 
     def test01_promotion_settles_an_inherited_constraint(self):
         try:
@@ -211,7 +206,7 @@ class testEffects_02_PromotedReplica(_EffectsBase):
         res = self.master_graph.execute_command(
             "GRAPH.CONSTRAINT", "CREATE", self.GRAPH_ID, "UNIQUE", "NODE",
             "Huge", "PROPERTIES", len(self.PROPS), *self.PROPS)
-        self.env.assertEqual(res, 'PENDING')
+        assert res == 'PENDING'
         self.wait_for_replica_offset()
         inherited = self.constraint_rows(self.replica_graph, 'Huge')
         self.replica.execute_command("REPLICAOF", "NO", "ONE")
@@ -220,31 +215,26 @@ class testEffects_02_PromotedReplica(_EffectsBase):
         # this is not UNDER CONSTRUCTION the promotion had nothing to finish
         # and the rest of the test would prove nothing, so it is an assertion
         # rather than a branch.
-        self.env.assertEqual(
-            inherited, [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'UNDER CONSTRUCTION']])
-        self.env.assertEqual(self.replica.info("replication")["role"], "master")
+        assert inherited == [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'UNDER CONSTRUCTION']]
+        assert self.replica.info("replication")["role"] == "master"
 
         # It settles on its own, as a node that is no longer a replica: there
         # is nothing left to learn the status from.
         settled = self.wait_for_constraint_settled(self.replica_graph, 'Huge')
-        self.env.assertEqual(
-            settled, [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'OPERATIONAL']])
-        self.env.assertEqual(self.replica.info("replication")["role"], "master")
+        assert settled == [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'OPERATIONAL']]
+        assert self.replica.info("replication")["role"] == "master"
         # exactly one constraint — the promotion hook updates in place
-        self.env.assertEqual(
-            self.replica_graph.ro_query(
+        assert self.replica_graph.ro_query(
                 "CALL db.constraints() YIELD status RETURN count(1)"
-            ).result_set, [[1]])
+            ).result_set == [[1]]
 
         # the old primary reached the same answer independently
-        self.env.assertEqual(
-            self.wait_for_constraint_settled(self.master_graph, 'Huge'),
-            [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'OPERATIONAL']])
+        assert self.wait_for_constraint_settled(self.master_graph, 'Huge') == [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'OPERATIONAL']]
 
         # and the promoted node enforces it, which is the point of finishing it
         promoted = Graph(self.replica, self.GRAPH_ID)
         try:
             promoted.query("CREATE (:Huge {a: 1, b: 1, c: 1})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation", str(e))
+            assert "unique constraint violation" in str(e)
