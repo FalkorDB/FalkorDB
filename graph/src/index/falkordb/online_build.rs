@@ -39,8 +39,10 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
+use super::timer::Timer;
 use super::versioned::{BatchError, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch};
 use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
@@ -221,6 +223,7 @@ pub(crate) struct Builder {
     sizing: Sizing,
     pub(crate) host: Arc<dyn BuildHost>,
     pool: OnceLock<ThreadPool>,
+    timer: Timer,
     /// Set by the stop, for good. A batch checks it before it reads and again before it publishes:
     /// one that has not started reading does not, and one that waited to publish publishes
     /// nothing.
@@ -251,6 +254,7 @@ impl Builder {
             sizing,
             host,
             pool: OnceLock::new(),
+            timer: Timer::default(),
             stopped: AtomicBool::new(false),
             #[cfg(test)]
             while_reading: Mutex::new(None),
@@ -291,6 +295,7 @@ impl Builder {
         wait: Duration,
     ) -> bool {
         self.stopped.store(true, Ordering::SeqCst);
+        self.timer.stop();
         self.pool
             .get()
             .is_none_or(|pool| pool.shutdown_within(wait))
@@ -329,6 +334,19 @@ impl Builder {
         );
         if let Some(pool) = self.pool.get() {
             pool.spawn(task, None);
+        }
+    }
+
+    /// Run `task` at `due`, on the timer's thread ([`Timer::run_at`]). Not once the builder has stopped.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until the folder"))]
+    pub(crate) fn run_at(
+        &self,
+        due: Instant,
+        task: impl FnOnce() + Send + 'static,
+    ) {
+        if let Err(why) = self.timer.run_at(due, task) {
+            self.host
+                .warn(&format!("the index timer did not start: {why}"));
         }
     }
 
@@ -637,7 +655,7 @@ impl Job {
         }
         let delay_ms = TEST_BATCH_DELAY_MS.load(Ordering::Relaxed);
         if delay_ms > 0 {
-            std::thread::sleep(Duration::from_millis(delay_ms));
+            thread::sleep(Duration::from_millis(delay_ms));
         }
         #[cfg(test)]
         let hold = self.builder.while_reading.lock().take();
@@ -787,10 +805,9 @@ impl Sizing {
 
 #[cfg(test)]
 mod tests {
+    use std::hint;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Barrier;
-    use std::time::Instant;
-    use std::{hint, thread};
 
     use super::*;
 

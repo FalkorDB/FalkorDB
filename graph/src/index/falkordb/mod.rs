@@ -31,6 +31,8 @@ pub mod range;
 
 pub mod tag;
 
+pub mod timer;
+
 pub mod tuples;
 
 pub mod unique;
