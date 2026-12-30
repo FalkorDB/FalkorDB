@@ -8,10 +8,11 @@
 //!
 //! **Ids a newer graph decides.** The fold reads the vectors of a version whose graphs newer than
 //! the prefix may have deleted an id since: one of the prefix's records, or of P's. Its vector is
-//! gone. The writer, opened with those graphs, never reads it ([`super::insert`]), and a record of
-//! the prefix's that a newer graph decides goes into P as it is, with the links P had for it, if
-//! any; where P's entry for it is a record, that record stays. A search at that version meets it
-//! dead in P, as the newer graph's entry wins, and passes it in one hop.
+//! gone. The writer, opened with one graph that has an entry for each such id, never reads it
+//! ([`super::insert`]), and a record of the prefix's that a newer graph decides goes into P as it
+//! is, with the links P had for it, if any; where P's entry for it is a record, that record stays. A
+//! search at that version meets it dead in P, as the newer graph's entry wins, and passes it in one
+//! hop.
 //!
 //! **The seal rule** says when P is sealed, from its inputs alone, the time included.
 
@@ -33,7 +34,7 @@ const FULL: u64 = 50_000;
 const LEAST_MERGE: u64 = 4_096;
 
 /// How long P goes with no new input before it is sealed.
-const IDLE: Duration = Duration::from_secs(1);
+pub const IDLE: Duration = Duration::from_secs(1);
 
 impl VectorSearchGraph {
     /// Folds `unfolded`, the oldest frozen graphs of a version, oldest first, into this graph, that
@@ -98,6 +99,14 @@ impl VectorSearchGraph {
         }
         // A record P has is the one P would be given: it stays, block and all.
         as_is -= in_p - self.tombstones();
+        // The writer asks its newer graphs about every id it meets, and there are as many as the folder
+        // is behind. One graph that decides the same ids answers for them all.
+        let newer = (!decided.is_empty()).then(|| {
+            let mut all = Self::new(options.m as u64);
+            all.insert_tombstones(&decided);
+            Arc::new(all)
+        });
+        let newer = newer.as_slice();
         let mut writer = GraphWriter::rewriting(self, options, newer, &tombstones, &rewritten)?;
         // No insert scores, links or edits these, and each keeps the links P has for it.
         for id in iter_ids(&as_is) {
@@ -123,7 +132,7 @@ pub enum Seal {
     MergerFree,
     /// P holds 50,000 entries.
     Full,
-    /// P took no new input for 1 s.
+    /// The merger is free, and P took no new input for 1 s.
     Idle,
 }
 
@@ -144,8 +153,8 @@ pub struct SealInputs {
 
 impl SealInputs {
     /// Whether the open P is sealed now, and why: the first of [`Seal`]'s triggers that holds.
-    /// While the index builds, P is never sealed, and an empty P never is. This is the steady
-    /// state: the seal right after the build publishes is not decided here.
+    /// While the index builds, P is never sealed, and an empty P never is. The P a build leaves is
+    /// given as idle for ever, so it is sealed at once: no sealed P waits then.
     pub const fn seal(self) -> Option<Seal> {
         let Self {
             open,
@@ -161,7 +170,8 @@ impl SealInputs {
             Some(Seal::MergerFree)
         } else if open >= FULL {
             Some(Seal::Full)
-        } else if idle.as_nanos() >= IDLE.as_nanos() {
+        // While a sealed P waits, another would only be one more graph to search.
+        } else if merger_free && idle.as_nanos() >= IDLE.as_nanos() {
             Some(Seal::Idle)
         } else {
             None
@@ -849,19 +859,18 @@ mod tests {
             assert_eq!(seal_at(49_999, main, merger_free, none), None);
             assert_eq!(seal_at(50_000, main, merger_free, none), Some(Seal::Full));
         }
-        // 1 s with no new input; never for an empty P.
+        // The merger is free, and 1 s with no new input; never for an empty P.
         let just_under = Duration::from_nanos(999_999_999);
-        assert_eq!(seal_at(1, 0, false, just_under), None);
-        assert_eq!(
-            seal_at(1, 0, false, Duration::from_secs(1)),
-            Some(Seal::Idle)
-        );
+        let second = Duration::from_secs(1);
+        assert_eq!(seal_at(1, 0, true, just_under), None);
+        assert_eq!(seal_at(1, 0, true, second), Some(Seal::Idle));
+        assert_eq!(seal_at(1, 0, false, Duration::MAX), None);
         assert_eq!(seal_at(0, 0, true, Duration::from_secs(60)), None);
         // Never while the index builds.
         for (open, merger_free, idle) in [
             (4_096, true, none),
             (50_000, false, none),
-            (1, false, Duration::from_secs(60)),
+            (1, true, Duration::from_secs(60)),
         ] {
             let inputs = SealInputs {
                 open,

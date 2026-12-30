@@ -27,7 +27,7 @@ pub mod delete_step;
 
 pub mod error;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4325"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "no caller until the folder"))]
 pub mod fold;
 
 pub mod insert;
@@ -44,4 +44,5 @@ pub mod search;
 
 pub mod search_graph;
 
+#[expect(dead_code, reason = "no caller until the folder")]
 pub mod version;
