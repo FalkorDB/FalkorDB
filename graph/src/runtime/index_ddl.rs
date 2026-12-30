@@ -17,7 +17,7 @@ use crate::parser::ast::{QueryExpr, Variable};
 use crate::{
     effects::{EffectsBuffer, announce::AnnouncedIndex},
     entity_type::EntityType,
-    index::indexer::IndexType,
+    index::{falkordb::graph_writes, indexer::IndexType},
     runtime::{
         batch::BatchOp,
         eval::{ExprEval, NO_ROW},
@@ -71,6 +71,11 @@ pub(crate) fn create_index<'a>(
     runtime
         .graph_mut()
         .create_index(&index_type, &entity_type, label, attrs, index_options)?;
+    if runtime.finish_index_builds.get() && index_type == IndexType::Range {
+        for attr in attrs {
+            graph_writes::finish_build(&mut runtime.graph_mut(), entity_type, label, attr);
+        }
+    }
     runtime.stats.borrow_mut().indexes_created += attrs.len();
     emit_effect(
         runtime,

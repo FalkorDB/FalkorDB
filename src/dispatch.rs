@@ -1,6 +1,7 @@
 //! Where a graph command runs: inline on the calling thread, or blocked and handed to
 //! the thread pool.
 
+use graph::thread_id::is_pool_thread;
 use valkey_module::{Context, ContextFlags};
 
 /// True when this context must not block, so the command has to run inline on the
@@ -41,6 +42,22 @@ pub fn must_run_inline(ctx: &Context) -> bool {
             | ContextFlags::DENY_BLOCKING
             | ContextFlags::LOADING,
     )
+}
+
+/// True when CREATE INDEX in this context fills the index before it returns, instead of leaving it
+/// to the background builder.
+///
+/// A command that runs inline ([`must_run_inline`]) is on a thread that keeps the GIL when the
+/// command returns: a `MULTI` until its last command, a module until its own command ends. The
+/// builder needs the GIL to publish, so the caller's next queries would all run without the index.
+///
+/// Asked of the thread and not of `MULTI`, which Redis reports from server-wide state: a pool
+/// worker would see it during another client's transaction.
+///
+/// Not on a replica (`REPLICATED`): it plans no query on the master's connection, and filling an
+/// index over a large label would stop it from serving its own clients.
+pub fn finishes_index_builds(ctx: &Context) -> bool {
+    !is_pool_thread() && !ctx.get_flags().contains(ContextFlags::REPLICATED)
 }
 
 /// True when a query that finishes in this context is logged to the graph's telemetry

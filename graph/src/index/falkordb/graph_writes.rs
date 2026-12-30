@@ -567,11 +567,16 @@ pub fn edges_deleted(
 
 // ---- Index DDL ----
 
-/// CREATE INDEX: create each attribute's column `Building`, for the background builder to fill.
+/// CREATE INDEX: create each attribute's column `Building`, for the background builder to fill, or
+/// `Ready` if `label` has no entity yet.
 ///
-/// Each column's cursor starts at the start, and the commit that publishes the column hands it to
-/// the builder ([`online_build`](super::online_build)). Until its last batch flips it `Ready`, the column serves no reads: the planner does not use it
-/// ([`Graph::is_indexed`]), and `db.indexes()` reports the index under construction. Only a Range
+/// An empty column already holds everything there is to index. A caller that keeps the host's global
+/// lock, which the builder needs to publish, finishes the others itself ([`finish_build`]).
+///
+/// A `Building` column's cursor starts at the start, and the commit that publishes the column hands
+/// it to the builder ([`online_build`](super::online_build)). Until its last batch flips it `Ready`,
+/// the column serves no reads: the planner does not use it ([`Graph::is_indexed`]), and
+/// `db.indexes()` reports the index under construction. Only a Range
 /// index has native columns. A Vector index is one native index per attribute, which its own job
 /// builds: `Building` if `label` has an entity, and built, holding nothing, if it has none. Any other
 /// type does nothing.
@@ -588,8 +593,13 @@ pub fn create_index(
 ) {
     match index_type {
         IndexType::Range => {
+            let has_entities = g.native_build_total(entity, label) > 0;
             for attr in attrs {
-                g.falkordb_index.create_building(entity, label, attr);
+                if has_entities {
+                    g.falkordb_index.create_building(entity, label, attr);
+                } else {
+                    g.falkordb_index.create_column(entity, label, attr);
+                }
             }
         }
         #[cfg(feature = "vector-index")]
@@ -610,10 +620,8 @@ pub fn create_index(
     }
 }
 
-/// Create column `(entity, label, attr)` `Building`, replacing any column there, and fill it with
-/// one indexer batch with no limit on its size, which reaches the end and flips it `Ready`. A batch
-/// into an empty column bulk-builds its tree, so this costs what building the column in one pass
-/// does.
+/// Create column `(entity, label, attr)` `Building`, replacing any column there, and fill it
+/// ([`finish_build`]).
 fn build_in_one_batch(
     g: &mut Graph,
     entity: EntityType,
@@ -621,6 +629,20 @@ fn build_in_one_batch(
     attr: &ArcStr,
 ) {
     g.falkordb_index.create_building(entity, label, attr);
+    finish_build(g, entity, label, attr);
+}
+
+/// Fill column `(entity, label, attr)`, if it is `Building`, and flip it `Ready`.
+///
+/// One indexer batch with no limit on its size reaches the end. A batch into an empty column
+/// bulk-builds its tree, so this costs what building the column in one pass does. The commit that
+/// publishes `g` then has nothing to hand to the background builder.
+pub(crate) fn finish_build(
+    g: &mut Graph,
+    entity: EntityType,
+    label: &ArcStr,
+    attr: &ArcStr,
+) {
     // Applied to `g` itself: a writer's version, published with the writer's changes.
     let _ = g.indexer_prepare(
         &IndexId::Column(entity, (label.clone(), attr.clone())),

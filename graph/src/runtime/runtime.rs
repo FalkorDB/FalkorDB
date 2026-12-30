@@ -238,6 +238,13 @@ pub struct Runtime<'a> {
     /// buffer is a write nothing can replay. `REPLICATION_CONSUMERS` is
     /// therefore sticky once set, and defaults to set.
     pub build_effects: Cell<bool>,
+    /// Whether CREATE INDEX fills a Range index before it returns, instead of leaving it to the
+    /// background builder.
+    ///
+    /// The host sets it for a caller that keeps the global lock past this query. The builder needs
+    /// that lock to publish, so until the caller lets go the index would stay under construction
+    /// and every lookup of the caller's next queries would scan the whole label.
+    pub finish_index_builds: Cell<bool>,
     /// Timestamp captured at the start of the transaction/query.
     /// Used by `date.transaction()`, `localtime.transaction()`, and `localdatetime.transaction()`
     /// so every call in the same transaction returns the same value.
@@ -562,6 +569,7 @@ impl<'a> Runtime<'a> {
             effects_buffer: RefCell::new(None),
             effects_count: Cell::new(0),
             build_effects: Cell::new(true),
+            finish_index_builds: Cell::new(false),
             transaction_timestamp: Utc::now(),
             profile,
             profile_data: RefCell::new(HashMap::new()),
