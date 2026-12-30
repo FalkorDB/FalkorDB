@@ -41,9 +41,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use super::vector::error::WriteError;
-use super::versioned::CatchUp;
-use super::versioned::{Discarded, IndexId, IndexerCommit, PreparedBatch};
+use super::versioned::{BatchError, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch};
 use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
 use crate::mvcc_stats::{self, Event};
@@ -198,7 +196,7 @@ pub(crate) enum Step {
     /// The batch published nothing: writers changed more of its index while it was read than its
     /// commit may catch up on ([`Sizing::catch_up_max`]). The next batch is half its size.
     TooLarge,
-    /// The batch could not be made ([`WriteError`]), or its version was refused, which only a bug
+    /// The batch could not be made ([`BatchError`]), or its version was refused, which only a bug
     /// makes happen, and the job ends, leaving its generation `Building`: reads on the index go on
     /// as while it is built, and never reach another index. Writers keep adding the entities they
     /// write in a Range column to the set a batch clears, and no batch comes any more: the set
@@ -618,7 +616,7 @@ impl Job {
         let mut batch = match prepared.indexer_prepare_with(&self.id, entities, &workers) {
             Ok(Some(batch)) => batch,
             // Never `Ok(None)`: the index is `Building` in this version.
-            Ok(None) | Err(WriteError::NotWanted) => return Err(Step::Cancelled),
+            Ok(None) | Err(BatchError::NotWanted) => return Err(Step::Cancelled),
             Err(error) => {
                 self.warn(&error);
                 return Err(Step::Failed);
@@ -741,8 +739,9 @@ pub(crate) fn enqueue(
     }
 }
 
-/// Start the builds a load left to do in `graph` ([`enqueue`]): those of its vector indexes. A load
-/// leaves them empty and `Building`, where it fills the Range columns itself.
+/// Start the builds a load left to do in `graph` ([`enqueue`]): those of its vector indexes whose
+/// label has entities. A load leaves them empty and `Building`, where it fills the Range columns
+/// itself.
 pub(crate) fn enqueue_loaded(graph: &Arc<MvccGraph>) {
     for (id, generation) in graph.read().indexes_to_build_since(None) {
         enqueue(Arc::downgrade(graph), id, generation);

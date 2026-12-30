@@ -31,9 +31,8 @@ use super::online_build::Workers;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
-use super::vector::error::WriteError;
 use super::vector::version::VectorIndexVersion;
-use super::versioned::{BuildState, IndexEntry, VersionedIndex};
+use super::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 
 /// Identifies one index column: `(label, attribute)`.
 ///
@@ -432,7 +431,7 @@ impl VersionedIndex for IndexColumn {
         &mut self,
         batch: &mut EncodedTuples,
         _workers: &Workers<'_>,
-    ) -> Result<(), WriteError> {
+    ) -> Result<(), BatchError> {
         self.add_encoded(batch);
         Ok(())
     }

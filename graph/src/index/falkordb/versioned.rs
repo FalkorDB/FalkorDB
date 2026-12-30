@@ -9,6 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use roaring::RoaringTreemap;
+use thiserror::Error;
 
 use crate::entity_type::EntityType;
 use crate::graph::graph::Graph;
@@ -167,6 +168,27 @@ impl PreparedBatch {
         match &mut self.0 {
             Prepared::Column(batch) => batch.catch_up_limit = Some(limit),
             Prepared::Vector(batch) => batch.catch_up_limit = Some(limit),
+        }
+    }
+}
+
+/// Why an indexer batch could not be added to its index ([`VersionedIndex::indexer_add`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub(crate) enum BatchError {
+    /// Not a bug, so nothing to report: the index was dropped, the graph is gone, or the builder
+    /// has stopped.
+    #[error("the batch is no longer wanted")]
+    NotWanted,
+    /// A vector index could not be written: a bug.
+    #[error(transparent)]
+    Vector(WriteError),
+}
+
+impl From<WriteError> for BatchError {
+    fn from(error: WriteError) -> Self {
+        match error {
+            WriteError::NotWanted => Self::NotWanted,
+            error => Self::Vector(error),
         }
     }
 }
@@ -333,13 +355,13 @@ pub(crate) trait VersionedIndex: Clone + Sized {
     /// over it shares the work with `workers`, and stops once the batch is not wanted.
     ///
     /// # Errors
-    /// If the batch cannot be added, or is no longer wanted ([`WriteError::NotWanted`]). The index
+    /// If the batch cannot be added, or is no longer wanted ([`BatchError::NotWanted`]). The index
     /// is unchanged.
     fn indexer_add(
         &mut self,
         batch: &mut Self::Batch,
         workers: &Workers<'_>,
-    ) -> Result<(), WriteError>;
+    ) -> Result<(), BatchError>;
 
     /// Heap bytes this index's own structure holds in this version: every page it reaches,
     /// counted once, whether or not another version shares it. So the sizes of two versions that
@@ -410,7 +432,7 @@ impl<K: VersionedIndex> IndexEntry<K> {
         next: Option<K::Cursor>,
         read: u64,
         workers: &Workers<'_>,
-    ) -> Result<bool, WriteError> {
+    ) -> Result<bool, BatchError> {
         if !self.is_building() {
             return Ok(false);
         }
@@ -475,7 +497,7 @@ impl FalkorDbIndex {
         &mut self,
         batch: &mut IndexerBatch<K>,
         workers: &Workers<'_>,
-    ) -> Result<bool, WriteError> {
+    ) -> Result<bool, BatchError> {
         K::entry_mut(self, &batch.name).map_or(Ok(false), |entry| {
             entry.indexer_apply(&mut batch.work, batch.next, batch.read, workers)
         })
@@ -505,7 +527,7 @@ impl Graph {
         id: &IndexId,
         budget: usize,
         workers: &Workers<'_>,
-    ) -> Result<Option<PreparedBatch>, WriteError> {
+    ) -> Result<Option<PreparedBatch>, BatchError> {
         let prepared = match id {
             IndexId::Column(entity, key) => self
                 .prepare_batch::<IndexColumn>((*entity, key.clone()), budget, workers)?
@@ -810,7 +832,7 @@ impl Graph {
         name: K::Name,
         budget: usize,
         workers: &Workers<'_>,
-    ) -> Result<Option<IndexerBatch<K>>, WriteError> {
+    ) -> Result<Option<IndexerBatch<K>>, BatchError> {
         let entry = K::entry(&self.falkordb_index, &name);
         let Some((entry, from)) = entry.and_then(|entry| Some((entry, entry.cursor()?))) else {
             return Ok(None);
@@ -872,7 +894,7 @@ impl Graph {
     /// with their generations: created since, or dropped and created again. A graph just loaded has
     /// no `older` version, so it gives every one. What a commit or a load hands the builder, so each
     /// build starts once, however many commits it spans. Every writer's commit asks, so with no
-    /// column `Building` here it answers without looking any column up by name.
+    /// index `Building` here it answers without looking any index up by name.
     pub(crate) fn indexes_to_build_since(
         &self,
         older: Option<&Self>,
@@ -883,7 +905,9 @@ impl Graph {
             let generation = self.building_since::<IndexColumn>(older, &name)?;
             Some((IndexId::Column(name.0, name.1), generation))
         });
-        let vector_indexes = index.vector_indexes.keys().filter_map(|name| {
+        let vector_indexes = index.vector_indexes.iter();
+        let building = vector_indexes.filter(|(_, entry)| entry.is_building());
+        let vector_indexes = building.filter_map(|(name, _)| {
             let generation = self.building_since::<VectorIndexVersion>(older, name)?;
             Some((IndexId::Vector(name.0, name.1.clone()), generation))
         });

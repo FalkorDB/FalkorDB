@@ -32,8 +32,7 @@ use roaring::RoaringTreemap;
 
 use super::falkordb_index::FalkorDbIndex;
 use super::online_build::Workers;
-use super::vector::error::WriteError;
-use super::versioned::{BuildState, IndexEntry, VersionedIndex};
+use super::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 use crate::graph::graph::{Graph, TypeId};
 use crate::graph::graphblas::tensor::GrB_INDEX_MAX;
 use customize::Metric;
@@ -426,7 +425,7 @@ impl VersionedIndex for CchIndex {
         &mut self,
         _batch: &mut Arc<Cch>,
         _workers: &Workers<'_>,
-    ) -> Result<(), WriteError> {
+    ) -> Result<(), BatchError> {
         unreachable!("CCH is not dispatched through IndexId until the background build")
     }
 

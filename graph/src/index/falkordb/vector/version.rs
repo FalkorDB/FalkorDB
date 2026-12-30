@@ -6,7 +6,6 @@ use std::sync::Arc;
 use roaring::RoaringTreemap;
 
 use super::build::VectorBatch;
-use super::error::WriteError;
 use super::linker::WriteOptions;
 use super::rounds::main_l_build;
 use super::search_graph::VectorSearchGraph;
@@ -14,7 +13,7 @@ use crate::entity_type::EntityType;
 use crate::graph::graph::Graph;
 use crate::index::falkordb::falkordb_index::{BuildCursor, FalkorDbIndex, IndexKey};
 use crate::index::falkordb::online_build::Workers;
-use crate::index::falkordb::versioned::{BuildState, IndexEntry, VersionedIndex};
+use crate::index::falkordb::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 use crate::index::vector_index_options::VectorIndexOptions;
 use crate::vector_kernels::Metric;
 
@@ -178,7 +177,8 @@ impl VectorIndexVersion {
 impl VersionedIndex for VectorIndexVersion {
     type Cursor = BuildCursor;
     type Changes = ();
-    /// `None` once it is in main, or if there was nothing to read ([`VectorBatch::read`]).
+    /// `None` once it is in main, or if the graph does not know the attribute's name
+    /// ([`VectorBatch::read`]).
     type Batch = Option<VectorBatch>;
     type Name = (EntityType, IndexKey);
     type Scratch = ();
@@ -251,7 +251,7 @@ impl VersionedIndex for VectorIndexVersion {
         &mut self,
         batch: &mut Self::Batch,
         workers: &Workers<'_>,
-    ) -> Result<(), WriteError> {
+    ) -> Result<(), BatchError> {
         if let Some(batch) = batch.take() {
             self.main = Arc::new(self.insert_batch(batch, workers)?);
         }
