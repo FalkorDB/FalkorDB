@@ -70,6 +70,7 @@ No. `cmatches_iff` proves constraint matching is plain equality of the property 
 | `firstNodeWithRels_reads` | `first_node_with_relationships` returns the lowest in-range node its matrices mark as having a relationship, for any graph | `FirstRel.lean` |
 | `firstNodeWithRels_spec`, `firstNodeWithRels_built` | …which is the lowest node with a relationship, under `AdjExact` / for every graph the mutators build | `FirstRel.lean`, `AdjInv.lean` |
 | `GInv_createRelsBulk`, `GInvX_deleteRels`, `GInv_commitDeletes`, `Built_inv` | The adjacency matrix stays exactly the union of the tensors through every mutator | `AdjInv.lean` |
+| `AdjT_createRelsBulk`, `AdjT_deleteRels`, `AdjT_commitDeletes`, `AdjT_rebuildNodeMs`, `Built_adjT`, `adjT_mem` | The maintained `adjacency_matrix_t` (#3591) stays exactly the adjacency's transpose through every mutator, `connect_pairs` / `disconnect_pairs` included | `AdjInv.lean` |
 | `deleteImplicit_no_dangling`, `deleteImplicit_freed` | `DETACH DELETE` leaves no (non-explicit) edge touching a deleted node, and every edge it removes ends up in the recycle bin | `Delete.lean` |
 | `createRelsBulk_endpoints`, `createRelsBulk_ragged`, `createRelsBulk_dup` | Bulk relationship creation records the right endpoints and refuses malformed batches (#2846) | `Delete.lean` |
 | `setLabelsProduct_spec`, `deleteNodes_spec` | Label writes and node deletes keep the label matrices consistent | `Labels.lean` |
@@ -113,7 +114,7 @@ Also recorded, not a bug in this project's sense: `CREATE INDEX` on a new label 
 | `Constraints.lean` | `constraint.rs` and constraint management; bug W4-graph-3 |
 | `Accessors.lean` | Projections, newtypes, attribute getters |
 | `FirstRel.lean` | `first_node_with_relationships` (#3022): the unconditional `firstNodeWithRels_reads` and the `AdjExact` spec |
-| `AdjInv.lean` | `GInv` (`AdjExact` + dimensions + endpoint-index agreement) through every mutator; `Built_inv` |
+| `AdjInv.lean` | `GInv` (`AdjExact` + dimensions + endpoint-index agreement) through every mutator; `Built_inv`; `AdjT` (the adjacency transpose) through every mutator; `Built_adjT` |
 | `Pinned.lean` | Facts mutation testing found no other theorem checked |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 

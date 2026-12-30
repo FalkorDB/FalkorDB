@@ -340,6 +340,7 @@ theorem allEdges_unknown (g : G V) (s : String) (h : s ∉ g.types) : allEdges g
   simp [allEdges, getRelMat, h]
 
 -- RUST graph/src/graph/graph.rs `Graph::adjacency_matrix` [PROVEN] Queries.adjMatrix (adj projection)
+-- RUST graph/src/graph/graph.rs `Graph::adjacency_matrix_t` [PROVEN] G.adjT projection; AdjInv.adjT_mem (row d = the sources of the relationships into d, under AdjT), Built_adjT (AdjT holds for every built graph), AdjT_rebuildNodeMs
 def adjMatrix (g : G V) (types : List String) : List (Nat × Nat) :=
   match types with
   | [] => g.adj.ents
