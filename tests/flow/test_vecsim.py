@@ -1,6 +1,9 @@
+import asyncio
+import re
 import time
 from common import *
 from index_utils import *
+from long_read_utils import PingProbe
 
 GRAPH_ID = "vecsim"
 
@@ -410,3 +413,42 @@ class testVecsim():
             "CALL db.idx.vector.queryRelationships('R', 'e', 3, vecf32([1.0, 1.0])) YIELD relationship RETURN count(relationship)")
 
         wait_for_indices_to_sync(g)
+
+    def test14_server_answers_while_an_index_builds(self):
+        # a build needs the global lock only to publish: PINGs, reads and writes
+        # go on while it runs. its status line counts the label's nodes its batches have read
+        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
+            return  # RediSearch builds the index
+
+        vectors = 20000
+        g = self.db.select_graph("vecsim_build")
+        g.query("""UNWIND range(1, $n) AS i
+                   CREATE (:V {e: vecf32([rand(), rand(), rand(), rand(), rand(), rand(), rand(), rand()])}),
+                          (:V {other: i})""", params={'n': vectors})
+
+        async def run():
+            probe = PingProbe(self.env.port, host=self.env.host)
+            await probe.start()
+            call = asyncio.to_thread
+            started = time.monotonic()
+            await call(g.create_node_vector_index, "V", "e", dim=8, similarity_function="euclidean")
+            counts, writes = [], 0
+            while True:
+                q = "CALL db.indexes() YIELD label, status WHERE label = 'V' RETURN status"
+                status = (await call(g.ro_query, q)).result_set[0][0]
+                if status == "OPERATIONAL":
+                    break
+                assert time.monotonic() - started < 120, status
+                line = re.fullmatch(r"\[Indexing\] (\d+)/(\d+): UNDER CONSTRUCTION", status)
+                counts.append((int(line[1]), int(line[2])))
+                await call(g.query, "CREATE (:Written)")
+                writes += 1
+            return counts, writes, time.monotonic() - started, await probe.stop()
+
+        counts, writes, build_sec, worst = asyncio.run(run())
+        assert counts == sorted(counts) and counts[-1][0] > 0, counts
+        assert all(total == 2 * vectors for _, total in counts), counts
+        assert writes > 10
+        assert g.ro_query("MATCH (w:Written) RETURN count(w)").result_set == [[writes]]
+        # holding the global lock, the worst PING would be the whole build
+        assert worst < build_sec / 2, f"worst PING {worst:.3f}s during a {build_sec:.1f}s build"

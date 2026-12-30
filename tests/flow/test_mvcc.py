@@ -238,8 +238,9 @@ class testMvccOwnServers:
             w = mh.Workload(seed, mh.env_int("MVCC_NODES", 300) * 6)
             w.load(c, LIVE)
             spin = mh.calibrate_spin(c, LIVE)
-            # Slow builds, so every index is still building at the snapshot and the reload.
-            c.execute_command("GRAPH.DEBUG", "INDEX_BUILD", 2, 4)
+            # Slow builds, so indexes are still building at the snapshot and the reload: the build pool
+            # runs four of them at once.
+            c.execute_command("GRAPH.DEBUG", "INDEX_BUILD", 2, 16)
             for _, create, _ in mh.INDEX_SPECS:
                 c.execute_command("GRAPH.QUERY", LIVE, create)
             c.execute_command("GRAPH.DEBUG", "MVCC_STATS", "RESET")

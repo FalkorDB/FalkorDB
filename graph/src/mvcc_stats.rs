@@ -28,9 +28,9 @@ pub enum Event {
     ConcurrentPublishRefused,
     /// An indexer batch published with nothing committed since it read.
     BatchSame,
-    /// An indexer batch swapped its column into a version another column's batch published.
+    /// An indexer batch swapped its index into a version another index's batch published.
     BatchSwap,
-    /// An indexer batch caught up on writers' changes by refreshing what they changed.
+    /// An indexer batch caught up on writers' changes by taking them into its own copy of the index.
     BatchCatchUpRefresh,
     /// An indexer batch caught up on writers' changes by inserting itself into theirs.
     BatchCatchUpInsert,

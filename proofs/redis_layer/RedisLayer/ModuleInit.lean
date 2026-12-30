@@ -37,7 +37,7 @@ def table : List (String × Kind) :=
    ("JS_STACK_SIZE", .i64 1048576 0 4294967296),
    ("IMPORT_FOLDER", .str "/var/lib/FalkorDB/import/"), ("TEMP_FOLDER", .str "/tmp"),
    ("CMD_INFO", .bool true), ("DELAY_INDEXING", .bool false),
-   ("INDEX_BUILD_THREAD_COUNT", .i64 1 1 1024)]   -- #3585, `IMMUTABLE`
+   ("INDEX_BUILD_THREAD_COUNT", .i64 4 1 1024)]   -- #3585, `IMMUTABLE`; 4 since #4321
 
 /-- Table defaults lie inside their declared bounds. -/
 def defaultOk : Kind → Bool

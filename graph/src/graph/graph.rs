@@ -3540,6 +3540,11 @@ impl Graph {
         &self.relationship_attrs
     }
 
+    /// Borrow the node attribute store directly.
+    pub(crate) const fn node_attrs(&self) -> &AttributeStore {
+        &self.node_attrs
+    }
+
     /// Batch variant of `get_relationship_attribute_by_idx`.
     /// Pushes one `Value` per id into `out`, substituting `default` for
     /// missing entries (so callers don't allocate a temp `Vec<Option<_>>`).

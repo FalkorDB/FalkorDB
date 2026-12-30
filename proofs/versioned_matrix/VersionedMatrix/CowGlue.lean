@@ -78,7 +78,7 @@ theorem cowNew_spec (H : Heap α) (x : α) (Pub : Nat → Prop) (hp : ∀ h, Pub
 theorem deref_view (H : Heap α) (V : Version) (i : Nat) : deref H (V i) = view H V i := rfl
 
 -- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::new` [PROVEN] VMCow.mvccNew: mvccNew_ready
--- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::from_graph` [PROVEN] VMCow.mvccNew: mvccNew_ready
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::from_graph` [PROVEN] VMCow.mvccNew: mvccNew_ready; it also hands the graph to the indexers (Graph::set_indexer_graph) and the builder (enqueue_loaded, proofs/native_index), which are not graph data and not modelled here
 /-- `MvccGraph::new` / `from_graph`: the given graph published, nothing in flight. -/
 def mvccNew (H : Heap α) (V : Version) : Sys α := ⟨H, ⟨V⟩, none⟩
 
