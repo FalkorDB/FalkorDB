@@ -4705,14 +4705,15 @@ fn reached(main: &VectorSearchGraph) -> RoaringTreemap {
 /// the same on one thread and on four. The graph's data version stays.
 #[test]
 fn a_vector_index_builds_in_batches_the_same_on_any_number_of_threads() {
-    // The last rounds are more than one task each.
-    let (host, indexes) = vectors_building(1_200);
+    // Once main holds 850 vectors, a full batch's round is more than one task.
+    let (host, indexes) = vectors_building(2_400);
     let start = host.mvcc.read();
     let built = [1, 4].map(|threads| {
         let host = TestHost::new(MvccGraph::from_graph(start.new_build_version()));
-        let builder = builder_on(&host, Sizing::fixed(500));
+        let builder = builder_on(&host, Sizing::fixed(1_000));
         start_vector_builds(&builder, &host, threads);
         wait_for_jobs(&builder);
+        assert!(builder.helpers.load(Ordering::Relaxed) > 0);
         assert!(host.warnings.lock().is_empty());
         host.mvcc.read()
     });

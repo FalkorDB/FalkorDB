@@ -237,6 +237,9 @@ pub(crate) struct Builder {
     /// acts in the middle of a vector index's batch.
     #[cfg(test)]
     pub(crate) before_wanted: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// How many helpers the rounds of vector indexes' batches queued on the pool ([`fan_out`]).
+    #[cfg(test)]
+    pub(crate) helpers: AtomicUsize,
 }
 
 impl Builder {
@@ -255,6 +258,8 @@ impl Builder {
             refuse_publish: AtomicBool::new(false),
             #[cfg(test)]
             before_wanted: Mutex::new(None),
+            #[cfg(test)]
+            helpers: AtomicUsize::new(0),
         })
     }
 
@@ -610,7 +615,11 @@ impl Job {
         let entities = sizing.batch(read, self.limit.min(sizing.cap));
         let builder = Arc::clone(&self.builder);
         let workers = Workers {
-            spawn: Arc::new(move |task| builder.spawn(task)),
+            spawn: Arc::new(move |task| {
+                #[cfg(test)]
+                builder.helpers.fetch_add(1, Ordering::Relaxed);
+                builder.spawn(task);
+            }),
             is_wanted: &|| self.is_wanted(),
         };
         let mut batch = match prepared.indexer_prepare_with(&self.id, entities, &workers) {
