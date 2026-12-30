@@ -642,7 +642,7 @@ theorem catchUp_inv (ours theirs : EN) (batchVer published : Ver)
 
 A batch that writers overtook either refreshes the entities they changed (above) or, when that costs
 more, inserts itself into the *published* copy of the index (`CatchUp::Insert`, `versioned.rs`,
-`Graph::insert_column`, `IndexColumn::indexer_insert`, `falkordb_index.rs`). `placed_below` became
+`Graph::insert_batch_into_column`, `IndexColumn::indexer_insert`, `falkordb_index.rs`). `placed_below` became
 `placed_in`, with an optional lower end. -/
 
 -- RUST graph/src/index/falkordb/falkordb_index.rs `placed_in` [PROVEN] Rebase.placedIn: placedIn_mem (a node column cuts the set by id at both ends, any `to`), placedIn_rel_mem (a relationship column keeps the edges whose build_place is in [from, next), any ends), placedIn_edge_spec/placedIn_node_spec, placedIn_none_eq_placedBelow_node/_edge (refresh's call with from = None is the old placed_below) (#3568)
@@ -841,7 +841,7 @@ theorem insertedOnto_eq_caughtUpOnto {R : Type} (ours pub : V R) (g : SE → SE 
   cases o with | mk oen og oc => cases oen; simp_all
 
 /-! `CatchUp`, `REFRESH_COST` and `catchUpBy` (`versioned.rs`) are in `Batch.lean`, where `indexerFit`
-chooses the way; `V.insertedOnto` (`Graph::insert_column`) is there too. -/
+chooses the way; `V.insertedOnto` (`Graph::insert_batch_into_column`) is there too. -/
 
 theorem catchUpBy_refresh_iff (written batch : Nat) :
     catchUpBy written batch = .refresh ↔ written * REFRESH_COST < batch := by

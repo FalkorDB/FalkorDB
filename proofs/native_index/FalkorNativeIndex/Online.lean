@@ -122,7 +122,7 @@ structure World where
   stopped : Bool
   alive : Bool
 
--- RUST graph/src/index/falkordb/online_build.rs `Job::read` [PROVEN] Online.lean readPhase (#4133: sizing = Builder::sizing (builderSizing, Sizing::test while set); limit clamped to the sizing's cap, `self.limit.min(sizing.cap)`; the test delay is a sleep, no state): readPhase_size (floor <= batch <= max limit floor), readPhase_size_cap (batch <= max cap floor under any sizing); stopped / dead graph / standing end the job before reading; #4321 a vector index's batch that cannot be made ends it Failed and one no longer wanted Cancelled, either with nothing published (a column's read never fails): tested by a_vector_batch_that_cannot_be_made_ends_the_build and a_vector_batch_nobody_wants_publishes_nothing
+-- RUST graph/src/index/falkordb/online_build.rs `Job::read` [PROVEN] Online.lean readPhase (#4133: sizing = Builder::sizing (builderSizing, Sizing::test while set); limit clamped to the sizing's cap, `self.limit.min(sizing.cap)`; the test delay is a sleep, no state): readPhase_size (floor <= batch <= max limit floor), readPhase_size_cap (batch <= max cap floor under any sizing); stopped / dead graph / standing end the job before reading; #4321 a vector index's batch that cannot be made ends it Failed and one no longer wanted Cancelled, either with nothing published (a column's add never fails): tested by a_vector_batch_that_cannot_be_made_ends_the_build and a_vector_batch_nobody_wants_publishes_nothing
 /-- `Job::read`: the batch size and the snapshot entry the batch is built on (`new_build_version` then
     `indexer_prepare`: `Never None`, the index is `Building` in this version), or the step that ends the job
     before reading. Since #4133 the limit is clamped to the sizing's cap (`self.limit.min(sizing.cap)`), and
@@ -437,7 +437,7 @@ def submit (q : List QJob) (qj : QJob) : List QJob := q ++ [qj]
 
 -- RUST graph/src/index/falkordb/online_build.rs `Builder::enqueue` [PROVEN] Online.lean enqueue (Job.new at the generation, submitted): enqueue_keys
 -- RUST graph/src/index/falkordb/online_build.rs `enqueue` [PROVEN] free fn: Builder::enqueue if the builder was started: Online.lean enqueue
--- RUST graph/src/index/falkordb/online_build.rs `enqueue_loaded` [PROVEN] free fn: `enqueue` for each index of Graph::vector_indexes_to_build with no older version: Rows.lean vectorIndexesToBuild_load, Online.lean enqueue
+-- RUST graph/src/index/falkordb/online_build.rs `enqueue_loaded` [PROVEN] free fn: `enqueue` for each index of Graph::indexes_to_build_since with no older version, all vector indexes as a load fills the columns itself: Rows.lean vectorIndexesToBuild_load, Online.lean enqueue
 /-- `Builder::enqueue`: a new job at the index's generation, limit `cap`, submitted. -/
 def enqueue (sz : Sizing) (q : List QJob) (id generation : Nat) : List QJob :=
   submit q ⟨(id, generation), Job.new sz generation⟩

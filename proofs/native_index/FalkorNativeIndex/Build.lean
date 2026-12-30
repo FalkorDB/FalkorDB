@@ -397,7 +397,7 @@ theorem scanEdges_below_cursor (g : G) (label attr : String) (fromSrc fromDst bu
 
 /-! ## `scan` and the batch (`graph_writes.rs`; `versioned.rs`: `indexer_prepare_with`, `prepare_batch`) -/
 
--- RUST graph/src/index/falkordb/graph_writes.rs `scan_entities` [PROVEN] scan's match on the cursor's kind, before its sort: scan_kind (cursor kind kept); each kind is scan_nodes' or scan_edges' row. A vector index's batch visits with a push of the id (proofs/vector_index's insertBatch)
+-- RUST graph/src/index/falkordb/graph_writes.rs `scan_entities` [PROVEN] scan's match on the cursor's kind, before its sort: scan_kind (cursor kind kept); each kind is scan_nodes' or scan_edges' row. A vector index's batch visits with a push of the id (proofs/vector_index's row of `VectorBatch::read`)
 -- RUST graph/src/index/falkordb/graph_writes.rs `scan` [PROVEN] scan: scan_sorted (sorted, unique), scan_kind (cursor kind kept), scan_all
 /-- `scan` (`graph_writes.rs`): the sorted, deduplicated tuples of one batch and the cursor
     where the next one resumes (`none`: the scan reached the end). -/

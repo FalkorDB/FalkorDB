@@ -20,8 +20,8 @@ published version.
 | `V.createEntry` | `FalkorDbIndex::insert_column` (`falkordb_index.rs`): `indexes_created += 1`, that is the generation |
 | `V.setBatchesPublished`, `V.batchPublishedSince` | `falkordb_index.rs` |
 | `V.applyBatch` | `FalkorDbIndex::apply_indexer_batch` (`versioned.rs`) |
-| `indexerFit`, `catchUpBy`, `catchUpWork`, `CatchUp` | `Graph::indexer_fit` (`versioned.rs`), `catch_up_by`, `CatchUp`: since #3568 the fit picks Refresh or Insert (`fit_catchUp_how`); since #2355 a catch-up past the batch's limit is discarded (`fit_after_writer_too_large`); the fit reads `SE.written` (the published copy's `since_last_indexer_step.len()`, `SE.since`) and `batchLen work` (`batch_len(&work)`) |
-| `V.caughtUp`, `V.insertedOnto` | `Graph::caught_up_onto`, `Graph::insert_column` |
+| `indexerFit`, `catchUpBy`, `catchUpWork`, `CatchUp` | `Graph::indexer_fit` (`versioned.rs`), `catch_up_by`, `CatchUp`: since #3568 the fit picks Refresh or Insert (`fit_catchUp_how`); since #2355 a catch-up past the batch's limit is discarded (`fit_after_writer_too_large`); the fit reads `SE.written` (the published copy's `since_last_indexer_step.len()`, `SE.since`) and `batchLen work` (`work.len()`) |
+| `V.caughtUp`, `V.insertedOnto` | `Graph::caught_up_onto`, `Graph::insert_batch_into_column` |
 | `V.withBatchIndex` | `Graph::with_batch_index` with `take_index` |
 | `commitIndexerBatch` | `MvccGraph::commit_indexer_batch` (`mvcc_graph.rs`) and `commit_version(_, false)`, up to the swap |
 | `commitIndexerBatchE`, `CommitError` | the same with its `compare_and_swap` (#3545, `mvcc_graph.rs`) and `Err(Invalid)` / `Err(Stale)` |
@@ -203,8 +203,8 @@ def withBatchIndex (ours pub : V R) : V R :=
   | some t, some _ => { pub.newBuildVersion with entry := some t }
   | _, _ => pub.newBuildVersion
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::insert_column` [PROVEN] Batch.V.insertedOnto: Rebase.insertedOnto_eq_caughtUpOnto, Batch.commit_catchUp_insert (published's copy with the batch inserted, the batch's state and commit count; same entry shape as the refresh catch-up); column: indexerInsert_mem; the path's invariant: Rebase.insert_inv (given Frame) (#3568)
-/-- `Graph::insert_column` (`versioned.rs`) on a `V`: `published`'s copy of the index (generation
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::insert_batch_into_column` [PROVEN] Batch.V.insertedOnto: Rebase.insertedOnto_eq_caughtUpOnto, Batch.commit_catchUp_insert (published's copy with the batch inserted, the batch's state and commit count; same entry shape as the refresh catch-up); column: indexerInsert_mem; the path's invariant: Rebase.insert_inv (given Frame) (#3568)
+/-- `Graph::insert_batch_into_column` (`versioned.rs`) on a `V`: `published`'s copy of the index (generation
 included) with the batch inserted (`g o p` is the column `indexer_insert` leaves), carrying the batch's state
 and commit count. An index that is no longer `Building` in `published` is left as it is. -/
 def insertedOnto (ours pub : V R) (g : SE → SE → IndexColumn) : V R :=

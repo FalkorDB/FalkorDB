@@ -330,7 +330,7 @@ theorem buildingSince_iff (ours older : Option EN) (g : Nat) :
       by_cases hb : o.isBuilding = true <;> by_cases hg : t.generation = o.generation <;>
         simp [Option.filter, hb, hg] <;> omega
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::indexes_to_build_since` [PROVEN] Rows.lean indexesToBuildSince, over the columns: mem_indexesToBuildSince, indexesToBuildSince_idle; and #4321 vectorIndexesToBuild, over the vector indexes: mem_vectorIndexesToBuild
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexes_to_build_since` [PROVEN] Rows.lean indexesToBuildSince, over the columns: mem_indexesToBuildSince, indexesToBuildSince_idle; and #4321 vectorIndexesToBuild, over the vector indexes: mem_vectorIndexesToBuild; with no older version (a load), vectorIndexesToBuild_load
 /-- `Graph::indexes_to_build_since` (`versioned.rs`): the indexes `ours` holds `Building` that `older`
     does not hold as the same index, with their generations. -/
 def indexesToBuildSince {α : Type} (names : List α) (ours older : α → Option EN) : List (α × Nat) :=
@@ -356,8 +356,7 @@ theorem indexesToBuildSince_idle {α : Type} (names : List α) (ours older : α 
 def vectorBuildingSince (ours older : Option VEN) : Option Nat :=
   (ours.filter (fun o => o.building && older.all (fun t => t.generation != o.generation))).map (·.generation)
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::vector_indexes_to_build` [PROVEN] Rows.lean vectorIndexesToBuild: mem_vectorIndexesToBuild; with no older version (a load), vectorIndexesToBuild_load
-/-- `Graph::vector_indexes_to_build` (`versioned.rs`): the vector indexes `ours` holds `Building` that
+/-- `Graph::indexes_to_build_since` (`versioned.rs`) over the vector indexes: those `ours` holds `Building` that
     `older` does not hold as the same index, or every one of them with no `older`. -/
 def vectorIndexesToBuild {α : Type} (names : List α) (ours : α → Option VEN) (older : Option (α → Option VEN)) :
     List (α × Nat) :=
