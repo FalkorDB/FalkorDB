@@ -2500,9 +2500,8 @@ impl Graph {
     ///   pair leaves it when its last edge of any type goes), so one matrix
     ///   answers for every type.
     /// * Incoming: that matrix is stored by row, and a column question asked of
-    ///   it visits every row. Each type's backward adjacency holds the same
-    ///   pairs by destination, so the incoming side asks those instead —
-    ///   one bulk product per type, each following `nodes`.
+    ///   it visits every row. Its transpose holds the same pairs by
+    ///   destination, so the incoming side asks that instead.
     ///
     /// Both are `Aᵀ·x` over the indicator `x` of `nodes`, which GraphBLAS
     /// computes by pushing just the selected rows.
@@ -2512,6 +2511,7 @@ impl Graph {
         nodes: &RoaringTreemap,
     ) -> Option<u64> {
         let adj = &self.adjacancy_matrix;
+        let adj_t = &self.adjacency_matrix_t;
         if nodes.is_empty() || adj.nvals() == 0 {
             return None;
         }
@@ -2522,30 +2522,18 @@ impl Graph {
             return None;
         }
         let x = Vector::<bool>::from_sorted_indices(n, &ids);
-        let touched = adj.count_in_rows(&x) > 0
-            || self
-                .relationship_matrices
-                .iter()
-                .any(|t| t.count_pairs_into(&x) > 0);
-        if !touched {
+        if adj.count_in_rows(&x) == 0 && adj_t.count_in_rows(&x) == 0 {
             return None;
         }
 
         // Some node in the set has a relationship, and the buffer will be
         // refused: find the lowest, re-seeking one iterator per matrix.
         let mut out = adj.iter(0, 0);
-        let mut inc: Vec<_> = self
-            .relationship_matrices
-            .iter()
-            .map(|t| t.iter(0, 0, true))
-            .collect();
+        let mut inc = adj_t.iter(0, 0);
         ids.into_iter().find(|&id| {
             out.seek(id, id);
-            out.next().is_some()
-                || inc.iter_mut().any(|it| {
-                    it.seek(id, id);
-                    it.next().is_some()
-                })
+            inc.seek(id, id);
+            out.next().is_some() || inc.next().is_some()
         })
     }
 

@@ -228,7 +228,7 @@ const ROW_FILTER_WORDS: usize = ROW_FILTER_BITS / 64;
 ///
 /// **The only safety property that matters is that it never says "no" when the
 /// answer is yes.** [`Self::Unknown`] is therefore the default for anything not
-/// explicitly tracked: a bulk write, a transpose, any future path that reaches
+/// explicitly tracked: a bulk write, any future path that reaches
 /// [`Delta::layer_mut`]. Being wrong in the conservative direction costs the
 /// scan it would have done anyway.
 #[derive(Clone)]
@@ -329,7 +329,13 @@ pub(super) struct Delta<T> {
 // [`Delta::new_version`] to start a new MVCC version instead.
 impl<T> Clone for Delta<T> {
     fn clone(&self) -> Self {
-        self.relayer(self.layer.clone())
+        Self {
+            layer: self.layer.clone(),
+            count: AtomicU64::new(self.count()),
+            tx_nvals: self.tx_nvals,
+            fold: AtomicBool::new(self.fold.load(Ordering::Relaxed)),
+            rows: self.rows.clone(),
+        }
     }
 }
 
@@ -357,32 +363,6 @@ impl<T> Delta<T> {
             tx_nvals: 0,
             fold: AtomicBool::new(false),
             rows,
-        }
-    }
-
-    /// This delta, transposed: same bookkeeping over the transposed layer, since
-    /// a transpose moves no entries.
-    pub(super) fn transposed(&self) -> Self {
-        let mut t = self.relayer(Cow::new(self.transpose().into_hyper()));
-        // A transpose turns rows into columns, so the filter describes the
-        // wrong axis and no cheap correction exists.
-        t.rows = RowFilter::Unknown;
-        t
-    }
-
-    /// This delta's bookkeeping over a different layer of the same size (a
-    /// clone, a transpose).
-    fn relayer(
-        &self,
-        layer: Cow<Matrix<T>>,
-    ) -> Self {
-        Self {
-            layer,
-            count: AtomicU64::new(self.count()),
-            tx_nvals: self.tx_nvals,
-            fold: AtomicBool::new(self.fold.load(Ordering::Relaxed)),
-            // Same entries at the same coordinates; `transposed` overrides.
-            rows: self.rows.clone(),
         }
     }
 
@@ -1301,24 +1281,6 @@ impl<T> Dup<Self> for VersionedMatrix<T> {
             dp: self.dp.new_version(fold_dp),
             dm: self.dm.new_version(fold_dm),
             needs_flush: AtomicBool::new(fold_dp || fold_dm),
-        }
-    }
-}
-
-impl VersionedMatrix<bool> {
-    /// Transposes the matrix.
-    ///
-    /// # Returns
-    /// A new matrix that is the transpose of the original.
-    #[must_use]
-    pub fn transpose(&self) -> Self {
-        Self {
-            m: Cow::new(self.m.transpose()),
-            // A transpose moves no entries, so each delta keeps its
-            // bookkeeping verbatim over the transposed layer.
-            dp: self.dp.transposed(),
-            dm: self.dm.transposed(),
-            needs_flush: AtomicBool::new(self.needs_flush.load(Ordering::Relaxed)),
         }
     }
 }
