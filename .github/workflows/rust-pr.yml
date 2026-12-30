@@ -43,6 +43,7 @@ jobs:
       pull-requests: read
     outputs:
       file_changed: ${{ steps.check.outputs.changed }}
+      runtime_changed: ${{ steps.check.outputs.runtime }}
       # 'true' when the pull request changes the Jepsen test or its workflow: the
       # `jepsen` job then runs it on the pull request's image.
       jepsen_changed: ${{ steps.check.outputs.jepsen }}
@@ -159,6 +160,9 @@ jobs:
           # shellcheck disable=SC2086
           git diff --name-only --no-renames $RANGE > /tmp/changed-files.txt
           echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
+          if grep -Fxq 'build/runtime/Dockerfile' /tmp/changed-files.txt; then
+            echo "runtime=true" >> "$GITHUB_OUTPUT"
+          fi
           if grep -qE '^(tests/jepsen/|\.github/workflows/jepsen\.yml$)' /tmp/changed-files.txt; then
             echo "jepsen=true" | tee -a "$GITHUB_OUTPUT"
           else
@@ -391,9 +395,9 @@ jobs:
       use_image: ${{ github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository }}
       redis_leg: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-both-servers') }}
       # A pull request builds only the x64 `server` image, the one its suites
-      # run on; the label `ci-all-images` asks for all four (arm64 and `full`
-      # too). The merge queue, whose images ship, always builds all four.
-      all_images: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-all-images') }}
+      # run on. Runtime Dockerfile changes and the `ci-all-images` label ask
+      # for all four (arm64 and `full` too), as does the merge queue.
+      all_images: ${{ github.event_name == 'merge_group' || needs.check-files.outputs.runtime_changed == 'true' || contains(github.event.pull_request.labels.*.name, 'ci-all-images') }}
       browser_tag: ${{ needs.check-files.outputs.browser_tag }}
       browser_check: ${{ needs.check-files.outputs.browser_check }}
     secrets: inherit

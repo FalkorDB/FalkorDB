@@ -5,6 +5,12 @@ files that Redis 7.4 and later write (RDB version 12 and up), and the
 FalkorDB images until now ran Redis 8. So a volume written by one of those
 images needs one migration before a Valkey image can use it.
 
+The unqualified `falkordb/falkordb` tag (`latest`) now selects Valkey.
+Deployments staying on Redis should use a pinned `<version>-redis` tag.
+Back up the existing volume before switching servers. Follow the steps below
+before pointing a Valkey image at a volume written by a Redis-based FalkorDB
+image.
+
 To check which server an image runs (`valkey` or `redis`; images built before
 the label existed print `<no value>` and run Redis):
 
