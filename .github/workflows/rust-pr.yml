@@ -934,7 +934,7 @@ jobs:
       - name: Report the flow jobs' times (Auryn)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
-        uses: FalkorDB/auryn-test-impact/report@29e0e86f00fbd64f79991894a7ad91c2c3b2aba7 # v1.16.8
+        uses: FalkorDB/auryn-test-impact/report@24e9cfa020d9beaa1cd5cfd58fe32b4608812240 # v1.17.0
         with:
           telemetry: dashboard
           telemetry-public: "true"
