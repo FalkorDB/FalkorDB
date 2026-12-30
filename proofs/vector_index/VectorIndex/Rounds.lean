@@ -9,24 +9,26 @@ edits of `SearchGraph.lean`'s stored graph.
 
 | here | there |
 | --- | --- |
-| `roundSize` | the size of a round: max(1, ⌊2% of main'⌋) ids, at most those left |
-| `schedule` | the rounds `run_round` runs, each with the records main' holds when it starts |
-| `gather` | a round's links: each task returns its ids' links into its own slot (`fan_out`'s result for the task), read in task order |
+| `roundSize` | `Run::round_size`: at most ⌊2% of main'⌋ ids, `largest` and those left, but at least one. `largest` is `largest_round`: ⌊3% of a build's batch⌋, or no limit in a merge |
+| `schedule` | the rounds `Run::rounds` runs, each with the records main' holds when it starts |
+| `gather` | a round's links: each task's links of its ids, by task (`fan_out`'s results), read in task order |
 | `insertRound` | `GraphWriter::insert_round` |
 | `rounds` | the rounds over main' |
 
 What it proves:
 - the rounds, one after another, are the order (`schedule_flatten`), so an order that holds each id
-  once, as `insert_order`'s does, puts each in once; a round holds at least one id and at most
-  max(1, ⌊count / 50⌋), count being main''s records when the round starts (`schedule_bound`);
+  once, as `insert_order`'s does, puts each in once; a round holds at least one id, and at most
+  max(1, ⌊count / 50⌋), count being main''s records when the round starts, and max(1, `largest`)
+  (`schedule_bound`);
 - a round's links do not depend on which task searched which id, nor on the order the tasks
   finished in (`gather_eq`): Constraint 18's part here, since each id's links are a function of the
   graph before the round and the id. A merge's seeds also read where the round ends, which that
   graph fixes too, given the order: the round starts after the order's ids it holds, and
-  `schedule` sizes it by its record count;
+  `schedule` sizes it by its record count and a limit that is the same for every round;
 - after the rounds the ids are records, and every other id's entry is what it was
-  (`rounds_entry`); a build holds exactly the ids given that have a valid vector (`build_entry`),
-  L1's part at one graph.
+  (`rounds_entry`); a build's batch adds to main exactly the ids given that have a valid vector, that
+  main lacks and that no newer graph decides (`batch_entry`), so from an empty main, with no newer
+  graph, main holds exactly those with a valid vector (`build_entry`), L1's part at one graph.
 
 What it leaves out:
 - Which links are chosen. `choose` is any function of the graph before the round and the id (the
@@ -34,37 +36,42 @@ What it leaves out:
   prunes, the guard and the entry point), which change no entry (`applyAll_entry`).
 - The threads, and the pool. `fan_out`'s row is in `FanOut.lean`.
 - The record count. `schedule` adds each round's ids to it by definition. That holds because main'
-  holds none of the order's ids (`run_rounds` returns an error if it does), so each insert adds one record.
-- `insert_order`'s sort: `build_entry` reads the order only for which ids it holds.
+  holds none of the order's ids (`Run::rounds` returns an error if it does), so each insert adds one
+  record.
+- Whether the rounds are still wanted: rounds that are not stop with an error, and give no main'.
+- `insert_order`'s sort: `batch_entry` reads the order only for which ids it holds.
 -/
 
 namespace VectorIndex.Rounds
 
 open VectorIndex4030 VectorIndex.SearchGraph VectorIndex.Insert
 
+-- RUST graph/src/index/falkordb/vector/rounds.rs `Run::round_size` [PROVEN] Rounds.roundSize: roundSize_pos (a round takes an id while one is left), schedule_bound (at most max(1, ⌊count / 50⌋) and max(1, largest)); tested by a_round_takes_at_most_2_percent_of_main_and_3_of_the_builds_batch
 /-- How many ids a round takes, `left` of them left, with main' holding `count` records. -/
-def roundSize (count left : Nat) : Nat := min left (max 1 (count / 50))
+def roundSize (largest count left : Nat) : Nat := min left (max 1 (min (count / 50) largest))
 
-theorem roundSize_pos (count left : Nat) (h : 0 < left) : 0 < roundSize count left := by
+theorem roundSize_pos (largest count left : Nat) (h : 0 < left) :
+    0 < roundSize largest count left := by
   unfold roundSize
   omega
 
 /-- The rounds over `ids`, each with the records main' holds when it starts. Every id is new to
     main', so each round adds its ids to the count. -/
-def schedule (count : Nat) (ids : List EntityId) : List (Nat × List EntityId) :=
+def schedule (largest count : Nat) (ids : List EntityId) : List (Nat × List EntityId) :=
   if _h : ids = [] then []
-  else (count, ids.take (roundSize count ids.length))
-    :: schedule (count + roundSize count ids.length) (ids.drop (roundSize count ids.length))
+  else (count, ids.take (roundSize largest count ids.length))
+    :: schedule largest (count + roundSize largest count ids.length)
+      (ids.drop (roundSize largest count ids.length))
 termination_by ids.length
 decreasing_by
   all_goals
     have hl : 0 < ids.length := List.length_pos_iff.mpr (by assumption)
-    have := roundSize_pos count ids.length hl
+    have := roundSize_pos largest count ids.length hl
     simp only [List.length_drop]
     omega
 
-theorem schedule_flatten (count : Nat) (ids : List EntityId) :
-    ((schedule count ids).map Prod.snd).flatten = ids := by
+theorem schedule_flatten (largest count : Nat) (ids : List EntityId) :
+    ((schedule largest count ids).map Prod.snd).flatten = ids := by
   rw [schedule.eq_def]
   split
   · next h => simp [h]
@@ -76,12 +83,13 @@ termination_by ids.length
 decreasing_by
   all_goals
     have hl : 0 < ids.length := List.length_pos_iff.mpr (by assumption)
-    have := roundSize_pos count ids.length hl
+    have := roundSize_pos largest count ids.length hl
     simp only [List.length_drop]
     omega
 
-theorem schedule_bound (count : Nat) (ids : List EntityId) :
-    ∀ r ∈ schedule count ids, 0 < r.2.length ∧ r.2.length ≤ max 1 (r.1 / 50) := by
+theorem schedule_bound (largest count : Nat) (ids : List EntityId) :
+    ∀ r ∈ schedule largest count ids,
+      0 < r.2.length ∧ r.2.length ≤ max 1 (r.1 / 50) ∧ r.2.length ≤ max 1 largest := by
   rw [schedule.eq_def]
   split
   · simp
@@ -90,17 +98,17 @@ theorem schedule_bound (count : Nat) (ids : List EntityId) :
     simp only [List.mem_cons] at hr
     rcases hr with hr | hr
     · have hpos := List.length_pos_iff.mpr h
-      have := roundSize_pos count ids.length hpos
+      have := roundSize_pos largest count ids.length hpos
       subst hr
       simp only [List.length_take]
       unfold roundSize at *
       omega
-    · exact schedule_bound _ _ r hr
+    · exact schedule_bound _ _ _ r hr
 termination_by ids.length
 decreasing_by
   all_goals
     have hl : 0 < ids.length := List.length_pos_iff.mpr (by assumption)
-    have := roundSize_pos count ids.length hl
+    have := roundSize_pos largest count ids.length hl
     simp only [List.length_drop]
     omega
 
@@ -157,7 +165,7 @@ theorem insertRound_entry (edits : Stored → List Edit) (g : Stored)
       = if y ∈ round.map Prod.fst then some .record else g.toGraph.entry y := by
   rw [insertRound, applyAll_entry, writeAll_entry]
 
--- RUST graph/src/index/falkordb/vector/rounds.rs `run_round` [CONDITIONAL] Rounds.schedule: schedule_flatten, schedule_bound; Rounds.gather: gather_eq, gather_order (the tasks' slots, read in task order, do not depend on the order the tasks finish in; that `rounds` takes each id's links from them is not modelled); Rounds.rounds: rounds_entry; tested by a_round_takes_at_most_2_percent_of_main and the_lists_do_not_depend_on_the_threads
+-- RUST graph/src/index/falkordb/vector/rounds.rs `Run::rounds` [CONDITIONAL] Rounds.schedule: schedule_flatten, schedule_bound; Rounds.gather: gather_eq, gather_order (the tasks' links, read in task order, do not depend on the order the tasks finish in; that `rounds` takes each id's links from them is not modelled); Rounds.rounds: rounds_entry; it refuses a main' that holds one of the order's ids, as `schedule`'s count assumes; tested by the_lists_do_not_depend_on_the_threads, rounds_that_cannot_go_on_say_why and rounds_nobody_wants_stop
 -- RUST graph/src/index/falkordb/vector/rounds.rs `GraphWriter::insert_pending` [CONDITIONAL] Rounds.rounds: rounds_entry (P's live ids that no newer graph decides, which main' holds none of, become records, and no other id's entry changes); the decided ones go in first (GraphWriter::insert_decided's row); tested by the_lists_do_not_depend_on_the_threads and a_merge_passes_over_the_ids_a_newer_graph_decides
 /-- The rounds over main': a round's links are `choose`'s, from the graph before the round. -/
 def rounds (choose : Stored → EntityId → List EntityId) (edits : Stored → List Edit) :
@@ -177,17 +185,32 @@ theorem rounds_entry (choose : Stored → EntityId → List EntityId) (edits : S
     have hm : y ∈ (r.map fun id => (id, choose g id)).map Prod.fst ↔ y ∈ r := by simp
     by_cases hr : y ∈ rest.flatten <;> by_cases hi : y ∈ r <;> simp [hr, hi]
 
--- RUST graph/src/index/falkordb/vector/rounds.rs `build` [CONDITIONAL] Rounds.build_entry: from an empty graph, exactly the ids given with a valid vector are records, whatever links are chosen; VectorSearchGraph's edits are `Stored`'s; tested by an_id_with_no_valid_vector_is_left_out
--- RUST graph/src/index/falkordb/vector/rounds.rs `WriteOptions::retain_valid_vectors` [CONDITIONAL] Rounds.build_entry's hypothesis `h`: it keeps exactly the ids given that have a valid vector; tested by an_id_with_no_valid_vector_is_left_out
--- RUST graph/src/index/falkordb/vector/rounds.rs `insert_order` [CONDITIONAL] Rounds.build_entry's hypothesis `h`: a sort, which keeps the ids it gets, a set's, each once; that it sorts them by `order_key` is not modelled; tested by ids_given_cluster_by_cluster_recall_as_well_as_dealt_ids
-/-- L1's part for the CREATE build: main holds exactly the ids given that have a valid vector. -/
-theorem build_entry (choose : Stored → EntityId → List EntityId) (edits : Stored → List Edit)
-    (valid : EntityId → Bool) (ids order : List EntityId)
-    (h : ∀ y, y ∈ order ↔ y ∈ ids ∧ valid y = true) (y : EntityId) :
-    (rounds choose edits Stored.empty ((schedule 0 order).map Prod.snd)).toGraph.entry y
-      = if y ∈ ids ∧ valid y = true then some .record else none := by
-  rw [rounds_entry, schedule_flatten, empty_entry]
+-- RUST graph/src/index/falkordb/vector/rounds.rs `GraphWriter::insert_new` [CONDITIONAL] Rounds.batch_entry: exactly the ids given that have a valid vector, that main lacks and that no newer graph decides become records, and no other entry changes, whatever links are chosen; Rounds.build_entry: from an empty main; VectorSearchGraph's edits are `Stored`'s; tested by an_id_with_no_valid_vector_is_left_out and a_batch_passes_over_the_ids_main_or_a_newer_graph_has
+-- RUST graph/src/index/falkordb/vector/rounds.rs `WriteOptions::retain_valid_vectors` [CONDITIONAL] Rounds.batch_entry's hypothesis `h`: it keeps exactly the ids given that have a valid vector; tested by an_id_with_no_valid_vector_is_left_out
+-- RUST graph/src/index/falkordb/vector/rounds.rs `insert_order` [CONDITIONAL] Rounds.batch_entry's hypothesis `h`: a sort that drops repeats, which keeps the ids it gets, each once; that it sorts them by `order_key` is not modelled; tested by ids_given_cluster_by_cluster_recall_as_well_as_dealt_ids
+/-- A batch of the CREATE build adds to main `g` exactly the ids given that have a valid vector, that
+    `g` has no entry for and that no newer graph decides. `count` is what `schedule` starts from. -/
+theorem batch_entry (choose : Stored → EntityId → List EntityId) (edits : Stored → List Edit)
+    (valid decided : EntityId → Bool) (largest count : Nat) (g : Stored)
+    (ids order : List EntityId)
+    (h : ∀ y, y ∈ order ↔
+      y ∈ ids ∧ g.toGraph.entry y = none ∧ decided y = false ∧ valid y = true) (y : EntityId) :
+    (rounds choose edits g ((schedule largest count order).map Prod.snd)).toGraph.entry y
+      = if y ∈ ids ∧ g.toGraph.entry y = none ∧ decided y = false ∧ valid y = true then some .record
+        else g.toGraph.entry y := by
+  rw [rounds_entry, schedule_flatten]
   simp only [h y]
+
+/-- L1's part for the CREATE build: from an empty main, with no newer graph, main holds exactly the
+    ids given that have a valid vector. -/
+theorem build_entry (choose : Stored → EntityId → List EntityId) (edits : Stored → List Edit)
+    (valid : EntityId → Bool) (largest : Nat) (ids order : List EntityId)
+    (h : ∀ y, y ∈ order ↔ y ∈ ids ∧ valid y = true) (y : EntityId) :
+    (rounds choose edits Stored.empty ((schedule largest 0 order).map Prod.snd)).toGraph.entry y
+      = if y ∈ ids ∧ valid y = true then some .record else none := by
+  rw [batch_entry choose edits valid (fun _ => false) largest 0 Stored.empty ids order
+    (by simpa [empty_entry] using h)]
+  simp [empty_entry]
 
 /-! ## Not covered
 
@@ -201,6 +224,5 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/insert.rs `GraphWriter::options` [NOT COVERED] a field read
 -- RUST graph/src/index/falkordb/vector/rounds.rs `GraphWriter::insert_decided` [NOT COVERED] P's live ids that a newer graph decides go in through `insert_as_is`, Insert.lean's row, and the others are what `rounds` inserts; tested by a_merge_passes_over_the_ids_a_newer_graph_decides and rounds_that_cannot_go_on_say_why
 -- RUST graph/src/index/falkordb/vector/rounds.rs `Run::insert_round` [NOT COVERED] each id of the round with the links the tasks chose for it, in task order, into `GraphWriter::insert_round`; tested by the_lists_do_not_depend_on_the_threads and rounds_that_cannot_go_on_say_why
--- RUST graph/src/index/falkordb/vector/rounds.rs `run_rounds` [NOT COVERED] refuses a main' that holds one of the order's ids, as `schedule`'s count assumes it holds none, and starts the first round; tested by a_round_takes_at_most_2_percent_of_main and rounds_that_cannot_go_on_say_why
 
 end VectorIndex.Rounds
