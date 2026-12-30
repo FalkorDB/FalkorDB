@@ -13,8 +13,8 @@
 //! once per unit of work and not once per write call.
 //!
 //! A vector index takes part in the same way, with one difference: what is staged for it is only
-//! which entities changed, and which of them have the index's label. Applying the changes reads the
-//! vectors the entities have then.
+//! which entities go in and which come out. Applying the changes reads the vectors the entities have
+//! then.
 //!
 //! The graph calls each function **before** it changes anything itself, so the old values,
 //! labels and types are still there to read: the B-tree is keyed by `(value, id)`, so removing an
@@ -146,6 +146,10 @@ impl<'g> Staging<'g> {
             #[cfg(feature = "vector-index")]
             if add
                 && matches!(value, Value::VecF32(_))
+                && self
+                    .g
+                    .falkordb_index
+                    .has_vector_index(self.entity, label, &attr)
                 && self.g.node_has_label_id(id.into(), LabelId(label_id))
             {
                 continue;

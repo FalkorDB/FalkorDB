@@ -5124,7 +5124,8 @@ mod staged_vectors {
             .vectors
             .iter()
             .map(|((_, (label, _)), changed)| {
-                format!("{label} {:?}", changed.ids.iter().collect::<Vec<_>>())
+                let ids = &changed.added | &changed.removed;
+                format!("{label} {:?}", ids.iter().collect::<Vec<_>>())
             })
             .collect();
         indexes.sort();
@@ -5815,9 +5816,9 @@ mod vector_writes {
     use super::*;
     use crate::effects::payload::take_effects_buffer;
     use crate::effects::{EffectsPayload, ReplicationSink};
+    use crate::index::falkordb::pending_writes::ChangedVectors;
     use crate::index::falkordb::vector::search::tests::Version;
     use crate::index::falkordb::vector::search_graph::Links;
-    use crate::index::falkordb::vector::version::Covered;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::mem;
@@ -6037,10 +6038,12 @@ mod vector_writes {
     /// L1, L2, L4 and Constraints 2, 11 and 19, over random writes of several commits each. The
     /// write's own version and the one it publishes hold what they must, though jobs publish during
     /// the write: build batches, some of them read before earlier writes committed, then folds and
-    /// merges. So does a replica that is sent each committed write. An abandoned write, and a published one, change nothing in the version before them.
-    /// Returns the last version's graphs, and how many batches a write overtook and how many writes
-    /// with entries a batch or another job.
-    fn random_writes(seed: u64) -> TestResult<([Vec<String>; 2], [usize; 2])> {
+    /// merges. So does a replica that is sent each committed write. An abandoned write, and a
+    /// published one, change nothing in the version before them.
+    /// Returns the last version's graphs, and how many batches a write overtook, how many writes with
+    /// entries a batch or another job before their commit, and how many before they took the lock and
+    /// wrote on.
+    fn random_writes(seed: u64) -> TestResult<([Vec<String>; 2], [usize; 3])> {
         let (mut g, _, names) = people_on_a_grid(40, 25);
         for name in &names {
             create_vector_index_on(&mut g, name, None);
@@ -6051,16 +6054,22 @@ mod vector_writes {
         }
         let (mvcc, replica) = (MvccGraph::from_graph(g), MvccGraph::from_graph(replica));
         let mut random = StdRng::seed_from_u64(seed);
-        let (mut read, mut overtaken) = ([None, None], [0; 2]);
+        let (mut read, mut overtaken) = ([None, None], [0; 3]);
         for round in 0..40 {
             let start = mvcc.read();
             let before = names.each_ref().map(|name| contents(&start, name));
             let (mut fork, mut sent) = (mvcc.fork(), Vec::new());
+            let own_entries = |g: &Graph| {
+                names
+                    .each_ref()
+                    .map(|name| index(g, name).index.own_entries())
+            };
+            let mut has_lock = false;
             for _ in 0..random.random_range(1..=3) {
                 let at = random.random_range(0..2);
                 let name = &names[at];
                 let building = index(&mvcc.read(), name).is_building();
-                if random.random_range(0..3) > usize::from(building) {
+                if has_lock || random.random_range(0..3) > usize::from(building) {
                     // No job publishes here.
                 } else if !building {
                     publish_job(&mvcc, name, &mut random)?;
@@ -6075,9 +6084,16 @@ mod vector_writes {
                 let writes = [(); 2].map(|()| random_write(&mut random, 2));
                 let query = writes.join(" WITH count(*) AS written ");
                 sent.push(try_run(&mut fork, &query).expect(&query));
+                overtaken[2] += usize::from(has_lock);
                 let what = format!("seed {seed}, round {round}: {writes:?}");
                 for name in &names {
                     assert_holds(&fork, name, &what);
+                }
+                // The write takes the lock, onto what jobs published since its fork, and goes on.
+                let moves = fork.overtaken_by_indexer_batches(&mvcc.read());
+                if moves && own_entries(&fork) != [0, 0] && random.random() {
+                    escalate(&mvcc, &mut fork)?;
+                    has_lock = true;
                 }
             }
             if random.random_range(0..4) == 0 {
@@ -6085,9 +6101,7 @@ mod vector_writes {
             } else {
                 // The commit adds the write's own entries to what the jobs left.
                 let entries = |g: &Graph| names.each_ref().map(|name| counts(g, name).1);
-                let own = names
-                    .each_ref()
-                    .map(|name| index(&fork, name).index.own_entries());
+                let own = own_entries(&fork);
                 let [nodes, edges] = entries(&mvcc.read());
                 let rebased = own != [0, 0] && fork.overtaken_by_indexer_batches(&mvcc.read());
                 overtaken[1] += usize::from(rebased);
@@ -6125,11 +6139,11 @@ mod vector_writes {
     /// indexes in.
     #[test]
     fn random_writes_and_jobs_leave_exactly_what_the_index_must_hold() -> TestResult {
-        let mut overtaken = [0; 2];
+        let mut overtaken = [0; 3];
         for seed in 0..6 {
             let written = random_writes(seed)?;
             assert!(written == random_writes(seed)?, "seed {seed}");
-            overtaken = [0, 1].map(|at| overtaken[at] + written.1[at]);
+            overtaken = [0, 1, 2].map(|at| overtaken[at] + written.1[at]);
         }
         assert!(overtaken.iter().all(|&count| count > 5), "{overtaken:?}");
         Ok(())
@@ -6223,6 +6237,51 @@ mod vector_writes {
                 );
                 let nearest = knn(&g, &name, &[50.0; 4], 1).unwrap();
                 assert_eq!(nearest == [(id, 0.0)], held, "{what}: {nearest:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Every sequence of three changes to a node, each in the commit of the one before it or in the
+    /// next, on four nodes at once: with the label and a vector, without one of them, and with a
+    /// vector the index cannot hold. The write's own version holds what it must. So does a replica,
+    /// which applies the commits' records as one unit.
+    #[test]
+    fn any_three_changes_leave_the_index_what_it_must_hold() -> TestResult {
+        let (mvcc, [name, _]) = built(0);
+        write(
+            &mvcc,
+            "MATCH (n) WHERE id(n) > 3 DELETE n WITH count(*) AS gone
+             MATCH (a), (b), (c) WHERE id(a) = 1 AND id(b) = 2 AND id(c) = 3
+             SET a.embedding = NULL, c.embedding = vecf32([1]) REMOVE b:Person",
+        );
+        assert!(index(&mvcc.read(), &name).index.held_ids().iter().eq([0]));
+        let again = "DELETE n WITH count(*) AS gone UNWIND range(0, 3) AS i CREATE";
+        let changes = [
+            "SET n:Person",
+            "REMOVE n:Person",
+            "SET n.embedding = vecf32([5, 5])",
+            "SET n.embedding = vecf32([1, 2, 3])",
+            "SET n.embedding = NULL",
+            &format!("{again} (n:Person {{embedding: vecf32([6, 6])}})"),
+            &format!("{again} (n {{embedding: vecf32([6, 6])}})"),
+            "DELETE n",
+        ];
+        let next = [" ", " WITH n "];
+        let (gone, kept) = changes.split_last().unwrap();
+        for (first, second) in kept.iter().flat_map(|a| kept.iter().map(move |b| (a, b))) {
+            for third in kept.iter().chain([gone]) {
+                for (then, last) in next.iter().flat_map(|a| next.map(|b| (a, b))) {
+                    let query = format!("MATCH (n) {first}{then}{second}{last}{third}");
+                    let mut fork = mvcc.fork();
+                    let sent = try_run(&mut fork, &query).expect(&query);
+                    assert_holds(&fork, &name, &query);
+                    let mut replica = mvcc.fork();
+                    EffectsPayload::apply(&mut replica, &sent)?;
+                    assert_holds(&replica, &name, &format!("{query}, on the replica"));
+                    let rows = |g| exact_knn(g, &name, &[1.5, 1.5]);
+                    assert_eq!(rows(&replica), rows(&fork), "{query}: the replica's data");
+                }
             }
         }
         Ok(())
@@ -6410,14 +6469,14 @@ mod vector_writes {
         // Ids of no entity, as deleted ones are. Only a building index takes one it does not hold.
         let delete = |g: &mut Graph, ids: Range<u64>| -> TestResult {
             let attribute = g.get_global_attribute_id(&name.1.1).unwrap() as u16;
-            let mut indexes = mem::take(&mut g.falkordb_index);
-            let index = &mut VectorIndexVersion::entry_mut(&mut indexes, &name)
-                .unwrap()
-                .index;
-            let labelled = RoaringTreemap::new();
-            let covered = Covered::new(g, &name, index.write_options(attribute), &labelled);
-            index.apply_write(&ids.collect(), &covered, true)?;
-            g.falkordb_index = indexes;
+            let index = VectorIndexVersion::entry_mut(&mut g.falkordb_index, &name).unwrap();
+            let changed = ChangedVectors {
+                removed: ids.collect(),
+                ..ChangedVectors::default()
+            };
+            index
+                .index
+                .apply_write(changed, &g.node_attrs, attribute, true)?;
             Ok(())
         };
         let own = |g: &Graph| {

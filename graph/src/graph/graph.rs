@@ -67,7 +67,6 @@ use arcstr::ArcStr;
 use std::{
     collections::HashMap,
     hash::Hash,
-    mem,
     num::NonZeroUsize,
     sync::{
         Arc,
@@ -3944,14 +3943,15 @@ impl Graph {
                 BuildCursor::from_id(entity, id, endpoints)
             });
         }
-        if docs.native.vectors.is_empty() {
-            return Ok(());
-        }
-        // Out of the graph while it changes: a vector index reads the rest of the graph.
-        let mut index = mem::take(&mut self.falkordb_index);
-        let applied = index.apply_vector_writes(&mut docs.native, self);
-        self.falkordb_index = index;
-        applied
+        let names = &self.schema.property_keys;
+        self.falkordb_index.apply_vector_writes(
+            &mut docs.native,
+            |entity| match entity {
+                EntityType::Node => &self.node_attrs,
+                EntityType::Relationship => &self.relationship_attrs,
+            },
+            |attribute| names.get_index_of(attribute),
+        )
     }
 
     /// Commit a unit of work's index changes into this version: the native index's staged changes,

@@ -140,19 +140,14 @@ impl GraphWriter {
     }
 }
 
-/// How many vectors to read at once, into one buffer.
+/// How many vectors [`WriteOptions::retain_valid_vectors`] reads at once, into one buffer.
 pub(super) const VECTOR_READ_BATCH: usize = 256;
 
-/// Whether an index holds a `vector` that is as long as its dimension: every element is finite, and
-/// there is one (#4030's reference).
-pub(super) fn is_valid(vector: &[f32]) -> bool {
-    !vector.is_empty() && vector.iter().all(|x| x.is_finite())
-}
-
 impl WriteOptions {
-    /// Keeps the ids whose vector in `attributes` is valid: of the index's dimension, and
-    /// [`is_valid`].
-    fn retain_valid_vectors(
+    /// Keeps the ids whose vector in `attributes` is valid: of the index's dimension, with every
+    /// element finite (#4030's reference). An index of dimension 0 keeps none, an empty vector
+    /// included.
+    pub(super) fn retain_valid_vectors(
         self,
         attributes: &AttributeStore,
         ids: &mut Vec<u64>,
@@ -180,7 +175,7 @@ impl WriteOptions {
             );
             for (at, vector) in batch.zip(vectors.iter().copied()) {
                 let elements = vector.and_then(|vector| vector.get(..dimension));
-                if elements.is_some_and(is_valid) {
+                if elements.is_some_and(|elements| elements.iter().all(|x| x.is_finite())) {
                     ids[kept] = ids[at];
                     kept += 1;
                 }

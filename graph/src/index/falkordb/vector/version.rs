@@ -12,15 +12,15 @@ use super::build::VectorBatch;
 use super::error::{SearchError, WriteError};
 use super::insert::GraphWriter;
 use super::linker::WriteOptions;
-use super::rounds::{VECTOR_READ_BATCH, is_valid, main_l_build};
+use super::rounds::{VECTOR_READ_BATCH, main_l_build};
 use super::search::{SearchOptions, search};
 use super::search_graph::{Entry, VectorSearchGraph};
 use crate::entity_type::EntityType;
 use crate::graph::attribute_store::AttributeStore;
-use crate::graph::graph::{Graph, LabelId, TypeId};
-use crate::graph::shared_vector::SharedVector;
+use crate::graph::graph::Graph;
 use crate::index::falkordb::falkordb_index::{BuildCursor, FalkorDbIndex, IndexKey};
 use crate::index::falkordb::online_build::Workers;
+use crate::index::falkordb::pending_writes::ChangedVectors;
 use crate::index::falkordb::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 use crate::index::vector_index_options::VectorIndexOptions;
 use crate::vector_kernels::Metric;
@@ -86,73 +86,6 @@ pub enum VectorQueryError {
     NonFiniteQuery,
     #[error(transparent)]
     Search(#[from] SearchError),
-}
-
-/// The entities a vector index covers in one version of the graph, and their vectors.
-pub struct Covered<'graph> {
-    graph: &'graph Graph,
-    attributes: &'graph AttributeStore,
-    entity: EntityType,
-    /// The id of the label or of the relationship type. `None` while the graph has never had an
-    /// entity of it.
-    label: Option<usize>,
-    /// Entities known to have it, about which the graph is not asked.
-    labelled: &'graph RoaringTreemap,
-    options: WriteOptions,
-}
-
-impl<'graph> Covered<'graph> {
-    /// What the index `name`, written with `options`, covers in `graph`, where `labelled` have its
-    /// label or type.
-    pub fn new(
-        graph: &'graph Graph,
-        (entity, (label, _)): &(EntityType, IndexKey),
-        options: WriteOptions,
-        labelled: &'graph RoaringTreemap,
-    ) -> Self {
-        let (attributes, label) = match entity {
-            EntityType::Node => (graph.node_attrs(), graph.get_label_id(label).map(|id| id.0)),
-            EntityType::Relationship => (
-                graph.relationship_attrs(),
-                graph.get_type_id(label).map(|id| id.0),
-            ),
-        };
-        Self {
-            graph,
-            attributes,
-            entity: *entity,
-            label,
-            labelled,
-            options,
-        }
-    }
-
-    /// Fills `vectors` with the vector the index must hold for each of `ids`: a valid one, of an
-    /// entity with the index's label or relationship type. An entity keeps its vector when it loses
-    /// the label, so both are asked for.
-    fn vectors(
-        &self,
-        ids: &[u64],
-        vectors: &mut Vec<Option<&'graph SharedVector>>,
-    ) {
-        let (attribute, dimension) = (self.options.attribute, self.options.dimension);
-        let has_label = |id: u64| {
-            self.labelled.contains(id)
-                || self.label.is_some_and(|label| match self.entity {
-                    EntityType::Node => self.graph.node_has_label_id(id.into(), LabelId(label)),
-                    EntityType::Relationship => {
-                        self.graph.edge_has_type_id(id.into(), TypeId(label))
-                    }
-                })
-        };
-        vectors.clear();
-        self.attributes.prefetch_vectors(ids, attribute, dimension);
-        self.attributes
-            .get_vector_attrs_by_idx_batch_into(ids, attribute, dimension, vectors);
-        for (&id, vector) in ids.iter().zip(vectors) {
-            *vector = vector.filter(|vector| is_valid(vector) && has_label(id));
-        }
-    }
 }
 
 /// A write's W: the graph the write's changes go into. Only the write's own queries search it.
@@ -238,43 +171,43 @@ impl VectorIndexVersion {
         }
     }
 
-    /// Takes a write's changes into its W: the entities `ids`, which may have entered the index, left
-    /// it, or got another vector. One that `covered`, of the write's own version, gives a vector
-    /// becomes a record. Any other becomes a tombstone, unless the index does not hold it. While the
-    /// index `is_building` it always does: a batch may have read a vector for it.
+    /// Takes a write's changes into its W, `attributes` being those of the write's own version, and
+    /// `attribute` the id of the one that holds the vectors. An entity of `added` whose vector is
+    /// valid becomes a record. Any other, and each of `removed`, becomes a tombstone, unless the index
+    /// does not hold it. While the index `is_building` it always does: a batch may have read a vector
+    /// for it.
     ///
-    /// The tombstones go in first, for the whole of `ids`: an insert reads the vector of any record
-    /// it meets in W, and a deleted one's is gone. Then the records, both by ascending id.
+    /// The tombstones go in first: an insert reads the vector of any record it meets in W, and a
+    /// deleted one's is gone. Then the records, both by ascending id.
     ///
     /// # Errors
     /// If W cannot be written, which is a bug. It may be half written: the write is abandoned.
     pub fn apply_write(
         &mut self,
-        ids: &RoaringTreemap,
-        covered: &Covered,
+        ChangedVectors { added, removed }: ChangedVectors,
+        attributes: &AttributeStore,
+        attribute: u16,
         is_building: bool,
     ) -> Result<(), WriteError> {
-        let (mut vectors, mut records) = (Vec::new(), RoaringTreemap::new());
-        let (mut ids, mut batch) = (ids.iter(), Vec::new());
+        let options = self.write_options(attribute);
+        let (mut ids, mut batch) = (added.iter(), Vec::with_capacity(VECTOR_READ_BATCH));
+        let mut records = RoaringTreemap::new();
         loop {
             batch.clear();
             batch.extend(ids.by_ref().take(VECTOR_READ_BATCH));
             if batch.is_empty() {
                 break;
             }
-            covered.vectors(&batch, &mut vectors);
-            for (&id, vector) in batch.iter().zip(&vectors) {
-                if vector.is_some() {
-                    records.insert(id);
-                } else if is_building || self.holds(id) {
-                    self.write_entry(covered.options, id, |writer| writer.insert_tombstone(id))?;
-                }
+            options.retain_valid_vectors(attributes, &mut batch);
+            records.extend(batch.iter().copied());
+        }
+        for id in &(removed | (added - &records)) {
+            if is_building || self.holds(id) {
+                self.write_entry(options, id, |writer| writer.insert_tombstone(id))?;
             }
         }
         for id in &records {
-            self.write_entry(covered.options, id, |writer| {
-                writer.insert(covered.attributes, id)
-            })?;
+            self.write_entry(options, id, |writer| writer.insert(attributes, id))?;
         }
         Ok(())
     }
@@ -308,8 +241,8 @@ impl VectorIndexVersion {
         &self,
         id: u64,
     ) -> bool {
-        let newest = self.searched_graphs().find_map(|graph| graph.entry(id));
-        newest == Some(Entry::Record)
+        let mut graphs = self.graphs_but_main().chain(once(self.main.as_ref()));
+        graphs.find_map(|graph| graph.entry(id)) == Some(Entry::Record)
     }
 
     /// The write's own graphs: those it froze, and its open W.
@@ -383,11 +316,16 @@ impl VectorIndexVersion {
         frozen.chain(open).sum()
     }
 
+    /// Every graph but main, newest first: a write's open W, and then the others.
+    fn graphs_but_main(&self) -> impl Iterator<Item = &VectorSearchGraph> {
+        let open = self.open_write.iter().map(|open| open.writer.graph());
+        open.chain(self.graphs_not_in_main().rev().map(Arc::as_ref))
+    }
+
     /// The graphs a query searches, newest first: every other graph that has an entry, a write's
     /// open W first, and then main, even an empty one.
     pub fn searched_graphs(&self) -> impl Iterator<Item = &VectorSearchGraph> {
-        let open = self.open_write.iter().map(|open| open.writer.graph());
-        open.chain(self.graphs_not_in_main().rev().map(Arc::as_ref))
+        self.graphs_but_main()
             .filter(|graph| graph.entry_count() > 0)
             .chain(once(self.main.as_ref()))
     }

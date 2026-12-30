@@ -17,6 +17,7 @@ use rustc_hash::FxHashSet;
 use thiserror::Error;
 
 use crate::entity_type::EntityType;
+use crate::graph::attribute_store::AttributeStore;
 use crate::graph::endpoint_index::EndpointIndex;
 use crate::graph::graph::{Graph, NodeId, RelationshipId};
 #[cfg(any(test, feature = "vector-index"))]
@@ -33,9 +34,9 @@ use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
 use super::vector::error::WriteError;
+use super::vector::version::VectorIndexVersion;
 #[cfg(any(test, feature = "vector-index"))]
 use super::vector::version::VectorQueryError;
-use super::vector::version::{Covered, VectorIndexVersion};
 use super::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 
 /// Identifies one index column: `(label, attribute)`.
@@ -919,6 +920,18 @@ impl FalkorDbIndex {
         }
     }
 
+    /// Whether there is a vector index on `(label, attr)`, built or not.
+    #[cfg(feature = "vector-index")]
+    pub(super) fn has_vector_index(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+        attr: &ArcStr,
+    ) -> bool {
+        let name = (entity, (label.clone(), attr.clone()));
+        self.vector_indexes.contains_key(&name)
+    }
+
     /// The vector index on `key` for a query to read, or `None` if there is none. While that index
     /// builds it is an error, whatever the label's other indexes do.
     #[cfg(any(test, feature = "vector-index"))]
@@ -1101,32 +1114,30 @@ impl FalkorDbIndex {
         );
     }
 
-    /// Apply a unit of work's staged vector changes, which leaves `writes` with none: each index
-    /// takes its entities as `fork` has them ([`VectorIndexVersion::apply_write`]). `fork` is the
-    /// private version the changes were staged against, and `self` its index, taken out of it. An
-    /// index dropped since its changes were staged is skipped.
+    /// Apply a unit of work's staged vector changes, which leaves `writes` with none
+    /// ([`VectorIndexVersion::apply_write`]). `self` must be as for [`Self::apply`]. `attributes` are
+    /// an entity kind's in that version, and `attribute_id` the id a name has there. An index dropped
+    /// since its changes were staged is skipped.
     ///
     /// # Errors
     /// As [`VectorIndexVersion::apply_write`].
-    pub(crate) fn apply_vector_writes(
+    pub(crate) fn apply_vector_writes<'graph>(
         &mut self,
         writes: &mut PendingIndexWrites,
-        fork: &Graph,
+        attributes: impl Fn(EntityType) -> &'graph AttributeStore,
+        attribute_id: impl Fn(&ArcStr) -> Option<usize>,
     ) -> Result<(), IndexWriteError> {
         for (name, changed) in writes.vectors.drain() {
             let Some(entry) = self.vector_indexes.get_mut(&name) else {
                 continue;
             };
             // CREATE registers the attribute's name, so an index's attribute has an id.
-            let Some(attribute) = fork.get_global_attribute_id(&name.1.1) else {
+            let Some(attribute) = attribute_id(&name.1.1) else {
                 continue;
             };
-            let options = entry.index.write_options(attribute as u16);
-            let covered = Covered::new(fork, &name, options, &changed.labelled);
             let is_building = entry.is_building();
-            entry
-                .index
-                .apply_write(&changed.ids, &covered, is_building)?;
+            let (index, attributes) = (&mut entry.index, attributes(name.0));
+            index.apply_write(changed, attributes, attribute as u16, is_building)?;
         }
         Ok(())
     }

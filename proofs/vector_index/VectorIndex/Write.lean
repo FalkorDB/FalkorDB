@@ -11,8 +11,9 @@ import VectorIndex.Fold
 | here | there |
 | --- | --- |
 | `Data` | what the index reads of a version: the entities of its label or relationship type, and their attribute |
-| `wanted` | `Covered::vectors`: the vector the index must hold for an entity, if any |
-| `CommitOp` | a Commit op: the data it leaves, and the entities staged for the index |
+| `wanted` | the vector the index must hold for an entity, if any |
+| `CommitOp` | a Commit op: the data it leaves, and `ChangedVectors`, the entities staged for the index |
+| `Base` | the graphs under the write's own, and whether the index is being built |
 | `Own` | the write's own graphs: its open W, and those it froze |
 | `applyWrite` | `VectorIndexVersion::apply_write` |
 | `commitOps` | every Commit op of the write, one after another |
@@ -26,9 +27,10 @@ rebase onto a version a job published meanwhile (`rebase_live`). `Follows` is al
 of the writes committed between its batches (`build_keeps_writes`).
 
 What the model leaves out:
-- **Which entities are staged.** `CommitOp.stages` asks of the staging (#4323) that it names every
-  entity whose vector the Commit op changed. Tested by the module `staged_vectors` of
-  falkordb_index_tests.rs.
+- **What is staged** (#4323). `CommitOp` asks of the staging that it names every entity whose vector the
+  Commit op changed, as put in only one with the index's label or type, and as taken out only one the
+  index must not hold. Tested by the module `staged_vectors` of falkordb_index_tests.rs, and by
+  any_three_changes_leave_the_index_what_it_must_hold.
 - **A write that another overtook.** Its commit is refused, and it runs again
   (proofs/versioned_matrix). Tested by a_write_that_another_overtook_runs_again.
 - The links, but for the claim holding whatever they are, and that an insert reads the vectors of the
@@ -58,18 +60,19 @@ structure Data where
   fits : ∀ x ∈ ids, x < 2 ^ 64
   prop : EntityId → Option Val
 
--- RUST graph/src/index/falkordb/vector/version.rs `Covered::vectors` [CONDITIONAL] Write.wanted: writeKeeps (what it gives is what `expected` asks); the vector is the attribute store's (AttributeBatchRead.lean's row), and whether an entity has the label or the type is what the staging says (Staging.lean) or what the graph's own lookup does; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold and a_value_the_index_cannot_hold_only_takes_the_entity_out
--- RUST graph/src/index/falkordb/vector/rounds.rs `is_valid` [CONDITIONAL] Write.wanted (#4030's `valid`), for a vector as long as the dimension: writeKeeps; tested by a_value_the_index_cannot_hold_only_takes_the_entity_out and an_id_with_no_valid_vector_is_left_out
 /-- The vector the index must hold for `x`. -/
 def wanted (o : Options) (d : Data) (x : EntityId) : Option (Array Float) :=
   if x ∈ d.ids then valid o (d.prop x) else none
 
-/-- A Commit op of a write. -/
+/-- A Commit op of a write. `added` and `removed` are what it staged. -/
 structure CommitOp where
   change : Data → Data
-  staged : Data → List EntityId
-  /-- An entity whose vector it changes is staged (#4323). -/
-  stages : ∀ o d x, wanted o (change d) x ≠ wanted o d x → x ∈ staged d
+  added : Data → List EntityId
+  removed : Data → List EntityId
+  /-- An entity whose vector it changes is staged. -/
+  stages : ∀ o d x, wanted o (change d) x ≠ wanted o d x → x ∈ added d ∨ x ∈ removed d
+  addedHas : ∀ d, ∀ x ∈ added d, x ∈ (change d).ids
+  removedOut : ∀ o d, ∀ x ∈ removed d, wanted o (change d) x = none
 
 /-- The write's own graphs, each with an entry at least. -/
 structure Own where
@@ -168,38 +171,60 @@ theorem writeEntries_newest (c : Choice) (live : EntityId → Bool) (ids : List 
     rw [List.foldl_cons, ih, writeEntry_newest]
     by_cases hr : y ∈ rest <;> by_cases hx : y = x <;> simp [hr, hx]
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::holds` [CONDITIONAL] Write.holds: applyWrite_follows; the newest entry over the graphs a query searches, and a graph with no entry decides nothing (live_stack); tested by a_write_adds_an_entry_only_for_a_vector_it_changes
-/-- Whether the index holds `x`, with the write's own graphs over those `below` them. -/
-def holds (own : Own) (below : Stack) (x : EntityId) : Bool :=
-  decide (newest (graphsOf own.graphs ++ below) x = some .record)
+/-- The graphs a write goes on top of, newest first, and whether the index is being built. -/
+structure Base where
+  building : Bool
+  graphs : Stack
 
-/-- The staged entities that get an entry: each one the index must hold, and of the others those it
-    holds. While it builds, all of them. -/
-def toWrite (o : Options) (building : Bool) (below : Stack) (d : Data) (own : Own)
-    (staged : List EntityId) : List EntityId :=
-  staged.filter fun x => (wanted o d x).isSome || building || holds own below x
+/-- Unless the index is being built, it holds what it must for the data `d`. -/
+def Base.Right (o : Options) (d : Data) (b : Base) : Prop :=
+  b.building = false → ∀ x, Live b.graphs x ↔ (wanted o d x).isSome = true
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::apply_write` [CONDITIONAL] Write.applyWrite: applyWrite_follows, writeKeeps, for any links; the batches it reads the vectors in are not modelled, nor is that an insert reads the vectors of W's records, so the tombstones go first: tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold; what it skips by a_write_adds_an_entry_only_for_a_vector_it_changes, and that it skips nothing while the index builds by a_write_and_a_build_batch_keep_each_others_work
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::holds` [CONDITIONAL] Write.holds: applyWrite_follows; the newest entry over all the graphs, the write's own first; tested by a_write_adds_an_entry_only_for_a_vector_it_changes
+/-- Whether the index holds `x`. -/
+def holds (own : Own) (b : Base) (x : EntityId) : Bool :=
+  decide (newest (graphsOf own.graphs ++ b.graphs) x = some .record)
+
+/-- Whether the write gives `x` a record, of the staged entities: one put in, with a valid vector. -/
+def recorded (o : Options) (d : Data) (added : List EntityId) (x : EntityId) : Bool :=
+  decide (x ∈ added) && (valid o (d.prop x)).isSome
+
+/-- The staged entities that get an entry: each that gets a record, and of the others those the index
+    holds. While it is being built, all of them. -/
+def toWrite (o : Options) (b : Base) (d : Data) (own : Own) (added removed : List EntityId) :
+    List EntityId :=
+  (added ++ removed).filter fun x => recorded o d added x || b.building || holds own b x
+
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::apply_write` [CONDITIONAL] Write.applyWrite: applyWrite_follows, writeKeeps, for any links; which vectors are valid is `WriteOptions::retain_valid_vectors` (Rounds.lean); that an insert reads the vectors of W's records, so the tombstones go first, is not modelled: tested by a_write_and_a_build_batch_keep_each_others_work; what it skips by a_write_adds_an_entry_only_for_a_vector_it_changes, and that it skips nothing while the index builds by a_write_and_a_build_batch_keep_each_others_work
 /-- The tombstones, then the records. -/
-def applyWrite (c : Choice) (o : Options) (building : Bool) (below : Stack) (d : Data) (own : Own)
-    (staged : List EntityId) : Own :=
-  let live := fun x => (wanted o d x).isSome
-  let ids := toWrite o building below d own staged
+def applyWrite (c : Choice) (o : Options) (b : Base) (d : Data) (own : Own)
+    (added removed : List EntityId) : Own :=
+  let live := recorded o d added
+  let ids := toWrite o b d own added removed
   (ids.filter (fun x => !live x) ++ ids.filter live).foldl
     (fun own x => writeEntry c own x (live x)) own
 
-theorem applyWrite_newest (c : Choice) (o : Options) (building : Bool) (below : Stack) (d : Data)
-    (own : Own) (staged : List EntityId) (y : EntityId) :
-    newest (graphsOf (applyWrite c o building below d own staged).graphs) y
-      = if y ∈ toWrite o building below d own staged then some (entryOf (wanted o d y).isSome)
+theorem applyWrite_newest (c : Choice) (o : Options) (b : Base) (d : Data) (own : Own)
+    (added removed : List EntityId) (y : EntityId) :
+    newest (graphsOf (applyWrite c o b d own added removed).graphs) y
+      = if y ∈ toWrite o b d own added removed then some (entryOf (recorded o d added y))
         else newest (graphsOf own.graphs) y := by
   simp only [applyWrite, writeEntries_newest]
-  have : (y ∈ (toWrite o building below d own staged).filter (fun x => !(wanted o d x).isSome) ++
-      (toWrite o building below d own staged).filter (fun x => (wanted o d x).isSome))
-      ↔ y ∈ toWrite o building below d own staged := by
+  have : (y ∈ (toWrite o b d own added removed).filter (fun x => !recorded o d added x) ++
+      (toWrite o b d own added removed).filter (recorded o d added))
+      ↔ y ∈ toWrite o b d own added removed := by
     simp only [List.mem_append, List.mem_filter]
-    cases (wanted o d y).isSome <;> simp
+    cases recorded o d added y <;> simp
   simp only [this]
+
+/-- A staged entity gets a record exactly if the index must hold it. -/
+theorem recorded_wanted (o : Options) (d : Data) (op : CommitOp) (x : EntityId)
+    (h : x ∈ op.added d ++ op.removed d) :
+    recorded o (op.change d) (op.added d) x = (wanted o (op.change d) x).isSome := by
+  by_cases ha : x ∈ op.added d
+  · simp [recorded, ha, wanted, op.addedHas d x ha]
+  · have hr : x ∈ op.removed d := (List.mem_append.1 h).resolve_left ha
+    simp [recorded, ha, op.removedOut o d x hr]
 
 /-- The graphs `gs` take an index that is right for the data `d` to one that is right for `d'`. -/
 def Follows (o : Options) (d d' : Data) (gs : List Graph) : Prop :=
@@ -222,59 +247,59 @@ theorem follows_live (o : Options) (d d' : Data) (gs : List Graph) (below : Stac
     rw [(h x).1 e hn]
     cases (wanted o d' x).isSome <;> simp [entryOf]
 
-/-- One Commit op of a write that began at `d0`, on graphs that are right for `d0` unless the index
-    builds. -/
-theorem applyWrite_follows (c : Choice) (o : Options) (building : Bool) (below : Stack) (d0 d : Data)
-    (op : CommitOp)
-    (hb : building = false → ∀ x, Live below x ↔ (wanted o d0 x).isSome = true) (own : Own)
-    (h : Follows o d0 d (graphsOf own.graphs)) :
+/-- One Commit op of a write that began at `d0`. -/
+theorem applyWrite_follows (c : Choice) (o : Options) (b : Base) (d0 d : Data) (op : CommitOp)
+    (hb : b.Right o d0) (own : Own) (h : Follows o d0 d (graphsOf own.graphs)) :
     Follows o d0 (op.change d)
-      (graphsOf (applyWrite c o building below (op.change d) own (op.staged d)).graphs) := by
+      (graphsOf (applyWrite c o b (op.change d) own (op.added d) (op.removed d)).graphs) := by
   intro x
   rw [applyWrite_newest]
-  by_cases hw : x ∈ toWrite o building below (op.change d) own (op.staged d)
-  · simp only [hw, ite_true]
-    exact ⟨fun e he => (Option.some.inj he).symm, fun he => by simp at he⟩
-  · simp only [hw, ite_false]
-    by_cases hstaged : x ∈ op.staged d
+  by_cases hstaged : x ∈ op.added d ++ op.removed d
+  · have hrecorded := recorded_wanted o d op x hstaged
+    by_cases hw : x ∈ toWrite o b (op.change d) own (op.added d) (op.removed d)
+    · simp only [hw, ite_true, hrecorded]
+      exact ⟨fun e he => (Option.some.inj he).symm, fun he => by simp at he⟩
     · -- Skipped: the index must not hold it, and does not.
-      simp only [toWrite, List.mem_filter, hstaged, true_and, Bool.or_eq_true, not_or, holds,
+      simp only [hw, ite_false]
+      simp only [toWrite, List.mem_filter, hstaged, true_and, hrecorded, Bool.or_eq_true, not_or, holds,
         decide_eq_true_eq, Bool.not_eq_true] at hw
       obtain ⟨⟨hout, hbuilt⟩, hnot⟩ := hw
       rw [Fold.newest_append] at hnot
       rw [hout]
       refine ⟨fun e he => ?_, fun he => ?_⟩
       · cases e <;> simp_all [entryOf]
-      · have hlive : ¬ Live below x := by simpa [Live, he] using hnot
+      · have hlive : ¬ Live b.graphs x := by simpa [Live, he] using hnot
         rw [hb hbuilt x] at hlive
         simpa using hlive
-    · -- Not staged: its vector did not change.
-      have hkeep : wanted o (op.change d) x = wanted o d x :=
-        Classical.byContradiction fun hne => hstaged (op.stages o d x hne)
-      rw [hkeep]
-      exact h x
+  · -- Not staged: its vector did not change.
+    have hw : x ∉ toWrite o b (op.change d) own (op.added d) (op.removed d) :=
+      fun hw => hstaged (List.mem_filter.1 hw).1
+    have hkeep : wanted o (op.change d) x = wanted o d x :=
+      Classical.byContradiction fun hne => hstaged (List.mem_append.2 (op.stages o d x hne))
+    simp only [hw, ite_false, hkeep]
+    exact h x
 
 /-- A write query: its Commit ops, and whether it commits. -/
 structure Write where
   ops : List CommitOp
   commits : Bool
 
-/-- The data and the write's graphs after each Commit op. -/
-def commitOps (c : Choice) (o : Options) (building : Bool) (below : Stack) :
-    List CommitOp → Data × Own → Data × Own
+/-- The data and the write's graphs after each Commit op, each with the graphs it finds under the
+    write's own: a write that takes the lock moves onto what jobs published, and goes on. -/
+def commitOps (c : Choice) (o : Options) : List (CommitOp × Base) → Data × Own → Data × Own
   | [], now => now
-  | op :: rest, (d, own) =>
-    commitOps c o building below rest
-      (op.change d, applyWrite c o building below (op.change d) own (op.staged d))
+  | (op, b) :: rest, (d, own) =>
+    commitOps c o rest (op.change d, applyWrite c o b (op.change d) own (op.added d) (op.removed d))
 
-theorem commitOps_follows (c : Choice) (o : Options) (building : Bool) (below : Stack) (d0 : Data)
-    (hb : building = false → ∀ x, Live below x ↔ (wanted o d0 x).isSome = true)
-    (ops : List CommitOp) (now : Data × Own) (h : Follows o d0 now.1 (graphsOf now.2.graphs)) :
-    Follows o d0 (commitOps c o building below ops now).1
-      (graphsOf (commitOps c o building below ops now).2.graphs) := by
+theorem commitOps_follows (c : Choice) (o : Options) (d0 : Data) (ops : List (CommitOp × Base))
+    (hb : ∀ op ∈ ops, op.2.Right o d0) (now : Data × Own)
+    (h : Follows o d0 now.1 (graphsOf now.2.graphs)) :
+    Follows o d0 (commitOps c o ops now).1 (graphsOf (commitOps c o ops now).2.graphs) := by
   induction ops generalizing now with
   | nil => exact h
-  | cons op rest ih => exact ih _ (applyWrite_follows c o building below d0 now.1 op hb now.2 h)
+  | cons op rest ih =>
+    exact ih (fun op' h' => hb op' (List.mem_cons_of_mem _ h')) _
+      (applyWrite_follows c o op.2 d0 now.1 op.1 (hb op (List.mem_cons_self ..)) now.2 h)
 
 def dataOf (v : Version) : Data := ⟨v.ids, v.fits, v.prop⟩
 
@@ -286,9 +311,9 @@ def dataAfter (ops : List CommitOp) (d : Data) : Data :=
   ops.foldl (fun d op => op.change d) d
 
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::publish` [CONDITIONAL] Write.write's `newer`: writeKeeps; the write's graphs, the open W frozen, become the version's, newest first here; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply_vector_writes` [CONDITIONAL] Write.commitOps: writeKeeps, for each index alone, whatever order the map gives them in; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold and a_write_adds_an_entry_only_for_a_vector_it_changes
-/-- The graphs of the index a write began from, newest first. -/
-def below (i : Index) : Stack := graphsOf i.newer ++ [i.main.graph.toGraph]
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply_vector_writes` [CONDITIONAL] Write.commitOps: writeKeeps, for each index alone, whatever order the map gives them in, with its entity kind's attributes; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold and a_write_adds_an_entry_only_for_a_vector_it_changes
+/-- The index a write began from, as its Commit ops find it. -/
+def baseOf (i : Index) : Base := ⟨i.building, graphsOf i.newer ++ [i.main.graph.toGraph]⟩
 
 /-- A write query on `v`: the version it publishes, or `v` if it is abandoned. -/
 def write (c : Choice) (v : Version) (w : Write) : Version × Bool :=
@@ -296,7 +321,7 @@ def write (c : Choice) (v : Version) (w : Write) : Version × Bool :=
     match v.index with
     | none => (Version.with v (dataAfter w.ops (dataOf v)), true)
     | some i =>
-      let after := commitOps c i.given.resolve i.building (below i) w.ops (dataOf v, Own.none)
+      let after := commitOps c i.given.resolve (w.ops.map (·, baseOf i)) (dataOf v, Own.none)
       ({ Version.with v after.1 with
           index := some { i with newer := after.2.graphs ++ i.newer } }, true)
   else (v, false)
@@ -308,24 +333,27 @@ theorem mem_expected (l : Later) (o : Options) (v : Version) (x : EntityId) :
 
 /-- A query passes over a graph with no entry, which hides nothing. -/
 theorem live_stack (v : Version) (i : Index) (h : v.index = some i) (x : EntityId) :
-    Live (stack v) x ↔ Live (below i) x := by
-  simp only [Live, below, stack, h, Index.searched, List.map_append, newest_filter, graphsOf, List.map_cons,
+    Live (stack v) x ↔ Live (baseOf i).graphs x := by
+  simp only [Live, baseOf, stack, h, Index.searched, List.map_append, newest_filter, graphsOf, List.map_cons,
     List.map_nil]
 
 /-- A write on a built index that holds: `Holds`, in this file's words. -/
 theorem write_holds (c : Choice) (v : Version) (i : Index) (ops : List CommitOp)
     (hi : v.index = some i)
     (hlive : ∀ x, Live (stack v) x ↔ (wanted i.given.resolve (dataOf v) x).isSome = true) (x : EntityId) :
-    let after := commitOps c i.given.resolve i.building (below i) ops (dataOf v, Own.none)
+    let after := commitOps c i.given.resolve (ops.map (·, baseOf i)) (dataOf v, Own.none)
     Live (graphsOf (after.2.graphs ++ i.newer) ++ [i.main.graph.toGraph]) x
       ↔ (wanted i.given.resolve after.1 x).isSome = true := by
   intro after
-  have hbelow : ∀ y, Live (below i) y ↔ (wanted i.given.resolve (dataOf v) y).isSome = true :=
+  have hbase : ∀ y, Live (baseOf i).graphs y ↔ (wanted i.given.resolve (dataOf v) y).isSome = true :=
     fun y => (live_stack v i hi y).symm.trans (hlive y)
-  have h := follows_live _ _ _ _ _ (commitOps_follows c i.given.resolve i.building (below i) (dataOf v)
-    (fun _ => hbelow) ops (dataOf v, Own.none) (follows_none _ _)) hbelow x
+  have h := follows_live _ _ _ _ _ (commitOps_follows c i.given.resolve (dataOf v)
+    (ops.map (·, baseOf i)) (fun op hop => by
+      obtain ⟨_, _, rfl⟩ := List.mem_map.1 hop
+      exact fun _ => hbase)
+    (dataOf v, Own.none) (follows_none _ _)) hbase x
   have : graphsOf (after.2.graphs ++ i.newer) ++ [i.main.graph.toGraph]
-      = graphsOf after.2.graphs ++ below i := by simp [below, graphsOf]
+      = graphsOf after.2.graphs ++ (baseOf i).graphs := by simp [baseOf, graphsOf]
   rw [this]
   exact h
 
@@ -355,7 +383,7 @@ theorem writeKeeps (l : Later) (c : Choice) :
         · simp [model, h, hi]
         · simp [model, hi] at ho
       | some i =>
-        let after := commitOps c i.given.resolve i.building (below i) w.ops (dataOf v, Own.none)
+        let after := commitOps c i.given.resolve (w.ops.map (·, baseOf i)) (dataOf v, Own.none)
         have h : (write c v w).1 = { Version.with v after.1 with
             index := some { i with newer := after.2.graphs ++ i.newer } } := by
           simp only [write, hw, hi, ite_true, after]
@@ -385,15 +413,14 @@ theorem writeKeeps (l : Later) (c : Choice) :
 
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_rebase` [CONDITIONAL] `VectorIndexVersion::rebase_onto`, the row below, with the published copy as `head`; tested by a_write_and_a_build_batch_keep_each_others_work
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::rebase_onto` [CONDITIONAL] Write.rebase_live: a job changes no data, so the version it published is right for the data the write began from, and the write's graphs may go on top of it; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
-/-- The write's graphs moved onto `head`, a version that is right for the data the write began from:
-    they give what they gave on the graphs `base` it began from. -/
-theorem rebase_live (c : Choice) (o : Options) (building : Bool) (base : Stack) (d0 : Data)
-    (hb : building = false → ∀ x, Live base x ↔ (wanted o d0 x).isSome = true) (ops : List CommitOp)
-    (head : Stack) (hhead : ∀ x, Live head x ↔ (wanted o d0 x).isSome = true) (x : EntityId) :
-    let after := commitOps c o building base ops (d0, Own.none)
+/-- The write's graphs moved onto `head`, a version that is right for the data the write began from,
+    whichever such versions its Commit ops found. -/
+theorem rebase_live (c : Choice) (o : Options) (d0 : Data) (ops : List (CommitOp × Base))
+    (hb : ∀ op ∈ ops, op.2.Right o d0) (head : Stack)
+    (hhead : ∀ x, Live head x ↔ (wanted o d0 x).isSome = true) (x : EntityId) :
+    let after := commitOps c o ops (d0, Own.none)
     Live (graphsOf after.2.graphs ++ head) x ↔ (wanted o after.1 x).isSome = true :=
-  follows_live _ _ _ _ _
-    (commitOps_follows c o building base d0 hb ops (d0, Own.none) (follows_none _ _)) hhead x
+  follows_live _ _ _ _ _ (commitOps_follows c o d0 ops hb (d0, Own.none) (follows_none _ _)) hhead x
 
 /-- Writes one after another: the graphs of both. -/
 theorem follows_append (o : Options) (d d' d'' : Data) (newer older : List Graph)
@@ -527,8 +554,8 @@ theorem build_keeps_writes (o : Options) (d : Data) (b : Building) (h : Steps o 
 
 /-! ## Not covered -/
 
--- RUST graph/src/index/falkordb/vector/version.rs `Covered::new` [NOT COVERED] looks up the label's or the type's id and the entity kind's attribute store: `Data`, given in the model; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::write_options` [NOT COVERED] a W's links are any at all in the model; its search width is what an insert into W keeps (#4030's L_build)
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::graphs_but_main` [NOT COVERED] the order of the graphs, `Index.searched` in the model; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::own_entries` [NOT COVERED] a sum of entry counts, which no claim reads; tested by a_write_freezes_its_graph_at_50_000_entries
 
 end VectorIndex.Write
