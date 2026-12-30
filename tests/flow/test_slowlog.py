@@ -48,6 +48,12 @@ class testSlowLog():
         for i in range(1, n):
             self.graph.query(slow_query(POPULATE_ROWS, i))
 
+    def reset_slowlog(self):
+        # RESET refuses a missing graph, so make sure the key exists first. Not with
+        # test05's query: that one has to run uncached there
+        self.graph.query("RETURN 0")
+        self.redis_con.execute_command("GRAPH.SLOWLOG", GRAPH_ID, "RESET")
+
     def test01_slowlog(self):
         # Slowlog should fail when graph doesn't exists
         try:
@@ -112,6 +118,9 @@ class testSlowLog():
         except ResponseError as e:
             assert "Invalid graph operation on empty key" in str(e)
 
+        # make sure the graph key exists, so GRAPH.SLOWLOG works when run on its own
+        self.graph.query("RETURN 0")
+
         # issue an unknown slowlog sub command
         try:
             slowlog = self.redis_con.execute_command("GRAPH.SLOWLOG", GRAPH_ID, "UNKNOW_SUB_CMD")
@@ -142,8 +151,7 @@ class testSlowLog():
     def test03_cap_entry(self):
         # make sure slowlog entries are capped
 
-        # clear slowlog
-        self.redis_con.execute_command("GRAPH.SLOWLOG", GRAPH_ID, "RESET")
+        self.reset_slowlog()
 
         #-----------------------------------------------------------------------
         # truncated query
@@ -228,8 +236,7 @@ class testSlowLog():
         # make sure no new entries are added when the query remains the same
         # but the params change
 
-        # clear slowlog
-        self.redis_con.execute_command("GRAPH.SLOWLOG", GRAPH_ID, "RESET")
+        self.reset_slowlog()
 
         # $i drives how many rows the second UNWIND produces, so the same query
         # TEXT (one slowlog entry) does ~10x the work on the second run below.
@@ -272,8 +279,7 @@ class testSlowLog():
     def test05_fast_queries(self):
         # make sure fast queries do not enter the slowlog
 
-        # clear slowlog
-        self.redis_con.execute_command("GRAPH.SLOWLOG", GRAPH_ID, "RESET")
+        self.reset_slowlog()
 
         # query too fast for slowlog
         q = "RETURN 1"
@@ -285,8 +291,7 @@ class testSlowLog():
     def test06_force_replace(self):
         # make sure slowlog entries get replcaed
 
-        # clear slowlog
-        self.redis_con.execute_command("GRAPH.SLOWLOG", GRAPH_ID, "RESET")
+        self.reset_slowlog()
 
         # fill slowlog
         self.populate_slowlog(20)

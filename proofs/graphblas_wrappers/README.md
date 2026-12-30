@@ -64,6 +64,7 @@ Yes. `drain_seek_eq_spec` proves `Iter::seek` followed by `next` until the end y
 | `checkLayers_merge_in_bounds` | `Tensor::decode` only merges delta entries inside the base | `Decode.lean` |
 | `encodeM_no_heap_addresses` | The encoded container header carries no heap address | `Glue.lean` |
 | `edgeCount_no_panic`, `edgeCount_value` | `edge_count` is total and correct while the tensor invariant holds | `Decode.lean` |
+| `decode_no_leak`, `decode_no_double_free` | `Matrix::decode` frees every block it allocates exactly once, on every exit (`Component::load_into` frees each slot's empty vector) | `Codes.lean` |
 | `decodeCheck_ok_iff`, `decodeCheck_refuses_incomplete`, `decodeCheck_accepts_encoded` | `Tensor::decode` refuses exactly the payloads that break promotion completeness, and accepts every encoded tensor | `Decode.lean` |
 | `arc_frees_once`, `arc_all_drop_frees_once` | The matrix is freed exactly once, under any number of owners and any schedule of drops | `Own.lean` |
 | `deltaLmxm_correct`, `deltaLmxm_eff`, `deltaLmxm_spec` | `delta_lmxm` computes `F*(M - DM + DP)` on the pattern; an output a deleted and a live base edge both reach is kept | `DeltaLmxm.lean` |
@@ -95,7 +96,6 @@ The repro tests for these bugs are not part of this PR (the file `graph/tests/le
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
-| 3 | `decode_ok_leaks_initial_components` (`Codes.lean`) | `Matrix::decode` leaks 5 heap blocks per matrix: it stores the loaded vectors over the 5 empty ones `GxB_Container_new` allocated without freeing them. This happens on every RDB load, RESTORE and full sync. Since #3643 `ContainerGuard` frees the container on a read or header error (`decode_readFail_no_leak`); a failed load still leaks the initial vectors it already replaced (`decode_loadFail_leaks`) | **Open** |
 | 5 | — (no repro in tree) | `vector::Iter` has no lifetime, so safe code can drop the vector and keep iterating freed memory | **Open, latent:** the only in-scope use is `Tensor::decode`; same class as #2898 |
 
 Also noted, not confirmed:
@@ -147,7 +147,7 @@ None of these has Rust logic left to prove.
 - GraphBLAS semantics (eWise, mxm, resize, the serialized byte format) are taken from the C documentation, not modelled or checked.
 - The row-iterator model treats "skip empty rows that return `GrB_NO_VALUE`" as "advance to the next stored entry", which the GraphBLAS header documents.
 - The `Own` model of main covers any number of owners; it takes `Arc`'s contract (one atomic decrement, the drop runs on the thread that took the count to zero) from std rather than proving it. The older `Arc::get_mut` protocol is modelled for two owners, exhaustively. `has_pending` and lock concurrency beyond `drop` are not modelled.
-- Bug 3 has a model-level theorem (`decode_ok_leaks_initial_components`) but no repro test in this tree; bug 5, the dangling iterator, is outside what the model expresses.
+- Bug 5, the dangling iterator, is outside what the model expresses.
 
 ## Build and check
 

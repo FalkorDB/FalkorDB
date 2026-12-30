@@ -25,9 +25,10 @@ concurrency:
   # Never cancel a queue entry: a cancelled run reports nothing at all.
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
+# rust-cache hashes every CARGO* variable into its key: keep this the same as the `env` of
+# rust-deps-cache.yml and rust-push.yml, which save the entries the jobs here restore.
 env:
   CARGO_TERM_COLOR: always
-  CARGO_FUZZ_VERSION: 0.13.2
 
 permissions:
   contents: read
@@ -118,10 +119,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-        # Pick the right diff target for "did the toolchain change":
-        #   - merge_group → the queue commit's parent is the previous trunk tip,
-        #     so HEAD~1..HEAD is exactly this entry's contribution.
-        #     FalkorDB/FalkorDB) or a version branch (e.g. 6.0, 7.1, set by
+          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        # Pick the right diff target for "what does this pull request change":
+        #   - merge_group → the queue commit's parent is the entry ahead of it,
+        #     or the base branch's tip when it is first, so HEAD~1..HEAD is
+        #     exactly this entry's contribution. The toolchain question alone
+        #     looks further (below).
+        #   - A pull request onto main or a version branch (e.g. 6.0, 7.1, set by
         #     batch-backport.yml) → diff against that base's own merge-base.
         #   - Stacked branches that ultimately land on a trunk → diff against
         #     the trunk's merge-base, so a toolchain change anywhere in the
@@ -155,11 +159,6 @@ jobs:
           # shellcheck disable=SC2086
           git diff --name-only --no-renames $RANGE > /tmp/changed-files.txt
           echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
-          if grep -qE "$PATTERN" /tmp/changed-files.txt; then
-            echo "changed=true" | tee -a "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" | tee -a "$GITHUB_OUTPUT"
-          fi
           if grep -qE '^(tests/jepsen/|\.github/workflows/jepsen\.yml$)' /tmp/changed-files.txt; then
             echo "jepsen=true" | tee -a "$GITHUB_OUTPUT"
           else
@@ -177,9 +176,49 @@ jobs:
           # rust-push.yml's promote-edge.
           AGENT_PATTERN='^((.*/)?CLAUDE\.md|REVIEW\.md|(.*/)?AGENTS\.md|\.claude/.*|\.github/copilot-instructions\.md|\.github/instructions/.*)$'
           if [ -s /tmp/changed-files.txt ] && ! grep -qvE "$AGENT_PATTERN" /tmp/changed-files.txt; then
-            echo "agent_only=true" | tee -a "$GITHUB_OUTPUT"
+            agent_only=true
           else
-            echo "agent_only=false" | tee -a "$GITHUB_OUTPUT"
+            agent_only=false
+          fi
+          echo "agent_only=$agent_only" | tee -a "$GITHUB_OUTPUT"
+          # The toolchain image must match the whole tree under test, and :latest
+          # gets a toolchain change only about a minute after it lands on main. So
+          # in the queue, look at two more places:
+          #   - the entries ahead of this one: build an image that has their change
+          #     (not for an agent-only entry, whose code jobs skip);
+          #   - main itself: a change that landed in the last day (longer than an
+          #     entry waits in the queue) has the image the queue built for it, so
+          #     use that one by name. Keep this in step with rust-push.yml's check.
+          cp /tmp/changed-files.txt /tmp/toolchain-files.txt
+          landed=""
+          if [ "$EVENT" = "merge_group" ]; then
+            queue_base=${QUEUE_BASE_REF#refs/heads/}
+            git fetch --no-tags origin "$queue_base"
+            base=$(git merge-base "origin/$queue_base" HEAD)
+            # Appended: an entry whose own files match always builds its image,
+            # because the check below and rust-push.yml's look for it once it has
+            # landed. So must one that undoes the change of an entry ahead, which
+            # leaves no difference from the base, and an agent-only one
+            # (native-deps/CLAUDE.md).
+            if [ "$agent_only" != true ]; then
+              git diff --name-only --no-renames "$base" HEAD >> /tmp/toolchain-files.txt
+            fi
+            if [ "$queue_base" = main ]; then
+              commits=$(git rev-list --first-parent --since="24 hours ago" "$base")
+              for commit in $commits; do
+                git diff --name-only --no-renames "$commit^1" "$commit" > /tmp/landed-files.txt
+                if grep -qE "$PATTERN" /tmp/landed-files.txt; then
+                  landed="$commit"
+                  break
+                fi
+              done
+            fi
+          fi
+          echo "toolchain_landed=$landed" | tee -a "$GITHUB_OUTPUT"
+          if grep -qE "$PATTERN" /tmp/toolchain-files.txt; then
+            echo "changed=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # Infrastructure changes from a fork are refused rather than handled.
@@ -291,6 +330,7 @@ jobs:
         id: toolchain
         env:
           CHANGED: ${{ steps.check.outputs.changed }}
+          LANDED: ${{ steps.check.outputs.toolchain_landed }}
           CI_KEY: ${{ steps.key.outputs.ci_key }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
@@ -300,6 +340,8 @@ jobs:
           # did not change the toolchain, so :latest is also correct.
           if [ "$CHANGED" = "true" ] && [ "$IS_FORK" != "true" ]; then
             echo "tag=ghcr.io/falkordb/falkordb-build:${CI_KEY}" | tee -a "$GITHUB_OUTPUT"
+          elif [ -n "$LANDED" ]; then
+            echo "tag=ghcr.io/falkordb/falkordb-build:mg-${LANDED}" | tee -a "$GITHUB_OUTPUT"
           else
             echo "tag=ghcr.io/falkordb/falkordb-build:latest" | tee -a "$GITHUB_OUTPUT"
           fi
@@ -335,6 +377,8 @@ jobs:
       packages: write
       # select-tests (FalkorDB/auryn-test-impact) deletes the graph's older cache entries
       actions: write
+      # select-tests' Auryn telemetry (OIDC); _ci-pipeline grants it to that job alone
+      id-token: write
     with:
       ci_key: ${{ needs.check-files.outputs.ci_key }}
       commit_sha: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -346,6 +390,10 @@ jobs:
       # push. A fork pull request runs the artifact vehicle and nothing else.
       use_image: ${{ github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository }}
       redis_leg: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-both-servers') }}
+      # A pull request builds only the x64 `server` image, the one its suites
+      # run on; the label `ci-all-images` asks for all four (arm64 and `full`
+      # too). The merge queue, whose images ship, always builds all four.
+      all_images: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-all-images') }}
       browser_tag: ${{ needs.check-files.outputs.browser_tag }}
       browser_check: ${{ needs.check-files.outputs.browser_check }}
     secrets: inherit
@@ -366,6 +414,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "clippy"
+          # Saved only on main (rust-deps-cache.yml), where every ref can restore it.
+          save-if: false
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
@@ -406,6 +456,8 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # Saved only on main (rust-push.yml), where every ref can restore it.
+          save-if: false
       - name: Run code coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
@@ -473,6 +525,8 @@ jobs:
       - check-files
       - docker
     if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    env:
+      CARGO_FUZZ_VERSION: 0.13.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -491,10 +545,17 @@ jobs:
           path: fuzz/corpus
         continue-on-error: true
       - name: Run fuzz tests
+        env:
+          # A pull request fuzzes for 60 seconds, a smoke test; the merge
+          # queue, which every merge passes through, fuzzes for the full 300.
+          FUZZ_SECONDS: ${{ github.event_name == 'merge_group' && '300' || '60' }}
         run: |
           cargo build --features fuzz
           . /data/venv/bin/activate
           mkdir -p fuzz/corpus/fuzz_target_runtime/
+          # Not a repeat of the TCK run in `coverage`: the `fuzz` feature makes
+          # the server write every query it runs into the corpus, so this seeds
+          # the fuzzer (about 7 seconds).
           pytest tests/tck/test_tck.py -s
           # cargo-fuzz sets its own RUSTFLAGS (sanitizer), which replaces the
           # .cargo/config.toml flags; repeat the duplicate-symbol allowance so
@@ -502,7 +563,7 @@ jobs:
           # appends to an existing RUSTFLAGS env.
           export RUSTFLAGS="-C link-arg=-Wl,--allow-multiple-definition"
           CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz build fuzz_target_runtime
-          CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz run fuzz_target_runtime -- -max_total_time=300
+          CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz run fuzz_target_runtime -- -max_total_time="$FUZZ_SECONDS"
           CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz cmin fuzz_target_runtime
           CXX=clang++-23 CARGO_PROFILE_RELEASE_LTO=false cargo fuzz coverage fuzz_target_runtime
           TOOLCHAIN_LLVM_COV=$(find $(rustc --print sysroot) -name "llvm-cov" -type f | head -1)
@@ -698,6 +759,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      actions: read     # the job-times report lists this run's jobs and reads their logs
+      id-token: write   # Auryn telemetry: an OIDC token proves the repository and run
     needs:
       - check-files
       - docker
@@ -757,3 +822,24 @@ jobs:
                    | all(.value.result == "success"))
             end
           ' > /dev/null
+
+      # Telemetry (opt-in, beta): the run's flow-test job times, so the dashboard
+      # measures the CI time saved from the jobs as they ran
+      # (https://tia-telemetry.falkordb.com). It lists this run attempt's jobs
+      # with GitHub's API and sends only the flow jobs' families, split, times,
+      # conclusions and how many tests each ran, never a test name. The flow
+      # jobs: coverage-flow, release-flow(-svc) and a-sanitizer-flow(-svc), as
+      # on the dashboard's imported runs; not the Redis leg (image-redis),
+      # which a pull request runs only when labelled. A pull request only: the
+      # merge queue also builds every image and runs the Redis leg, so its runs
+      # are not the baseline a pull request's are compared with. After the
+      # assertion, and whatever it says: never fails the gate (no permission or
+      # an API failure sends nothing; a fork's pull request gets no OIDC token).
+      - name: Report the flow jobs' times (Auryn)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: FalkorDB/auryn-test-impact/report@3dc84674b302b4c834ea3e04da49c14aed74b6bd # v1.16.5
+        with:
+          telemetry: dashboard
+          telemetry-public: "true"
+          test-jobs: '^(?!ci-pipeline / image-redis\b).* / (coverage|release|a-sanitizer)-flow(-svc)?\b'

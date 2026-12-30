@@ -81,7 +81,7 @@ use crate::divergence_guard;
 use crate::graph_registry::{DbKey, GraphRegistry, KeyName};
 use crate::query_session::{QuerySession, WriteAbort, WriterGate};
 use crate::query_session::{hold_gil, holds_gil};
-use crate::redis_type::key_holds_graph;
+use crate::redis_type::{key_holds_graph, log_text};
 
 /// The prefix of `s` before its first NUL byte, or all of `s` if it holds none.
 ///
@@ -1906,10 +1906,10 @@ fn commit_and_replicate(
     // nothing to recover it. Loud rather than silent: this is how the
     // first-full-sync window went unnoticed.
     let Some(buf) = wq.effects_buffer else {
-        log_warning(format!(
+        log_warning(log_text(&format!(
             "graph '{key_name}' was modified but produced no effects payload; \
              the change will not reach replicas or the AOF"
-        ));
+        )));
         return Ok(());
     };
     // Sent while the GIL is held. Handed over whole, unread and untouched: this
@@ -1946,7 +1946,7 @@ impl BuildHost for RedisBuildHost {
         &self,
         message: &str,
     ) {
-        log_warning(message);
+        log_warning(log_text(message));
     }
 }
 

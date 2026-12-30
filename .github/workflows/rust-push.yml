@@ -27,45 +27,62 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Keep this the same as rust-pr.yml's `env`: rust-cache hashes it into the key of the
+# coverage entry that the pull requests restore.
 env:
   CARGO_TERM_COLOR: always
-  CARGO_FUZZ_VERSION: 0.13.2
 
 jobs:
   check-files:
     runs-on: ubuntu-latest
     outputs:
-      file_changed: ${{ steps.check.outputs.changed }}
+      # The newest commit of the last day that changed the toolchain; empty when
+      # there is none.
+      toolchain_sha: ${{ steps.check.outputs.toolchain_sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Check if specific file changed
+      # The queue can merge several entries in one push, and a later push cancels
+      # an earlier run (the concurrency group), so the toolchain change to promote
+      # may not be in HEAD, or even in this push. Look at the last day's commits:
+      # promoting an image that is already :latest changes nothing. Not further
+      # back, so that a :latest rebuilt by hand (build-toolchain.yml) stays once
+      # the last toolchain change is a day old.
+      # Keep the pattern and the period in step with rust-pr.yml's check.
+      - name: Find the newest toolchain change to promote
         id: check
+        if: ${{ github.ref == 'refs/heads/main' }}
         run: |
-          if git diff --name-only HEAD~1 HEAD | grep -qE "^(build/Dockerfile|build/build-server\.sh|build/libomp\.sh|build/graphblas/.*|native-deps/.*|deps/native-deps\.lock|deps/(GraphBLAS|LAGraph|RediSearch)|\.gitmodules|\.dockerignore|\.github/workflows/build-toolchain\.yml)$"; then
-            echo "changed=true"
-            echo "changed=true" >> $GITHUB_OUTPUT
-          else
-            echo "changed=false"
-            echo "changed=false" >> $GITHUB_OUTPUT
-          fi
+          set -euo pipefail
+          PATTERN="^(build/Dockerfile|build/build-server\.sh|build/libomp\.sh|build/graphblas/.*|native-deps/.*|deps/native-deps\.lock|deps/(GraphBLAS|LAGraph|RediSearch)|\.gitmodules|\.dockerignore|\.github/workflows/build-toolchain\.yml)$"
+          # Assigned first: a failure inside `for ... in $(...)` would not stop the step.
+          # --first-parent: one commit per merged pull request, as the queue squashes them
+          commits=$(git rev-list --first-parent --since="24 hours ago" HEAD)
+          toolchain_sha=""
+          for commit in $commits; do
+            git diff --name-only --no-renames "$commit^1" "$commit" > /tmp/changed-files.txt
+            if grep -qE "$PATTERN" /tmp/changed-files.txt; then
+              toolchain_sha="$commit"
+              break
+            fi
+          done
+          echo "toolchain_sha=$toolchain_sha" | tee -a "$GITHUB_OUTPUT"
 
   # Promote the toolchain image the MERGE QUEUE built (falkordb-build:mg-<sha>)
   # to :latest by retagging the existing manifest — no rebuild, so what was
   # validated is byte-identically what becomes :latest.
   #
-  # Keyed on the commit SHA, not a PR number. The queue tests the merge
-  # candidate and that commit is what lands, so github.sha here is the same SHA
-  # the queue built under. The old commit->PR lookup existed because squash
-  # merges produced SHAs that were never built; the queue makes that false.
-  # Gated on file_changed because the toolchain only gets a per-PR tag when
-  # build/Dockerfile actually changed in that PR.
+  # Keyed on the commit SHA, not a PR number: the queue tests the merge
+  # candidate, and that commit is what lands. Runs only for a commit that changed
+  # the toolchain (check-files), since the queue builds mg-<sha> only when the
+  # toolchain changed. No later commit changed it, so that image is also the right
+  # one for HEAD.
   docker:
     needs: check-files
-    if: ${{ needs.check-files.outputs.file_changed == 'true' && github.ref == 'refs/heads/main' }}
+    if: ${{ needs.check-files.outputs.toolchain_sha != '' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -80,9 +97,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Promote :mg-${{ github.sha }} → :latest
+      - name: Promote :mg-${{ needs.check-files.outputs.toolchain_sha }} → :latest
         env:
-          CI_KEY: mg-${{ github.sha }}
+          CI_KEY: mg-${{ needs.check-files.outputs.toolchain_sha }}
         run: |
           set -euo pipefail
           docker buildx imagetools create \
@@ -200,6 +217,8 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # Not on a version branch: only main's entry can be restored by every ref.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run code coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
@@ -258,6 +277,9 @@ jobs:
         with:
           shared-key: "coverage"
           env-vars: "RUSTFLAGS"
+          # `coverage` saves this key. This job finishes first and compiles no test
+          # dependencies, so an entry from here would lack them.
+          save-if: false
       - name: Build with coverage
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
@@ -368,10 +390,10 @@ jobs:
           path: ${{ runner.temp }}/flow-lcov
           merge-multiple: true
       - name: Record the coverage
-        uses: FalkorDB/auryn-test-impact@70f9d35e79406b8f3190094458ca7eca88e91c2b # v1.13.1
+        uses: FalkorDB/auryn-test-impact@3dc84674b302b4c834ea3e04da49c14aed74b6bd # v1.16.5
         env:
           FLOW_LCOV_DIR: ${{ runner.temp }}/flow-lcov
         with:
-          auryn-version: "1.9.6"
+          auryn-version: "1.15.4"
           runners: flow
           run-all-above: "0"

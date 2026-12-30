@@ -37,7 +37,7 @@ use crate::graph_core::{
 };
 use crate::graph_registry::{DbKey, KeyName};
 use crate::redis_type::{
-    GRAPH_TYPE, delete_stale_virtual_keys, finalize_pending_graphs, on_persistence,
+    GRAPH_TYPE, delete_stale_virtual_keys, finalize_pending_graphs, log_text, on_persistence,
 };
 use crate::serializers::DECODE_STATE;
 use crate::telemetry;
@@ -224,11 +224,14 @@ pub fn graph_init(
         // Redis itself writes its log to stderr/stdout when no `logfile`
         // is configured, so this path also covers interactive runs — no
         // need for an extra eprintln! that would double-print there.
+        // The logger reads the message as a printf format and as a C string,
+        // see `log_text`; the line breaks stay, for the backtrace.
         let msg = format!(
             "FalkorDB panic: {info}\nBacktrace:\n{}",
             std::backtrace::Backtrace::force_capture()
         )
-        .replace('\0', " ");
+        .replace('\0', " ")
+        .replace('%', "%%");
         log_warning(msg);
         std::process::exit(1);
     }));
@@ -237,7 +240,7 @@ pub fn graph_init(
     // does. A bad argument refuses the load, as in C.
     let args: Vec<String> = args.iter().map(ValkeyString::to_string_lossy).collect();
     if let Err(err) = apply_module_args(ctx, &args) {
-        ctx.log_warning(&err);
+        ctx.log_warning(&log_text(&err));
         return Status::Err;
     }
     // A graph value that ends early (a cut RESTORE payload or dump.rdb, a
@@ -294,7 +297,9 @@ pub fn graph_init(
             RedisModule_Realloc,
             RedisModule_Free,
         ) {
-            ctx.log_warning(&format!("Failed to initialize GraphBLAS/LAGraph: {err}"));
+            ctx.log_warning(&log_text(&format!(
+                "Failed to initialize GraphBLAS/LAGraph: {err}"
+            )));
             return Status::Err;
         }
 
@@ -372,7 +377,9 @@ pub fn graph_init(
         let tf = tf_guard.as_str();
         let path = std::path::Path::new(tf);
         if !path.is_dir() {
-            ctx.log_warning(&format!("TEMP_FOLDER '{tf}' is not a valid directory"));
+            ctx.log_warning(&log_text(&format!(
+                "TEMP_FOLDER '{tf}' is not a valid directory"
+            )));
             return Status::Err;
         }
         // Check write access by attempting to create a temp file.
@@ -380,7 +387,7 @@ pub fn graph_init(
         if std::fs::File::create(&test_path).is_ok() {
             let _ = std::fs::remove_file(&test_path);
         } else {
-            ctx.log_warning(&format!("TEMP_FOLDER '{tf}' is not writable"));
+            ctx.log_warning(&log_text(&format!("TEMP_FOLDER '{tf}' is not writable")));
             return Status::Err;
         }
     }

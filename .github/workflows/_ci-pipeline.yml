@@ -62,6 +62,16 @@ on:
         required: false
         type: boolean
         default: false
+      all_images:
+        description: >
+          Build all four RC images per server leg (x64 and arm64, `server` and
+          `full`) and run Valkey's flow cells on both architectures. False on a
+          pull request unless labelled `ci-all-images` (read from the event, so
+          push after adding the label): the x64 `server` image only, tested on
+          amd64. The merge queue always builds and tests all of them.
+        required: false
+        type: boolean
+        default: true
       browser_tag:
         description: "falkordb-browser tag the `full` images bundle (_image-leg.yml)"
         required: false
@@ -99,6 +109,8 @@ jobs:
       contents: read
       # the action deletes the graph's older cache entries
       actions: write
+      # Auryn telemetry: an OIDC token proves the repository and run
+      id-token: write
     outputs:
       scope: ${{ steps.pick.outputs.scope }}
       tests: ${{ steps.pick.outputs.tests }}
@@ -116,7 +128,8 @@ jobs:
       # data file, or test_matrix_split.py), and a shared helper at the
       # top of tests/ (conftest.py, record.py...). A changed flow test file is
       # selected by the action itself, and an added or renamed one by "Pick the
-      # scope" below.
+      # scope" below. Auryn itself (1.15.4+) also runs every file for a change
+      # to any other workflow file.
       - name: Changes that need every flow test
         id: paths
         run: |
@@ -147,12 +160,18 @@ jobs:
         id: auryn
         if: ${{ steps.paths.outputs.all != 'true' }}
         continue-on-error: true
-        uses: FalkorDB/auryn-test-impact@70f9d35e79406b8f3190094458ca7eca88e91c2b # v1.13.1
+        uses: FalkorDB/auryn-test-impact@3dc84674b302b4c834ea3e04da49c14aed74b6bd # v1.16.5
         with:
-          auryn-version: "1.9.6"
+          auryn-version: "1.15.4"
           runners: flow
           run-all-above: "100000"
           comment: "false"
+          # opt-in (beta): the selection's numbers, never source or names;
+          # listed on https://tia-telemetry.falkordb.com. Its counts cover the
+          # tests the recording timed (the flow files), not bench/ pytest or
+          # Rust unit tests (v1.14.1+).
+          telemetry: dashboard
+          telemetry-public: "true"
 
       - name: Pick the scope
         id: pick
@@ -317,7 +336,8 @@ jobs:
   # The image vehicle, one leg per server: build the RC images, then run
   # test-image, the release flow matrix and Trivy against them. Valkey's flow
   # cells run on amd64 and arm64. Redis's run on amd64; its arm64 images are
-  # built (and scanned) but not tested. Each leg builds its own images, so it
+  # built (and scanned) but not tested. A pull request without all_images
+  # builds only the x64 `server` image per leg and runs amd64 only. Each leg builds its own images, so it
   # starts once flow-test-matrix has its file lists: the leg's inputs are fixed
   # when it starts, the build included. On a pull request that is after
   # select-tests; in the merge queue select-tests is skipped and the split
@@ -336,7 +356,8 @@ jobs:
       build_image: ${{ inputs.build_image }}
       services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.services) }}
       spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.spawn) }}
-      flow_archs: '["amd64", "arm64"]'
+      flow_archs: ${{ inputs.all_images && '["amd64", "arm64"]' || '["amd64"]' }}
+      all_images: ${{ inputs.all_images }}
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
     secrets: inherit
@@ -356,6 +377,7 @@ jobs:
       services_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.services) }}
       spawn_shards: ${{ toJSON(fromJSON(needs.flow-test-matrix.outputs.shards).release.spawn) }}
       flow_archs: '["amd64"]'
+      all_images: ${{ inputs.all_images }}
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
     secrets: inherit
@@ -389,9 +411,8 @@ jobs:
   # tests/flow/durations.json (without them its shards are packed by the
   # median).
   #
-  # The sanitizer restarts the services before every file
-  # (restart_each_file), so whatever a crash reports is about the file that
-  # ran.
+  # The sanitizer restarts the services after every file (restart_each_file),
+  # and any report, a leak found as the server stops included, fails the file.
   flow-asan:
     needs: [build-rc-asan-image, flow-test-matrix]
     if: ${{ inputs.use_image && (!cancelled() && needs.build-rc-asan-image.result == 'success' && needs.flow-test-matrix.result == 'success') }}

@@ -33,6 +33,13 @@ class testOptimizationsPlan(FlowTestsBase):
         query = """MATCH (a)-[:know]->(b) CREATE (a)-[:know]->(b)"""
         cls.graph.query(query)
 
+    # Rebuild the graph with four more nodes, without a label, and two more edges.
+    # Each `val` of a person is then also the `val` of one of these nodes.
+    def rebuild_with_unlabeled_nodes(self):
+        self.graph.delete()
+        self.populate_graph()
+        self.graph.query("CREATE ({val:0}), ({val:1})-[:R]->({val:2})-[:R]->({val:3})")
+
     def test01_typeless_edge_count(self):
         query = """MATCH ()-[r]->() RETURN COUNT(r)"""
         resultset = self.graph.query(query).result_set
@@ -337,6 +344,8 @@ class testOptimizationsPlan(FlowTestsBase):
 
     # Variables bound in one scope should not be used to introduce ExpandInto ops in later scopes.
     def test22_no_expand_into_across_scopes(self):
+        self.rebuild_with_unlabeled_nodes()
+
         query = """MATCH (reused_1)-[]->(reused_2) WITH COUNT(reused_2) as edge_count MATCH (reused_1)-[]->(reused_2) RETURN edge_count, reused_1.val, reused_2.val ORDER BY reused_1.val, reused_2.val LIMIT 3"""
         executionPlan = str(self.graph.explain(query))
         assert "Expand Into" not in executionPlan
@@ -412,6 +421,8 @@ class testOptimizationsPlan(FlowTestsBase):
 
     # Cartesian product filter placement should not recurse into earlier scopes.
     def test25_optimize_cartesian_product_scoping(self):
+        self.rebuild_with_unlabeled_nodes()
+
         query = """MATCH (a {name: 'Ailon'})-[]->(b {name: 'Roi'}) WITH 'const' AS c MATCH (a), (b) WHERE a.val = 3 OR b.val = 3 RETURN a.val, b.val ORDER BY a.val, b.val LIMIT 3"""
         resultset = self.graph.query(query).result_set
         expected = [[0, 3],
@@ -421,6 +432,8 @@ class testOptimizationsPlan(FlowTestsBase):
 
     # Constant filters should not break Cartesian Product placement.
     def test26_optimize_cartesian_product_constant_filters(self):
+        self.rebuild_with_unlabeled_nodes()
+
         query = """MATCH (a) WHERE 2 > rand() MATCH (a), (b) RETURN a.val, b.val ORDER BY a.val, b.val DESC LIMIT 3"""
         resultset = self.graph.query(query).result_set
         expected = [[0, 3],
@@ -529,6 +542,10 @@ class testOptimizationsPlan(FlowTestsBase):
     def test31_optimize_optional_labels(self):
         """Tests that the optimization of the Label-Scan op works on optional
         labels properly"""
+
+        # start from a graph where no node has label `M`
+        self.graph.delete()
+        self.graph.query("CREATE (:N {v: 1}), (:N:Q {v: 2})")
 
         # create a node with label `N`
         self.graph.query("CREATE (:N)")

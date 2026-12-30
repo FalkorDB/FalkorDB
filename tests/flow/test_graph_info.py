@@ -274,8 +274,14 @@ class testGraphInfo():
     def test04_delete_graph(self):
         """make sure reporting stream is deleted when graph is deleted"""
 
-        # validate that stream exists
+        # start without a stream, issue a query to create it, and wait for it: a
+        # background thread writes the entry shortly after the reply
         stream_name = StreamName(self.graph)
+        self.conn.delete(stream_name)
+        self.graph.query("RETURN 1")
+        consumeStream(self.conn, self.env, stream_name, drop=False)
+
+        # validate that stream exists
         assert self.conn.type(stream_name) == "stream"
 
         # make sure graph is deleted synchronously
@@ -624,10 +630,12 @@ class testGraphInfo():
            save (DEBUG RELOAD) drops the stream, so the divergent consumer-group
            cursor Redis replicates for it can never corrupt an RDB"""
 
-        stream = StreamName(self.graph)
+        # a graph of its own, so its stream holds no other test's entries
+        graph = self.db.select_graph("telemetry_reload")
+        stream = StreamName(graph)
 
         # produce a telemetry entry
-        self.graph.query("RETURN 'reload'")
+        graph.query("RETURN 'reload'")
         logged_queries = consumeStream(self.conn, self.env, stream, drop=False,
                 n_items=1)
         assert [q.Query for q in logged_queries] == ["RETURN 'reload'"]
@@ -690,6 +698,27 @@ class testGraphInfo():
             remove(key)
             assert _wait_for(lambda: not self.conn.exists(stream)), f"the telemetry stream outlived its graph, removed by {how}"
             self.conn.delete(key)
+
+    def test14_failed_append_names_the_graph_verbatim(self):
+        """an entry that cannot be appended is reported in the log, naming its
+           graph; the logger reads the whole message as a printf format, so a
+           `%` in the name must be written as a `%` and not run as a directive"""
+
+        g      = self.db.select_graph("append_50%d")
+        stream = StreamName(g)
+
+        # no entry can follow the largest id a stream has
+        last_id = f"{2**64 - 1}-{2**64 - 1}"
+        self.conn.xadd(stream, {"a": "b"}, id=last_id)
+        g.query("RETURN 1")
+
+        report = f"for graph '{g.name}' could not be appended to its stream"
+        if self.env.log_path is None:
+            time.sleep(1)  # the log is out of reach: well past the flusher's window
+        else:
+            assert _wait_for(lambda: report in read_log(self.env.log_path)), "the failed append was not reported"
+        assert self.conn.ping()
+        assert self.conn.xlen(stream) == 1
 
 class testGraphInfoStaleEntry():
     """A queued telemetry entry belongs to the graph that produced it, not to that
