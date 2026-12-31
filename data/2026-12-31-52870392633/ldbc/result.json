@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "check": "ldbc",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "13 of 14 LDBC complex reads compared at SF0.1 (nightly); regression: IC3 did not finish (baseline too)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:8ece6163ddfc3514cc2225951c82f2c559ebebbf5ee509f9f0c78c6c6cb72259",
+    "commit": "ab6c90d85a0358dc739362aaea2cef884b5f7926",
+    "label": "main@ab6c90d"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:3429167b0188e2b0d610d99f23d75de22f36fa0b394ac2ca8a075d3a4e783d30",
+    "commit": "0afbf037b17238254389f3e25073b253d8c51728",
+    "label": "6.4.2"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-31T00:43:17Z",
+  "finished": "2026-12-31T00:49:45Z",
+  "findings": [
+    {
+      "name": "IC3 completed",
+      "metric": "completed",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    },
+    {
+      "name": "load",
+      "metric": "throughput",
+      "candidate": 257372.1,
+      "baseline": 257541.7,
+      "ratio": 0.999341,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [
+    {
+      "name": "IC3 completed",
+      "baseline_too": true,
+      "issue": 4001,
+      "introduced": false
+    }
+  ],
+  "artifacts": [
+    "raw/baseline-server.log",
+    "raw/candidate-server.log",
+    "raw/explain/baseline/IC1.txt",
+    "raw/explain/baseline/IC10.txt",
+    "raw/explain/baseline/IC11.txt",
+    "raw/explain/baseline/IC12.txt",
+    "raw/explain/baseline/IC13.txt",
+    "raw/explain/baseline/IC14.txt",
+    "raw/explain/baseline/IC2.txt",
+    "raw/explain/baseline/IC3.txt",
+    "raw/explain/baseline/IC4.txt",
+    "raw/explain/baseline/IC5.txt",
+    "raw/explain/baseline/IC6.txt",
+    "raw/explain/baseline/IC7.txt",
+    "raw/explain/baseline/IC8.txt",
+    "raw/explain/baseline/IC9.txt",
+    "raw/explain/candidate/IC1.txt",
+    "raw/explain/candidate/IC10.txt",
+    "raw/explain/candidate/IC11.txt",
+    "raw/explain/candidate/IC12.txt",
+    "raw/explain/candidate/IC13.txt",
+    "raw/explain/candidate/IC14.txt",
+    "raw/explain/candidate/IC2.txt",
+    "raw/explain/candidate/IC3.txt",
+    "raw/explain/candidate/IC4.txt",
+    "raw/explain/candidate/IC5.txt",
+    "raw/explain/candidate/IC6.txt",
+    "raw/explain/candidate/IC7.txt",
+    "raw/explain/candidate/IC8.txt",
+    "raw/explain/candidate/IC9.txt",
+    "raw/load.json",
+    "raw/params.json",
+    "raw/rows.csv",
+    "raw/run.json",
+    "raw/samples.csv",
+    "raw/summary.csv"
+  ]
+}

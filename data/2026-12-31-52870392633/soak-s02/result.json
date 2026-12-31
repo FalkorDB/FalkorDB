@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "check": "soak-s02",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:8ece6163ddfc3514cc2225951c82f2c559ebebbf5ee509f9f0c78c6c6cb72259",
+    "commit": "ab6c90d85a0358dc739362aaea2cef884b5f7926",
+    "label": "main@ab6c90d"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:3429167b0188e2b0d610d99f23d75de22f36fa0b394ac2ca8a075d3a4e783d30",
+    "commit": "0afbf037b17238254389f3e25073b253d8c51728",
+    "label": "6.4.2"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-31T00:29:11Z",
+  "finished": "2026-12-31T00:40:41Z",
+  "findings": [],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s02_fraud_realtime",
+    "raw/servers.json"
+  ]
+}
