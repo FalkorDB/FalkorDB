@@ -29,6 +29,8 @@ use super::cch::{CchError, CchIndex, CchIndexDef};
 use super::docs::{DistinctIter, DocIter};
 use super::encode::{ColumnKey, KeyKind};
 use super::graph_writes;
+#[cfg(feature = "vector-index")]
+use super::online_build;
 use super::online_build::Workers;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
@@ -651,6 +653,9 @@ pub struct FalkorDbIndex {
     pub(super) cch_indexes: BTreeMap<CchIndexDef, IndexEntry<CchIndex>>,
     /// Vector indexes, one per indexed `(label, attribute)` of a node label or a relationship type.
     pub(super) vector_indexes: HashMap<(EntityType, IndexKey), IndexEntry<VectorIndexVersion>>,
+    /// Whether the write whose version this is has waited for the merges ([`Self::take_write_wait`]).
+    /// `false` in a published version.
+    pub(super) write_waited: bool,
 }
 
 impl FalkorDbIndex {
@@ -1036,6 +1041,7 @@ impl FalkorDbIndex {
         for entry in self.vector_indexes.values_mut() {
             entry.index.publish();
         }
+        self.write_waited = false;
     }
 
     /// Every column, by kind and key.
@@ -1120,6 +1126,8 @@ impl FalkorDbIndex {
     /// an entity kind's in that version, and `attribute_id` the id a name has there. An index dropped
     /// since its changes were staged is skipped.
     ///
+    /// A write that is then too far ahead of the merges sleeps here ([`Self::take_write_wait`]).
+    ///
     /// # Errors
     /// As [`VectorIndexVersion::apply_write`].
     pub(crate) fn apply_vector_writes<'graph>(
@@ -1128,6 +1136,9 @@ impl FalkorDbIndex {
         attributes: impl Fn(EntityType) -> &'graph AttributeStore,
         attribute_id: impl Fn(&ArcStr) -> Option<usize>,
     ) -> Result<(), IndexWriteError> {
+        if writes.vectors.is_empty() {
+            return Ok(());
+        }
         for (name, changed) in writes.vectors.drain() {
             let Some(entry) = self.vector_indexes.get_mut(&name) else {
                 continue;
@@ -1140,6 +1151,8 @@ impl FalkorDbIndex {
             let (index, attributes) = (&mut entry.index, attributes(name.0));
             index.apply_write(changed, attributes, attribute as u16, is_building)?;
         }
+        #[cfg(feature = "vector-index")]
+        online_build::wait_for_merges(self);
         Ok(())
     }
 

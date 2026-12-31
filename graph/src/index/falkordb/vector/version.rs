@@ -362,10 +362,6 @@ impl VectorIndexVersion {
     }
 
     /// How many entries the write's own graphs have, one per id per graph.
-    #[cfg_attr(
-        not(all(test, feature = "vector-index")),
-        expect(dead_code, reason = "no caller until #4327")
-    )]
     pub fn own_entries(&self) -> u64 {
         self.own_graphs().map(VectorSearchGraph::entry_count).sum()
     }
@@ -379,7 +375,6 @@ impl VectorIndexVersion {
     }
 
     /// How many entries the graphs other than main have, one per id per graph.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4327"))]
     pub fn entries_not_in_main(&self) -> u64 {
         let frozen = self.graphs_not_in_main().map(|graph| graph.entry_count());
         let open = self.open_write.iter().map(|open| open.entries);

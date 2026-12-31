@@ -1099,3 +1099,129 @@ class testConcurrentWriteFlow(FlowTestsBase):
                 "CALL db.idx.vector.queryNodes('A', 'e', 100, vecf32($v)) YIELD node RETURN node.i ORDER BY node.i",
                 params={'v': [0] * dimension}).result_set
             assert held == [[i] for i in expected]
+
+    # the writer's wait: a write that changes every one of these vectors is, by its own
+    # entries alone, at the level where a write waits the longest. the entries it leaves take
+    # the merges far longer than that wait, so a write of one vector right after it waits as
+    # long, and does next to nothing else
+    VECTORS      = 66000
+    LONGEST_WAIT = 0.25
+
+    def _indexed_vectors(self):
+        self.graph.query(f"UNWIND range(1, {self.VECTORS}) AS i CREATE (:V {{i:i, e:vecf32([i,0])}})")
+        self.graph.query("CREATE VECTOR INDEX FOR (x:V) ON (x.e) "
+                         "OPTIONS {dimension:2, similarityFunction:'euclidean'}")
+        wait_for_indices_to_sync(self.graph, timeout=120)
+
+    def _set_vectors(self, y, run):
+        return f"MATCH (x:V) SET x.e = vecf32([x.i, {y}]), x.run = {run}"
+
+    def _set_one_vector_behind(self, y):
+        # leaves the merges a write's worth of entries, and returns the write to send next. in
+        # MULTI, so that it does not wait itself
+        self._inline_query(self._set_vectors(y, y))
+        return f"MATCH (x:V {{i:1}}) SET x.e = vecf32([0, {y}])"
+
+    def _mvcc_counts(self):
+        flat = self.conn.execute_command("GRAPH.DEBUG", "MVCC_STATS")
+        return {(k if isinstance(k, str) else k.decode()): int(v) for k, v in zip(flat[::2], flat[1::2])}
+
+    def _counted_since(self, before):
+        return {name: count - before[name] for name, count in self._mvcc_counts().items()
+                if count != before[name]}
+
+    def test_05_which_writes_wait_for_the_vector_index(self):
+        # only a write that adds entries to the index waits, and not if it runs inline: it
+        # holds the GIL, which a merge needs to publish
+        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
+            return  # no write waits for an index of RediSearch's
+
+        self._indexed_vectors()
+        before = self._mvcc_counts()
+        self.graph.query("MATCH (x:V {i:1}) SET x.e = vecf32([0, 9])")
+        assert "vector_write_wait" not in self._counted_since(before), "one entry is far below the level"
+
+        one_vector = self._set_one_vector_behind(9)
+        before = self._mvcc_counts()
+        t0 = time.monotonic()
+        result = self.graph.query(one_vector)
+        sec = time.monotonic() - t0
+        assert self._counted_since(before).get("vector_write_wait") == 1
+        assert sec >= self.LONGEST_WAIT, f"it took {sec:.3f}s: it did not sleep"
+        assert result.run_time_ms >= 1000 * self.LONGEST_WAIT, "the reply's time has the wait"
+
+        # (how it runs, the y of its vectors, does it wait, does it take the write lock)
+        cases = [(self._inline_query, 1, 0, 0),
+                 (self.graph.query,   1, 0, 0),  # the vectors the nodes have already
+                 (self.graph.query,   2, 1, 0),
+                 (self.graph.query,   3, 1, 1)]  # once the graph has a Fulltext index too
+        for i, (run, y, waits, locks) in enumerate(cases):
+            if locks:
+                self.graph.query("CREATE FULLTEXT INDEX FOR (x:T) ON (x.name)")
+            before = self._mvcc_counts()
+            run(self._set_vectors(y, i))
+            counted = self._counted_since(before)
+            case = f"case {i}: {counted}"
+            assert counted.get("vector_write_wait", 0) == waits, case
+            assert counted.get("locked_escalation", 0) == locks, case
+            written = self.graph.ro_query("MATCH (x:V) WHERE x.run = $i RETURN count(x)", params={'i': i})
+            assert written.result_set == [[self.VECTORS]], case
+
+    def test_06_a_vector_write_waits_beside_reads_and_writes(self):
+        # a write that waits for the vector index does not wait for the reads, and does not
+        # hold the GIL: a write in MULTI does not wait for it. a write that another overtakes
+        # as it waits runs again, holding the write lock, and does not wait again
+        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
+            return  # no write waits for an index of RediSearch's
+
+        self._indexed_vectors()
+        n, _ = calibrate_long_read(self.graph, 8 * self.LONGEST_WAIT)
+
+        async def beside_a_read(write):
+            pool, g = self._async_graph(16)
+            read_task = asyncio.create_task(g.ro_query(long_read_query(n)))
+            await asyncio.sleep(0.1)
+            assert not read_task.done()
+            await g.query(write)
+            read_running = not read_task.done()
+            await read_task
+            await pool.aclose()
+            return read_running
+
+        write = self._set_one_vector_behind(1)
+        before = self._mvcc_counts()
+        assert asyncio.run(beside_a_read(write)), "the write waited for the read"
+        counted = self._counted_since(before)
+        assert counted.get("vector_write_wait") == counted.get("concurrent_publish") == 1, counted
+        assert "locked_escalation" not in counted and "stale_rerun" not in counted, counted
+
+        async def overtaken(write, before, i):
+            # a write in MULTI, sent as soon as the first write waits. returns the longest that
+            # the server took to answer meanwhile
+            pool, g = self._async_graph(16)
+            write_task = asyncio.create_task(g.query(write + f" CREATE (:Once {{i:{i}}})"))
+            answers, waits = [], False
+            while not waits and not write_task.done():
+                await asyncio.sleep(0.001)
+                t0 = time.monotonic()
+                waits = "vector_write_wait" in self._counted_since(before)
+                answers.append(time.monotonic() - t0)
+            answers.append(self._inline_query(f"CREATE (:Inline {{i:{i}}})"))
+            await write_task
+            await pool.aclose()
+            return max(answers)
+
+        # a busy machine may answer late, or send the write in MULTI after the wait: try again.
+        # if a waiting write held the GIL, the server would never answer in time
+        for i in range(2, 7):
+            write = self._set_one_vector_behind(i)
+            before = self._mvcc_counts()
+            longest_answer = asyncio.run(overtaken(write, before, i))
+            counted = self._counted_since(before)
+            assert counted.get("vector_write_wait") == 1, counted
+            assert self.graph.ro_query("MATCH (o:Once) WHERE o.i = $i RETURN count(o)",
+                                       params={'i': i}).result_set == [[1]]
+            if longest_answer < self.LONGEST_WAIT / 2 and "stale_rerun" in counted:
+                assert counted["stale_rerun"] == counted.get("stale_rerun_as_writer") == 1, counted
+                return
+        assert False, "no write in MULTI overtook a write that waits"

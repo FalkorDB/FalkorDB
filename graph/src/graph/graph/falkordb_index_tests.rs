@@ -3597,6 +3597,11 @@ impl BuildHost for HostRef {
         });
     }
 
+    #[cfg(feature = "vector-index")]
+    fn holds_publish_lock(&self) -> bool {
+        (self.0.upgrade()).is_some_and(|host| host.local.holds_publish_lock())
+    }
+
     fn warn(
         &self,
         message: &str,
@@ -6092,6 +6097,36 @@ mod vector_writes {
         publish_fold(mvcc, name, usize::MAX, true)
     }
 
+    /// Deletes `ids`, which no entity has, from the index on `name`: a tombstone for each, though the
+    /// index does not hold it, as in one that builds. They cost little, so a test can have many.
+    fn add_tombstones(
+        g: &mut Graph,
+        name: &VectorName,
+        ids: Range<u64>,
+    ) -> TestResult {
+        let attribute = g.get_global_attribute_id(&name.1.1).unwrap_or(0) as u16;
+        let changed = ChangedVectors {
+            removed: ids.collect(),
+            ..ChangedVectors::default()
+        };
+        if let Some(entry) = VectorIndexVersion::entry_mut(&mut g.falkordb_index, name) {
+            (entry.index).apply_write(changed, &g.node_attrs, attribute, true)?;
+        }
+        Ok(())
+    }
+
+    /// Commits [`add_tombstones`].
+    fn write_tombstones(
+        mvcc: &Arc<MvccGraph>,
+        name: &VectorName,
+        ids: Range<u64>,
+    ) -> TestResult {
+        let mut fork = mvcc.fork();
+        add_tombstones(&mut fork, name, ids)?;
+        mvcc.commit(fork)?;
+        Ok(())
+    }
+
     /// The merges of the index that `mvcc` has on `name` now, on `builder`.
     fn merges_on(
         builder: &Arc<Builder>,
@@ -7432,25 +7467,12 @@ mod vector_writes {
     fn a_write_freezes_its_graph_at_50_000_entries() -> TestResult {
         let (mvcc, [name, _]) = built(0);
         let mut fork = mvcc.fork();
-        // Ids of no entity, as deleted ones are. Only a building index takes one it does not hold.
-        let delete = |g: &mut Graph, ids: Range<u64>| -> TestResult {
-            let attribute = g.get_global_attribute_id(&name.1.1).unwrap() as u16;
-            let index = VectorIndexVersion::entry_mut(&mut g.falkordb_index, &name).unwrap();
-            let changed = ChangedVectors {
-                removed: ids.collect(),
-                ..ChangedVectors::default()
-            };
-            index
-                .index
-                .apply_write(changed, &g.node_attrs, attribute, true)?;
-            Ok(())
-        };
         let own = |g: &Graph| {
             let index = &index(g, &name).index;
             (index.graph_count() - 1, index.own_entries())
         };
-        delete(&mut fork, 1_000_000..1_049_998)?;
-        delete(&mut fork, 1_000_000..1_049_998)?;
+        add_tombstones(&mut fork, &name, 1_000_000..1_049_998)?;
+        add_tombstones(&mut fork, &name, 1_000_000..1_049_998)?;
         assert_eq!(own(&fork), (1, 49_998));
         let set = |g: &mut Graph, id, to| {
             let query = format!("MATCH (n) WHERE id(n) = {id} SET n.embedding = vecf32({to})");
@@ -7460,7 +7482,7 @@ mod vector_writes {
             set(&mut fork, id, "[9, 9]");
             assert_eq!(own(&fork), now);
         }
-        delete(&mut fork, 2_000_000..2_100_000)?;
+        add_tombstones(&mut fork, &name, 2_000_000..2_100_000)?;
         assert_eq!(own(&fork), (4, 150_001));
         // Node 1 has an entry in a frozen graph, and gets one in the open W.
         set(&mut fork, 1, "[8, 8]");
@@ -7470,6 +7492,110 @@ mod vector_writes {
         assert_eq!(counts(&g, &name), (5, 150_002));
         assert_eq!(index(&g, &name).index.own_entries(), 0);
         assert_holds(&g, &name, "published");
+        Ok(())
+    }
+
+    // --- The writer's wait ---
+
+    /// Ids of no entity, for [`add_tombstones`].
+    const FIRST: u64 = 1_000_000;
+    const SECOND: u64 = 2_000_000;
+
+    /// S in these tests, as main is small, the level from which a write waits the longest, and that wait.
+    const S: u64 = 32_768;
+    const CAP: u64 = 65_536;
+    const LONGEST: Duration = Duration::from_millis(250);
+
+    /// Constraints 4 and 10: a write waits only for entries it added to an index that is built. The
+    /// published version is above the cap.
+    #[test]
+    fn only_a_write_that_adds_entries_to_a_built_index_waits() -> TestResult {
+        let (mvcc, names) = built(30);
+        for name in &names {
+            write_tombstones(&mvcc, name, FIRST..FIRST + CAP)?;
+        }
+        for (query, expected) in [
+            (
+                "MATCH (n) WHERE id(n) = 3 SET n.embedding = vecf32([9, 9])",
+                LONGEST,
+            ),
+            ("MATCH (n) WHERE id(n) = 3 SET n.embedding = NULL", LONGEST),
+            ("MATCH (n) WHERE id(n) = 3 DETACH DELETE n", LONGEST),
+            ("MATCH ()-[r]->() SET r.embedding = vecf32([9, 9])", LONGEST),
+            // The vectors they have already.
+            ("MATCH (n) SET n.embedding = n.embedding", Duration::ZERO),
+            (
+                "MATCH ()-[r]->() SET r.embedding = r.embedding",
+                Duration::ZERO,
+            ),
+            ("MATCH (n) SET n.age = 31", Duration::ZERO),
+            (
+                "CREATE (:Other {embedding: vecf32([9, 9])})",
+                Duration::ZERO,
+            ),
+        ] {
+            let mut fork = mvcc.fork();
+            run(&mut fork, query);
+            assert_eq!(fork.falkordb_index.take_write_wait(), expected, "{query}");
+        }
+
+        let [name, _] = &names;
+        commit_write(&mvcc, |g| {
+            drop_vector_index_on(g, name);
+            create_vector_index_on(g, name, None);
+        });
+        let mut fork = mvcc.fork();
+        add_tombstones(&mut fork, name, SECOND..SECOND + CAP)?;
+        assert_eq!(index(&fork, name).index.own_entries(), CAP);
+        let wait = fork.falkordb_index.take_write_wait();
+        assert_eq!(wait, Duration::ZERO, "it builds");
+        Ok(())
+    }
+
+    /// Constraint 4: the level is what is not in main: the published backlog and the write's own entries.
+    #[test]
+    fn a_wait_goes_by_the_backlog_and_the_writes_own_entries() -> TestResult {
+        let (mvcc, [name, _]) = built(0);
+        write_tombstones(&mvcc, &name, FIRST..FIRST + 20_000)?;
+        let wait_after = |own: u64| -> TestResult<Duration> {
+            let mut fork = mvcc.fork();
+            add_tombstones(&mut fork, &name, SECOND..SECOND + own)?;
+            Ok(fork.falkordb_index.take_write_wait())
+        };
+        assert_eq!(wait_after(S - 20_000)?, Duration::ZERO);
+        let least = wait_after(S - 20_000 + 1)?;
+        assert!(!least.is_zero() && least < LONGEST / 1_000, "{least:?}");
+        assert_eq!(wait_after(CAP - 20_000)?, LONGEST);
+
+        write_tombstones(&mvcc, &name, SECOND..SECOND + CAP)?;
+        assert_eq!(wait_after(1)?, LONGEST);
+        seal(&mvcc, &name)?;
+        let host = TestHost::new(Arc::clone(&mvcc));
+        let merges = merges_on(&builder_on(&host, Sizing::fixed(1)), &mvcc, &name);
+        assert_eq!(merges.step(), Ok(true));
+        assert_eq!(wait_after(1)?, Duration::ZERO, "merged");
+        Ok(())
+    }
+
+    /// A write waits once, the first time it owes a wait, for the index that asks for the longest. The
+    /// next write starts anew.
+    #[test]
+    fn a_write_waits_once() -> TestResult {
+        let (mvcc, [nodes, relationships]) = built(30);
+        let mut fork = mvcc.fork();
+        for (name, ids, expected) in [
+            (&relationships, FIRST..FIRST + S, Duration::ZERO),
+            (&nodes, FIRST..FIRST + u64::midpoint(S, CAP), LONGEST / 2),
+            (&relationships, SECOND..SECOND + CAP, Duration::ZERO),
+            (&nodes, SECOND..SECOND + CAP, Duration::ZERO),
+        ] {
+            add_tombstones(&mut fork, name, ids)?;
+            assert_eq!(fork.falkordb_index.take_write_wait(), expected, "{name:?}");
+        }
+        mvcc.commit(fork)?;
+        let mut fork = mvcc.fork();
+        add_tombstones(&mut fork, &nodes, FIRST..FIRST + 1)?;
+        assert_eq!(fork.falkordb_index.take_write_wait(), LONGEST);
         Ok(())
     }
 }

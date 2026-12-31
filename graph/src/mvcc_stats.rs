@@ -72,12 +72,16 @@ pub enum Event {
     /// A merge made a new main of a vector index's main and its oldest sealed P.
     #[cfg(feature = "vector-index")]
     VectorMerge,
+    /// A write waited, as a vector index it had just written to was too far ahead of its merges. Counted
+    /// as the wait begins.
+    #[cfg(feature = "vector-index")]
+    VectorWriteWait,
 }
 
 /// How many events there are.
 const EVENTS: usize = 20 + VECTOR_EVENTS;
 #[cfg(feature = "vector-index")]
-const VECTOR_EVENTS: usize = 3;
+const VECTOR_EVENTS: usize = 4;
 #[cfg(not(feature = "vector-index"))]
 const VECTOR_EVENTS: usize = 0;
 
@@ -110,6 +114,8 @@ impl Event {
         Self::VectorSeal,
         #[cfg(feature = "vector-index")]
         Self::VectorMerge,
+        #[cfg(feature = "vector-index")]
+        Self::VectorWriteWait,
     ];
 
     /// The name `GRAPH.DEBUG MVCC_STATS` reports it under.
@@ -142,6 +148,8 @@ impl Event {
             Self::VectorSeal => "vector_seal",
             #[cfg(feature = "vector-index")]
             Self::VectorMerge => "vector_merge_publish",
+            #[cfg(feature = "vector-index")]
+            Self::VectorWriteWait => "vector_write_wait",
         }
     }
 }

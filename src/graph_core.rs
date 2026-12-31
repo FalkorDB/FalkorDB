@@ -1948,6 +1948,11 @@ impl BuildHost for RedisBuildHost {
     ) {
         log_warning(log_text(message));
     }
+
+    #[cfg(feature = "vector-index")]
+    fn holds_publish_lock(&self) -> bool {
+        holds_gil()
+    }
 }
 
 pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
