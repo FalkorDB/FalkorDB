@@ -1,7 +1,7 @@
 //! Checks on what a payload says about itself, made before anything it says is
 //! allowed to size an allocation or index a table.
 //!
-//! A `GRAPH.RESTORE` payload (and an RDB, and a `GRAPH.COPY` pipe) is decoded
+//! A `GRAPH.RESTORE` payload (and an RDB) is decoded
 //! from bytes nobody vouches for: any client allowed to run `GRAPH.RESTORE` can
 //! send whatever it likes. The header's counts are the contract everything else
 //! in the payload is held to — entity ids stay below them, collections cannot be

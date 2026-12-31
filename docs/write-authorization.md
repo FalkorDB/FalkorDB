@@ -83,7 +83,7 @@ flowchart TD
     A[graph write command] --> B{must_run_inline?<br/>MULTI · REPLICATED · LUA<br/>DENY_BLOCKING · LOADING}
 
     B -->|yes| C[runs inline on the main thread]
-    C --> C1[no session at all — takes the graph<br/>write lock directly and replicates<br/>GRAPH.CONSTRAINT · DELETE · RESTORE<br/>UDF · COPY · EFFECT with index or constraint<br/>records or on a Fulltext/Vector graph]
+    C --> C1[no session at all — takes the graph<br/>write lock directly and replicates<br/>GRAPH.CONSTRAINT · DELETE · RESTORE<br/>UDF · EFFECT with index or constraint<br/>records or on a Fulltext/Vector graph]
     C --> C3[no session — GRAPH.EFFECT otherwise:<br/>applied under the read lock beside<br/>the readers, published with commit_concurrent]
     C3 --> CZ
     C --> C2[begin — a reader that runs beside the readers<br/>or escalates; on the main thread<br/>neither re-checks · query_sync · profile_sync · RECORD]
@@ -105,6 +105,13 @@ flowchart TD
     W -->|yes| L([commit and propagate])
 
     S[spawned thread<br/>constraint validation] --> G
+
+    B -->|no, GRAPH.COPY| P[block client, make the copy on the pool,<br/>then take GIL]
+    P --> P1{traffic paused,<br/>or READONLY?}
+    P1 -->|yes| X4[abort: ReplicaTrafficPaused<br/>or NotAMaster]
+    P1 -->|no| P2{destination key<br/>still empty?}
+    P2 -->|no| X5[abort: destination key already exists]
+    P2 -->|yes| P3([store the copy and propagate])
 ```
 
 The checks run on every attempt, because the GIL is released between attempts: a writer
@@ -135,9 +142,10 @@ but are identical here:
   holds the GIL from its key lookup on, so no key can change under it (and a graph the
   command is creating is registered only after it returns), and `reauthorize_write` because
   the main thread holds no detached context to ask with;
-* **with no session at all** — `GRAPH.DELETE`, `GRAPH.RESTORE`, `GRAPH.UDF` and `GRAPH.COPY`
+* **with no session at all** — `GRAPH.DELETE`, `GRAPH.RESTORE` and `GRAPH.UDF`
   take the graph write lock directly, commit, and replicate inline, and so does
-  `GRAPH.CONSTRAINT` when `must_run_inline` keeps it on the main thread. `GRAPH.EFFECT`
+  `GRAPH.CONSTRAINT` when `must_run_inline` keeps it on the main thread. So does `GRAPH.COPY`
+  then, which needs no graph lock: it writes a new key. `GRAPH.EFFECT`
   applies its buffer under the read lock, beside the readers, and publishes it with
   `commit_concurrent`; it takes the write lock instead when the graph has a Fulltext or
   Vector index or a record creates or drops an index or a constraint. They never enter this
@@ -153,7 +161,8 @@ spawns is a separate write that outlives the command and has to answer for itsel
 | write origin | runs | escalates | re-authorized | why |
 | --- | --- | --- | --- | --- |
 | client command (`GRAPH.QUERY` / `PROFILE` / `RECORD` / `BULK` / `CONSTRAINT`) | pool | yes | **yes** | the case the guard exists for |
-| client command, no session (`DELETE` / `RESTORE` / `UDF` / `COPY`) | inline | no | n/a | mutates and replicates on the main thread; dispatch already gated it |
+| client command, no session (`DELETE` / `RESTORE` / `UDF`) | inline | no | n/a | mutates and replicates on the main thread; dispatch already gated it |
+| client command, no session (`COPY`) | pool | no | **yes**, separately | makes the copy with no lock, then calls `reauthorize_write` under the GIL it stores and replicates the copy under |
 | replication stream (`REPLICATED`) | inline | no | n/a | our master committed it; rejecting diverges us |
 | AOF/RDB replay (`LOADING`) | inline | no | n/a | in `must_run_inline`, so it never reaches a worker |
 | diskless load (`ASYNC_LOADING`) | pool | yes | **no** | not in `must_run_inline`, so it does reach the check — bypassed there, and captured at admission by `bulk_insert` |
@@ -168,7 +177,7 @@ path that later starts replicating flips the field named after replication.
 
 | site | `replicates` | `originated_here` | why |
 | --- | --- | --- | --- |
-| query drainer, `record`, `bulk` (normal), `constraint` command | `true` | `true` | `WriteFacts::CLIENT`, the default |
+| query drainer, `record`, `bulk` (normal), `constraint` command, `copy` | `true` | `true` | `WriteFacts::CLIENT`, the default |
 | `bulk` under `ASYNC_LOADING` | `true` | `false` | already authorized and persisted, but it still replicates, so only the role check is waived |
 | `constraint` validation thread | `false` | `false` | emits no replication of its own; also runs on a replica applying the master's command |
 | — once #2419 adds the re-announce | **`true`** | `false` | one field, flipped in the commit that adds the replication |

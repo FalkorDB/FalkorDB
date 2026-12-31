@@ -7,6 +7,7 @@ import pytest
 from graph_utils import graph_eq
 from redis import BusyLoadingError, ResponseError
 from constraint_utils import create_constraint
+from index_utils import wait_for_indices_to_sync
 from common import Env, FalkorDB, SANITIZER
 from random_graph import create_random_schema, create_random_graph
 
@@ -410,6 +411,143 @@ class testGraphCopy():
 
         assert self.conn.exists("undecodable") == 0
         assert self.conn.ping()
+
+
+# GRAPH.COPY makes the copy on a worker thread (#4049): the server answers other
+# clients meanwhile, and what they do has to leave the copy, the destination key
+# and the replication stream right.
+class testGraphCopyBesideOtherClients():
+    NODES = 200000
+
+    @classmethod
+    def setup_class(cls):
+        if SANITIZER:
+            pytest.skip("the copy is timed against other commands")
+        cls.env, cls.db = Env()
+        cls.conn = cls.env.getConnection()
+        cls.conn.flushall()
+        cls.src = cls.db.select_graph("src")
+        cls.src.query("UNWIND range(1, $n) AS i CREATE (:N {v: i, s: 'name' + toString(i)})",
+                      {'n': cls.NODES})
+
+    def _start_copy(self):
+        """Start `GRAPH.COPY src dest` on a connection of its own. Returns its thread and the
+        list its reply goes to: "OK" or the ResponseError."""
+        self.conn.delete("dest")
+        conn = self.env.getConnection()
+        reply = []
+
+        def copy():
+            try:
+                res = conn.execute_command("GRAPH.COPY", "src", "dest")
+                reply.append(res.decode() if isinstance(res, bytes) else res)
+            except ResponseError as e:
+                reply.append(e)
+
+        copier = threading.Thread(target=copy)
+        copier.start()
+        return copier, reply
+
+    def _during_copy(self, action, undo=lambda: None):
+        """Run `action` while the copy is being made, and return the copy's reply. A copy that
+        ended before `action` did proves nothing: `undo` takes the action back, and the copy is
+        made again."""
+        for _ in range(10):
+            copier, reply = self._start_copy()
+            # a client that waits for a worker is blocked: from then on the main
+            # thread is done with the command
+            blocked = False
+            while not blocked and copier.is_alive():
+                blocked = any(c["cmd"].lower() == "graph.copy" and "b" in c["flags"]
+                              for c in self.conn.client_list())
+            if blocked:
+                action()
+            in_time = blocked and copier.is_alive()
+            copier.join()
+            if in_time:
+                return reply[0]
+            undo()
+        raise AssertionError("no other command ran while a graph was copied")
+
+    def _count(self, name):
+        return self.db.select_graph(name).ro_query("MATCH (n) RETURN count(n)").result_set[0][0]
+
+    def test01_the_server_answers_other_clients(self):
+        # The longest PING against the time of the copy, so that a slow machine does not
+        # matter: 1 when the copy is made on the main thread, about a half when only its
+        # decoding holds the server. A PING can also be slow by chance, a stall is there each
+        # time, so the best of a few copies counts.
+        best = 1
+        for _ in range(5):
+            copier, reply = self._start_copy()
+            start = time.perf_counter()
+            longest = 0
+            while copier.is_alive():
+                sent = time.perf_counter()
+                self.conn.ping()
+                longest = max(longest, time.perf_counter() - sent)
+            best = min(best, longest / (time.perf_counter() - start))
+            assert reply == ["OK"]
+            assert self._count("dest") == self.NODES
+        assert best < 0.2
+
+    def test02_the_copy_is_the_source_when_the_command_came(self):
+        def undo():
+            self.src.query("MATCH (n:Late) DELETE n")
+
+        reply = self._during_copy(lambda: self.src.query("CREATE (:Late)"), undo)
+        assert reply == "OK"
+        assert self._count("dest") == self.NODES
+        assert self._count("src") == self.NODES + 1
+        undo()
+
+    def test03_a_destination_created_meanwhile_is_kept(self):
+        reply = self._during_copy(lambda: self.conn.set("dest", "mine"))
+        assert "Existing key has wrong Redis type" in str(reply)
+        assert self.conn.get("dest") in ("mine", b"mine")
+
+        other = self.db.select_graph("dest")
+        reply = self._during_copy(lambda: other.query("CREATE (:Mine)"))
+        assert "destination key already exists" in str(reply)
+        assert self._count("dest") == 1
+
+    def test04_a_copy_is_refused_in_a_pause(self):
+        # nothing may be replicated in a pause: storing the copy then would
+        # trip an assertion of the server's, as a query's write did in #2359
+        def unpause():
+            self.conn.execute_command("CLIENT", "UNPAUSE")
+
+        try:
+            reply = self._during_copy(
+                lambda: self.conn.execute_command("CLIENT", "PAUSE", "60000", "WRITE"), unpause)
+        finally:
+            unpause()
+        assert "replica traffic is currently paused" in str(reply)
+        assert self.conn.exists("dest") == 0
+
+    def test05_a_copy_in_a_transaction(self):
+        # it cannot block its client there, so it runs inline
+        self.conn.delete("dest")
+        tx = self.conn.pipeline(transaction=True)
+        tx.execute_command("GRAPH.COPY", "src", "dest")
+        tx.execute_command("GRAPH.RO_QUERY", "dest", "MATCH (n) RETURN count(n)")
+        copied, count = tx.execute()
+        assert copied in ("OK", b"OK")
+        assert count[1][0][0] == self.NODES
+
+    def test06_a_fulltext_index_is_copied(self):
+        # creating a fulltext index needs the GIL, which the worker does not have
+        # while it decodes the graph
+        self.src.query("CREATE FULLTEXT INDEX FOR (n:N) ON (n.s)")
+        wait_for_indices_to_sync(self.src)
+        assert self._during_copy(self.conn.ping) == "OK"
+
+        copy = self.db.select_graph("dest")
+        q = "CALL db.idx.fulltext.queryNodes('N', $s) YIELD node RETURN node.v"
+        assert copy.query(q, {'s': 'name777'}).result_set == [[777]]
+        copy.query("CREATE (:N {v: -1, s: 'fresh'})")
+        assert copy.query(q, {'s': 'fresh'}).result_set == [[-1]]
+        assert self.src.query(q, {'s': 'fresh'}).result_set == []
 
 
 # A REPLICA THAT CANNOT DECODE A REPLICATED GRAPH.RESTORE has to ask its master

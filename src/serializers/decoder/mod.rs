@@ -21,6 +21,7 @@ use super::buffered_io::{BufferedReader, StreamReader, is_tagged_restore_payload
 use super::{DECODE_MIN_VERSION, ENCODING_VERSION};
 use super::{DECODE_STATE, PendingGraph};
 use crate::graph_registry::KeyName;
+use crate::query_session::hold_gil;
 
 pub(super) mod validate;
 use validate::{check_assembled, check_directory, check_header, label_matrix_count, tensor_count};
@@ -486,11 +487,20 @@ pub fn finalize_pending_graph(pg: PendingGraph) -> Result<Graph, String> {
     Ok(graph)
 }
 
-/// Rebuild indexes from the decoded schema information.
+/// Rebuild indexes from the decoded schema information. They are left empty:
+/// `Graph::populate_indexes_sync` fills them.
+///
+/// Creating a RediSearch index registers a timer in the server's event loop, which needs the
+/// GIL. The main thread has it, but `GRAPH.COPY` decodes on a worker, so it is taken here, for
+/// the creation alone: filling the indexes does not need it.
 fn rebuild_indexes(
     graph: &mut Graph,
     indexes: &[IndexInfo],
 ) {
+    if indexes.is_empty() {
+        return;
+    }
+    let _gil = hold_gil();
     for info in indexes {
         // `IndexInfo::entity_type` is set to `"NODE"` or
         // `"RELATIONSHIP"` by `Graph::index_info` when the schema is
@@ -544,22 +554,8 @@ fn rebuild_indexes(
     }
 }
 
-/// Decode a graph from a pipe fd (for GRAPH.COPY fork+pipe).
-///
-/// Same single-key decode logic as `rdb_load_graph` but reads from a pipe
-/// via `PipeReader` and overrides the graph name to `dest_name`.
-pub fn pipe_load_graph(
-    fd: std::os::unix::io::OwnedFd,
-    cache_size: usize,
-    dest_name: &str,
-) -> Result<Graph, String> {
-    let mut r = super::buffered_io::PipeReader::new(fd);
-    let graph = load_graph_from_reader(&mut r, cache_size, dest_name)?;
-    r.close();
-    Ok(graph)
-}
-
-/// Decode a graph from a byte buffer (for GRAPH.RESTORE on replicas).
+/// Decode a graph from a byte buffer, as the graph `dest_name`: the payload of a `GRAPH.RESTORE`,
+/// and the one `GRAPH.COPY` makes its copy from, on a worker thread.
 ///
 /// Reads either layout a `GRAPH.RESTORE` payload comes in, told apart by its first bytes: the
 /// tagged one a Rust master writes (`vec_save_graph`), and the untagged one a C master's
@@ -578,7 +574,7 @@ pub fn vec_load_graph(
     }
 }
 
-/// Shared single-key decode logic used by both `pipe_load_graph` and `vec_load_graph`.
+/// Single-key decode logic of [`vec_load_graph`], for either layout.
 fn load_graph_from_reader(
     r: &mut dyn Reader,
     cache_size: usize,
@@ -768,8 +764,8 @@ mod tests {
     /// and including the directory: header and schema (written by this module's own encoders),
     /// then a directory ending in `CchIndices`, then only the CCH payload's words. The payloads
     /// the directory lists before it are left out: the decoder refuses the directory before it
-    /// reads any payload. `vec_load_graph` is the `GRAPH.RESTORE` path; `pipe_load_graph`
-    /// (`GRAPH.COPY`) and `rdb_load_graph` read the directory with the same function.
+    /// reads any payload. `vec_load_graph` is the `GRAPH.RESTORE` and `GRAPH.COPY` path;
+    /// `rdb_load_graph` reads the directory with the same function.
     #[test]
     fn a_v20_value_with_a_cch_index_is_refused_at_the_directory() {
         let name = |s: &str| ArcStr::from(s);

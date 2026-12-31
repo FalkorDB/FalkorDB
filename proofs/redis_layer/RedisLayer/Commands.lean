@@ -820,41 +820,6 @@ theorem udf_list_dotless_i_filter :
     udfCmd ["GRAPH.UDF", "LIST", "wıthcode"] = .ok (.list (some "wıthcode") false) := by
   decide
 
-/-! ## GRAPH.COPY: `waitpid` status (`copy.rs`) -/
-
-/-- `i32::trailing_zeros`, as a bounded loop (32 for 0). -/
-def tz : Nat → Nat → Nat
-  | 0, _ => 0
-  | k+1, s => if s % 2 = 1 then 0 else 1 + tz k (s / 2)
-
-theorem tz_ge (j : Nat) : ∀ k s, j ≤ k → (j ≤ tz k s ↔ s % 2^j = 0) := by
-  induction j with
-  | zero => intros; simp [Nat.mod_one]
-  | succ j ih =>
-    intro k s hk
-    obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
-    simp only [tz]
-    by_cases hs : s % 2 = 1
-    · simp only [hs, ite_true]
-      constructor
-      · intro h; omega
-      · intro h
-        have : s % 2 = 0 := by
-          have := Nat.mod_mod_of_dvd s (show 2 ∣ 2^(j+1) from ⟨2^j, by rw [Nat.pow_succ]; omega⟩)
-          rw [← this, h]
-        omega
-    · have he : s % 2 = 0 := by omega
-      simp only [hs, ite_false]
-      rw [show j + 1 ≤ 1 + tz k' (s / 2) ↔ j ≤ tz k' (s / 2) by omega, ih k' (s / 2) (by omega)]
-      have hs2 : s = 2 * (s / 2) := by omega
-      conv => rhs; rw [hs2, Nat.pow_succ, Nat.mul_comm (2^j) 2, Nat.mul_mod_mul_left]
-      omega
-
-/-- `status.trailing_zeros() >= 7` is `WIFEXITED` (`(status & 0x7f) == 0`). -/
-theorem exited_iff (s : Nat) : 7 ≤ tz 32 s ↔ s % 128 = 0 := tz_ge 7 32 s (by decide)
-
-def exitCode (s : Nat) : Nat := (s / 256) % 256
-
 /-! ## GRAPH.RESTORE -/
 
 inductive RsOut | wrongArity | notUtf8 | exists_ | decodeErr | ok

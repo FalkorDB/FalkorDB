@@ -339,8 +339,7 @@ def encPayload (C : Codecs M Tn Nm Ix Cn) (g : G M Tn Nm Ix Cn) (e : Entry) : St
   | _ => []
 
 -- RUST src/serializers/encoder/mod.rs `rdb_save_graph_key` [PROVEN] Persist.encodeGraph: load_encode, key_rt (any key_count); byte layer redis_layer rdb_roundtrip
--- RUST src/serializers/encoder/mod.rs `pipe_save_graph` [PROVEN] Persist.encodeGraph (name = graph.name): load_encode; byte layer redis_layer pipe_roundtrip
--- RUST src/serializers/encoder/mod.rs `vec_save_graph` [PROVEN] Persist.encodeGraph: load_encode, truncated_payload_eof; byte layer redis_layer vec_roundtrip
+-- RUST src/serializers/encoder/mod.rs `vec_save_graph` [PROVEN] Persist.encodeGraph (name = graph_name, GRAPH.COPY's destination up to its NUL): load_encode, truncated_payload_eof; byte layer redis_layer vec_roundtrip
 -- RUST src/serializers/encoder/mod.rs `encode_graph` [PROVEN] Persist.encodeGraph/encDir/encPayload: load_encode, key_rt, decDir_rt, payload_rt, entry_rt
 /-- `encode_graph` (encoder/mod.rs). -/
 def encodeGraph (C : Codecs M Tn Nm Ix Cn) (g : G M Tn Nm Ix Cn) (name : Nm) (ps : List Entry) (k : Nat) :
@@ -431,8 +430,8 @@ structure Restore (M Tn Nm Ix Cn : Type) where
   indexes : List Ix
   constraints : List Cn
 
-/-- `load_graph_from_reader` (decoder/mod.rs), behind `pipe_load_graph` (:406)
-and `vec_load_graph` (:421). `attrs_name.len()` is the schema's attribute count (the
+/-- `load_graph_from_reader` (decoder/mod.rs), behind `vec_load_graph`
+(`GRAPH.RESTORE`, `GRAPH.COPY`). `attrs_name.len()` is the schema's attribute count (the
 names are distinct; `AttrNameMap` is an index set). -/
 def finish (C : Codecs M Tn Nm Ix Cn) (dest : Nm) (nc ec : Nat) (s : Sch Nm Ix Cn) (prs : List (PR M Tn)) :
     Restore M Tn Nm Ix Cn :=
@@ -452,7 +451,6 @@ def kSch (C : Codecs M Tn Nm Ix Cn) (rc : Nat) (dest : Nm) (nc ec : Nat) (s : Sc
 def kHdr (C : Codecs M Tn Nm Ix Cn) (dest : Nm) (h : Hdr Nm) : Dec (Restore M Tn Nm Ix Cn) :=
   if h.keyCount ≠ 1 then Dec.fail else C.S.dec.bind (kSch C h.relCount dest h.nodeCount h.edgeCount)
 
--- RUST src/serializers/decoder/mod.rs `pipe_load_graph` [PROVEN] Persist.loadFromReader (PipeReader): load_encode; byte layer redis_layer pipe_roundtrip
 -- RUST src/serializers/decoder/mod.rs `vec_load_graph` [PROVEN] Persist.loadFromReader (from_slice): load_encode, truncated_payload_eof, empty_payload_eof (#2537 fixed by #3643: a cut payload is an Err: redis_layer from_slice_past_end_err); #4120 is_tagged_restore_payload picks from_slice for every payload a Rust master writes (redis_layer Stream.isTagged_vecWrite), else StreamReader for C's untagged layout (Stream.stream_roundtrip, stream_cut_vecWrite_err)
 -- RUST src/serializers/decoder/mod.rs `load_graph_from_reader` [PROVEN] Persist.loadFromReader/kHdr/kSch/kDir: load_encode, truncated_payload_eof, buildPayloads_accepted; #3967 RelationMatrices tensors pass push_tensor (Persist.decTns; WF.tfit): decTns_rt0, decTn_refuses; #3643 check_header (2^34 id cap): IdBound.loadFromReaderChecked: load_encode_checked (within the cap); COUNTEREXAMPLE load_encode_fails_past_id_bound ; #4341 label/relation matrices decoded by decode_label_matrices/decode_relation_matrices (an id other than its position refused): decIdx_rt, decIdx_refuses_out_of_order, decTns_rt, decTn_refuses_out_of_order
 def loadFromReader (C : Codecs M Tn Nm Ix Cn) (dest : Nm) : Dec (Restore M Tn Nm Ix Cn) :=

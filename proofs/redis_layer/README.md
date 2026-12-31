@@ -68,7 +68,7 @@ A header that names a property twice (`p,q,p`) still gives each record one entry
 Yes:
 
 - `writeAll_flatten`: buffered writes equal the concatenation of the logical writes for every buffer size, so the flush points are invisible;
-- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. `i64` and the f64 bit patterns are exact;
+- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers) and `vec_roundtrip` (`GRAPH.RESTORE`, and the payload `GRAPH.COPY` decodes its copy from and replicates) are instances. `i64` and the f64 bit patterns are exact;
 - `stream_roundtrip`, `isTagged_vecWrite`, `stream_cut_vecWrite_err` (`StreamReader.lean`, #4120): `GRAPH.RESTORE` also reads C's untagged stream payload, every payload a Rust master writes still goes to the tagged reader, and a cut Rust payload is an error on either reader;
 - `decH_encH`, `decSchema_encSchema`: the graph header and schema blocks round-trip, the schema up to an explicit normal form (`normSchema`). An index field named `range:x` keeps its name (`field_name_kept`).
 
@@ -159,12 +159,12 @@ The project has 353 coverage rows across `src/`. The biggest files are `buffered
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 310 |
+| PROVEN | 296 |
 | CONDITIONAL | 0 |
-| AXIOMATISED | 38 |
+| AXIOMATISED | 35 |
 | NOT COVERED | 5 |
 
-- **AXIOMATISED:** wrappers around the Redis module API (`RedisModule_*`), libc (`pipe`, `fork`, `_exit`, `waitpid`, `pthread_atfork`), the OS clock and file-descriptor I/O (including the banner's terminal I/O in `banner/mod.rs`). Most are in `graph_core.rs` (18).
+- **AXIOMATISED:** wrappers around the Redis module API (`RedisModule_*`), libc (`pthread_atfork`), the OS clock and file-descriptor I/O (including the banner's terminal I/O in `banner/mod.rs`). Most are in `graph_core.rs` (18).
 - **Banner (#3973, #4074):** `graph_init` prints the logo before anything can fail (`ModuleInit.graphInit_banner_first`); `write_bounded` waits for the output queue before each line, so the terminal is not touched after the last line (`Banner.wb_last_is_write`, `wb_failed_wait_no_write`).
 - **`on_shutdown`:** the index builder is stopped unconditionally since the `index-falkordb` feature gate was removed (`ModuleInit.onShutdown`, one parameter: whether every builder worker exited).
 

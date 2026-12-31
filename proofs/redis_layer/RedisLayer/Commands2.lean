@@ -2,6 +2,7 @@ import RedisLayer.Commands
 import RedisLayer.ModuleInit
 import RedisLayer.Telemetry
 import RedisLayer.GraphCore
+import RedisLayer.QuerySession
 /-!
 # Constraint, record, copy, bulk and config-get handlers (`src/commands/*.rs`, `origin/main`)
 -/
@@ -429,24 +430,87 @@ theorem recordKey_creates : recordKey false = .created := rfl
 
 /-! ## GRAPH.COPY flow -/
 
-inductive CopyOut | wrongArity | notUtf8 | emptySrc | destExists | pipeErr | forkErr
-  | waitErr | decodeErr | childFailed | ok
+section
+open RedisLayer.QuerySession
+
+/-- What `GRAPH.COPY` answers. `aborted` is a refusal of `reauthorize_write` at the store. -/
+inductive CopyOut | wrongArity | notUtf8 | emptySrc | destExists | decodeErr
+  | aborted (e : WriteAbort) | ok
   deriving DecidableEq, Repr
 
--- RUST src/commands/copy.rs `graph_copy` [PROVEN] Commands.copyOut/tz/exitCode: copy_ok_iff, exited_iff (trailing_zeros>=7 = WIFEXITED); replica gets GRAPH.RESTORE of VecWriter bytes: BufferedIO.vec_roundtrip
-def copyOut (argc : Nat) (utf8 srcGraph destTaken pipeOk forkOk waitOk decodeOk : Bool) (status : Nat) : CopyOut :=
-  if argc ≠ 3 then .wrongArity else if !utf8 then .notUtf8
-  else if !srcGraph then .emptySrc else if destTaken then .destExists
-  else if !pipeOk then .pipeErr else if !forkOk then .forkErr
-  else if !waitOk then .waitErr else if !decodeOk then .decodeErr
-  else if !(7 ≤ tz 32 status) || exitCode status ≠ 0 then .childFailed else .ok
+/-- `WriteFacts::CLIENT`: replicates, and originated here. -/
+def clientFacts : Facts := ⟨true, true⟩
 
-/-- Success needs a clean `exit(0)` of the child: `WIFEXITED` and status 0. -/
-theorem copy_ok_iff (st : Nat) :
-    copyOut 3 true true false true true true true st = .ok ↔ (st % 128 = 0 ∧ exitCode st = 0) := by
-  rw [← exited_iff]
-  unfold copyOut
-  by_cases h1 : 7 ≤ tz 32 st <;> by_cases h2 : exitCode st = 0 <;> simp [h1, h2]
+-- RUST src/commands/copy.rs `open_empty_key` [PROVEN] Commands.openEmpty: copy_dest_taken, copy_dest_taken_at_store
+/-- `open_empty_key`: refused when a graph, or a value of any other type, is at the key. -/
+def openEmpty (taken : Bool) : Option CopyOut := if taken then some .destExists else none
+
+-- RUST src/commands/copy.rs `store` [PROVEN] Commands.copyStore (reauthorize_write CLIENT, then open_empty_key again): copy_ok_iff, copy_paused, copy_not_master, copy_dest_taken_at_store, copy_inline_no_recheck
+/-- `store`, under the GIL: the role/pause re-check first (`ctx` is the thread's GIL
+context: `none` on the main thread), then the destination must still be empty. -/
+def copyStore (ctx : Option (Bool × Bool)) (takenAtStore : Bool) : CopyOut :=
+  match reauthorize clientFacts ctx with
+  | some e => .aborted e
+  | none => (openEmpty takenAtStore).getD .ok
+
+-- RUST src/commands/copy.rs `CopyJob::run` [PROVEN] Commands.copyRun (encode, decode, then store): copy_ok_iff, copy_decode_err
+/-- `CopyJob::run`: decoding the encoded source can fail; otherwise the copy is stored. -/
+def copyRun (decodeOk : Bool) (ctx : Option (Bool × Bool)) (takenAtStore : Bool) : CopyOut :=
+  if !decodeOk then .decodeErr else copyStore ctx takenAtStore
+
+-- RUST src/commands/copy.rs `graph_copy` [PROVEN] Commands.copyOut (admission checks, then CopyJob::run inline or on a worker; inline = no GIL context): copy_ok_iff, copy_dest_taken, copy_inline_no_recheck; replica gets GRAPH.RESTORE of VecWriter bytes: BufferedIO.vec_roundtrip
+/-- `graph_copy`: the admission checks on the main thread, then `CopyJob::run`. `inline`
+(`must_run_inline`) runs it on the main thread, where `reauthorize_write` has no GIL context;
+on a worker `ctx` is the `(paused, readonly)` state seen under `hold_gil`. -/
+def copyOut (argc : Nat) (utf8 srcGraph destTaken decodeOk inline : Bool)
+    (ctx : Option (Bool × Bool)) (takenAtStore : Bool) : CopyOut :=
+  if argc ≠ 3 then .wrongArity else if !utf8 then .notUtf8
+  else if !srcGraph then .emptySrc else
+  match openEmpty destTaken with
+  | some e => e
+  | none => copyRun decodeOk (if inline then none else ctx) takenAtStore
+
+/-- Success needs every check to pass: arguments, source, an empty destination at admission
+and still at the store, a successful decode, and (on a worker) neither a pause nor a
+read-only replica. -/
+theorem copy_ok_iff (argc : Nat) (utf8 src taken dec inl : Bool) (ctx : Option (Bool × Bool))
+    (t2 : Bool) :
+    copyOut argc utf8 src taken dec inl ctx t2 = .ok ↔
+      (argc = 3 ∧ utf8 = true ∧ src = true ∧ taken = false ∧ dec = true ∧ t2 = false ∧
+        reauthorize clientFacts (if inl then none else ctx) = none) := by
+  cases utf8 <;> cases src <;> cases taken <;> cases dec <;> cases t2 <;>
+    cases h : reauthorize clientFacts (if inl then none else ctx) <;>
+    by_cases ha : argc = 3 <;>
+    simp [copyOut, copyRun, copyStore, openEmpty, h, ha]
+
+/-- A destination that exists when the command is received is refused. -/
+theorem copy_dest_taken (dec inl : Bool) (ctx : Option (Bool × Bool)) (t2 : Bool) :
+    copyOut 3 true true true dec inl ctx t2 = .destExists := rfl
+
+/-- A destination another client created while the copy was made is not overwritten. -/
+theorem copy_dest_taken_at_store (inl : Bool) (ctx : Option (Bool × Bool))
+    (h : reauthorize clientFacts (if inl then none else ctx) = none) :
+    copyOut 3 true true false true inl ctx true = .destExists := by
+  simp [copyOut, copyRun, copyStore, openEmpty, h]
+
+/-- A worker that finds replica traffic paused at the store stores and replicates nothing
+(#2359: replicating then would kill the master). -/
+theorem copy_paused (ro t2 : Bool) :
+    copyOut 3 true true false true false (some (true, ro)) t2 = .aborted .replicaTrafficPaused := rfl
+
+/-- A worker that finds this instance turned read-only replica stores nothing. -/
+theorem copy_not_master (t2 : Bool) :
+    copyOut 3 true true false true false (some (false, true)) t2 = .aborted .notAMaster := rfl
+
+/-- Run inline (MULTI, Lua, replication, loading), nothing is re-checked: dispatch gated it. -/
+theorem copy_inline_no_recheck (ctx : Option (Bool × Bool)) :
+    copyOut 3 true true false true true ctx false = .ok := rfl
+
+/-- A payload that does not decode is an error, and nothing is stored. -/
+theorem copy_decode_err (inl : Bool) (ctx : Option (Bool × Bool)) (t2 : Bool) :
+    copyOut 3 true true false false inl ctx t2 = .decodeErr := rfl
+
+end
 
 /-! ## GRAPH.BULK helpers -/
 

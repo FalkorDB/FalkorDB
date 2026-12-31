@@ -1229,8 +1229,10 @@ impl Index {
             // Requires the global lock (the host's module GIL):
             // `RediSearch_CreateIndex` registers a GC timer in the host event loop
             // (`GCContext_Start` -> `RM_CreateTimer`). Every caller holds it already —
-            // a query escalated to writer mode, or the host's own thread on the
-            // RDB-load and replica-`GRAPH.EFFECT` paths — so it is not taken here.
+            // a query escalated to writer mode, the host's own thread on the
+            // RDB-load and replica-`GRAPH.EFFECT` paths, or the host's decoder, which takes
+            // it to create the indexes of a graph it decodes on another thread — so it is
+            // not taken here.
             let options = RediSearch_CreateIndexOptions();
             RediSearch_IndexOptionsSetGCPolicy(options, GC_POLICY_FORK as _);
             // A spec past 32 fulltext fields needs the wide encoding, and has to have

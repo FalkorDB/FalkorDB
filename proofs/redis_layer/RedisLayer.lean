@@ -42,7 +42,6 @@ See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for t
 
 /-! ## Rust functions covered without a declaration of their own -/
 
--- RUST src/serializers/buffered_io.rs `PipeReader::close` [AXIOMATISED] drops the OwnedFd (close(2)); no logic
 -- RUST graph/src/runtime/double_format.rs `format_g_snprintf` [AXIOMATISED] libc snprintf %.*g: Compact.Env.fmt (abstract)
 -- RUST graph/src/runtime/double_format.rs `format_g_fast` [NOT COVERED] ryu shortest round-trip digits re-laid out as %.*g (precision <= 15, normal or zero), else None; equality with snprintf rests on f64/ryu rounding facts outside the abstract float model (Compact.Env.fmt); checked against libc by the matches_libc_* tests. Its exponent parser is proven (DoubleFormat.parseExp)
 -- RUST graph/src/runtime/double_format.rs `format_g_into` [NOT COVERED] format_g_fast, else format_g_snprintf: = Compact.Env.fmt (%.*g) only through format_g_fast's ryu/f64 equivalence (NOT COVERED above)

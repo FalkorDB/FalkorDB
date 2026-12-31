@@ -40,45 +40,21 @@ pub fn rdb_save_graph_key(
     w.finish();
 }
 
-/// Encode a full graph into a pipe fd (for GRAPH.COPY fork+pipe).
-///
-/// Uses the same v19 format as RDB, with `PipeWriter` instead of `BufferedWriter`.
-pub fn pipe_save_graph(
-    fd: std::os::unix::io::OwnedFd,
-    graph: &Graph,
-) {
-    let payloads = build_payloads(graph);
-    let mut w = super::buffered_io::PipeWriter::new(fd);
-    let global_attrs = graph.build_global_attrs();
-    encode_graph(
-        &mut w,
-        graph,
-        &KeyName::new(graph.name().as_bytes()),
-        &payloads,
-        1,
-        &global_attrs,
-    );
-    w.finish();
-}
-
-/// Encode a full graph into a `Vec<u8>` (for GRAPH.RESTORE replication).
+/// Encode a full graph into a `Vec<u8>` under the name `graph_name`: the payload `GRAPH.COPY`
+/// decodes its copy from, and replicates in a `GRAPH.RESTORE`.
 ///
 /// Uses the same v19 logical content as the RDB, with `VecWriter` instead of `BufferedWriter`
 /// (the same tag byte before each value, but a large buffer is always inline, never a blob). Decode with `decoder::vec_load_graph`, which also reads the untagged
 /// layout a C master writes. A C replica cannot read this one: its stream reader has no tags to
 /// skip, so a Rust master's `GRAPH.COPY` is not replicated to a C replica.
-pub fn vec_save_graph(graph: &Graph) -> Vec<u8> {
+pub fn vec_save_graph(
+    graph: &Graph,
+    graph_name: &KeyName,
+) -> Vec<u8> {
     let payloads = build_payloads(graph);
     let mut w = super::buffered_io::VecWriter::new();
     let global_attrs = graph.build_global_attrs();
-    encode_graph(
-        &mut w,
-        graph,
-        &KeyName::new(graph.name().as_bytes()),
-        &payloads,
-        1,
-        &global_attrs,
-    );
+    encode_graph(&mut w, graph, graph_name, &payloads, 1, &global_attrs);
     w.into_vec()
 }
 

@@ -3,7 +3,7 @@ import RedisLayer.BufferedReader
 # Write → read round trip of the v19 byte layer
 
 `roundtrip`: whatever chunk source carries the writer's buffers (the RDB string buffers,
-or the length-framed pipe), reading back the same sequence of `Writer` calls returns exactly
+or one in-memory payload), reading back the same sequence of `Writer` calls returns exactly
 the values written, and leaves the reader at the end of the stream. The reader only ever
 calls `ensure_available` before a tag, so this needs every value to sit wholly inside one
 chunk and every blob sentinel to end its chunk — `writer_layout` below is that fact, and
@@ -266,18 +266,6 @@ theorem rdb_roundtrip (B : Nat) (h9 : 9 ≤ B) (hB : B < 256^8) (xs : List W)
 theorem rdb_roundtrip_256k (xs : List W) (hok : ∀ x ∈ xs, x.ok) :
     readSeq (listSrc false) xs ⟨[], writeAll 256000 xs⟩ = .ok (xs, ⟨[], []⟩) := by
   simpa using rdb_roundtrip 256000 (by omega) (by simp) xs hok []
-
-/-- Pipe instance (`GRAPH.COPY`): `PipeWriter` → fd → `PipeReader`; what is left on the
-pipe afterwards is the zero-length terminator, on which `load_chunk` reports end-of-stream
-(`pipeLoad_end`). -/
-theorem pipe_roundtrip (B : Nat) (h9 : 9 ≤ B) (hB : B < 256^8) (xs : List W)
-    (hok : ∀ x ∈ xs, x.ok) :
-    readSeq pipeSrc xs ⟨[], frame (writeAll B xs) ++ le 8 0⟩
-      = .ok (xs, ⟨[], frame [] ++ le 8 0⟩) :=
-  roundtrip B pipeSrc (fun cs t => frame cs ++ t)
-    (by intro c cs t hc hl; simp only [pipeSrc]; exact pipeLoad_frame c cs t hc hl)
-    (by intro c cs t hc hl; simp only [pipeSrc]; exact pipeLoad_frame c cs t hc hl)
-    h9 hB xs (le 8 0) hok
 
 /-! ## `VecWriter` / `BufferedReader::from_slice` (`GRAPH.RESTORE` replication) -/
 

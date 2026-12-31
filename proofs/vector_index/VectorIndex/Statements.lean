@@ -148,7 +148,7 @@ structure Engine where
   /-- What the RDB holds for `v` (a save). -/
   save : V → ByteArray
   /-- The version a server loads from an RDB: a restart, a replica's full sync, RESTORE,
-      GRAPH.COPY (saved and loaded through a pipe). -/
+      GRAPH.COPY (saved and loaded through a restore payload). -/
   load : ByteArray → Option V
 
 /-- The reference: the entities the index must hold at `v`. -/
