@@ -74,6 +74,8 @@ static RedisModuleEvent_Persistence: RedisModuleEvent = RedisModuleEvent { id: 1
 #[allow(non_upper_case_globals)]
 static RedisModuleEvent_Loading: RedisModuleEvent = RedisModuleEvent { id: 3, dataver: 1 };
 
+/// Subevent: loading an AOF started, its RDB part included.
+const REDISMODULE_SUBEVENT_LOADING_AOF_START: u64 = 1;
 /// Subevent: loading completed successfully.
 const REDISMODULE_SUBEVENT_LOADING_ENDED: u64 = 3;
 /// Subevent: loading failed.
@@ -695,12 +697,16 @@ unsafe extern "C" fn on_replica_change(
 /// failure. It leaves no graph it had only begun in `DECODE_STATE`: left
 /// there, the next load of the same graph, a replica's retried sync, took it
 /// for its own first keys and decoded into the half-built one.
+///
+/// Every event also tells the index builder whether the server is replaying an AOF
+/// ([`online_build::set_replaying`]).
 unsafe extern "C" fn on_loading(
     ctx: *mut RedisModuleCtx,
     _eid: RedisModuleEvent,
     subevent: u64,
     _data: *mut c_void,
 ) {
+    online_build::set_replaying(subevent == REDISMODULE_SUBEVENT_LOADING_AOF_START);
     if subevent == REDISMODULE_SUBEVENT_LOADING_ENDED
         || subevent == REDISMODULE_SUBEVENT_LOADING_FAILED
     {

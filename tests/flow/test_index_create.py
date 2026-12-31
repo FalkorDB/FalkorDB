@@ -8,6 +8,7 @@ from collections import OrderedDict
 from falkordb.asyncio import FalkorDB
 from redis.asyncio import BlockingConnectionPool
 from execution_plan_util import locate_operation
+from vector_load_utils import start_aof
 
 
 GRAPH_ID = "index_create"
@@ -1020,6 +1021,39 @@ class testIndexCreationFlow():
         assert len(source.query(indexes).result_set) == 1
         source.delete()
         copy.delete()
+
+    def test31_vector_writes_survive_aof_replay(self):
+        # each write is one command in the AOF, and the index's build reads what they left
+        start_aof(self.conn)
+        try:
+            graph = self.db.select_graph("vector_aof")
+            vectors = 3000
+            create_node_vector_index(graph, "L", "v", dim=2, efRuntime=vectors)
+            pipe = self.conn.pipeline(transaction=False)
+            for i in range(vectors):
+                pipe.execute_command("GRAPH.QUERY", "vector_aof", f"CREATE (:L {{i: {i}, v: vecf32([{i}, 0])}})")
+            pipe.execute()
+            graph.query("MATCH (n:L {i: 100}) DELETE n")
+            graph.query("MATCH (n:L {i: 2000}) SET n.v = vecf32([100.25, 0])")
+
+            def nearest():
+                return graph.ro_query("CALL db.idx.vector.queryNodes('L', 'v', 4, vecf32([100, 0])) "
+                                      "YIELD node, score RETURN node.i, score ORDER BY score, node.i").result_set
+
+            def held():
+                return len(graph.ro_query("CALL db.idx.vector.queryNodes('L', 'v', $k, vecf32([0, 0])) "
+                                          "YIELD node RETURN node", {"k": vectors}).result_set)
+
+            before = nearest()
+            assert [i for i, _ in before] == [2000, 99, 101, 98]
+            assert held() == vectors - 1
+            self.conn.execute_command("DEBUG", "LOADAOF")
+            wait_on_index(graph, "L", timeout=30)
+            assert nearest() == before
+            assert held() == vectors - 1
+            graph.delete()
+        finally:
+            self.conn.config_set("appendonly", "no")
 
     def test17_index_catalog_response(self):
         graph_name = "index_catalog_response"

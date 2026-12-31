@@ -7869,3 +7869,125 @@ fn a_building_columns_scan_keeps_what_a_conjunction_answers() {
         assert_eq!(scanned, built[i], "query {i}");
     }
 }
+
+/// Writes that the host replays from a log as it loads, on an index of nodes and one of relationships.
+#[cfg(feature = "vector-index")]
+mod replayed_writes {
+    use super::*;
+    use std::io::Error;
+
+    /// A replayed write that sets the vector, or removes it, of each entity of index `id` in `changes`.
+    fn replay(
+        mvcc: &Arc<MvccGraph>,
+        id: &IndexId,
+        changes: &[(u64, Option<[f32; 4]>)],
+    ) -> TestResult {
+        let (mut g, mut docs) = (mvcc.fork(), IndexDocs::default());
+        let IndexId::Vector(entity, (_, attribute)) = id else {
+            return Ok(());
+        };
+        let nodes = *entity == EntityType::Node;
+        let attribute = if nodes {
+            g.get_or_create_node_attr_id(attribute)
+        } else {
+            g.get_or_create_rel_attr_id(attribute)
+        };
+        let vector = |floats: [f32; 4]| Value::VecF32(SharedVector::new(&floats));
+        let changes = changes.iter().map(|&(id, floats)| {
+            let value = floats.map_or(Value::Null, vector);
+            (id, vec![(attribute, value)])
+        });
+        let changes = changes.collect();
+        if nodes {
+            g.set_nodes_attributes(&changes, &mut docs)
+        } else {
+            g.set_relationships_attributes(&changes, &mut docs)
+        }
+        .map_err(Error::other)?;
+        // What `Graph::apply_index_writes` does for the module's host.
+        g.falkordb_index.leave_to_builds(&mut docs.native);
+        g.apply_index_writes(&mut docs)?;
+        mvcc.commit(g)?;
+        Ok(())
+    }
+
+    /// The index `id` once `job` has built it: the ids it holds, and its graphs not folded yet.
+    fn built(
+        host: &TestHost,
+        id: &IndexId,
+    ) -> Option<(RoaringTreemap, usize)> {
+        let g = host.mvcc.read();
+        let (building, index) = vector_index(&g, id)?;
+        (!building).then(|| (index.held_ids(), index.graphs_not_in_main().count()))
+    }
+
+    /// Constraint 11: no build starts during a replay, as a replayed write leaves it no change to catch
+    /// up on.
+    #[test]
+    fn a_build_starts_once_the_replay_is_over() -> TestResult {
+        let (host, indexes) = vectors_building(50);
+        let builder = builder_on(&host, Sizing::fixed(100));
+        builder.set_replaying(true);
+        start_vector_builds(&builder, &host, 1);
+        // The builder's one worker has come to the end of its queue.
+        let (send, queue_ran) = mpsc::channel();
+        builder.spawn(move || _ = send.send(()));
+        queue_ran.recv()?;
+        for (id, _) in &indexes {
+            assert_eq!(host.mvcc.read().index_build_read(id), Some(0), "{id:?}");
+            replay(&host.mvcc, id, &[(1, None), (10, Some([0.5; 4]))])?;
+        }
+        builder.set_replaying(false);
+        for (id, mut held) in indexes {
+            wait_until("the build", || built(&host, &id).is_some());
+            held.remove(1);
+            held.insert(10);
+            assert_eq!(built(&host, &id), Some((held, 0)), "{id:?}");
+        }
+        assert_eq!(*host.warnings.lock(), [] as [String; 0]);
+        Ok(())
+    }
+
+    /// An index on an empty label is built. The first vector that a replay adds starts its build.
+    #[test]
+    fn a_replayed_vector_starts_the_build_of_an_empty_index() -> TestResult {
+        let attribute = ArcStr::from("embedding");
+        let (mut g, person, nodes) = people_with(&attribute, &[0; 3]);
+        let knows = ArcStr::from("KNOWS");
+        add_edges(&mut g, &knows, &attribute, &nodes, &nodes, 0);
+        let options = VectorIndexOptions {
+            dimension: 4,
+            ..VectorIndexOptions::default()
+        };
+        let indexes = [
+            (EntityType::Node, person),
+            (EntityType::Relationship, knows),
+        ];
+        let indexes = indexes.map(|(entity, label)| {
+            let key = (label, attribute.clone());
+            g.falkordb_index
+                .create_vector_index(entity, key.clone(), &options, false);
+            IndexId::Vector(entity, key)
+        });
+        let host = TestHost::new(MvccGraph::from_graph(g));
+        for id in indexes {
+            let created = host.mvcc.read();
+            replay(&host.mvcc, &id, &[(0, Some([0.5; 4]))])?;
+            let to_build = host.mvcc.read().indexes_to_build_since(Some(&created));
+            assert_eq!(to_build, [(id.clone(), generation_of(&host, &id))]);
+            // a later write starts no second build
+            let building = host.mvcc.read();
+            replay(&host.mvcc, &id, &[(2, Some([1.5; 4]))])?;
+            let to_build = host.mvcc.read().indexes_to_build_since(Some(&building));
+            assert_eq!(to_build, [], "{id:?}");
+            assert_eq!(
+                job_on(&host, &id, Sizing::fixed(100)).step(),
+                Step::Done,
+                "{id:?}"
+            );
+            let held = RoaringTreemap::from([0, 2]);
+            assert_eq!(built(&host, &id), Some((held, 0)), "{id:?}");
+        }
+        Ok(())
+    }
+}

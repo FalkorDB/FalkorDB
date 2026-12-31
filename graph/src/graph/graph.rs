@@ -3973,6 +3973,10 @@ impl Graph {
         &mut self,
         docs: &mut IndexDocs,
     ) -> Result<(), IndexWriteError> {
+        #[cfg(feature = "vector-index")]
+        if online_build::is_replaying() {
+            self.falkordb_index.leave_to_builds(&mut docs.native);
+        }
         {
             // A `Building` column asks where a written entity sits in build order.
             let endpoints = &self.edge_endpoints;

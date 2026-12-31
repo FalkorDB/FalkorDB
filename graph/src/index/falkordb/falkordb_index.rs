@@ -625,7 +625,8 @@ pub struct FalkorDbIndex {
     /// maps so a write asks about the labels it touches rather than walking every index.
     node_labels: HashMap<ArcStr, usize>,
     edge_labels: HashMap<ArcStr, usize>,
-    /// Indexes created in this version and those before it: the next one's generation.
+    /// The last generation given to an index, in this version or one before it: to each index created,
+    /// and to one whose build an AOF's replay starts ([`Self::leave_to_builds`]).
     indexes_created: u64,
     /// Indexer batches and vector index jobs published in this graph before this version, and this
     /// one if it is one's ([`Self::set_batches_published`]). It never falls and rises with every one
@@ -1140,6 +1141,27 @@ impl FalkorDbIndex {
             index.apply_write(changed, attributes, attribute as u16, is_building)?;
         }
         Ok(())
+    }
+
+    /// Leaves the vectors in `writes`, of a write that the host replays, to their indexes' builds: none
+    /// starts before the replay is over ([`set_replaying`]). An index that is built holds nothing yet, so
+    /// it is `Building` from now on, as a new generation.
+    ///
+    /// [`set_replaying`]: super::online_build::set_replaying
+    #[cfg(feature = "vector-index")]
+    pub(crate) fn leave_to_builds(
+        &mut self,
+        writes: &mut PendingIndexWrites,
+    ) {
+        for (name, _) in writes.vectors.drain() {
+            if let Some(entry) = self.vector_indexes.get_mut(&name)
+                && !entry.is_building()
+            {
+                self.indexes_created += 1;
+                entry.generation = self.indexes_created;
+                entry.state = BuildState::building(BuildCursor::new(name.0));
+            }
+        }
     }
 
     /// One entity kind's part of [`apply`](Self::apply): each column records its changes as its

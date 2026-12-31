@@ -116,15 +116,14 @@ structure Engine where
   /-- `db.idx.vector.queryNodes(label, attr, k, q)` (or `queryRelationships`) at `v`. -/
   query : V → Nat → Array Float → Except String (List (EntityId × Float))
   /-- One commit against `v`: a write query; a commit applied from effects on a replica
-      (one `GRAPH.EFFECT`); the replay of one AOF command; a bulk insert (one `GRAPH.BULK`);
-      or one query of a MULTI/EXEC. Each query of a MULTI/EXEC is its own commit, as today:
-      each runs inline and commits by itself (`src/graph_core.rs:1193`, `:1430`,
-      `:1772-1774` @fb66dab9e). A Lua script cannot run a graph command at all: every one is
-      registered `deny-script` (`src/lib.rs:79-96` @fb66dab9e). DDL on any other index of
-      the graph is a write (another vector attribute, a Range or fulltext index, a
-      constraint); DDL on this index is not. Returns the version the next operation sees,
-      and whether the write committed. -/
+      (one `GRAPH.EFFECT`); a bulk insert (one `GRAPH.BULK`); or one query of a MULTI/EXEC,
+      each its own commit (Signatures §1). DDL on any other index of the graph is a write
+      (another vector attribute, a Range or fulltext index, a constraint); DDL on this
+      index is not. Returns the version the next operation sees, and whether the write
+      committed. -/
   write : V → W → V × Bool
+  /-- A write that an AOF replays: its vectors are left to the index's build (L5). -/
+  replay : V → W → V
   /-- `CREATE VECTOR INDEX`: the new version, or the error that refuses it (invalid
       options, the attribute already indexed); a refused CREATE publishes nothing. -/
   create : V → Given → Except String V
@@ -160,6 +159,7 @@ inductive Published (E : Engine) : E.V → Prop
   | create (v u : E.V) (g : Given) : E.create v g = .ok u → Published E u
   | load (b : ByteArray) (v : E.V) : E.load b = some v → Published E v
   | write (v : E.V) (w : E.W) : Published E v → Published E (E.write v w).1
+  | replay (v : E.V) (w : E.W) : Published E v → Published E (E.replay v w)
   | build (v : E.V) : Published E v → Published E (E.build v)
   | fold (v : E.V) : Published E v → Published E (E.fold v)
   | sealOpen (v : E.V) : Published E v → Published E (E.sealOpen v)

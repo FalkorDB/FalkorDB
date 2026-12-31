@@ -120,8 +120,8 @@ pub(crate) enum IndexId {
 pub(crate) struct IndexEntry<K: VersionedIndex> {
     pub(crate) index: K,
     pub(crate) state: BuildState<K::Cursor>,
-    /// Which index this is: the version's count of indexes created when this one was. An index
-    /// dropped and created again under the same name has another.
+    /// Which build of which index this is. An index dropped and created again under the same name has
+    /// another, and so has one whose build an AOF's replay starts.
     pub(crate) generation: u64,
     /// Indexer batches applied to this index. Only a batch moves it, so a batch's copy one ahead
     /// of the published copy means no other batch committed on the index since the batch's
