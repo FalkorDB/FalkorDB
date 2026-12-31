@@ -115,9 +115,6 @@ class testMvccHistory(FlowTestsBase):
         finally:
             c.delete(LIVE, SHADOW)
 
-    @pytest.mark.skipif(
-        "vector-index" not in os.environ.get("FALKORDB_FEATURES", "").split(","),
-        reason="needs a module with the native vector index")
     def test_mvcc_native_vector_index_leaves_writes_concurrent(self):
         """A graph whose only index is a native vector index: a write runs beside the readers, as
         with no index. A Fulltext index next to it, which RediSearch holds, brings the lock back."""

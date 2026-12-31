@@ -433,9 +433,6 @@ class testVecsim():
         # a build needs the global lock only to publish: PINGs go on while it
         # runs, and so do reads and writes, on its graph and on another. its
         # status line counts the label's nodes its batches have read
-        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
-            return  # RediSearch builds the index
-
         vectors = 20000
         g = self.db.select_graph("vecsim_build")
         g.query("""UNWIND range(1, $n) AS i
@@ -484,17 +481,16 @@ class testVecsim():
 
     def test15_errors_and_their_order(self):
         # A KNN query on a built index is refused for its arguments first, then for its vector's
-        # dimension, and by the native index also for a NaN or an infinite element. The number of
+        # dimension, and then for a NaN or an infinite element. The number of
         # entities, here 0, limits k only after that. With no vector index there are no rows,
         # whatever the vector. (test13 has the place of "under construction" among these.)
         g = self.db.select_graph("vecsim_errors")
-        native = "vector-index" in os.getenv("FALKORDB_FEATURES", "")
 
         for procedure, pattern in [("db.idx.vector.queryNodes", "(x:L)"),
                                    ("db.idx.vector.queryRelationships", "()-[x:L]->()")]:
             arguments = f"Invalid arguments for procedure '{procedure}'"
             dimension = "Vector dimension mismatch, expected 2 but got "
-            not_finite = "Query vector contains non-finite values" if native else []
+            not_finite = "Query vector contains non-finite values"
 
             def answer(k, vector, attr="v"):
                 try:
@@ -541,9 +537,8 @@ class testVecsim():
         writes = [("CREATE (:W {i: 6, v: vecf32([0.5, 0])})", [0, 6, 1, 2, 3, 4, 5]),
                   ("MATCH (n:W {i: 1}) SET n.v = vecf32([9, 0])", [0, 6, 2, 3, 4, 5, 1]),
                   ("MATCH (n:W {i: 3}) DELETE n", [0, 6, 2, 4, 5, 1]),
-                  ("MATCH (n:W {i: 5}) SET n.v = NULL", [0, 6, 2, 4, 1])]
-        if "vector-index" in os.getenv("FALKORDB_FEATURES", ""):
-            writes.append(("MATCH (n:W {i: 6}) SET n.v = vecf32([0.0 / 0.0, 0])", [0, 2, 4, 1]))
+                  ("MATCH (n:W {i: 5}) SET n.v = NULL", [0, 6, 2, 4, 1]),
+                  ("MATCH (n:W {i: 6}) SET n.v = vecf32([0.0 / 0.0, 0])", [0, 2, 4, 1])]
         for write, expected in writes:
             res = g.query(f"{write} WITH count(*) AS written {knn}").result_set
             assert res == [[expected]], write
@@ -552,9 +547,6 @@ class testVecsim():
     def test17_writes_during_a_build_are_kept(self):
         # writes to nodes the build has read and to nodes it has not: the built index holds exactly
         # what they left
-        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
-            return  # RediSearch builds the index
-
         g = self.db.select_graph("vecsim_writes_in_build")
         g.query("UNWIND range(0, 399) AS i CREATE (:V {i: i, e: vecf32([i, 0])})")
         expected = {i: i for i in range(400)}
@@ -582,9 +574,6 @@ class testVecsim():
 
     def test18_writes_beside_folds_and_merges_are_kept(self):
         # writes to a built index while background jobs fold and merge the ones before them, then none
-        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
-            return  # RediSearch has no fold
-
         g = self.db.select_graph("vecsim_writes_beside_folds")
         g.query("UNWIND range(0, 99) AS i CREATE (:V {i: i, e: vecf32([i, 0])})")
         expected = {i: i for i in range(100)}

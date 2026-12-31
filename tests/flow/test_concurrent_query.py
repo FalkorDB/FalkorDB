@@ -1063,9 +1063,6 @@ class testConcurrentWriteFlow(FlowTestsBase):
         # CREATE with other options, and publishes after them runs again: a KNN on
         # the new index then finds exactly the nodes that have a vector of its
         # dimension, the write's own included
-        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
-            return  # with a vector index of RediSearch's, no write runs beside the reads
-
         def create(dimension, m):
             return (f"CREATE VECTOR INDEX FOR (x:A) ON (x.e) "
                     f"OPTIONS {{dimension:{dimension}, similarityFunction:'euclidean', M:{m}}}")
