@@ -627,10 +627,10 @@ pub struct FalkorDbIndex {
     edge_labels: HashMap<ArcStr, usize>,
     /// Indexes created in this version and those before it: the next one's generation.
     indexes_created: u64,
-    /// Indexer batches published in this graph before this version, and this one if it is a
-    /// batch's ([`Self::set_batches_published`]). It never falls and rises with every batch
-    /// published, so between a version and a later published one with the same count, no batch
-    /// was published. Writers may have been: the data version tells.
+    /// Indexer batches and vector index jobs published in this graph before this version, and this
+    /// one if it is one's ([`Self::set_batches_published`]). It never falls and rises with every one
+    /// published, so between a version and a later published one with the same count, none was
+    /// published. Writers may have been: the data version tells.
     batches_published: u64,
     /// CCH shortest-path indexes, one [`IndexEntry`] per definition, keyed by the whole
     /// [`CchIndexDef`](super::cch::CchIndexDef) (the kind's [`VersionedIndex::Name`]). Every
@@ -1050,7 +1050,7 @@ impl FalkorDbIndex {
     }
 
     /// Set this version's [`Self::batches_published`] as it is published after `published`:
-    /// `published`'s count, plus one if this is an indexer batch's version. Only the publish
+    /// `published`'s count, plus one if this is an indexer batch's version or a job's. Only the publish
     /// calls this, so nothing that builds a version has to keep the count.
     pub(crate) fn set_batches_published(
         &mut self,
@@ -1060,8 +1060,8 @@ impl FalkorDbIndex {
         self.batches_published = published.batches_published + u64::from(indexer_batch);
     }
 
-    /// Whether an indexer batch was published between `older`, an earlier version, and this
-    /// published one.
+    /// Whether an indexer batch or a job was published between `older`, an earlier version, and
+    /// this published one.
     pub(crate) const fn batch_published_since(
         &self,
         older: &Self,

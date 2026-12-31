@@ -14,11 +14,11 @@
 //!
 //! ## Who serializes publishers
 //!
-//! The host's global lock does. `commit` and `commit_indexer_batch` take
-//! `&self`, so they need no per-graph lock, and every host publishes while
-//! holding the global lock. A commit also publishes by compare-and-swap
-//! against the version it checked, so a second publisher that slipped past
-//! the lock is refused ([`CommitError::Stale`]) rather than published over.
+//! The host's global lock does. `commit`, `commit_indexer_batch` and
+//! `commit_job` take `&self`, so they need no per-graph lock, and every host
+//! publishes while holding the global lock. A commit also publishes by
+//! compare-and-swap against the version it checked, so a second publisher that
+//! slipped past the lock is refused ([`CommitError::Stale`]) rather than published over.
 //! Forking takes nothing at all, which is why a fork has to be checked for
 //! staleness instead.
 //!
@@ -72,8 +72,6 @@ use thiserror::Error;
 
 use crate::graph::graph::{Graph, NodeOpError};
 use crate::index::falkordb::online_build;
-#[cfg(all(test, feature = "vector-index"))]
-use crate::index::falkordb::vector::error::TestResult;
 use crate::index::falkordb::versioned::{IndexerCommit, PreparedBatch};
 use crate::mvcc_stats::{self, Event};
 
@@ -165,9 +163,9 @@ impl MvccGraph {
         self.graph.load().version + 1 != fork.version
     }
 
-    /// Bring a writer's `fork`, which is not stale ([`Self::is_stale`]), onto the indexer batches
-    /// published since it was made. A batch changes no data, so what the writer read still holds:
-    /// each index the batches moved on takes what they published, with their progress, and keeps
+    /// Bring a writer's `fork`, which is not stale ([`Self::is_stale`]), onto the indexer batches and
+    /// jobs published since it was made. They change no data, so what the writer read still holds:
+    /// each index they moved on takes what they published, with a build's progress, and keeps
     /// what the fork wrote in it (`Graph::rebase_onto_indexer_batches`).
     ///
     /// For a writer that forked before it held the write lock, as it escalates, right after
@@ -242,15 +240,8 @@ impl MvccGraph {
     ) -> Result<Arc<Graph>, CommitError> {
         let published = self.graph.load_full();
         Self::prepare(&published, &mut fork, true)?;
-        // The indexes to build, asked of the version this one replaces before it is replaced.
-        let to_build = fork.indexes_to_build_since(Some(&published));
         let version = self.publish(&published, Arc::new(fork))?;
-        // Each `Building` index this version brings in, new or created again, starts its build: a
-        // job per generation, started only by the commit that brings it in, so a commit made during
-        // the build, an indexer batch's included, starts nothing.
-        for (id, generation) in to_build {
-            online_build::enqueue(Arc::downgrade(self), id, generation);
-        }
+        online_build::start_jobs(self, &published, &version);
         Ok(version)
     }
 
@@ -259,12 +250,12 @@ impl MvccGraph {
     /// ([`Graph::indexer_prepare_with`]), made with no lock held. How it goes in depends on what
     /// committed since ([`Graph::indexer_fit`]):
     /// - nothing: `prepared` is published as it is;
-    /// - only other indexes' batches: `batch`'s index is put into a new build version of the
+    /// - only other indexes' batches and jobs: `batch`'s index is put into a new build version of the
     ///   published one, which is published ([`Graph::with_batch_index`]);
-    /// - writers, and no other batch on `batch`'s index: the index is caught up with what the
-    ///   writers changed. For a column, whichever way is cheaper: either the changed entities are
+    /// - writers, or jobs of `batch`'s index, and no other batch on it: the index is caught up with
+    ///   what they changed. For a column, whichever way is cheaper: either the changed entities are
     ///   refreshed in `prepared`'s copy, or the batch, without them, is inserted into the published
-    ///   copy. For a vector index, `prepared`'s copy takes the writers' graphs. The result goes
+    ///   copy. For a vector index, `prepared`'s copy takes every graph but main. The result goes
     ///   into a new build version of the published one, which is published
     ///   ([`Graph::caught_up_onto`]);
     /// - writers, and catching up would do more than `batch`'s limit allows
@@ -319,12 +310,26 @@ impl MvccGraph {
         Ok(fit)
     }
 
-    /// Publish `change` to the indexes as a job does: in a new build version of the published one.
-    #[cfg(all(test, feature = "vector-index"))]
-    pub(crate) fn commit_job(
+    /// Publish what a background job of an index made, other than a batch of its build, in a new build
+    /// version of the published one. `change` puts it into that version, once it has checked that what
+    /// the job read is still there. It changes only the index, and counts the job on it: by that count
+    /// a writer that the job overtook finds what to rebase onto
+    /// ([`Self::rebase_onto_indexer_batches`]), and would undo a job that is not counted.
+    /// [`JobTarget::publish`] does both.
+    ///
+    /// [`JobTarget::publish`]: crate::index::falkordb::jobs::JobTarget::publish
+    ///
+    /// As an indexer batch's commit ([`Self::commit_indexer_batch`]), it keeps the data version, and
+    /// the caller holds the host's global lock.
+    ///
+    /// # Errors
+    ///
+    /// What `change` returns, or a [`CommitError`] as [`Self::commit_indexer_batch`]. Nothing is
+    /// published.
+    pub(crate) fn commit_job<E: From<CommitError>>(
         &self,
-        change: impl FnOnce(&mut Graph) -> TestResult,
-    ) -> TestResult {
+        change: impl FnOnce(&mut Graph) -> Result<(), E>,
+    ) -> Result<(), E> {
         let published = self.graph.load_full();
         let mut version = published.new_build_version();
         change(&mut version)?;
@@ -335,7 +340,7 @@ impl MvccGraph {
 
     /// The checks and the last changes before `new_graph` is published over `published`, the
     /// published version as the caller loaded it: `writer` for a writer's version, `false` for an
-    /// indexer batch's, which keeps the data version.
+    /// indexer batch's or a job's, which keeps the data version.
     fn prepare(
         published: &Graph,
         new_graph: &mut Graph,

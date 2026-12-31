@@ -199,7 +199,8 @@ def built (c : Choices) (v : Version) (o : Options) : Listed :=
 /-- What the build's last batch publishes: one new version, which changes no data. -/
 def build (c : Choices) (v : Version) : Version :=
   { v with index := v.index.map fun i =>
-      { i with building := false, main := built c v i.given.resolve, newer := [] } }
+      { i with
+        building := false, main := built c v i.given.resolve, unfolded := [], opened := none, sealed := [] } }
 
 /-- #4321's claim, however the scan cuts the entities, and whatever the rounds and the walk pick and
     the later Tasks' operations are. -/
@@ -214,11 +215,11 @@ theorem buildPublishes (l : Later) (c : Choices) :
     subst ho
     refine ⟨fun x => ?_, (built c v i.given.resolve).graph.toGraph, ?_, ?_⟩
     · have hentry := (built_spec c v i.given.resolve).1 x
-      simp only [model, build, hi, stack, Index.searched, Option.map_some, List.filter_nil,
-        List.nil_append, List.map_cons, List.map_nil, Live, newest, built, Engine.expected,
+      simp only [model, build, hi, stack, Index.searched, Index.newer, Option.map_some, List.filter_nil,
+        Option.toList_none, List.nil_append, List.map_cons, List.map_nil, Live, newest, built, Engine.expected,
         List.mem_filter, hentry, hasVector]
       by_cases h : x ∈ v.ids ∧ (valid i.given.resolve (v.prop x)).isSome = true <;> simp [h]
-    · simp [model, build, hi, stack, Index.searched]
+    · simp [model, build, hi, stack, Index.searched, Index.newer]
     · exact (built_spec c v i.given.resolve).2
 
 /-! ## Not covered

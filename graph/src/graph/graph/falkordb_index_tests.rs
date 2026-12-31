@@ -4179,7 +4179,7 @@ fn a_jobs_batches_shrink_under_writers_and_grow_back() {
 /// writes however the threads are scheduled.
 ///
 /// The builder is the test's own, so the test starts its jobs: a commit starts them on the
-/// module's, which no unit test starts ([`online_build::enqueue`]).
+/// module's, which no unit test starts ([`online_build::start_jobs`]).
 #[test]
 #[allow(
     clippy::items_after_statements,
@@ -5851,7 +5851,11 @@ mod vector_writes {
     use super::*;
     use crate::effects::payload::take_effects_buffer;
     use crate::effects::{EffectsPayload, ReplicationSink};
+    use crate::index::falkordb::jobs::{IndexJob, JobError, JobTarget};
     use crate::index::falkordb::pending_writes::ChangedVectors;
+    use crate::index::falkordb::vector::error::WriteError;
+    use crate::index::falkordb::vector::fold::IDLE;
+    use crate::index::falkordb::vector::folder::FoldJob;
     use crate::index::falkordb::vector::search::tests::Version;
     use crate::index::falkordb::vector::search_graph::Links;
     use std::cell::RefCell;
@@ -5999,36 +6003,43 @@ mod vector_writes {
         (MvccGraph::from_graph(g), names)
     }
 
-    /// Publishes what a job makes of the built index on `name`: a merge of everything, or a fold of
-    /// some of the graphs commits added, and a seal or not.
+    /// Publishes a job of the index on `name`: a fold of some of the graphs commits added, and a seal or
+    /// not; or once it is built, a merge of everything.
     fn publish_job(
-        mvcc: &MvccGraph,
+        mvcc: &Arc<MvccGraph>,
         name: &VectorName,
         random: &mut StdRng,
     ) -> TestResult {
-        mvcc.commit_job(|g| {
-            let main = (random.random_range(0..3) == 0).then(|| {
-                let mut rebuilt = g.new_build_version();
-                drop_vector_index_on(&mut rebuilt, name);
-                create_built(&mut rebuilt, name);
-                Arc::clone(&index(&rebuilt, name).index.main)
-            });
-            let attributes = match name.0 {
-                EntityType::Node => g.node_attrs.clone(),
-                EntityType::Relationship => g.relationship_attrs.clone(),
-            };
-            let attribute = g.get_global_attribute_id(&name.1.1).unwrap() as u16;
-            let entry = VectorIndexVersion::entry_mut(&mut g.falkordb_index, name).unwrap();
-            entry.count_job();
-            if let Some(main) = main {
-                entry.index.merge_all(main);
-            } else {
-                let (count, seal) = (random.random_range(0..4), random.random());
-                let index = &mut entry.index;
-                index.fold_oldest(&attributes, attribute, count, seal)?;
+        let g = mvcc.read();
+        let entry = index(&g, name);
+        let building = entry.is_building();
+        let main = (!building && random.random_range(0..3) == 0).then(|| {
+            let mut rebuilt = g.new_build_version();
+            drop_vector_index_on(&mut rebuilt, name);
+            create_built(&mut rebuilt, name);
+            Arc::clone(&index(&rebuilt, name).index.main)
+        });
+        let attributes = match name.0 {
+            EntityType::Node => &g.node_attrs,
+            EntityType::Relationship => &g.relationship_attrs,
+        };
+        let attribute = g.get_global_attribute_id(&name.1.1).unwrap() as u16;
+        let (count, seal) = (random.random_range(0..4), !building && random.random());
+        let mut fold = (entry.index).fold(count, building, attributes, attribute)?;
+        if let Some(fold) = &mut fold {
+            fold.seal = seal;
+        }
+        let change = |index: &mut VectorIndexVersion| match (main, &fold) {
+            (Some(main), _) => {
+                index.merge_all(main);
+                Ok(())
             }
-            Ok(())
-        })
+            (None, Some(fold)) => index.take_fold(fold),
+            (None, None) => Ok(()),
+        };
+        let builder = Builder::new(Sizing::fixed(100), Arc::new(LocalHost::default()));
+        JobTarget::new(&builder, Arc::downgrade(mvcc), name, entry).publish(change)?;
+        Ok(())
     }
 
     /// Clauses that write some of the nodes or of the relationships, picked by id. Half of them get
@@ -6072,9 +6083,9 @@ mod vector_writes {
 
     /// L1, L2, L4 and Constraints 2, 11 and 19, over random writes of several commits each. The
     /// write's own version and the one it publishes hold what they must, though jobs publish during
-    /// the write: build batches, some of them read before earlier writes committed, then folds and
-    /// merges. So does a replica that is sent each committed write. An abandoned write, and a
-    /// published one, change nothing in the version before them.
+    /// the write: build batches, some of them read before earlier writes and folds were published,
+    /// folds beside them, and then merges too. So does a replica that is sent each committed write.
+    /// An abandoned write, and a published one, change nothing in the version before them.
     /// Returns the last version's graphs, and how many batches a write overtook, how many writes with
     /// entries a batch or another job before their commit, and how many before they took the lock and
     /// wrote on.
@@ -6089,7 +6100,8 @@ mod vector_writes {
         }
         let (mvcc, replica) = (MvccGraph::from_graph(g), MvccGraph::from_graph(replica));
         let mut random = StdRng::seed_from_u64(seed);
-        let (mut read, mut overtaken) = ([None, None], [0; 3]);
+        let mut read: [Option<(Graph, _)>; 2] = [None, None];
+        let mut overtaken = [0; 3];
         for round in 0..40 {
             let start = mvcc.read();
             let before = names.each_ref().map(|name| contents(&start, name));
@@ -6106,12 +6118,13 @@ mod vector_writes {
                 let building = index(&mvcc.read(), name).is_building();
                 if has_lock || random.random_range(0..3) > usize::from(building) {
                     // No job publishes here.
-                } else if !building {
+                } else if !building || random.random_range(0..3) == 0 {
                     publish_job(&mvcc, name, &mut random)?;
                 } else if let Some((version, batch)) = read[at].take() {
+                    // A fold keeps the data version.
+                    overtaken[0] += usize::from(mvcc.read().version != version.version);
                     let fit = mvcc.commit_indexer_batch(version, &batch)?;
                     assert!(!matches!(fit, IndexerCommit::Discarded(_)), "{fit:?}");
-                    overtaken[0] += usize::from(matches!(fit, IndexerCommit::CatchUp(_)));
                 } else {
                     let id = IndexId::Vector(name.0, name.1.clone());
                     read[at] = Some(prepare(&mvcc, &id, random.random_range(10..25)));
@@ -6351,6 +6364,335 @@ mod vector_writes {
             assert_holds(&g, name, "on the replica");
         }
         Ok(())
+    }
+
+    /// The folder of the index on `name` of `host`'s graph, on a builder that is not started: the test
+    /// takes its steps.
+    fn folder_on(
+        host: &Arc<TestHost>,
+        name: &VectorName,
+    ) -> FoldJob {
+        let builder = builder_on(host, Sizing::fixed(100));
+        let entry = &host.mvcc.read();
+        let entry = index(entry, name);
+        FoldJob::new(&builder, Arc::downgrade(&host.mvcc), name, entry)
+    }
+
+    /// Constraint 11: a write's commit and a fold's keep each other's work, whichever is first. The
+    /// write changes a node that only main has, one in P, or one of the graph that is folded, each
+    /// with every kind of change, or adds one.
+    #[test]
+    fn a_write_and_a_fold_keep_each_others_work() -> TestResult {
+        let changes = [
+            ("DELETE n", false),
+            ("SET n.embedding = NULL", false),
+            ("SET n.embedding = vecf32([1, 2, 3])", false),
+            ("REMOVE n:Person", false),
+            ("REMOVE n:Person WITH n SET n:Person", true),
+            ("SET n.embedding = n.embedding", true),
+            ("SET n.embedding = vecf32([50, 50])", true),
+            (
+                "DELETE n WITH count(*) AS gone CREATE (:Person {embedding: vecf32([50, 50])})",
+                false,
+            ),
+            ("CREATE (:Person {embedding: vecf32([50, 50])})", true),
+        ];
+        for id in [5, 15, 25] {
+            for (change, held) in changes {
+                for write_commits_first in [true, false] {
+                    let (mvcc, [name, _]) = built(0);
+                    let host = TestHost::new(mvcc);
+                    let folder = folder_on(&host, &name);
+                    for (from, moved) in [(10, 30), (20, 40)] {
+                        host.write(|g| {
+                            run(
+                                g,
+                                &format!(
+                                    "MATCH (n) WHERE {from} <= id(n) < {from} + 10
+                                     SET n.embedding = vecf32([{moved}, id(n)])"
+                                ),
+                            );
+                        });
+                        if from == 10 {
+                            assert_eq!(folder.step(), Ok(true));
+                        }
+                    }
+                    let query = format!("MATCH (n) WHERE id(n) = {id} {change}");
+                    let what = format!("{query}, first {write_commits_first}");
+                    let mut fork = host.mvcc.fork();
+                    run(&mut fork, &query);
+                    if write_commits_first {
+                        host.before_publish(move |mvcc| {
+                            mvcc.commit_concurrent(fork).expect("the write commits");
+                        });
+                        assert_eq!(folder.step(), Ok(true), "{what}");
+                    } else {
+                        assert_eq!(folder.step(), Ok(true), "{what}");
+                        assert!(
+                            fork.overtaken_by_indexer_batches(&host.mvcc.read()),
+                            "{what}"
+                        );
+                        host.mvcc.commit_concurrent(fork)?;
+                        // P has both graphs, and the write's is on top of it.
+                        assert!(counts(&host.mvcc.read(), &name).0 <= 3, "{what}");
+                    }
+                    assert_holds(&host.mvcc.read(), &name, &what);
+                    while folder.step()? {}
+                    let g = host.mvcc.read();
+                    assert_holds(&g, &name, &format!("{what}, folded"));
+                    assert!(!index(&g, &name).index.has_unfolded(), "{what}");
+                    assert_eq!(
+                        index(&g, &name).index.held_ids().contains(id),
+                        held,
+                        "{what}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Constraints 11 and 14: a fold during the build does not discard the batch that reads beside it,
+    /// nor the batch the fold, and P keeps the tombstones of ids that main lacks. P is not sealed until
+    /// the build ends, and then at the folder's first step.
+    #[test]
+    fn a_fold_and_a_build_batch_keep_each_others_work() -> TestResult {
+        for write_after_the_read in [true, false] {
+            let (host, [(id, held), _]) = vectors_building(250);
+            let IndexId::Vector(entity, key) = &id else {
+                unreachable!()
+            };
+            let name = (*entity, key.clone());
+            let folder = folder_on(&host, &name);
+            let mut job = job_on(&host, &id, Sizing::fixed(100));
+            assert_eq!(job.step(), Step::More);
+            let gone = [3, 151, 249];
+            let delete =
+                || host.write(|g| run(g, "MATCH (n) WHERE id(n) IN [3, 151, 249] DELETE n"));
+            if !write_after_the_read {
+                delete();
+            }
+            let (version, batch) = prepare(&host.mvcc, &id, 100);
+            if write_after_the_read {
+                delete();
+            }
+            assert_eq!(folder.step(), Ok(true));
+            assert_eq!(folder.step(), Ok(false), "P is not sealed");
+            let fit = host.mvcc.commit_indexer_batch(version, &batch)?;
+            assert_eq!(fit, IndexerCommit::CatchUp(CatchUp::Refresh));
+            let g = host.mvcc.read();
+            assert!(!index(&g, &name).index.has_unfolded(), "the fold was lost");
+            assert_eq!(
+                counts(&g, &name),
+                (2, 3),
+                "main, and P with three tombstones"
+            );
+            assert_eq!(index(&g, &name).index.sealed_count(), 0);
+            while job.step() == Step::More {}
+            assert_eq!(folder.step(), Ok(true), "the seal");
+            assert_eq!(folder.step(), Ok(false));
+            let g = host.mvcc.read();
+            assert_eq!(index(&g, &name).index.sealed_count(), 1);
+            assert_eq!(
+                index(&g, &name).index.held_ids(),
+                held - RoaringTreemap::from(gone)
+            );
+            assert_holds(&g, &name, "built");
+        }
+        Ok(())
+    }
+
+    /// Constraint 13: a fold of an index that is dropped while it runs, or dropped and created again
+    /// with other options, publishes nothing. Nor does one whose graph is gone, or whose builder has
+    /// stopped. None of them warns.
+    #[test]
+    fn a_fold_of_a_dropped_index_publishes_nothing() {
+        for created_again in [false, true] {
+            let (mvcc, [name, _]) = built(0);
+            let host = TestHost::new(mvcc);
+            let folder = folder_on(&host, &name);
+            host.write(|g| {
+                run(
+                    g,
+                    "MATCH (n) WHERE id(n) < 9 SET n.embedding = vecf32([7, id(n)])",
+                );
+            });
+            let dropped = name.clone();
+            host.before_publish(move |mvcc| {
+                commit_write(mvcc, |g| {
+                    drop_vector_index_on(g, &dropped);
+                    if created_again {
+                        create_vector_index_on(g, &dropped, Some(20));
+                    }
+                });
+            });
+            assert_eq!(folder.step(), Err(JobError::NotWanted), "at its publish");
+            assert_eq!(folder.step(), Err(JobError::NotWanted), "at its read");
+            let g = host.mvcc.read();
+            let entry = VectorIndexVersion::entry(&g.falkordb_index, &name);
+            let graphs =
+                entry.map(|entry| (entry.index.graph_count(), entry.index.held_ids().len()));
+            assert_eq!(graphs, created_again.then_some((1, 0)));
+            folder.run();
+            assert!(host.warnings.lock().is_empty());
+        }
+        let (mvcc, [name, _]) = built(0);
+        let host = TestHost::new(mvcc);
+        let folder = folder_on(&host, &name);
+        host.write(|g| run(g, "MATCH (n) WHERE id(n) < 9 SET n.embedding = NULL"));
+        assert!(folder.target().builder.stop_within(Duration::from_secs(1)));
+        assert_eq!(folder.step(), Err(JobError::NotWanted));
+        let folder = folder_on(&host, &name);
+        drop(host);
+        assert_eq!(folder.step(), Err(JobError::NotWanted));
+    }
+
+    /// Constraint 14: a fold that cannot be made, or whose version is refused, publishes nothing and
+    /// warns once. The next one succeeds, and P's idle second starts again.
+    #[test]
+    fn a_fold_that_fails_changes_nothing_and_the_next_one_succeeds() {
+        let (mvcc, [name, _]) = built(0);
+        let host = TestHost::new(mvcc);
+        let folder = folder_on(&host, &name);
+        let write = |ids: &str| {
+            let set = "SET n.embedding = vecf32([7, id(n)])";
+            host.write(|g| run(g, &format!("MATCH (n) WHERE id(n) {ids} {set}")));
+        };
+        let last_input = || index(&host.mvcc.read(), &name).index.last_input();
+        write("< 9");
+        assert_eq!(folder.step(), Ok(true));
+        let first_input = last_input();
+        write("> 50");
+        let before = host.mvcc.read();
+        // A vector goes without the index being told, as only a bug could do.
+        commit_write(&host.mvcc, |g| {
+            g.node_attrs.remove_all(&RoaringTreemap::from([55]));
+        });
+        let failed = Err(JobError::Vector(WriteError::NoVector(55)));
+        assert_eq!(folder.step(), failed);
+        assert!(host.warnings.lock().is_empty(), "only the job warns");
+        folder.clone().run();
+        assert_eq!(contents(&host.mvcc.read(), &name), contents(&before, &name));
+        let missing = "vector index on Node Person.embedding: a fold was not published (id 55 has no \
+                       vector of the index's dimension). The index answers as before, and the next \
+                       fold tries again.";
+        assert_eq!(mem::take(&mut *host.warnings.lock()), [missing]);
+
+        commit_write(&host.mvcc, |g| {
+            set_attr(g, 55, &name.1.1, grid_vector(3, 0.5));
+        });
+        let before = host.mvcc.read();
+        let refuse_next = || {
+            let builder = &folder.target().builder;
+            builder.refuse_publish.store(true, Ordering::SeqCst);
+        };
+        refuse_next();
+        assert_eq!(folder.step(), Err(CommitError::Stale.into()));
+        refuse_next();
+        folder.clone().run();
+        assert!(Arc::ptr_eq(&host.mvcc.read(), &before));
+        assert_eq!(mem::take(&mut *host.warnings.lock()).len(), 1);
+        assert_eq!(folder.step(), Ok(true));
+        assert!(first_input < last_input(), "P took a graph in later");
+        assert_holds(&host.mvcc.read(), &name, "folded");
+    }
+
+    /// Constraint 12: commits request folds, which take what they add, beside them. P is sealed once it
+    /// has been idle for a second and a query then finds it so. While that P waits for its merge, the
+    /// next one stays open, even at a size that would seal it if none waited.
+    #[test]
+    fn the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query() {
+        let (mvcc, [name, _]) = built(0);
+        let host = TestHost::new(mvcc);
+        let builder = builder_on(&host, Sizing::fixed(100));
+        builder.start(2);
+        let write = |query: &str| {
+            host.write(|g| run(g, query));
+            FoldJob::request_all(&builder, &host.mvcc, &host.mvcc.read());
+        };
+        let sealed = || index(&host.mvcc.read(), &name).index.sealed_count();
+        // What a KNN does, on the module's builder.
+        let query = |version: &Graph| {
+            FoldJob::request_seal(&builder, version, &name);
+            wait_for_jobs(&builder);
+        };
+        let before = Instant::now();
+        write("MATCH (n) WHERE id(n) = 7 SET n.embedding = vecf32([7, 60])");
+        wait_for_jobs(&builder);
+        let is_due = index(&host.mvcc.read(), &name).index.is_seal_due();
+        assert!(!is_due || before.elapsed() >= IDLE, "due too early");
+        thread::sleep(IDLE);
+        assert_eq!(sealed(), 0, "no query asked for the seal");
+        let unsealed = host.mvcc.read();
+        assert!(index(&unsealed, &name).index.is_seal_due());
+        // Nor would a query ask while a fold waits, as after one that failed.
+        let waiting = MvccGraph::from_graph(unsealed.new_version());
+        commit_write(&waiting, |g| run(g, "MATCH (n) WHERE id(n) = 8 DELETE n"));
+        assert!(!index(&waiting.read(), &name).index.is_seal_due());
+        query(&unsealed);
+        assert_eq!(sealed(), 1);
+        // P is not sealed at 4,096 entries now.
+        for i in 0..300 {
+            let person = i % 60;
+            write(&format!(
+                "MATCH (n) WHERE id(n) = {person} SET n.embedding = vecf32([{i}, 60])"
+            ));
+        }
+        write("UNWIND range(1, 4096) AS i CREATE (:Person {embedding: vecf32([i, 30])})");
+        wait_for_jobs(&builder);
+        // A query of the published version, and one that still reads the version before the seal.
+        query(&host.mvcc.read());
+        query(&unsealed);
+        assert_eq!(sealed(), 1);
+        let g = host.mvcc.read();
+        assert_eq!(counts(&g, &name), (3, 1 + 60 + 4096));
+        assert_holds(&g, &name, "folded");
+        assert!(host.warnings.lock().is_empty());
+    }
+
+    /// Constraint 12: the build's last batch requests a fold, which seals at once the P there is.
+    #[test]
+    fn the_end_of_a_build_seals_p() {
+        let (host, [(id, _), _]) = vectors_building(250);
+        let IndexId::Vector(entity, key) = &id else {
+            unreachable!()
+        };
+        let name = (*entity, key.clone());
+        let builder = builder_on(&host, Sizing::fixed(100));
+        builder.start(2);
+        host.write(|g| run(g, "MATCH (n) WHERE id(n) < 9 DELETE n"));
+        FoldJob::request_all(&builder, &host.mvcc, &host.mvcc.read());
+        wait_for_jobs(&builder);
+        // Node 0 has no vector.
+        assert_eq!(counts(&host.mvcc.read(), &name), (2, 8));
+        for (id, generation) in host.mvcc.read().indexes_to_build_since(None) {
+            builder.enqueue(Arc::downgrade(&host.mvcc), id, generation);
+        }
+        wait_for_jobs(&builder);
+        let g = host.mvcc.read();
+        assert_eq!(index(&g, &name).index.sealed_count(), 1);
+        assert_holds(&g, &name, "built");
+    }
+
+    /// A fold may delete main's entry point: a search still starts there, and passes it.
+    #[test]
+    fn a_fold_that_deletes_mains_entry_point_loses_no_other_entity() {
+        let (mvcc, [name, _]) = built(0);
+        let host = TestHost::new(mvcc);
+        let folder = folder_on(&host, &name);
+        let entry_point = index(&host.mvcc.read(), &name).index.main.entry_point();
+        let delete = format!("MATCH (n) WHERE id(n) = {} DELETE n", entry_point.unwrap());
+        host.write(|g| {
+            run(
+                g,
+                "MATCH (n) WHERE id(n) < 9 SET n.embedding = vecf32([7, id(n)])",
+            );
+        });
+        host.write(|g| run(g, &delete));
+        assert_eq!(folder.step(), Ok(true));
+        let g = host.mvcc.read();
+        assert_eq!(knn(&g, &name, &[1.5, 1.5], 100).unwrap().len(), 59);
+        assert_holds(&g, &name, "the entry point's delete is folded");
     }
 
     /// A write that an index cannot take, which only a bug makes, is an error of the query, and

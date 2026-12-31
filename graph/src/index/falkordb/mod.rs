@@ -21,6 +21,8 @@ pub mod geo;
 
 pub mod graph_writes;
 
+pub mod jobs;
+
 pub mod numeric;
 
 pub mod online_build;

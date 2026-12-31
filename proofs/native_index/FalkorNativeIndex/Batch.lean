@@ -47,7 +47,8 @@ never makes a writer's fork stale), `commit_batches` (the batch counter rises by
 -/
 namespace NI
 
-/-- `IndexEntry<IndexColumn>` with its two counters. -/
+/-- `IndexEntry<IndexColumn>` with its generation and commit count. Its third counter, `job_commits`, stays 0: no
+fold or merge publishes on a column. A vector index's is `Rebase.lean`'s `VEN.jobs`. -/
 structure SE where
   en : IndexEntry
   generation : Nat
@@ -244,7 +245,7 @@ def catchUpWork (how : CatchUp) (written batchLen read : Nat) : Nat :=
   | .refresh => written
   | .insert => batchLen + min written read
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::batch_fit` [PROVEN] indexer_fit for one kind (#4321): Batch.indexerFit, the row below, with a column's `catch_up`; a vector index's always refreshes, and counts no work for the limit
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::batch_fit` [PROVEN] indexer_fit for one kind (#4321): Batch.indexerFit, the row below, with a column's `catch_up`; a vector index's: Rebase.vectorFit: vectorFit_catchUp (a writer's commit or a fold of the index: CatchUp), vectorFit_current (Same and Swap only with no fold of the index since); that a vector index's catch-up counts no work, so that no limit refuses it, is not modelled
 -- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_fit` [PROVEN] Batch.indexerFit: fit_fresh (Same), fit_after_other_batch (Swap), fit_after_writer (CatchUp how since #3567; it was Discarded Writers), fit_after_writer_within / fit_after_writer_too_large (the catch-up limit, CatchUpTooLarge, #2355), fit_after_same_batch (AnotherBatch), fit_after_drop, fit_after_recreate (Gone), fit_same_version; #3568: the Refresh/Insert choice is in the fit: indexerFit returns CatchUp (catchUpBy since-count batchLen), the two read off the model: SE.written (the published copy's since_last_indexer_step.len(), 0 when Ready) and IndexColumn.batchLen work (work.len()); fit_catchUp_how, fit_after_writer; catchUpBy_refresh_iff, catchUpBy_saturating
 -- RUST graph/src/index/falkordb/versioned.rs `PreparedBatch::limit_catch_up` [PROVEN] stores the batch's catch-up limit: the `limit` argument of Batch.indexerFit (fit_after_writer_within, fit_after_writer_too_large)
 /-- `Graph::indexer_fit` (`versioned.rs`). `ours` is the batch's version, `pub` the published one, `work` the

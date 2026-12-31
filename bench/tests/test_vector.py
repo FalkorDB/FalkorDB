@@ -308,19 +308,23 @@ class Stats:
 
 def test_the_merge_counters_are_read_where_reported():
     counts = [
-        "vector_merge_publish",
-        4,
+        "vector_fold",
+        7,
         "vector_seal",
+        4,
+        "vector_merge_publish",
         4,
         "vector_write_wait",
         0,
         "concurrent_publish",
         9,
     ]
-    assert check.index_stats(Stats(counts)) == dict(zip(counts[:6:2], counts[1:6:2], strict=True))
+    assert check.index_stats(Stats(counts)) == dict(zip(counts[:8:2], counts[1:8:2], strict=True))
     assert check.index_stats(Stats(counts[2:])) is None  # not every counter: not reported
     assert check.index_stats(Stats(check.redis.ResponseError("unknown subcommand"))) is None
-    assert check.merged(Stats(check.redis.ResponseError("unknown")), 1) is None
+    asked = []
+    error = check.redis.ResponseError("unknown")
+    assert check.merged(Stats(error), 1, lambda: asked.append(1)) is None and not asked
 
 
 def test_the_one_writer_window_needs_merges_and_no_waits():
@@ -370,24 +374,47 @@ class Clock:
 
 
 class Merging:
-    """MVCC_STATS over time: (from second, seals, merges published)."""
+    """MVCC_STATS over time: (from second, folds, seals, merges published). `after_knn` is what
+    follows each KNN, from the second it is sent."""
 
-    def __init__(self, clock, timeline):
-        self.clock, self.timeline = clock, timeline
+    def __init__(self, clock, timeline, after_knn=()):
+        self.clock, self.timeline, self.after_knn = clock, timeline, list(after_knn)
+        self.knns = []
 
     def execute_command(self, *args):
-        seal, publish = next((s, p) for t, s, p in reversed(self.timeline) if self.clock.now >= t)
-        return ["vector_merge_publish", publish, "vector_seal", seal, "vector_write_wait", 0]
+        names = ("vector_fold", "vector_seal", "vector_merge_publish")
+        counts = next(c for t, *c in reversed(self.timeline) if self.clock.now >= t)
+        pairs = zip(names, counts, strict=True)
+        return [x for pair in pairs for x in pair] + ["vector_write_wait", 0]
+
+    def knn(self):
+        self.knns.append(self.clock.now)
+        if self.after_knn:
+            self.timeline += [(self.clock.now + t, *c) for t, *c in self.after_knn.pop(0)]
 
 
-def test_one_graph_again_is_seals_merged_and_still_for_2_seconds(monkeypatch):
+def test_one_graph_again_is_a_knn_then_seals_merged_and_still_for_2_seconds(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(check, "time", clock)
-    counts = check.merged(Merging(clock, [(0, 2, 1), (1, 2, 2), (1.5, 3, 2), (2.5, 3, 3)]), 60)
-    assert counts["vector_merge_publish"] == 3 and 4.5 <= clock.now < 5.0
-    clock.now = 0.0
+
+    def merged(timeline, after_knn=()):
+        clock.now, server = 0.0, Merging(clock, timeline, after_knn)
+        return check.merged(server, 60, server.knn), server.knns, clock.now
+
+    # The last fold leaves P open, with every sealed P merged: only the KNN has it sealed.
+    folds = [(0, 1, 2, 1), (1, 2, 2, 2), (1.5, 3, 2, 2)]
+    counts, (knn,), end = merged(folds, [[(0.3, 3, 3, 2), (1.3, 3, 3, 3)]])
+    assert counts["vector_seal"] == counts["vector_merge_publish"] == 3
+    assert 2.5 <= knn < 3.0 and knn + 3.3 <= end < knn + 3.8
+    # A fold after the KNN starts P's second again: another KNN.
+    late = [[(0.5, 4, 2, 2)], [(0.3, 4, 3, 3)]]
+    counts, (first, second), end = merged(folds, late)
+    assert counts["vector_seal"] == 3 and second >= first + 1.5 and end >= second + 2.3
+    # Nothing to seal: the KNN, then 2 s.
+    _, (knn,), end = merged([(0, 0, 0, 0)])
+    assert 1.0 <= knn < 1.5 and knn + 2.0 <= end < knn + 2.5
     with pytest.raises(RuntimeError, match="one graph"):
-        check.merged(Merging(clock, [(0, 4, 3)]), 60)  # a sealed P never merges
+        merged([(0, 4, 4, 3)])  # a sealed P never merges
 
 
 def hdr(ms, interval):
