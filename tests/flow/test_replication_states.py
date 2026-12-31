@@ -178,6 +178,11 @@ class testVectorIndexReplication():
         info = cls.primary.info("replication")["slave0"]
         cls.replica_address = (info["ip"], info["port"])
 
+    @classmethod
+    def teardown_class(cls):
+        # CI's classes share the servers: the next one needs the replica attached
+        cls.replica.slaveof(*cls.primary_address)
+
     def setup_method(self):
         for conn in (self.primary, self.replica):
             conn.slaveof()

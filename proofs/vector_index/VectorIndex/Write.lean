@@ -333,6 +333,7 @@ def staged : List CommitOp → Data → Bool
   | [], _ => false
   | op :: ops, d => !(op.added d).isEmpty || !(op.removed d).isEmpty || staged ops (op.change d)
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::leave_to_builds` [CONDITIONAL] Write.replay: replayKeeps (it may start a build, ends none, and leaves an index that is still built right); then a build from `Building.new d`, with `d` what the replayed writes left: build_keeps_writes; on no build starting before the replay is over (`Builder::set_replaying`, below), tested by a_build_starts_once_the_replay_is_over; the new generation tested by a_replayed_vector_starts_the_build_of_an_empty_index
 /-- The data changes, and the index builds if the write staged a vector. Its graphs stay as they are:
     they are empty in the engine, as every index that a replay reaches holds nothing yet. -/
 def replay (v : Version) (w : Write) : Version :=
@@ -637,8 +638,6 @@ theorem build_keeps_writes (o : Options) (d : Data) (b : Building) (h : Steps o 
     simp only [hall x, true_and] at this
     rw [← this]
     cases he : b.main.entry x <;> simp [newest, he]
-
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::leave_to_builds` [CONDITIONAL] Write.replay: replayKeeps (it may start a build, ends none, and leaves an index that is still built right); then a build from `Building.new d`, with `d` what the replayed writes left: build_keeps_writes; on no build starting before the replay is over (`Builder::set_replaying`, below), tested by a_build_starts_once_the_replay_is_over; the new generation tested by a_replayed_vector_starts_the_build_of_an_empty_index
 
 /-! ## Not covered -/
 
