@@ -660,37 +660,36 @@ fn lift_cross_entity_attrs(
         .filter(|key| !visited.contains(key))
         .collect();
     let before = lifted.len();
-    // The same node is shared by `nodes()` and the endpoints of its
-    // relationships; rewrite each occurrence once so its filter is not
-    // emitted twice.
-    let mut rewritten: HashMap<*const QueryNode<ArcStr, Variable>, _> = HashMap::new();
+    // Relationship endpoints for the same node can be distinct `QueryNode`s
+    // sharing one inline-attrs map. Cache the kept map by `(alias, original
+    // map address)` so endpoints that shared a map before the lift still share
+    // one after it, and `lower_inline_attrs` lowers it only once.
+    let mut rewritten: HashMap<(VarKey, usize), Option<QueryExpr<Variable>>> = HashMap::new();
     let mut seen: HashSet<(VarKey, usize)> = HashSet::new();
     let mut rewrite_node = |node: &Arc<QueryNode<ArcStr, Variable>>,
                             lifted: &mut Vec<DynTree<ExprIR<Variable>>>,
                             seen: &mut HashSet<(VarKey, usize)>| {
-        rewritten
-            .entry(Arc::as_ptr(node))
-            .or_insert_with(|| {
-                split_inline_attrs(
-                    &node.alias,
-                    &node.attrs,
-                    &pending,
-                    &[&node.alias],
-                    lifted,
-                    seen,
-                )
-                .map_or_else(
-                    || node.clone(),
-                    |attrs| {
-                        Arc::new(QueryNode::new(
-                            node.alias.clone(),
-                            node.labels.clone(),
-                            attrs,
-                        ))
-                    },
-                )
-            })
-            .clone()
+        let key = (node.alias.key(), Arc::as_ptr(&node.attrs) as usize);
+        let kept = rewritten.entry(key).or_insert_with(|| {
+            split_inline_attrs(
+                &node.alias,
+                &node.attrs,
+                &pending,
+                &[&node.alias],
+                lifted,
+                seen,
+            )
+        });
+        kept.as_ref().map_or_else(
+            || node.clone(),
+            |attrs| {
+                Arc::new(QueryNode::new(
+                    node.alias.clone(),
+                    node.labels.clone(),
+                    attrs.clone(),
+                ))
+            },
+        )
     };
     // Like the planner, lift an endpoint's attrs from the relationship that
     // carries it, and from `nodes()` only a node no relationship touches: the
@@ -4389,6 +4388,115 @@ mod stack_tests {
             assert!(
                 bound + 1 >= height && height <= n + 3,
                 "n={n}: {bound} / {height}"
+            );
+        }
+    }
+
+    fn plan_and_optimize(query: &str) -> (DynTree<IR>, DynTree<IR>) {
+        use crate::graph::graph::Graph;
+        use crate::graph::graphblas::test_init::ensure_init;
+        use crate::parser::cypher::Parser;
+        use crate::planner::binder::Binder;
+        use crate::planner::optimizer::optimize;
+        use crate::runtime::functions::init_functions;
+
+        ensure_init();
+        let _ = init_functions();
+        let graph = Graph::new(64, 64, 0, 0, "inline_attrs_dedup");
+        let mut parser = Parser::new(query);
+        parser.parse_parameters().expect("parse parameters");
+        let raw = parser.parse().expect("parse");
+        let (ir, scope_vars) = Binder::default().bind(raw).expect("bind");
+        let mut planner = Planner::new(scope_vars);
+        let plan = planner.plan(ir);
+        let plan = planner.finish(plan);
+        let optimized = optimize(&plan, &graph, &HashMap::new()).expect("optimize");
+        (plan, optimized)
+    }
+
+    fn count_filter_property(
+        plan: &DynTree<IR>,
+        prop: &str,
+    ) -> usize {
+        let mut count = 0;
+        for op in plan.root().walk::<Bfs>() {
+            if let IR::Filter(expr) = op {
+                count += expr
+                    .root()
+                    .walk::<Bfs>()
+                    .filter(|data| matches!(data, ExprIR::Property(p) if p.as_str() == prop))
+                    .count();
+            }
+        }
+        count
+    }
+
+    fn node_labels_in_plan(
+        plan: &DynTree<IR>,
+        alias: &str,
+    ) -> HashSet<String> {
+        let mut labels = HashSet::new();
+        let mut record = |node: &QueryNode<ArcStr, Variable>| {
+            if node.alias.name().is_some_and(|n| n.as_str() == alias) {
+                for label in node.labels.iter() {
+                    labels.insert(label.as_str().to_owned());
+                }
+            }
+        };
+        for op in plan.root().walk::<Bfs>() {
+            match op {
+                IR::NodeByLabelScan { node } | IR::AllNodeScan(node) => record(node),
+                IR::CondTraverse {
+                    relationship,
+                    chain,
+                    ..
+                } => {
+                    record(&relationship.from);
+                    record(&relationship.to);
+                    for hop in chain {
+                        record(&hop.from);
+                        record(&hop.to);
+                    }
+                }
+                IR::ExpandInto { relationship, .. } => {
+                    record(&relationship.from);
+                    record(&relationship.to);
+                }
+                _ => {}
+            }
+        }
+        labels
+    }
+
+    #[test]
+    fn cross_entity_inline_attrs_are_lowered_once_per_shared_map() {
+        let queries = [
+            "MATCH (n3)-[r0]->(n1:B {k0: 1, k1: n3.v})-[r1]->() RETURN count(*)",
+            "MATCH (n3)-[r0]->(n1:B {k0: rand() < 0.5, k1: n3.v})-[r1]->() RETURN count(*)",
+            "MATCH (n3)-[r0]->(n1:B {k0: 1, k1: n3.v})-[r1]->(n2), (n1:C)-[r2]->(n4) RETURN count(*)",
+        ];
+        for query in queries {
+            let (plan, optimized) = plan_and_optimize(query);
+            for (stage, tree) in [("unoptimized", &plan), ("optimized", &optimized)] {
+                assert_eq!(
+                    count_filter_property(tree, "k0"),
+                    1,
+                    "{stage} plan duplicated k0 for: {query}"
+                );
+                assert_eq!(
+                    count_filter_property(tree, "k1"),
+                    1,
+                    "{stage} plan duplicated k1 for: {query}"
+                );
+            }
+        }
+
+        let (plan, optimized) = plan_and_optimize(queries[2]);
+        for (stage, tree) in [("unoptimized", &plan), ("optimized", &optimized)] {
+            let labels = node_labels_in_plan(tree, "n1");
+            assert!(
+                labels.contains("B") && labels.contains("C"),
+                "{stage} plan dropped labels on n1: {labels:?}"
             );
         }
     }
