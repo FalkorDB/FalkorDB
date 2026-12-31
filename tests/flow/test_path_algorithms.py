@@ -1154,3 +1154,28 @@ class testAllShortestPaths():
             CALL algo.SPpaths({sourceNode: l, targetNode: s, relTypes: ['E']})
             YIELD path RETURN length(path)""").result_set
         assert result == []
+
+    def test27_max_len_past_32_bits_is_unbounded(self):
+        # maxLen above u32::MAX used to wrap (2^32 became 0, so no path came
+        # back); a value that large now means "no limit", the same as leaving
+        # maxLen out.
+        g = self.db.select_graph("max_len_32_bits")
+        g.query("CREATE (:ML {id: 'A'})-[:R]->(:ML {id: 'B'})-[:R]->(:ML {id: 'C'})")
+
+        def path_lengths(algo, max_len):
+            target = ", targetNode: dst" if algo == "SPpaths" else ""
+            limit = "" if max_len is None else f", maxLen: {max_len}"
+            res = g.query(f"""
+                MATCH (src:ML {{id: 'A'}}), (dst:ML {{id: 'C'}})
+                CALL algo.{algo}({{sourceNode: src{target}, pathCount: 0{limit}}}) YIELD path
+                RETURN length(path) ORDER BY length(path)
+            """)
+            return [row[0] for row in res.result_set]
+
+        for algo, within_one in (("SPpaths", []), ("SSpaths", [1])):
+            unbounded = path_lengths(algo, None)
+            assert len(unbounded) > 0
+            for max_len in (4294967296, 4294967297, 9223372036854775807):
+                assert path_lengths(algo, max_len) == unbounded
+            # values that fit in 32 bits keep their meaning
+            assert path_lengths(algo, 1) == within_one
