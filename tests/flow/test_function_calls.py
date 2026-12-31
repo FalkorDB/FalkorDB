@@ -3052,6 +3052,11 @@ class testFunctionCallsFlow(FlowTestsBase):
         for q in queries_with_errors:
             self.expect_error(q, err_msg)
 
+        # A finite element past the f32 range errors instead of
+        # silently becoming infinity.
+        for q in ["RETURN vecf32([1e39])", "RETURN vecf32([-1e39])"]:
+            self.expect_error(q, "outside the f32 range")
+
     # REMOVED: test95_prev - prev() function has been removed
     # def test95_prev(self):
     #     res = self.graph.query("UNWIND range(1, 5) AS x RETURN prev(x)")
