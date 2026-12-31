@@ -4363,10 +4363,9 @@ fn the_planner_uses_a_column_only_once_this_version_built_it() {
 }
 
 /// CREATE INDEX on a label or type with no entity has nothing to build: its column is `Ready` at
-/// once, with no batch run, and holds what is written after it. With an entity it is `Building`,
-/// until the background builder or its creator fills it.
+/// once, with no batch run, and holds what is written after it. With an entity it is `Building`.
 #[test]
-fn create_index_is_ready_at_once_when_empty_or_finished_by_its_creator() {
+fn create_index_on_an_empty_label_or_type_is_ready_at_once() {
     let _ = init_functions();
     let v = ArcStr::from("v");
     let (mut g, label, _) = people_with(&v, &[]);
@@ -4390,13 +4389,7 @@ fn create_index_is_ready_at_once_when_empty_or_finished_by_its_creator() {
     let before = g.new_version();
     create_index(&mut g, EntityType::Node, &label);
     assert!(!g.is_indexed(&label, &v, &IndexType::Range), "Building");
-    assert_eq!(g.indexes_to_build_since(&before).len(), 1);
-
-    // Finished by its creator, it leaves the background builder nothing to do.
-    graph_writes::finish_build(&mut g, EntityType::Node, &label, &v);
-    assert!(g.is_indexed(&label, &v, &IndexType::Range));
-    assert_eq!(range_scan(&g, &label, &v, 0, 100), [id]);
-    assert_eq!(g.indexes_to_build_since(&before).len(), 0);
+    assert_eq!(g.indexes_to_build_since(Some(&before)).len(), 1);
 }
 
 /// A plan made while a column was `Ready` can run on a version where the column is `Building`

@@ -18,7 +18,7 @@
 //! Like `GRAPH.QUERY`, execution happens on the thread pool with the client
 //! blocked; the main thread only resolves (or creates) the graph key.
 
-use crate::dispatch::{finishes_index_builds, must_run_inline};
+use crate::dispatch::must_run_inline;
 use crate::graph_core::{abandon_write, finish_write};
 use crate::query_session::QuerySession;
 use crate::{
@@ -109,7 +109,6 @@ fn record_mut(
         None,
         &session,
     );
-    runtime.finish_index_builds.set(finishes_index_builds(ctx));
     let outcome = runtime.query();
     if is_write {
         // Deliberately the same two paths `GRAPH.QUERY` takes: RECORD adds an

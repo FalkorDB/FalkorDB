@@ -569,10 +569,7 @@ pub fn edges_deleted(
 // ---- Index DDL ----
 
 /// CREATE INDEX: create each attribute's column `Building`, for the background builder to fill, or
-/// `Ready` if `label` has no entity yet.
-///
-/// An empty column already holds everything there is to index. A caller that keeps the host's global
-/// lock, which the builder needs to publish, finishes the others itself ([`finish_build`]).
+/// `Ready` if `label` has no entity yet: an empty column already holds everything there is to index.
 ///
 /// A `Building` column's cursor starts at the start, and the commit that publishes the column hands
 /// it to the builder ([`online_build`](super::online_build)). Until its last batch flips it `Ready`,
@@ -621,8 +618,10 @@ pub fn create_index(
     }
 }
 
-/// Create column `(entity, label, attr)` `Building`, replacing any column there, and fill it
-/// ([`finish_build`]).
+/// Create column `(entity, label, attr)` `Building`, replacing any column there, and fill it with
+/// one indexer batch with no limit on its size, which reaches the end and flips it `Ready`. A batch
+/// into an empty column bulk-builds its tree, so this costs what building the column in one pass
+/// does.
 fn build_in_one_batch(
     g: &mut Graph,
     entity: EntityType,
@@ -630,20 +629,6 @@ fn build_in_one_batch(
     attr: &ArcStr,
 ) {
     g.falkordb_index.create_building(entity, label, attr);
-    finish_build(g, entity, label, attr);
-}
-
-/// Fill column `(entity, label, attr)`, if it is `Building`, and flip it `Ready`.
-///
-/// One indexer batch with no limit on its size reaches the end. A batch into an empty column
-/// bulk-builds its tree, so this costs what building the column in one pass does. The commit that
-/// publishes `g` then has nothing to hand to the background builder.
-pub(crate) fn finish_build(
-    g: &mut Graph,
-    entity: EntityType,
-    label: &ArcStr,
-    attr: &ArcStr,
-) {
     // Applied to `g` itself: a writer's version, published with the writer's changes.
     let id = IndexId::Column(entity, (label.clone(), attr.clone()));
     let _ = g.indexer_prepare_with(&id, usize::MAX, &Workers::none());

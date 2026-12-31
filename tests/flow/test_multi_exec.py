@@ -163,43 +163,30 @@ class testMultiExecFlow(FlowTestsBase):
         assert res[1] == [["M", runs], ["N", runs], ["Seed", 1]]
 
     # A MULTI holds the server until EXEC, so a background index build cannot
-    # publish before the transaction ends. An index created in the transaction
-    # must serve the queries that follow it there, whether its label or
-    # relationship type is new or already has entities.
-    def index_created_in_a_transaction(self, graph_id, existing):
+    # publish before the transaction ends. An index on a label or relationship
+    # type with no entities has nothing to build, so one created in the
+    # transaction must serve the queries that follow it there.
+    def test_index_created_in_a_transaction_on_new_labels(self):
+        graph_id = "multiexec-new-index"
         node_query = "UNWIND range(1, 5) AS i MATCH (n:L {v: i}) RETURN n.v"
         edge_query = "MATCH ()-[e:R {w: 3}]->() RETURN e.w"
-        create = "UNWIND range(%d, %d) AS i CREATE (:L {v: i})-[:R {w: i}]->(:M)"
-
-        if existing:
-            self.redis_con.execute_command("GRAPH.QUERY", graph_id, create % (1, existing))
 
         pipe = self.redis_con.pipeline(transaction=True)
         for query in ["CREATE INDEX FOR (n:L) ON (n.v)",
                       "CREATE INDEX FOR ()-[e:R]-() ON (e.w)",
-                      create % (existing + 1, existing + 100)]:
+                      "UNWIND range(1, 100) AS i CREATE (:L {v: i})-[:R {w: i}]->(:M)"]:
             pipe.execute_command("GRAPH.QUERY", graph_id, query)
         for query in [node_query, edge_query]:
             pipe.execute_command("GRAPH.EXPLAIN", graph_id, query)
             pipe.execute_command("GRAPH.QUERY", graph_id, query)
-        # A value written after the index was created.
-        pipe.execute_command("GRAPH.QUERY", graph_id,
-                             f"MATCH (n:L {{v: {existing + 100}}}) RETURN count(n)")
         pipe.execute_command("GRAPH.QUERY", graph_id,
                              "CALL db.indexes() YIELD status RETURN status")
         res = pipe.execute()
 
-        node_plan, nodes, edge_plan, edges, last, status = res[3:]
+        node_plan, nodes, edge_plan, edges, status = res[3:]
         assert "Node By Index Scan" in str(node_plan), node_plan
         assert "Edge By Index Scan" in str(edge_plan), edge_plan
         assert [row[0] for row in nodes[1]] == [1, 2, 3, 4, 5]
         assert edges[1] == [[3]]
-        assert last[1] == [[1]]
         assert status[1] == [["OPERATIONAL"], ["OPERATIONAL"]]
         self.redis_con.delete(graph_id)
-
-    def test_index_created_in_a_transaction_on_new_labels(self):
-        self.index_created_in_a_transaction("multiexec-new-index", 0)
-
-    def test_index_created_in_a_transaction_on_existing_entities(self):
-        self.index_created_in_a_transaction("multiexec-existing-index", 1000)

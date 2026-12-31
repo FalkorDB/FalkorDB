@@ -76,7 +76,7 @@ use valkey_module::{
 use crate::allocator::{
     current_thread_usage, disable_tracking, enable_tracking, net_thread_usage, reset_counter,
 };
-use crate::dispatch::{finishes_index_builds, logs_telemetry, must_run_inline};
+use crate::dispatch::{logs_telemetry, must_run_inline};
 use crate::divergence_guard;
 use crate::graph_registry::{DbKey, GraphRegistry, KeyName};
 use crate::query_session::{QuerySession, WriteAbort, WriterGate};
@@ -1085,7 +1085,6 @@ fn try_query_write(
         REPLICATION_CONSUMERS.load(Ordering::Relaxed)
             || ctx.get_flags().contains(ContextFlags::AOF),
     );
-    runtime.finish_index_builds.set(finishes_index_builds(ctx));
     let mut result = match runtime.query() {
         Ok(r) => r,
         Err(err) => {
