@@ -13,7 +13,7 @@
 //! A batch of a vector index is long, so it shares its work with the pool's other workers
 //! ([`fan_out`]), and stops partway once its index is no longer wanted ([`Workers::is_wanted`]).
 //!
-//! The folds and seals of vector indexes run on the pool too ([`FoldJob`]).
+//! The folds, seals and merges of vector indexes run on the pool too ([`FoldJob`], [`MergeJob`]).
 //!
 //! **A batch holds no lock while it reads.** It reads on a new build version of the published one
 //! ([`Graph::new_build_version`]), which only it holds, and then publishes through the host
@@ -35,6 +35,7 @@
 //! [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
 //! [`MvccGraph::commit_indexer_batch`]: crate::graph::mvcc_graph::MvccGraph::commit_indexer_batch
 //! [`MvccGraph::from_graph`]: crate::graph::mvcc_graph::MvccGraph::from_graph
+//! [`MergeJob`]: super::vector::merger::MergeJob
 
 use std::fmt::Display;
 use std::ops::Range;
@@ -242,11 +243,11 @@ pub(crate) struct Builder {
     /// what a job does then ([`Step::Failed`]).
     #[cfg(test)]
     pub(crate) refuse_publish: AtomicBool,
-    /// Run each time a batch asks whether it is still wanted, before the answer: for a test that
-    /// acts in the middle of a vector index's batch.
+    /// Run each time a batch or a merge asks whether it is still wanted, before the answer: for a
+    /// test that acts in the middle of one.
     #[cfg(test)]
     pub(crate) before_wanted: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// How many helpers the rounds of vector indexes' batches queued on the pool ([`fan_out`]).
+    /// How many helpers vector indexes' batches and merges queued on the pool ([`fan_out`]).
     #[cfg(test)]
     pub(crate) helpers: AtomicUsize,
 }
@@ -340,6 +341,31 @@ impl Builder {
     /// Whether the builder was stopped ([`Self::stop_within`]).
     pub(crate) fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// This builder's pool, for a job's work that goes on while `is_wanted`.
+    pub(crate) fn workers<'job>(
+        self: &Arc<Self>,
+        is_wanted: &'job dyn Fn() -> bool,
+    ) -> Workers<'job> {
+        let builder = Arc::clone(self);
+        Workers {
+            spawn: Arc::new(move |task| {
+                #[cfg(test)]
+                builder.helpers.fetch_add(1, Ordering::Relaxed);
+                builder.spawn(task);
+            }),
+            is_wanted,
+        }
+    }
+
+    /// Runs the test's [`Self::before_wanted`].
+    #[cfg(test)]
+    pub(crate) fn run_before_wanted(&self) {
+        let before = self.before_wanted.lock().clone();
+        if let Some(before) = before {
+            before();
+        }
     }
 
     /// Publish a batch's version ([`MvccGraph::commit_indexer_batch`]). A test can have it
@@ -635,15 +661,8 @@ impl Job {
         // The cap too: a test's sizing ([`set_test_sizing`]) can be smaller than the limit the job
         // grew to under another.
         let entities = sizing.batch(read, self.limit.min(sizing.cap));
-        let builder = Arc::clone(&self.builder);
-        let workers = Workers {
-            spawn: Arc::new(move |task| {
-                #[cfg(test)]
-                builder.helpers.fetch_add(1, Ordering::Relaxed);
-                builder.spawn(task);
-            }),
-            is_wanted: &|| self.is_wanted(),
-        };
+        let is_wanted = || self.is_wanted();
+        let workers = self.builder.workers(&is_wanted);
         let mut batch = match prepared.indexer_prepare_with(&self.id, entities, &workers) {
             Ok(Some(batch)) => batch,
             // Never `Ok(None)`: the index is `Building` in this version.
@@ -678,11 +697,7 @@ impl Job {
     /// Whether the published version still waits for this build, and the builder runs.
     fn is_wanted(&self) -> bool {
         #[cfg(test)]
-        let before = self.builder.before_wanted.lock().clone();
-        #[cfg(test)]
-        if let Some(before) = before {
-            before();
-        }
+        self.builder.run_before_wanted();
         let graph = self.graph.upgrade().filter(|_| !self.builder.stopped());
         graph.is_some_and(|mvcc| standing(&mvcc.read(), &self.id, self.generation).is_none())
     }

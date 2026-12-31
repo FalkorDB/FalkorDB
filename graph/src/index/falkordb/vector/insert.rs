@@ -1077,7 +1077,7 @@ mod tests {
                     let main = Arc::new(main.into_graph());
                     let (step, linkers) =
                         DeleteStep::new(&main, options, deleted.clone(), decided.clone())?;
-                    let next = step.run(linkers, &workers.spawn, main, attributes.clone(), 100)?;
+                    let next = step.run(linkers, &workers, main, attributes.clone(), 100)?;
                     let main = GraphWriter::over_main(next, options, &newer)?;
                     let mut main = main.insert_pending(pending.clone(), attributes, &workers)?;
                     main.connect(attributes, true)?;

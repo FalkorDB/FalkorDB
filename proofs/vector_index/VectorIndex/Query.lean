@@ -326,6 +326,7 @@ theorem built_rows (l : Later) (r : Reads) (v : Version) (o : Options) (g : Grap
   obtain ⟨hlive, g', hg', hconn⟩ := hh
   have : g = g' := by simpa [hs] using hg'
   subst this
+  rw [hs] at hconn
   have hrecs : ∀ x, x ∈ (modelWithQuery l r).expected o v ↔ g.entry x = some .record := by
     intro x
     rw [← hlive x, hs]
@@ -338,6 +339,6 @@ theorem built_rows (l : Later) (r : Reads) (v : Version) (o : Options) (g : Grap
   have hlen := found_ids o ((modelWithQuery l r).prop v) q (searchOf r [g] q k)
   rw [List.filter_eq_self.2 hvalid] at hlen
   rw [hp.length_eq, hs, ← List.length_map (f := (·.1)), hlen]
-  exact searchOf_complete r g q k _ hconn (hids.filter _) hrecs hcount
+  exact searchOf_complete r g q k _ hconn.alone (hids.filter _) hrecs hcount
 
 end VectorIndex.Query

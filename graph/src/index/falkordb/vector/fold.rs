@@ -84,11 +84,7 @@ impl VectorSearchGraph {
         }
         // The ids a newer graph decides go into P as they are, and only those P has no live record
         // of. Of the rest, only an insert over a record P has asks who links to the id.
-        let mut decided = RoaringTreemap::new();
-        for graph in newer {
-            decided |= graph.record_set();
-            decided |= graph.tombstones();
-        }
+        let (decided, newer) = Self::newer_ids_as_one_graph(newer, options.m as u64);
         let in_p = self.record_set();
         let mut as_is = RoaringTreemap::new();
         let mut rewritten = RoaringTreemap::new();
@@ -99,13 +95,6 @@ impl VectorSearchGraph {
         }
         // A record P has is the one P would be given: it stays, block and all.
         as_is -= in_p - self.tombstones();
-        // The writer asks its newer graphs about every id it meets, and there are as many as the folder
-        // is behind. One graph that decides the same ids answers for them all.
-        let newer = (!decided.is_empty()).then(|| {
-            let mut all = Self::new(options.m as u64);
-            all.insert_tombstones(&decided);
-            Arc::new(all)
-        });
         let newer = newer.as_slice();
         let mut writer = GraphWriter::rewriting(self, options, newer, &tombstones, &rewritten)?;
         // No insert scores, links or edits these, and each keeps the links P has for it.

@@ -539,7 +539,7 @@ mod tests {
             let (step, linkers) = DeleteStep::new(&main, options, deleted, newer_ids)?;
             let workers = Workers::on(test_spawn(4));
             let main = Arc::new(main);
-            let next = step.run(linkers, &workers.spawn, main, attributes.clone(), CHUNK)?;
+            let next = step.run(linkers, &workers, main, attributes.clone(), CHUNK)?;
             let main = GraphWriter::over_main(next, options, &[Arc::new(newer)])?;
             let mut main = main.insert_pending(pending, &attributes, &workers)?;
 

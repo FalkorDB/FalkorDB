@@ -94,7 +94,6 @@ impl GraphWriter {
     ///
     /// # Errors
     /// [`WriteError::NotWanted`] once `workers` says so, before the next round.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4326"))]
     pub fn insert_pending(
         mut self,
         pending: VectorSearchGraph,

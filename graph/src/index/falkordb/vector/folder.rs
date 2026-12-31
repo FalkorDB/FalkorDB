@@ -3,8 +3,9 @@
 //! in [`jobs`](crate::index::falkordb::jobs).
 //!
 //! **What requests a fold** ([`IndexJob::request`]): a commit whose version has unfolded graphs,
-//! the build's last batch, as P is not sealed before, and a query that finds P due for its seal, as
-//! once P is idle. Nothing else seals an idle P: only a query gains from it.
+//! the build's last batch, as P is not sealed before, a merge, as it lets the next P be sealed, and a
+//! query that finds P due for its seal, as once P is idle. An idle P waits for one of the last two: only a
+//! query gains from its seal.
 //!
 //! An index has at most one folder at a time ([`RunRequests`]), so nothing else changes P or the oldest
 //! unfolded graphs, and a fold is never overtaken.
@@ -13,6 +14,7 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
+use super::merger::MergeJob;
 use super::version::{VectorIndexVersion, VectorName, VectorSchedules};
 use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::MvccGraph;
@@ -32,8 +34,8 @@ pub struct FoldSchedule {
 /// The folder of one index.
 #[derive(Clone)]
 pub struct FoldJob {
-    target: JobTarget<VectorIndexVersion>,
-    schedules: Arc<VectorSchedules>,
+    pub(super) target: JobTarget<VectorIndexVersion>,
+    pub(super) schedules: Arc<VectorSchedules>,
 }
 
 impl FoldJob {
@@ -49,6 +51,14 @@ impl FoldJob {
         Self {
             target: JobTarget::new(builder, graph, name, entry),
             schedules,
+        }
+    }
+
+    /// The merger of the same index.
+    pub(crate) fn merger(&self) -> MergeJob {
+        MergeJob {
+            target: self.target.clone(),
+            schedules: Arc::clone(&self.schedules),
         }
     }
 
@@ -116,6 +126,10 @@ impl IndexJob for FoldJob {
         self.target.publish(|index| index.take_fold(&fold))?;
         #[cfg(feature = "vector-index")]
         fold.count_in_stats();
+        // A sealed P waits for its merge. One whose merge failed is merged again after this fold.
+        if fold.seal || index.oldest_sealed().is_some() {
+            self.merger().request();
+        }
         Ok(true)
     }
 }

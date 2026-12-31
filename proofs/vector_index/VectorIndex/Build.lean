@@ -220,7 +220,7 @@ theorem buildPublishes (l : Later) (c : Choices) :
         List.mem_filter, hentry, hasVector]
       by_cases h : x ∈ v.ids ∧ (valid i.given.resolve (v.prop x)).isSome = true <;> simp [h]
     · simp [model, build, hi, stack, Index.searched, Index.newer]
-    · exact (built_spec c v i.given.resolve).2
+    · exact (built_spec c v i.given.resolve).2.under _
 
 /-! ## Not covered
 

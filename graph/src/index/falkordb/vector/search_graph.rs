@@ -7,6 +7,8 @@
 //! A published graph never changes. A writer clones it and edits the clone, which copies only the
 //! blocks it touches ([`super::link_blocks`]).
 
+use std::sync::Arc;
+
 use roaring::RoaringTreemap;
 
 use super::error::WriteError;
@@ -267,6 +269,26 @@ impl VectorSearchGraph {
         iter_ids(&new).for_each(|id| hidden += u64::from(self.has_record(id)));
         self.record_count -= hidden;
         self.tombstones |= new;
+    }
+
+    /// The ids that `graphs` have an entry for, and one graph with an entry for each, if there are any.
+    /// A writer asks its newer graphs about every id it meets, and there may be many of them: this one
+    /// answers for them all in one look.
+    pub fn newer_ids_as_one_graph<'graph>(
+        graphs: impl IntoIterator<Item = &'graph Arc<Self>>,
+        degree: u64,
+    ) -> (RoaringTreemap, Option<Arc<Self>>) {
+        let mut ids = RoaringTreemap::new();
+        for graph in graphs {
+            ids |= graph.record_set();
+            ids |= graph.tombstones();
+        }
+        let one = (!ids.is_empty()).then(|| {
+            let mut one = Self::new(degree);
+            one.insert_tombstones(&ids);
+            Arc::new(one)
+        });
+        (ids, one)
     }
 
     /// The ids with a record, ascending, those a tombstone hides included.

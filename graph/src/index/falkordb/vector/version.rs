@@ -22,7 +22,7 @@ use crate::entity_type::EntityType;
 use crate::graph::attribute_store::AttributeStore;
 use crate::graph::graph::Graph;
 use crate::index::falkordb::falkordb_index::{BuildCursor, FalkorDbIndex, IndexKey};
-use crate::index::falkordb::jobs::JobError;
+use crate::index::falkordb::jobs::{JobError, RunRequests};
 use crate::index::falkordb::online_build::Workers;
 use crate::index::falkordb::pending_writes::ChangedVectors;
 use crate::index::falkordb::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
@@ -112,6 +112,7 @@ pub type VectorName = (EntityType, IndexKey);
 #[derive(Default)]
 pub struct VectorSchedules {
     pub fold: FoldSchedule,
+    pub merge: RunRequests,
 }
 
 /// One vector index in one version. A clone shares every graph.
@@ -587,16 +588,31 @@ impl VectorIndexVersion {
         Ok(())
     }
 
-    /// As the last merge will publish it (#4326): `main` holds everything.
-    #[cfg(all(test, feature = "vector-index"))]
-    pub fn merge_all(
+    /// The sealed P that the next merge takes into main.
+    pub fn oldest_sealed(&self) -> Option<&Arc<VectorSearchGraph>> {
+        self.sealed.first()
+    }
+
+    /// Puts `main`, which a merge made of `read`'s main and oldest sealed P, in the place of both.
+    ///
+    /// # Errors
+    /// [`JobError::Overtaken`] if this version's main or oldest sealed P is not `read`'s. Nothing is
+    /// changed.
+    pub fn take_merge(
         &mut self,
+        read: &Self,
         main: Arc<VectorSearchGraph>,
-    ) {
+    ) -> Result<(), JobError> {
+        let same_sealed = match (self.oldest_sealed(), read.oldest_sealed()) {
+            (Some(ours), Some(theirs)) => Arc::ptr_eq(ours, theirs),
+            _ => false,
+        };
+        if !same_sealed || !Arc::ptr_eq(&self.main, &read.main) {
+            return Err(JobError::Overtaken);
+        }
         self.main = main;
-        self.sealed = Arc::default();
-        (self.open, self.last_input) = (None, None);
-        self.unfolded = Arc::default();
+        self.sealed = self.sealed.iter().skip(1).cloned().collect();
+        Ok(())
     }
 
     #[cfg(all(test, feature = "vector-index"))]
