@@ -32,7 +32,6 @@ pub struct FoldSchedule {
 }
 
 /// The folder of one index.
-#[derive(Clone)]
 pub struct FoldJob {
     pub(super) target: JobTarget<VectorIndexVersion>,
     pub(super) schedules: Arc<VectorSchedules>,

@@ -385,9 +385,8 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/jobs.rs `IndexJob::target` [NOT COVERED] a declaration
 -- RUST graph/src/index/falkordb/jobs.rs `IndexJob::requests` [NOT COVERED] a declaration
 -- RUST graph/src/index/falkordb/jobs.rs `IndexJob::step` [NOT COVERED] a declaration; the folder's is below
--- RUST graph/src/index/falkordb/jobs.rs `IndexJob::request` [NOT COVERED] `RunRequests::add`, and the job on the pool; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
--- RUST graph/src/index/falkordb/jobs.rs `IndexJob::submit` [NOT COVERED] the job on the pool; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
--- RUST graph/src/index/falkordb/jobs.rs `IndexJob::run` [NOT COVERED] a step in `RunRequests::run_step`, and a log line if it failed; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query and a_fold_that_fails_changes_nothing_and_the_next_one_succeeds
+-- RUST graph/src/index/falkordb/jobs.rs `IndexJob::request` [NOT COVERED] `RunRequests::add`, and the job on the pool (`Builder::run_steps`); tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
+-- RUST graph/src/index/falkordb/jobs.rs `IndexJob::run` [NOT COVERED] a step in `RunRequests::run_step`, and a log line if it failed; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query, a_fold_that_fails_changes_nothing_and_the_next_one_succeeds and a_merge_that_cannot_be_made_leaves_the_index_as_it_was
 -- RUST graph/src/index/falkordb/vector/folder.rs `FoldJob::new` [NOT COVERED] a constructor; tested by a_write_and_a_fold_keep_each_others_work
 -- RUST graph/src/index/falkordb/vector/folder.rs `FoldJob::request_seal` [NOT COVERED] `IndexJob::request` for a query, if `VectorIndexVersion::is_seal_due`; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
 -- RUST graph/src/index/falkordb/vector/folder.rs `FoldJob::request_all` [NOT COVERED] requests a fold of each index with unfolded graphs; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
@@ -396,8 +395,8 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/folder.rs `<FoldJob as IndexJob>::step` [NOT COVERED] `folded` with `nextFold`'s count and the seal rule, on the version read; its publish is `takeFold_newest`'s; tested by a_write_and_a_fold_keep_each_others_work, a_fold_and_a_build_batch_keep_each_others_work and a_fold_of_a_dropped_index_publishes_nothing
 -- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::commit_job` [NOT COVERED] publishes what a job made in a build version, as an indexer batch's commit does (proofs/native_index's Batch.lean); tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
 -- RUST graph/src/index/falkordb/jobs.rs `JobTarget::entry_mut` [NOT COVERED] `JobTarget::entry`, to change; tested by a_fold_of_a_dropped_index_publishes_nothing and a_write_and_a_fold_keep_each_others_work
--- RUST graph/src/index/falkordb/online_build.rs `Job::request_fold` [NOT COVERED] `IndexJob::request` as a build ends
--- RUST graph/src/index/falkordb/online_build.rs `start_jobs` [NOT COVERED] if the module started its builder, `Builder::enqueue` for each of `Graph::indexes_to_build_since`, and `FoldJob::request_all`
+-- RUST graph/src/index/falkordb/online_build.rs `BuildJob::request_fold` [NOT COVERED] `IndexJob::request` as a build ends
+-- RUST graph/src/index/falkordb/online_build.rs `start_jobs` [NOT COVERED] if the module started its builder, `BuildJob::start_all` and `FoldJob::request_all`
 -- RUST graph/src/index/falkordb/online_build.rs `request_seal` [NOT COVERED] `FoldJob::request_seal`, if the module started its builder; tested by tests/flow/test_vecsim.py's test18_writes_beside_folds_and_merges_are_kept
 
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::vector_source` [NOT COVERED] an attribute store and an id; tested by a_write_and_a_fold_keep_each_others_work

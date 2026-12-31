@@ -11,7 +11,7 @@ use crate::index::falkordb::encode::{ColumnKey, KeyKind, encode_numeric, for_eac
 use crate::index::falkordb::falkordb_index::{BuildCursor, IndexColumn, IndexKey};
 use crate::index::falkordb::graph_writes;
 use crate::index::falkordb::online_build::{
-    self, BuildHost, Builder, Job, LocalHost, Sizing, Step,
+    self, BuildHost, BuildJob, Builder, LocalHost, Sizing, Step,
 };
 use crate::index::falkordb::vector::error::TestResult;
 use crate::index::falkordb::vector::search_graph::VectorSearchGraph;
@@ -3646,13 +3646,13 @@ fn builder_on(
 
 /// A job for the generation of index `id` that `host`'s published version holds `Building`, on a
 /// builder of its own with `sizing`, never started: the test runs its batches itself
-/// ([`Job::step`]).
+/// ([`BuildJob::step`]).
 fn job_on(
     host: &Arc<TestHost>,
     id: &IndexId,
     sizing: Sizing,
-) -> Job {
-    Job::new(
+) -> BuildJob {
+    BuildJob::new(
         builder_on(host, sizing),
         Arc::downgrade(&host.mvcc),
         id.clone(),
@@ -3917,7 +3917,7 @@ fn a_batch_frees_what_it_did_not_publish_after_the_hosts_lock() {
             );
         }
     });
-    let mut job = Job::new(
+    let mut job = BuildJob::new(
         Arc::clone(&builder),
         Arc::downgrade(&host.mvcc),
         id.clone(),
@@ -3960,7 +3960,7 @@ fn a_job_whose_batch_is_refused_fails_and_leaves_its_index_building() {
     let generation = generation_of(&host, &id);
     let builder = builder_on(&host, Sizing::fixed(1));
     builder.refuse_publish.store(true, Ordering::SeqCst);
-    let mut job = Job::new(
+    let mut job = BuildJob::new(
         Arc::clone(&builder),
         Arc::downgrade(&host.mvcc),
         id.clone(),
@@ -4001,7 +4001,7 @@ fn a_batch_that_waited_while_the_builder_stopped_publishes_nothing() {
     let host = TestHost::new(mvcc);
     let id = IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
     let builder = builder_on(&host, Sizing::fixed(2));
-    let mut job = Job::new(
+    let mut job = BuildJob::new(
         Arc::clone(&builder),
         Arc::downgrade(&host.mvcc),
         id.clone(),
@@ -4037,7 +4037,7 @@ fn a_stopped_builder_runs_nothing() {
         builder.stop_within(Duration::from_secs(2)),
         "an idle worker was left behind"
     );
-    let mut job = Job::new(
+    let mut job = BuildJob::new(
         Arc::clone(&builder),
         Arc::downgrade(&host.mvcc),
         id.clone(),
@@ -4166,6 +4166,51 @@ fn a_jobs_batches_shrink_under_writers_and_grow_back() {
         "growing as the build reads, halving under writers down to what commits, and back"
     );
     let g = host.mvcc.read();
+    assert_eq!(
+        contents(&g, EntityType::Node, &label, &attr, &[]),
+        one_pass(&g, EntityType::Node, &label, &attr, &[]),
+    );
+}
+
+/// A batch that writers made too large to commit does not end its index's build: on the pool, the job
+/// runs again until the index is `Ready`.
+#[test]
+fn a_build_goes_on_after_a_batch_too_large_to_commit() {
+    let values: Vec<i64> = (0..100).collect();
+    let (mvcc, label, attr, ids) = mvcc_building(&values);
+    let host = TestHost::new(mvcc);
+    let id = IndexId::Column(EntityType::Node, (label.clone(), attr.clone()));
+    let sizing = Sizing {
+        floor: 2,
+        cap: 1_000,
+        catch_up_max: 1,
+    };
+    // The build has read 4 entities after these, so its next batch reads 4: more than the floor, which
+    // limits what it may catch up on.
+    let mut job = job_on(&host, &id, sizing);
+    assert_eq!([job.step(), job.step()], [Step::More; 2]);
+    let (written, written_attr) = ([ids[0], ids[50]], attr.clone());
+    host.before_publish(move |mvcc| {
+        commit_write(mvcc, |g| {
+            for id in written {
+                set_attr(g, id, &written_attr, Value::Int(-1));
+            }
+        });
+    });
+    let read = Arc::new(parking_lot::Mutex::new(None));
+    host.after_publish({
+        let (read, id) = (Arc::clone(&read), id.clone());
+        move |mvcc| *read.lock() = mvcc.read().index_build_read(&id)
+    });
+
+    let builder = builder_on(&host, sizing);
+    builder.start(1);
+    let generation = generation_of(&host, &id);
+    builder.enqueue(Arc::downgrade(&host.mvcc), id, generation);
+    wait_for_jobs(&builder);
+    assert_eq!(*read.lock(), Some(4), "the first batch was not too large");
+    let g = host.mvcc.read();
+    assert_eq!(cursor(&g, EntityType::Node, &label, &attr), None, "Ready");
     assert_eq!(
         contents(&g, EntityType::Node, &label, &attr, &[]),
         one_pass(&g, EntityType::Node, &label, &attr, &[]),
@@ -4707,9 +4752,7 @@ fn start_vector_builds(
     threads: usize,
 ) {
     builder.start(threads);
-    for (id, generation) in host.mvcc.read().indexes_to_build_since(None) {
-        builder.enqueue(Arc::downgrade(&host.mvcc), id, generation);
-    }
+    BuildJob::start_all(builder, &host.mvcc, None, &host.mvcc.read());
 }
 
 /// A job holds its builder until its last task ends.
@@ -4802,7 +4845,7 @@ fn a_vector_build_and_the_writers_beside_it_keep_out_of_each_others_way() {
         let builder = builder_on(&host, Sizing::fixed(100));
         let generation = generation_of(&host, &id);
         let graph = Arc::downgrade(&host.mvcc);
-        let mut job = Job::new(Arc::clone(&builder), graph, id.clone(), generation);
+        let mut job = BuildJob::new(Arc::clone(&builder), graph, id.clone(), generation);
         assert_eq!(job.step(), Step::More);
         // Main loses most of its records, and its entry point: the next batches link around them.
         let read = host.mvcc.read();
@@ -4896,7 +4939,7 @@ fn a_vector_batch_nobody_wants_publishes_nothing() {
         let builder = builder_on(&host, Sizing::fixed(1_000));
         let generation = generation_of(&host, &id);
         let graph = Arc::downgrade(&host.mvcc);
-        let mut job = Job::new(Arc::clone(&builder), graph, id.clone(), generation);
+        let mut job = BuildJob::new(Arc::clone(&builder), graph, id.clone(), generation);
         let change = move |mvcc: &Arc<MvccGraph>| {
             commit_write(mvcc, |g| {
                 let (label, attributes) = (&key.0, std::slice::from_ref(&key.1));
@@ -4949,7 +4992,7 @@ fn a_vector_batch_of_a_deleted_graph_or_a_stopped_builder_stops() {
         let generation = generation_of(&host, &id);
         let builder = builder_on(&host, Sizing::fixed(1_000));
         let graph = Arc::downgrade(&mvcc);
-        let mut job = Job::new(Arc::clone(&builder), graph, id.clone(), generation);
+        let mut job = BuildJob::new(Arc::clone(&builder), graph, id.clone(), generation);
         let (graph, rounds) = (parking_lot::Mutex::new(Some(mvcc)), AtomicUsize::new(0));
         let rounds = Arc::new((graph, rounds));
         let (asked, stopped) = (Arc::clone(&rounds), Arc::downgrade(&builder));
@@ -4973,7 +5016,7 @@ fn batches_of_two_vector_indexes_keep_each_other() {
     let (host, [(first, _), (second, _)]) = vectors_building(300);
     let builder = builder_on(&host, Sizing::fixed(100));
     let (graph, generation) = (Arc::downgrade(&host.mvcc), generation_of(&host, &first));
-    let mut job = Job::new(Arc::clone(&builder), graph, first.clone(), generation);
+    let mut job = BuildJob::new(Arc::clone(&builder), graph, first.clone(), generation);
     let mut other = job_on(&host, &second, Sizing::fixed(100));
     *builder.while_reading.lock() = Some(Box::new(move |_| {
         assert_eq!(other.step(), Step::More);
@@ -6596,7 +6639,7 @@ mod vector_writes {
             let graphs =
                 entry.map(|entry| (entry.index.graph_count(), entry.index.held_ids().len()));
             assert_eq!(graphs, created_again.then_some((1, 0)));
-            folder.run();
+            assert!(!folder.run(), "it rests");
             assert!(host.warnings.lock().is_empty());
         }
         let (mvcc, [name, _]) = built(0);
@@ -6634,7 +6677,7 @@ mod vector_writes {
         let failed = Err(JobError::Vector(WriteError::NoVector(55)));
         assert_eq!(folder.step(), failed);
         assert!(host.warnings.lock().is_empty(), "only the job warns");
-        folder.clone().run();
+        assert!(!folder.run(), "it rests until the next request");
         assert_eq!(contents(&host.mvcc.read(), &name), contents(&before, &name));
         let missing = "vector index on Node Person.embedding: a fold was not published (id 55 has no \
                        vector of the index's dimension). The index answers as before, and the next \
@@ -6652,7 +6695,7 @@ mod vector_writes {
         refuse_next();
         assert_eq!(folder.step(), Err(CommitError::Stale.into()));
         refuse_next();
-        folder.clone().run();
+        assert!(!folder.run(), "it rests until the next request");
         assert!(Arc::ptr_eq(&host.mvcc.read(), &before));
         assert_eq!(mem::take(&mut *host.warnings.lock()).len(), 1);
         assert_eq!(folder.step(), Ok(true));
@@ -6736,9 +6779,7 @@ mod vector_writes {
         wait_for_jobs(&builder);
         // Node 0 has no vector.
         assert_eq!(counts(&host.mvcc.read(), &name), (2, 8));
-        for (id, generation) in host.mvcc.read().indexes_to_build_since(None) {
-            builder.enqueue(Arc::downgrade(&host.mvcc), id, generation);
-        }
+        BuildJob::start_all(&builder, &host.mvcc, None, &host.mvcc.read());
         wait_for_jobs(&builder);
         let g = host.mvcc.read();
         assert_one_graph(&g, &name, "built");

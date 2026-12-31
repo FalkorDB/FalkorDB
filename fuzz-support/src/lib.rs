@@ -201,8 +201,8 @@ unsafe extern "C" fn mock_free_string(
 /// `module_init`). Call once, before any query runs.
 ///
 /// The native index's background builder (`online_build`, feature `index-falkordb`) is
-/// not started: as in the unit tests, its `enqueue` then does nothing, so no query can
-/// meet an index that is still being built by it.
+/// not started: as in the unit tests, a commit then starts no job (`start_jobs`), so no
+/// query can meet an index that is still being built by it.
 ///
 /// # Panics
 /// If RediSearch fails to initialise.
