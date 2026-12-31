@@ -22,7 +22,7 @@
 //!
 //! The GIL never leaves this module: the FFI that takes it is private, so the only
 //! ways to acquire it anywhere in the process are a [`QuerySession`] and
-//! [`hold_gil`] (telemetry's flush thread, and the native index builder's host). That
+//! [`hold_gil`], whose documentation lists its callers. That
 //! is what makes the ordering rule enforceable rather than merely documented — the
 //! `graph` crate cannot reach it at all.
 //!
@@ -741,12 +741,15 @@ impl WriterGate {
 /// `!(isPausedActions(PAUSE_ACTION_REPLICA) && !server.client_pause_in_transaction)`)
 /// and kills the master — the crash reported in #2359.
 ///
+/// A session runs this as it escalates or publishes. `GRAPH.COPY`, which writes a key and no
+/// existing graph, has no session and calls it directly.
+///
 /// Holding the GIL is what makes this race-free: neither the pause state nor the role
 /// can change until it is released. Mirrors C's `QueryCtx_AcquireWriteLock`
 /// (`src/query_ctx.c` on `master`, PR #2372); the first two messages are byte-identical
 /// to its `EMSG_REPLICA_TRAFFIC_PAUSED` / `EMSG_NOT_MASTER` so clients and tests can
 /// match either engine.
-fn reauthorize_write(facts: WriteFacts) -> Result<(), WriteAbort> {
+pub fn reauthorize_write(facts: WriteFacts) -> Result<(), WriteAbort> {
     // Off the main thread the GIL is held through the detached context `Gil::acquire`
     // just created. On the main thread there is none — and nothing to re-check either,
     // since Redis gated the command at dispatch and no window can open mid-command.
@@ -816,9 +819,10 @@ thread_local! {
 ///
 /// The one entry point for code that needs the GIL outside a query — telemetry's
 /// flush thread, `GRAPH.BULK` freeing its arguments and cleaning up off the main thread
-/// (`commands::bulk_insert`), and the native index builder publishing a batch
-/// (`graph_core::RedisBuildHost`). Keeping these the *only* other callers is what lets the
-/// ordering rule be enforced by construction rather than by convention.
+/// (`commands::bulk_insert`), `GRAPH.COPY` creating the copy's indexes
+/// (`serializers::decoder`) and storing it (`commands::copy`), and the native index builder
+/// publishing a batch (`graph_core::RedisBuildHost`). Keeping these the *only* other callers
+/// is what lets the ordering rule be enforced by construction rather than by convention.
 ///
 /// Bind the guard: dropping it immediately would release the GIL in the same statement
 /// that took it.

@@ -221,9 +221,9 @@ pub fn decode_capacity(count: u64) -> usize {
 ///
 /// A reader that knows the bytes left (a `GRAPH.RESTORE` payload) refuses a count they cannot
 /// hold ([`check_count_fits`]) and reserves exactly the rest, so a load does not regrow the
-/// vector. One that cannot know (an RDB, the `GRAPH.COPY` pipe) has nothing to check the count
-/// against until the entries are read: it reserves at most [`decode_capacity`], and the vector
-/// grows past that as they are.
+/// vector. One that cannot know (an RDB) has nothing to check the count against until the
+/// entries are read: it reserves at most [`decode_capacity`], and the vector grows past that as
+/// they are.
 pub fn capacity_to_reserve(
     r: &dyn Reader,
     what: &str,
@@ -455,8 +455,8 @@ mod tests {
     }
 
     /// A reader that knows what is left (a `GRAPH.RESTORE` payload) refuses a count those bytes
-    /// cannot hold and reserves exactly one they can. A reader that cannot know (an RDB, the
-    /// `GRAPH.COPY` pipe) reserves no more than the cap, whatever the count says.
+    /// cannot hold and reserves exactly one they can. A reader that cannot know (an RDB)
+    /// reserves no more than the cap, whatever the count says.
     #[test]
     fn vec_for_entries_holds_a_count_to_the_bytes_left_then_reserves_it_exactly() {
         let v: Vec<u64> = vec_for_entries(&Left(Some(80)), "word", 10, 8).unwrap();
