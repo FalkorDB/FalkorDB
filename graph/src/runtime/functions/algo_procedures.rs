@@ -131,8 +131,11 @@ struct MsfWeightCtx {
 }
 
 /// Score one edge id for MSF: the weight attribute (negated when maximizing),
-/// `1.0` for unweighted, `±inf` for missing / non-numeric weights (never
-/// selected by the min-reduce).
+/// `1.0` for unweighted, `+inf` score after the objective sign for missing
+/// / non-numeric weights (never selected by the min-reduce). Integer
+/// weights also carry their exact residual against the `f64` score,
+/// because converting them to `f64` rounds weights above 2^53 and would
+/// make distinct parallel edges compare equal.
 ///
 /// # Panic safety
 /// Called from GraphBLAS OpenMP worker threads (the global panic hook aborts
@@ -142,28 +145,19 @@ struct MsfWeightCtx {
 /// read-locked across the whole synchronous apply and frees the operators
 /// before releasing it.
 #[inline]
-unsafe fn msf_score(
+unsafe fn msf_scored_edge(
     ctx: &MsfWeightCtx,
     edge_id: u64,
-) -> f64 {
+) -> ScoredEdge {
     if ctx.unit {
-        return 1.0;
+        return ScoredEdge::from_score(1.0, edge_id);
     }
-    let miss = if ctx.maximize {
-        f64::NEG_INFINITY
-    } else {
-        f64::INFINITY
-    };
     // No null check on `attrs`: the caller always sets it from a live
     // `&AttributeStore` (held read-locked for the whole apply), so it can't be
     // null, and a null check couldn't catch the only real risk — a dangling
     // pointer — anyway.
-    let raw = match (*ctx.attrs).get_attr_by_idx(edge_id, ctx.attr_idx) {
-        Some(Value::Float(f)) => f,
-        Some(Value::Int(k)) => k as f64,
-        _ => miss,
-    };
-    if ctx.maximize { -raw } else { raw }
+    let weight = (*ctx.attrs).get_attr_by_idx(edge_id, ctx.attr_idx);
+    ScoredEdge::from_weight(weight.as_ref(), ctx.maximize, edge_id)
 }
 
 /// User-defined GraphBLAS **index-unary** operator for the multi-edge
@@ -173,7 +167,7 @@ unsafe fn msf_score(
 /// pair to its minimum-score edge entirely inside GraphBLAS.
 ///
 /// # Panic safety
-/// Runs on GraphBLAS worker threads; see [`msf_score`].
+/// Runs on GraphBLAS worker threads; see [`msf_scored_edge`].
 unsafe extern "C" fn msf_scored_edge_index_op(
     z: *mut std::os::raw::c_void,
     _x: *const std::os::raw::c_void,
@@ -185,10 +179,7 @@ unsafe extern "C" fn msf_scored_edge_index_op(
         return;
     }
     let ctx = &*y.cast::<MsfWeightCtx>();
-    *z.cast::<ScoredEdge>() = ScoredEdge {
-        score: msf_score(ctx, j),
-        edge: j,
-    };
+    *z.cast::<ScoredEdge>() = msf_scored_edge(ctx, j);
 }
 
 /// User-defined GraphBLAS **index-unary** operator for the inline UINT64
@@ -197,7 +188,7 @@ unsafe extern "C" fn msf_scored_edge_index_op(
 /// one apply produces everything the min-by-score build needs.
 ///
 /// # Panic safety
-/// Runs on GraphBLAS worker threads; see [`msf_score`].
+/// Runs on GraphBLAS worker threads; see [`msf_scored_edge`].
 unsafe extern "C" fn msf_scored_edge_value_op(
     z: *mut std::os::raw::c_void,
     x: *const std::os::raw::c_void,
@@ -210,13 +201,25 @@ unsafe extern "C" fn msf_scored_edge_value_op(
     }
     let ctx = &*y.cast::<MsfWeightCtx>();
     let edge = *x.cast::<u64>();
-    *z.cast::<ScoredEdge>() = ScoredEdge {
-        score: msf_score(ctx, edge),
-        edge,
-    };
+    *z.cast::<ScoredEdge>() = msf_scored_edge(ctx, edge);
 }
 
-/// Plain-old-data `{score, edge}` pair, the value type of the `rel_adj` matrix.
+/// Plain-old-data scored-edge value type of the `rel_adj` matrix.
+///
+/// `score` is the objective-signed `f64` weight Boruvka runs on. For an
+/// integer weight, `residual` is the exact objective-signed weight minus
+/// `score`, kept alongside because `score` alone cannot tell integer
+/// weights above 2^53 apart: 2^53 and 2^53 + 1 convert to the same `f64`,
+/// so resolving parallel edges by `score` would keep whichever has the
+/// lower edge id instead of the lighter (or, maximizing, heavier) one.
+/// The residual is at most half an ulp of the score, so for any `i64`
+/// weight it fits an `i16` with room to spare. Float, missing and
+/// unweighted edges have residual 0, which also makes an integer compare
+/// exactly against a float whose `f64` score ties: the float's exact
+/// value is the score itself. Keeping every field at most 8-byte aligned
+/// matters: GraphBLAS copies this UDT through its own allocations, which
+/// only guarantee ordinary alignment. This matrix is transient per query,
+/// so the wider value type is not per-entity storage.
 ///
 /// Building `rel_adj` with [`msf_keep_min_score`] as the duplicate-combiner makes
 /// each node pair resolve to the relationship id of its minimum-score edge — the
@@ -227,10 +230,95 @@ unsafe extern "C" fn msf_scored_edge_value_op(
 struct ScoredEdge {
     score: f64,
     edge: u64,
+    residual: i16,
+    _pad: [u8; 6],
+}
+
+impl ScoredEdge {
+    const fn from_score(
+        score: f64,
+        edge: u64,
+    ) -> Self {
+        Self {
+            score,
+            edge,
+            residual: 0,
+            _pad: [0; 6],
+        }
+    }
+
+    fn from_weight(
+        weight: Option<&Value>,
+        maximize: bool,
+        edge: u64,
+    ) -> Self {
+        let (raw, residual) = match weight {
+            Some(Value::Float(f)) => (*f, 0),
+            Some(Value::Int(k)) => {
+                let score = if maximize { -(*k as f64) } else { *k as f64 };
+                let objective = if maximize {
+                    -i128::from(*k)
+                } else {
+                    i128::from(*k)
+                };
+                // `score` is integer-valued, and the residual is at most
+                // half an ulp of it, so this cast cannot truncate.
+                (*k as f64, (objective - score as i128) as i16)
+            }
+            // Missing / non-numeric: score +inf after the objective sign
+            // below, so the min-reduce never selects it over a real weight.
+            _ => (
+                if maximize {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                },
+                0,
+            ),
+        };
+        Self {
+            score: if maximize { -raw } else { raw },
+            edge,
+            residual,
+            _pad: [0; 6],
+        }
+    }
+}
+
+/// Keep the smaller-scored of two scored edges. On an `f64` score tie the
+/// exact residuals decide; only a true tie falls back to the lower edge
+/// id, which keeps the operator commutative for the parallel monoid
+/// row-reduction and makes results deterministic.
+fn msf_keep_min(
+    x: ScoredEdge,
+    y: ScoredEdge,
+) -> ScoredEdge {
+    if y.score < x.score {
+        return y;
+    }
+    if x.score < y.score {
+        return x;
+    }
+    if y.score != x.score {
+        // A NaN score is involved; preserve the previous keep-first
+        // behaviour rather than inventing an ordering for NaN weights.
+        return x;
+    }
+    match y.residual.cmp(&x.residual) {
+        Ordering::Less => y,
+        Ordering::Greater => x,
+        Ordering::Equal => {
+            if y.edge < x.edge {
+                y
+            } else {
+                x
+            }
+        }
+    }
 }
 
 /// User-defined GraphBLAS **binary** operator combining two [`ScoredEdge`] by
-/// keeping the smaller score (ties keep the first operand). Used as the `dup`
+/// keeping the smaller score (see [`msf_keep_min`]). Used as the `dup`
 /// when building and symmetrizing `rel_adj`.
 ///
 /// # Panic safety
@@ -246,14 +334,7 @@ unsafe extern "C" fn msf_keep_min_score(
     }
     let x = &*x.cast::<ScoredEdge>();
     let y = &*y.cast::<ScoredEdge>();
-    // Tie-break on edge id: keeps the op commutative, which the parallel
-    // monoid row-reduction of `me` requires (operands arrive in arbitrary
-    // order across worker threads), and makes results deterministic.
-    *z.cast::<ScoredEdge>() = if y.score < x.score || (y.score == x.score && y.edge < x.edge) {
-        *y
-    } else {
-        *x
-    };
+    *z.cast::<ScoredEdge>() = msf_keep_min(*x, *y);
 }
 
 /// User-defined GraphBLAS **unary** operator projecting an [`ScoredEdge`] to its
@@ -1597,10 +1678,7 @@ fn register_msf(funcs: &mut Functions) {
                 // Monoid form of the same op, for the parallel row-reduction of
                 // `me`. The identity never wins a comparison: any real edge has
                 // `edge < u64::MAX`, so even an `+inf`-scored edge beats it.
-                let identity = ScoredEdge {
-                    score: f64::INFINITY,
-                    edge: u64::MAX,
-                };
+                let identity = ScoredEdge::from_score(f64::INFINITY, u64::MAX);
                 let mut min_monoid: GrB_Monoid = null_mut();
                 GrB_Monoid_new_UDT(
                     &raw mut min_monoid,
@@ -1777,7 +1855,7 @@ fn register_msf(funcs: &mut Functions) {
                         if v_nvals != 0 {
                             let mut keys: Vec<GrB_Index> = vec![0; v_nvals as usize];
                             let mut vals: Vec<ScoredEdge> =
-                                vec![ScoredEdge { score: 0.0, edge: 0 }; v_nvals as usize];
+                                vec![ScoredEdge::from_score(0.0, 0); v_nvals as usize];
                             let mut nv = v_nvals;
                             GrB_Vector_extractTuples_UDT(
                                 keys.as_mut_ptr(),
@@ -1912,7 +1990,7 @@ fn register_msf(funcs: &mut Functions) {
                     let cs = f_rows[i];
                     let cd = f_cols[i];
                     let (a, b) = if cs <= cd { (cs, cd) } else { (cd, cs) };
-                    let mut sr = ScoredEdge { score: 0.0, edge: 0 };
+                    let mut sr = ScoredEdge::from_score(0.0, 0);
                     if GrB_Matrix_extractElement_UDT(
                         (&raw mut sr).cast::<std::os::raw::c_void>(),
                         rel_adj,
@@ -3613,4 +3691,85 @@ fn register_maxflow(funcs: &mut Functions) {
             ]))
         }
     );
+}
+
+#[cfg(test)]
+mod msf_tests {
+    use super::*;
+
+    fn int_edge(
+        weight: i64,
+        maximize: bool,
+        edge: u64,
+    ) -> ScoredEdge {
+        ScoredEdge::from_weight(Some(&Value::Int(weight)), maximize, edge)
+    }
+
+    fn float_edge(
+        weight: f64,
+        maximize: bool,
+        edge: u64,
+    ) -> ScoredEdge {
+        ScoredEdge::from_weight(Some(&Value::Float(weight)), maximize, edge)
+    }
+
+    #[test]
+    fn msf_parallel_integer_weights_above_2_pow_53_compare_exactly() {
+        // Minimize: edge 0 weighs 2^53 + 1, edge 1 weighs 2^53. Both
+        // convert to the same f64, so the exact comparison must keep edge 1
+        // even though edge 0 has the lower id, in either operand order.
+        let heavier = int_edge(9_007_199_254_740_993, false, 0);
+        let lighter = int_edge(9_007_199_254_740_992, false, 1);
+        assert_eq!(heavier.score, lighter.score);
+        assert_eq!(msf_keep_min(heavier, lighter).edge, 1);
+        assert_eq!(msf_keep_min(lighter, heavier).edge, 1);
+
+        // Maximize: edge 0 weighs 2^53, edge 1 weighs 2^53 + 1.
+        let lighter = int_edge(9_007_199_254_740_992, true, 0);
+        let heavier = int_edge(9_007_199_254_740_993, true, 1);
+        assert_eq!(heavier.score, lighter.score);
+        assert_eq!(msf_keep_min(lighter, heavier).edge, 1);
+        assert_eq!(msf_keep_min(heavier, lighter).edge, 1);
+    }
+
+    #[test]
+    fn msf_integer_weight_compares_exactly_against_float() {
+        // Integer 2^53 + 1 against float 2^53: the f64 scores tie, but the
+        // float is exactly 2^53, so it is the lighter edge for minimize
+        // even with the higher edge id, and the integer wins maximize.
+        let int = int_edge(9_007_199_254_740_993, false, 0);
+        let float = float_edge(9_007_199_254_740_992.0, false, 1);
+        assert_eq!(int.score, float.score);
+        assert_eq!(msf_keep_min(int, float).edge, 1);
+        assert_eq!(msf_keep_min(float, int).edge, 1);
+
+        let int = int_edge(9_007_199_254_740_993, true, 1);
+        let float = float_edge(9_007_199_254_740_992.0, true, 0);
+        assert_eq!(msf_keep_min(float, int).edge, 1);
+        assert_eq!(msf_keep_min(int, float).edge, 1);
+    }
+
+    #[test]
+    fn msf_maximize_i64_min_does_not_overflow() {
+        // Negating i64::MIN for maximize must not overflow or saturate into
+        // a tie with -(i64::MAX): -(i64::MAX) is the heavier weight, so it
+        // wins even with the higher edge id.
+        let min = int_edge(i64::MIN, true, 0);
+        let neg_max = int_edge(-i64::MAX, true, 1);
+        assert_eq!(msf_keep_min(neg_max, min).edge, 1);
+        assert_eq!(msf_keep_min(min, neg_max).edge, 1);
+    }
+
+    #[test]
+    fn msf_true_tie_keeps_lower_edge_id() {
+        let a = int_edge(9_007_199_254_740_993, false, 7);
+        let b = int_edge(9_007_199_254_740_993, false, 3);
+        assert_eq!(msf_keep_min(a, b).edge, 3);
+        assert_eq!(msf_keep_min(b, a).edge, 3);
+
+        let a = float_edge(2.5, false, 7);
+        let b = float_edge(2.5, false, 3);
+        assert_eq!(msf_keep_min(a, b).edge, 3);
+        assert_eq!(msf_keep_min(b, a).edge, 3);
+    }
 }
