@@ -49,7 +49,7 @@ def pairRows (g : Graph) (isRev : Bool) (r : RowIn) (emit : Bool) (p : Nat × Na
     (if emit then pes g r p else (pes g r p).take 1).map fun e => (pf isRev p, pt isRev p, e)
   else []
 
--- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::process_pairs` [PROVEN] CondTraverse.processPairs/pairRows: mem_processPairs, collapse_sub_emit, collapse_keys_sublist; #2390 removed the inline-attr checks, so the model (attrs absent) is now literal
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::process_pairs` [PROVEN] CondTraverse.processPairs/pairRows: mem_processPairs, collapse_sub_emit, collapse_keys_sublist; #2390 removed the inline-attr checks, so the model (attrs absent) is now literal; the endpoint label check (`LabelProbe::test` since #4381) is abstracted and equals all(node_has_label_id): LabelProbe.test_spec
 def processPairs (g : Graph) (ps : List (Nat × Nat)) (isRev : Bool) (r : RowIn)
     (emit : Bool) : List (Nat × Nat × Nat) :=
   ps.flatMap (pairRows g isRev r emit)
