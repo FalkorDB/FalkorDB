@@ -18,9 +18,11 @@ produced. So the iterator state is three lists `M`, `D`, `P`.
 
 | here | there |
 | --- | --- |
-| `dropLt`   | `while let Some(dm) = self.dm_next { if dm < mp { advance } else break }` (:1496-1502) |
-| `skipDel`  | the outer `while let Some(m) = &self.m_next` loop (:1494-1509) |
-| `next`     | the final `match (&self.m_next, &self.dp_next)` (:1513-1528) |
+| `dropLt`   | `while let Some(dm) = self.dm_next { if dm < mp { advance } else break }` (:1508-1514) |
+| `skipDel`  | the outer `while let Some(m) = &self.m_next` loop (:1506-1521) |
+| `nextMerged` | `Iter::next_merged`'s final `match (&self.m_next, &self.dp_next)` (:1525-1540) |
+| `nextFast` | `Iter::next`'s fast path `return self.mit.next()` with no `dp`/`dm` layer (:1492-1494) |
+| `next`     | `Iter::next`: the fast path or `next_merged`; `next_eq_nextMerged` |
 | `drain`    | `Iterator::collect` over `next` |
 | `mergeW`   | the specification: sorted union, `dp` wins on a shared key |
 
@@ -60,9 +62,9 @@ structure St (α : Type) where
   D : List Nat
   P : List (Entry α)
 
--- RUST graph/src/graph/graphblas/versioned_matrix.rs `<Iter<E> as Iterator>::next` [PROVEN] Iter.next/skipDel/dropLt: next_spec, skipDel_spec, drain_eq, shadow_dp_wins, stray_tombstone_harmless
-/-- One call of `Iter::next`. -/
-def next (s : St α) : Option (Entry α) × St α :=
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Iter::next_merged` [PROVEN] Iter.nextMerged/skipDel/dropLt: next_spec, skipDel_spec, drain_eq, shadow_dp_wins, stray_tombstone_harmless
+/-- One call of `Iter::next_merged`: the three-way merge. -/
+def nextMerged (s : St α) : Option (Entry α) × St α :=
   let r := skipDel s.M s.D
   match r.1, s.P with
   | m :: ms, d :: ps =>
@@ -71,6 +73,37 @@ def next (s : St α) : Option (Entry α) × St α :=
   | m :: ms, [] => (some m, ⟨ms, r.2, []⟩)
   | [], d :: ps => (some d, ⟨[], r.2, ps⟩)
   | [], [] => (none, ⟨[], r.2, []⟩)
+
+/-- The fast path of `Iter::next`: with no `dp`/`dm` layer, `mit.next()`. -/
+def nextFast (s : St α) : Option (Entry α) × St α :=
+  match s.M with
+  | [] => (none, s)
+  | m :: ms => (some m, ⟨ms, s.D, s.P⟩)
+
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `<Iter<E> as Iterator>::next` [PROVEN] Iter.next/nextFast/nextMerged: next_eq_nextMerged, next_spec, drain_eq, shadow_dp_wins, stray_tombstone_harmless
+/-- One call of `Iter::next`. Rust takes the fast path when `dpit` and `dmit`
+are both `None` (`dp`/`dm` empty at construction), so `D` and `P` stay `[]`;
+the model takes it whenever `D = []` and `P = []`, which `next_eq_nextMerged`
+shows is observationally the same choice. -/
+def next (s : St α) : Option (Entry α) × St α :=
+  if s.D = [] ∧ s.P = [] then nextFast s else nextMerged s
+
+/-- The fast path agrees with the merge: with no tombstones and no `dp`
+entries, the merge yields `m`'s next entry. -/
+theorem nextFast_eq_nextMerged (M : List (Entry α)) :
+    nextFast (⟨M, [], []⟩ : St α) = nextMerged ⟨M, [], []⟩ := by
+  cases M with
+  | nil => rfl
+  | cons m ms =>
+    cases ms <;> simp [nextFast, nextMerged, skipDel, dropLt]
+
+theorem next_eq_nextMerged (s : St α) : next s = nextMerged s := by
+  obtain ⟨M, D, P⟩ := s
+  unfold next
+  split
+  · rename_i h; obtain ⟨hD, hP⟩ := h; simp only at hD hP; subst hD; subst hP
+    exact nextFast_eq_nextMerged M
+  · rfl
 
 -- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::iter` [PROVEN] Iter drain: iter_correct, drain_eq
 /-- Collect with a call budget. -/
@@ -222,7 +255,8 @@ theorem next_spec (s : St α) (h : Good s) :
   have hDr : SortedN (skipDel s.M s.D).2 := sortedN_sub hsubD hD
   have hspec : spec s = mergeW (live (skipDel s.M s.D).1 (skipDel s.M s.D).2) s.P := by
     rw [spec, hlive]
-  unfold next meas
+  rw [next_eq_nextMerged]
+  unfold nextMerged meas
   rw [hspec]
   revert hlive hsubM hsubD hhead hlenM hMr hDr
   generalize skipDel s.M s.D = r
