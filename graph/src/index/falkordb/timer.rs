@@ -68,6 +68,8 @@ impl Timer {
 fn run_tasks(tasks: &Receiver<Timed>) {
     let mut waiting: Vec<Timed> = Vec::new();
     loop {
+        // What has come by now, before the earliest is picked: the thread may be late.
+        waiting.extend(tasks.try_iter());
         let earliest = (0..waiting.len()).min_by_key(|&at| waiting[at].0);
         let next = match earliest.map(|at| (at, waiting[at].0)) {
             Some((at, due)) => {

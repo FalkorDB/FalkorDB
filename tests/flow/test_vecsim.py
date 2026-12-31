@@ -591,24 +591,28 @@ class testVecsim():
         g.create_node_vector_index("V", "e", dim=2, similarity_function="euclidean")
         wait_for_indices_to_sync(g)
 
-        def count(event):
+        def counts():
             stats = self.conn.execute_command("GRAPH.DEBUG", "MVCC_STATS")
-            return dict(zip(stats[::2], stats[1::2]))[event]
+            stats = dict(zip(stats[::2], stats[1::2]))
+            return stats["vector_fold"], stats["vector_seal"]
 
-        # the counters are the server's: wait until no job of an earlier test is left to change them
-        jobs, before = ("vector_fold", "vector_seal"), None
-        while before != (before := [count(job) for job in jobs]):
-            time.sleep(1.5)  # longer than an open graph's idle second
-        folds, seals = before
+        def counts_at_rest():
+            # the counters are the server's: they rest once no index has a fold or a seal left to do
+            before = None
+            while before != (before := counts()):
+                time.sleep(1.5)  # longer than an open graph's idle second
+            return before
+
+        folds, seals = counts_at_rest()
         for i in range(0, 100, 10):
             self.write_each_kind(g, i, expected)
             self.assert_holds(g, expected)
         # the open graph is sealed once it took nothing in for a second
         deadline = time.time() + 30
-        while count("vector_seal") == seals:
+        while counts()[1] == seals:
             assert time.time() < deadline
             time.sleep(0.05)
-        assert count("vector_fold") > folds
+        assert counts_at_rest()[0] > folds
         self.assert_holds(g, expected)
 
     def write_each_kind(self, g, i, expected):

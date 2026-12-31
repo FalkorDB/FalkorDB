@@ -6612,10 +6612,13 @@ mod vector_writes {
             FoldJob::request_all(&builder, &host.mvcc, &host.mvcc.read());
         };
         let sealed = || index(&host.mvcc.read(), &name).index.sealed_count();
-        let before = Instant::now();
         write("MATCH (n) WHERE id(n) = 7 SET n.embedding = vecf32([7, 60])");
+        wait_until("the first fold", || {
+            !index(&host.mvcc.read(), &name).index.has_unfolded()
+        });
         // The timer is set by now, for a time that the next write makes too early. It is set again.
         thread::sleep(Duration::from_millis(100));
+        let before = Instant::now();
         write("MATCH (n) WHERE id(n) = 7 SET n.embedding = vecf32([7, 61])");
         wait_until("the seal after a second", || sealed() == 1);
         assert!(before.elapsed() >= IDLE, "sealed too early");
