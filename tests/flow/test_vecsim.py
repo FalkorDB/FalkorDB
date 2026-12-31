@@ -581,12 +581,11 @@ class testVecsim():
         self.assert_holds(g, expected)
 
     def test18_writes_beside_folds_and_merges_are_kept(self):
-        # writes to a built index while background jobs fold the ones before them and merge them into
-        # its main graph, then none
+        # writes to a built index while background jobs fold and merge the ones before them, then none
         if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
-            return  # RediSearch has neither
+            return  # RediSearch has no fold
 
-        g = self.db.select_graph("vecsim_writes_beside_jobs")
+        g = self.db.select_graph("vecsim_writes_beside_folds")
         g.query("UNWIND range(0, 99) AS i CREATE (:V {i: i, e: vecf32([i, 0])})")
         expected = {i: i for i in range(100)}
         g.create_node_vector_index("V", "e", dim=2, similarity_function="euclidean")
@@ -611,13 +610,13 @@ class testVecsim():
         for i in range(0, 100, 10):
             self.write_each_kind(g, i, expected)
             self.assert_holds(g, expected)
-        # what the last writes left is sealed for a query a second after them, and then merged too
+        # a query at rest has what the writes left sealed, and then merged: once it changes nothing, all is
+        jobs = None
         deadline = time.time() + 30
-        while (jobs := counts_at_rest())[2] - merges != jobs[1] - seals or jobs[2] < merges + 2:
+        while jobs != (jobs := counts_at_rest()) or jobs[2] - merges != jobs[1] - seals:
             assert time.time() < deadline
             self.assert_holds(g, expected)
-        assert jobs[0] >= folds + 2
-        self.assert_holds(g, expected)
+        assert jobs[0] >= folds + 2 and jobs[2] >= merges + 2
 
     def write_each_kind(self, g, i, expected):
         # every kind of write to an indexed node, from i on; expected maps each i left to its x
