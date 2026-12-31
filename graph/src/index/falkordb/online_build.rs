@@ -57,8 +57,9 @@ use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
 use crate::mvcc_stats::{self, Event};
 use crate::threadpool::ThreadPool;
+use parking_lot::Mutex;
 #[cfg(test)]
-use parking_lot::{FairMutex, FairMutexGuard, Mutex};
+use parking_lot::{FairMutex, FairMutexGuard};
 
 /// What the builder needs of the host its graphs live in: one for every graph, given to the builder
 /// as it starts ([`start`]). The Redis module's takes the GIL; this crate's tests have one of
@@ -236,6 +237,9 @@ pub(crate) struct Builder {
     /// one that has not started reading does not, and one that waited to publish publishes
     /// nothing.
     stopped: AtomicBool,
+    /// While the host replays a log ([`Self::set_replaying`]), the builds to start once that is over:
+    /// each one's graph, index and generation.
+    waiting: Mutex<Option<Vec<(Weak<MvccGraph>, IndexId, u64)>>>,
     /// Run once by the next batch while it reads, holding what it holds then, on the batch's
     /// version: for a test that needs a batch held there, or what it read.
     #[cfg(test)]
@@ -263,6 +267,7 @@ impl Builder {
             host,
             pool: OnceLock::new(),
             stopped: AtomicBool::new(false),
+            waiting: Mutex::new(None),
             #[cfg(test)]
             while_reading: Mutex::new(None),
             #[cfg(test)]
@@ -307,8 +312,26 @@ impl Builder {
             .is_none_or(|pool| pool.shutdown_within(wait))
     }
 
-    /// Start the [`BuildJob`] that builds generation `generation` of index `id` of `graph`. Never
-    /// blocks: [`MvccGraph::commit`] calls it under the host's global lock.
+    /// The host replays a log of writes from now on (Redis: an AOF, as it loads), or no longer does. No
+    /// build starts during a replay, so a replayed write may leave its vectors to one
+    /// ([`Graph::apply_index_writes`]). The builds that waited start when it ends.
+    pub(crate) fn set_replaying(
+        self: &Arc<Self>,
+        is_replaying: bool,
+    ) {
+        if is_replaying {
+            self.waiting.lock().get_or_insert_default();
+            return;
+        }
+        let waiting = self.waiting.lock().take();
+        for (graph, id, generation) in waiting.into_iter().flatten() {
+            self.enqueue(graph, id, generation);
+        }
+    }
+
+    /// Start the [`BuildJob`] that builds generation `generation` of index `id` of `graph`, or have it
+    /// wait for the end of a replay ([`Self::set_replaying`]). Never blocks: [`MvccGraph::commit`]
+    /// calls it under the host's global lock.
     ///
     /// [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
     pub(crate) fn enqueue(
@@ -317,6 +340,10 @@ impl Builder {
         id: IndexId,
         generation: u64,
     ) {
+        if let Some(waiting) = self.waiting.lock().as_mut() {
+            waiting.push((graph, id, generation));
+            return;
+        }
         let mut job = BuildJob::new(Arc::clone(self), graph, id, generation);
         self.run_steps(move || matches!(job.step(), Step::More | Step::TooLarge));
     }
@@ -799,6 +826,23 @@ pub(crate) fn start_jobs(
     };
     BuildJob::start_all(builder, graph, Some(replaced), version);
     FoldJob::request_all(builder, graph, version);
+}
+
+/// The host tells the builder that it starts or ends the replay of a log
+/// ([`Builder::set_replaying`]).
+pub fn set_replaying(is_replaying: bool) {
+    if let Some(builder) = BUILDER.get() {
+        builder.set_replaying(is_replaying);
+    }
+}
+
+/// Whether the host replays a log ([`set_replaying`]). As [`start_jobs`], `false` before the builder
+/// starts.
+#[cfg(feature = "vector-index")]
+pub(crate) fn is_replaying() -> bool {
+    BUILDER
+        .get()
+        .is_some_and(|builder| builder.waiting.lock().is_some())
 }
 
 /// Has P sealed in the vector index on `name`, if a query finds in `version` that it is due

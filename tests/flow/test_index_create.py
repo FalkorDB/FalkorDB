@@ -8,6 +8,7 @@ from collections import OrderedDict
 from falkordb.asyncio import FalkorDB
 from redis.asyncio import BlockingConnectionPool
 from execution_plan_util import locate_operation
+from vector_load_utils import start_aof
 
 
 GRAPH_ID = "index_create"
@@ -1022,16 +1023,9 @@ class testIndexCreationFlow():
         copy.delete()
 
     def test31_vector_writes_survive_aof_replay(self):
-        # each write is one command in the AOF, so the index is made of as many small graphs again
-        self.conn.config_set("appendonly", "no")
-        self.conn.config_set("appendonly", "yes")
+        # each write is one command in the AOF, and the index's build reads what they left
+        start_aof(self.conn)
         try:
-            deadline = time() + 30
-            while ((p := self.conn.info("persistence")).get("aof_rewrite_in_progress", 0)
-                   or p.get("aof_rewrite_scheduled", 0)):
-                assert time() < deadline, "AOF rewrite did not finish"
-                sleep(0.1)
-
             graph = self.db.select_graph("vector_aof")
             vectors = 3000
             create_node_vector_index(graph, "L", "v", dim=2, efRuntime=vectors)

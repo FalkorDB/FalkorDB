@@ -109,6 +109,18 @@ def slow_index_builds(conn, slow=True):
     conn.execute_command("GRAPH.DEBUG", "INDEX_BUILD", *((10, 100) if slow else (0, 0)))
 
 
+def start_aof(conn):
+    """Turns the AOF on: its first part is an RDB of what the server holds, and each write from now
+    on is one command after it."""
+    conn.config_set("appendonly", "no")
+    conn.config_set("appendonly", "yes")
+    deadline = time.monotonic() + 30
+    while ((p := conn.info("persistence")).get("aof_rewrite_in_progress", 0)
+           or p.get("aof_rewrite_scheduled", 0)):
+        assert time.monotonic() < deadline, "AOF rewrite did not finish"
+        time.sleep(0.1)
+
+
 def check_builds_beside_the_server(graph, host, port, nodes=200, relationships=200, meanwhile=None):
     """Call as soon as `graph` (`create_vectors_to_load`) is loaded. Its indexes build beside the
     server: PINGs go on, and a KNN query is refused until its index is built and then finds every
@@ -140,7 +152,8 @@ def check_builds_beside_the_server(graph, host, port, nodes=200, relationships=2
                     assert "UNDER CONSTRUCTION" in before
                 else:
                     assert await call(status, label) == "OPERATIONAL"
-                    assert found == min(k, building.pop(label))
+                    expected = min(k, building.pop(label))
+                    assert found == expected, f"{label}: {found} of {expected}"
             await asyncio.sleep(0.01)
         return time.monotonic() - started, await probe.stop(), sorted(probe.latencies)
 

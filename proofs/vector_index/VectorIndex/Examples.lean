@@ -70,6 +70,7 @@ def L5 (E : Engine) : Prop :=
   (∀ b v, E.load b = some v → E.options v ≠ none → E.ids v ≠ [] → E.building v = true) ∧
   (∀ b v, E.load b = some v → E.ids v = [] → E.building v = false) ∧
   (∀ v w, E.building v = true → E.building (E.write v w).1 = true) ∧
+  (∀ v w, E.building v = true → E.building (E.replay v w) = true) ∧
   (∀ v, E.building v = true → E.building (E.fold v) = true) ∧
   (∀ v, E.building v = true → E.building (E.merge v) = true) ∧
   (∀ v w, E.building v = false → E.building (E.write v w).1 = false) ∧
@@ -87,6 +88,7 @@ def L6 (E : Engine) : Prop :=
 def L7 (E : Engine) : Prop :=
   (∀ v g u, E.create v g = .ok u → E.options u = some g.resolve) ∧
   (∀ v w, E.options (E.write v w).1 = E.options v) ∧
+  (∀ v w, E.options (E.replay v w) = E.options v) ∧
   (∀ v, E.options (E.drop v) = none) ∧
   (∀ v, E.options (E.build v) = E.options v) ∧
   (∀ v, E.options (E.fold v) = E.options v) ∧
@@ -121,6 +123,7 @@ def operations (c : Choices) : Later where
   label := c.label
   query v := Query.query c.label (c.readsAt v) v
   write := Write.write c.write
+  replay := Write.replay
   build := Build.build c.build
   fold := Jobs.fold c.fold c.count
   sealOpen := Jobs.sealOpen
@@ -154,6 +157,13 @@ theorem buildPublishes (c : Choices) : BuildPublishes (index c) :=
   Build.buildPublishes (operations c) c.build
 
 theorem writeKeeps (c : Choices) : WriteKeeps (index c) := Write.writeKeeps (operations c) c.write
+
+theorem replayKeeps (c : Choices) (v : Version) (w : Write) :
+    (index c).options (Write.replay v w) = (index c).options v ∧
+      ((index c).building v = true → (index c).building (Write.replay v w) = true) ∧
+      ∀ o, (index c).options v = some o → (index c).building (Write.replay v w) = false →
+        Holds (index c) o v → Holds (index c) o (Write.replay v w) :=
+  Write.replayKeeps (operations c) c.write v w
 
 theorem foldSealKeep (c : Choices) : FoldSealKeep (index c) :=
   Jobs.foldSealKeep (operations c) c.fold c.count c.reads
@@ -189,6 +199,13 @@ theorem given_kept (c : Choices) (v : Version) :
       split
       · rfl
       · split <;> simp [Merge.Index.takeMerge]
+
+theorem replay_given (v : Version) (w : Write) :
+    (Write.replay v w).index.map (·.given) = v.index.map (·.given) := by
+  unfold Write.replay
+  split
+  · cases hi : v.index <;> rfl
+  · rfl
 
 /-- A save can hold the definition, and once built the index holds what it must. -/
 def Right (c : Choices) (v : Version) : Prop :=
@@ -240,6 +257,14 @@ theorem published_right (c : Choices) (v : (index c).V) (h : Published (index c)
     rw [hoptions] at ho
     rw [hbuilding] at hb
     exact hholds o ho hb (ih.2 o ho hb)
+  | replay v w _ ih =>
+    obtain ⟨hoptions, hbuilding, hholds⟩ := replayKeeps c v w
+    refine ⟨fun g hg => ih.1 g ((replay_given v w).symm.trans hg), fun o ho hb => ?_⟩
+    have ho := hoptions.symm.trans ho
+    refine hholds o ho hb (ih.2 o ho (Bool.eq_false_iff.2 fun hv => ?_))
+    have := hbuilding hv
+    rw [show (index c).building (Write.replay v w) = false from hb] at this
+    cases this
   | build v _ ih =>
     obtain ⟨_, hoptions, _, _, hholds⟩ := buildPublishes c v
     exact ⟨fun g hg => ih.1 g ((given_kept c v).2.1.symm.trans hg),
@@ -403,8 +428,8 @@ theorem l5 (c : Choices) : L5 (index c).toEngine := by
     fun v => ((mergeKeeps c).1 v).2.1
   refine ⟨fun v g u h hids => (hcreate v g u h).2.1.2 hids, fun v g u h hids => ?_,
     fun b v h => (hload b v h).1, fun b v h hids => ((hload b v h).2 hids).1,
-    fun v w h => (hwrite v w).trans h, fun v h => (hfold v).trans h, fun v h => (hmerge v).trans h,
-    fun v w h => (hwrite v w).trans h, fun v h => (hfold v).trans h, fun v h => (hmerge v).trans h,
+    fun v w h => (hwrite v w).trans h, fun v w h => (replayKeeps c v w).2.1 h, fun v h => (hfold v).trans h,
+    fun v h => (hmerge v).trans h, fun v w h => (hwrite v w).trans h, fun v h => (hfold v).trans h, fun v h => (hmerge v).trans h,
     fun v => ((foldSealKeep c v).1 (index c).sealOpen (by simp)).2.2.1, fun v => (buildPublishes c v).1,
     fun v k q ho hb hk => ((queryIsSearch c v k q).2 hk).2.1 ho hb,
     fun v k q ho hk => ((queryIsSearch c v k q).2 hk).1 ho⟩
@@ -414,6 +439,7 @@ theorem l6 (c : Choices) : L6 (index c).toEngine := (saveLoad c).1
 
 theorem l7 (c : Choices) : L7 (index c).toEngine :=
   ⟨fun v g u h => ((createDrop c).1 v g u h).1, fun v w => ((writeKeeps c).2 v w).1,
+    fun v w => (replayKeeps c v w).1,
     fun v => ((createDrop c).2.1 v).1, fun v => (buildPublishes c v).2.1,
     fun v => ((foldSealKeep c v).1 (index c).fold (by simp)).2.1, fun v => ((mergeKeeps c).1 v).1,
     fun v => ((foldSealKeep c v).1 (index c).sealOpen (by simp)).2.1⟩

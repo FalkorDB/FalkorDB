@@ -2,10 +2,12 @@ from common import *
 from rdb_payload import (GraphValue, crc64, module_type_id, rdb_len, rdb_len_bytes,
                          rdb_module_values, reframe, T_ARRAY, T_INT64, T_INTERN_STRING,
                          T_NULL, T_STRING, T_VECTOR_F32)
-from index_utils import create_node_range_index, create_node_vector_index, wait_for_indices_to_sync
+from index_utils import (create_node_range_index, create_node_vector_index, drop_node_vector_index,
+                         wait_for_indices_to_sync)
 from vector_load_utils import (METRICS, NATIVE, OPTION_VECTORS, check_builds_beside_the_server,
                                check_option_indexes, create_option_index, create_option_indexes,
-                               create_vectors_to_load, option_indexes, slow_index_builds, with_defaults)
+                               create_vectors_to_load, knn, option_indexes, slow_index_builds, start_aof,
+                               with_defaults)
 from constraint_utils import create_mandatory_node_constraint, create_unique_node_constraint
 from infra.env import uses_existing_service
 import os
@@ -977,6 +979,44 @@ class testVectorIndexLoadBuilds():
         self.env.restart_and_reload()
         check_builds_beside_the_server(self.db.select_graph("g"), self.env.host, self.env.port,
                                        vectors, vectors)
+
+    def test_an_aof_is_one_load_and_its_writes_wait_for_the_build(self):
+        graph = self.db.select_graph("g")
+        create_vectors_to_load(graph)
+        start_aof(self.conn)
+        try:
+            # the writes after the AOF's RDB part: 95 more vectors in V, and 10 fewer in R
+            for i in range(100):
+                graph.query("CREATE (:V {v: vecf32([$i, 0])})", {"i": i})
+            first = "MATCH (n:V) WITH n ORDER BY id(n) LIMIT "
+            graph.query(first + "10 DETACH DELETE n")
+            graph.query(first + "5 SET n.v = NULL")
+            graph.query("MATCH (n:V) WITH n ORDER BY id(n) SKIP 5 LIMIT 5 SET n.v = vecf32([5000, 0])")
+            for _ in range(2):
+                create_node_vector_index(graph, "Later", "v", dim=2)
+                graph.query("UNWIND range(1, 30) AS i CREATE (:Later {v: vecf32([i, 1])})")
+                drop_node_vector_index(graph, "Later", "v")
+            for label in ("Emptied", "NoVector"):
+                create_node_vector_index(graph, label, "v", dim=2)
+            graph.query("CREATE (:Emptied {v: vecf32([1, 1])}), (:NoVector {i: 1})")
+            graph.query("MATCH (n:Emptied) DELETE n")
+            vectors = {"V": 285, "R": 190, "Later": 60, "Emptied": 0, "NoVector": 0}
+
+            slow_index_builds(self.conn)
+            # its build is reading when the load replaces the graph
+            create_node_vector_index(graph, "Later", "v", dim=2)
+            self.conn.execute_command("GRAPH.DEBUG", "MVCC_STATS", "RESET")
+            self.conn.execute_command("DEBUG", "LOADAOF")
+            assert knn(graph, "NoVector", 1000, [0.0, 0.0]) == 0
+            check_builds_beside_the_server(graph, self.env.host, self.env.port, vectors["V"], vectors["R"])
+            wait_for_indices_to_sync(graph, timeout=60)
+            assert {label: knn(graph, label, 1000, [0.0, 0.0]) for label in vectors} == vectors
+            stats = self.conn.execute_command("GRAPH.DEBUG", "MVCC_STATS")
+            stats = dict(zip(stats[::2], stats[1::2]))
+            # the writes left nothing to fold
+            assert (stats["vector_fold"], stats["vector_seal"], stats["batch_another_batch"]) == (0, 0, 0)
+        finally:
+            self.conn.config_set("appendonly", "no")
 
 
 def _dump_body(conn, key):

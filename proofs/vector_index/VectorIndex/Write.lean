@@ -326,6 +326,31 @@ def write (c : Choice) (v : Version) (w : Write) : Version × Bool :=
           index := some { i with unfolded := after.2.graphs ++ i.unfolded } }, true)
   else (v, false)
 
+/-! ## A write that an AOF replays -/
+
+/-- Whether the ops stage any entity's vector. -/
+def staged : List CommitOp → Data → Bool
+  | [], _ => false
+  | op :: ops, d => !(op.added d).isEmpty || !(op.removed d).isEmpty || staged ops (op.change d)
+
+/-- The data changes, and the index builds if the write staged a vector. Its graphs stay as they are:
+    they are empty in the engine, as every index that a replay reaches holds nothing yet. -/
+def replay (v : Version) (w : Write) : Version :=
+  if w.commits then
+    { Version.with v (dataAfter w.ops (dataOf v)) with
+      index := v.index.map fun i => { i with building := i.building || staged w.ops (dataOf v) } }
+  else v
+
+theorem unstaged_wanted (o : Options) (ops : List CommitOp) (d : Data) (h : staged ops d = false)
+    (x : EntityId) : wanted o (dataAfter ops d) x = wanted o d x := by
+  induction ops generalizing d with
+  | nil => rfl
+  | cons op ops ih =>
+    simp only [staged, Bool.or_eq_false_iff, Bool.not_eq_false', List.isEmpty_iff] at h
+    obtain ⟨⟨hadded, hremoved⟩, hrest⟩ := h
+    refine (ih (op.change d) hrest).trans (Classical.byContradiction fun hne => ?_)
+    simpa [hadded, hremoved] using op.stages o d x hne
+
 theorem mem_expected (l : Later) (o : Options) (v : Version) (x : EntityId) :
     x ∈ (model l).expected o v ↔ (wanted o (dataOf v) x).isSome = true := by
   simp only [Engine.expected, model, List.mem_filter, wanted, dataOf]
@@ -379,7 +404,7 @@ theorem write_holds (c : Choice) (v : Version) (i : Index) (ops : List CommitOp)
 
 /-- #4324's claim, whatever links the inserts pick and whatever the other Tasks' operations are. -/
 theorem writeKeeps (l : Later) (c : Choice) :
-    WriteKeeps (model { l with W := Write, write := write c }) := by
+    WriteKeeps (model { l with W := Write, write := write c, replay := replay }) := by
   refine ⟨fun (v : Version) (w : Write) (h : (write c v w).2 = false) => ?_,
     fun (v : Version) (w : Write) => ?_⟩
   · show (write c v w).1 = v
@@ -392,7 +417,7 @@ theorem writeKeeps (l : Later) (c : Choice) :
       have h : (write c v w).1 = v := by simp [write, hw]
       refine ⟨congrArg (fun v => v.index.map (·.given.resolve)) h,
         congrArg (fun v => (v.index.map (·.building)).getD false) h, fun o _ _ hv => ?_⟩
-      rw [show ((model { l with W := Write, write := write c }).write v w).1 = v from h]
+      rw [show ((model { l with W := Write, write := write c, replay := replay }).write v w).1 = v from h]
       exact hv
     | true =>
       cases hi : v.index with
@@ -416,7 +441,7 @@ theorem writeKeeps (l : Later) (c : Choice) :
           (fun x => (hlive x).trans (mem_expected _ _ v x))
         refine (holds_iff _ _ (write c v w).1 _ (by rw [h])).2 ⟨fun x => ?_, ?_⟩
         · have hdata : dataOf (write c v w).1 = after.1 := by rw [h]; rfl
-          have hexpected := mem_expected { l with W := Write, write := write c }
+          have hexpected := mem_expected { l with W := Write, write := write c, replay := replay }
             i.given.resolve (write c v w).1 x
           rw [hdata] at hexpected
           simpa only [Index.newer, List.append_assoc] using (hholds x).trans hexpected.symm
@@ -425,6 +450,46 @@ theorem writeKeeps (l : Later) (c : Choice) :
           rw [Fold.newest_append] at hx
           revert hx
           cases newest (after.2.graphs.map (·.graph.toGraph)) x <;> simp
+
+/-- A replayed write keeps the options, ends no build, and leaves an index that is still built as it must
+    be: it staged nothing, so no vector changed. -/
+theorem replayKeeps (l : Later) (c : Choice) (v : Version) (w : Write) :
+    let M := model { l with W := Write, write := write c, replay := replay }
+    M.options (replay v w) = M.options v ∧
+      (M.building v = true → M.building (replay v w) = true) ∧
+      ∀ o, M.options v = some o → M.building (replay v w) = false → Holds M o v → Holds M o (replay v w) := by
+  intro M
+  cases hw : w.commits with
+  | false =>
+    have h : replay v w = v := by simp [replay, hw]
+    rw [h]
+    exact ⟨rfl, id, fun _ _ _ => id⟩
+  | true =>
+    have hindex : (replay v w).index
+        = v.index.map fun i => { i with building := i.building || staged w.ops (dataOf v) } := by
+      simp [replay, hw]
+    have hdata : dataOf (replay v w) = dataAfter w.ops (dataOf v) := by simp [replay, hw, Version.with, dataOf]
+    have hstack : stack (replay v w) = stack v := by
+      cases hi : v.index <;> simp [stack, hindex, hi, Index.searched, Index.newer]
+    refine ⟨?_, ?_, fun o ho hb hv => ?_⟩
+    · cases hi : v.index <;> simp [M, model, hindex, hi]
+    · cases hi : v.index <;> simp +contextual [M, model, hindex, hi]
+    · have hv' : (∀ x, Live (stack v) x ↔ x ∈ M.expected o v) ∧ _ := hv
+      refine ⟨fun x => ?_, ?_⟩
+      · show Live (stack (replay v w)) x ↔ _
+        rw [hstack]
+        refine (hv'.1 x).trans ?_
+        cases hi : v.index with
+        | none => simp [M, model, hi] at ho
+        | some i =>
+          have hs : staged w.ops (dataOf v) = false := by
+            have : (i.building || staged w.ops (dataOf v)) = false := by simpa [M, model, hindex, hi] using hb
+            exact (Bool.or_eq_false_iff.1 this).2
+          refine (mem_expected _ o v x).trans (Iff.trans ?_ (mem_expected _ o (replay v w) x).symm)
+          rw [hdata, unstaged_wanted o w.ops _ hs x]
+      · show ∃ g, (stack (replay v w)).getLast? = some g ∧ ConnectedUnder (stack (replay v w)).dropLast g
+        rw [hstack]
+        exact hv'.2
 
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_rebase` [CONDITIONAL] `VectorIndexVersion::rebase_onto`, the row below, with the published copy as `head`; tested by a_write_and_a_build_batch_keep_each_others_work
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::rebase_onto` [CONDITIONAL] Write.rebase_live: a job changes no data, so the version it published is right for the data the write began from, and the write's graphs may go on top of it; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
@@ -573,8 +638,13 @@ theorem build_keeps_writes (o : Options) (d : Data) (b : Building) (h : Steps o 
     rw [← this]
     cases he : b.main.entry x <;> simp [newest, he]
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::leave_to_builds` [CONDITIONAL] Write.replay: replayKeeps (it may start a build, ends none, and leaves an index that is still built right); then a build from `Building.new d`, with `d` what the replayed writes left: build_keeps_writes; on no build starting before the replay is over (`Builder::set_replaying`, below), tested by a_build_starts_once_the_replay_is_over; the new generation tested by a_replayed_vector_starts_the_build_of_an_empty_index
+
 /-! ## Not covered -/
 
+-- RUST graph/src/index/falkordb/online_build.rs `Builder::set_replaying` [NOT COVERED] when builds start, outside this model: those of a replay wait in `waiting` and are queued when it ends; tested by a_build_starts_once_the_replay_is_over
+-- RUST graph/src/index/falkordb/online_build.rs `set_replaying` [NOT COVERED] `Builder::set_replaying`, if the module started its builder; Redis's loading events call it; tested by tests/flow/test_rdb_load.py's test_an_aof_is_one_load_and_its_writes_wait_for_the_build
+-- RUST graph/src/index/falkordb/online_build.rs `is_replaying` [NOT COVERED] whether the server loads an AOF, outside the models; tested by tests/flow/test_rdb_load.py's test_an_aof_is_one_load_and_its_writes_wait_for_the_build
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::write_options` [NOT COVERED] a W's links are any at all in the model; its search width is what an insert into W keeps (#4030's L_build)
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::graphs_but_main` [NOT COVERED] the order of the graphs, `Index.searched` in the model; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::own_entries` [NOT COVERED] a sum of entry counts, which no claim reads; tested by a_write_freezes_its_graph_at_50_000_entries

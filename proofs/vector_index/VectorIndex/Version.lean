@@ -121,6 +121,7 @@ structure Later where
   label : String
   query : Version → Nat → Array Float → Except String (List (EntityId × Float))
   write : Version → W → Version × Bool
+  replay : Version → W → Version
   build : Version → Version
   fold : Version → Version
   sealOpen : Version → Version
@@ -141,6 +142,7 @@ def model (l : Later) : Model where
   held v := (v.index.map fun i => heldFrom (fun _ => false) (i.newer ++ [i.main])).getD []
   query := l.query
   write := l.write
+  replay := l.replay
   create := create
   drop := drop
   build := l.build
