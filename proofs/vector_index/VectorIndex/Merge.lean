@@ -287,7 +287,7 @@ def round (fc : Fold.FoldChoice) (count : Index → Nat) (c : Index → Choices)
   merge c (Jobs.sealOpen (Jobs.fold fc count v))
 
 theorem round_less (fc : Fold.FoldChoice) (count : Index → Nat) (c : Index → Choices)
-    (hcount : ∀ i, i.unfolded ≠ [] → 0 < count i) (v : Version) (i : Index) (hi : v.index = some i)
+    (hcount : ∀ i, i.unfolded ≠ [] → i.opened = none → 0 < count i) (v : Version) (i : Index) (hi : v.index = some i)
     (hb : i.building = false) :
     ∃ i', (round fc count c v).index = some i' ∧ i'.building = false ∧
       left i' ≤ left i - 1 := by
@@ -321,10 +321,15 @@ theorem round_less (fc : Fold.FoldChoice) (count : Index → Nat) (c : Index →
       cases i.opened <;> rfl
     simp only [this, hempty, List.length_nil]
     omega
-  · have := hcount i hempty
-    have : 0 < i.unfolded.length := List.length_pos_iff.2 hempty
-    simp only [kept]
-    omega
+  · have : 0 < i.unfolded.length := List.length_pos_iff.2 hempty
+    cases ho : i.opened with
+    | none =>
+      have := hcount i hempty ho
+      simp only [kept, Option.toList_none, List.length_nil]
+      omega
+    | some q =>
+      simp only [kept, Option.toList_some, List.length_cons, List.length_nil]
+      omega
 
 theorem repeat_succ' {α : Type} (f : α → α) (n : Nat) (a : α) :
     Nat.repeat f (n + 1) a = Nat.repeat f n (f a) := by
@@ -333,7 +338,7 @@ theorem repeat_succ' {α : Type} (f : α → α) (n : Nat) (a : α) :
   | succ n ih => simp only [Nat.repeat] at ih ⊢; rw [ih]
 
 theorem rounds_end (fc : Fold.FoldChoice) (count : Index → Nat) (c : Index → Choices)
-    (hcount : ∀ i, i.unfolded ≠ [] → 0 < count i) (n : Nat) (v : Version) (i : Index)
+    (hcount : ∀ i, i.unfolded ≠ [] → i.opened = none → 0 < count i) (n : Nat) (v : Version) (i : Index)
     (hi : v.index = some i) (hb : i.building = false) (hn : left i ≤ n) :
     ∃ i', (Nat.repeat (round fc count c) n v).index = some i' ∧ i'.newer = [] := by
   induction n generalizing v i with
@@ -350,9 +355,10 @@ theorem rounds_end (fc : Fold.FoldChoice) (count : Index → Nat) (c : Index →
     exact ih _ i' h' hb' (by omega)
 
 /-- #4326's claim, whatever links a merge picks, however many graphs a fold takes, as long as it takes one
-    when there is one, and whatever the other Tasks' operations are. -/
+    when there is one and no P is open, and whatever the other Tasks' operations are. A P that is full
+    already is sealed with nothing folded. -/
 theorem mergeKeeps (l : Later) (fc : Fold.FoldChoice) (count : Index → Nat) (c : Index → Choices)
-    (hcount : ∀ i, i.unfolded ≠ [] → 0 < count i) :
+    (hcount : ∀ i, i.unfolded ≠ [] → i.opened = none → 0 < count i) :
     MergeKeeps (modelWithMerge l fc count c) := by
   refine ⟨fun (v : Version) => ?_, fun (v : Version) hv hb => ?_⟩
   · cases hi : v.index with
@@ -396,6 +402,14 @@ theorem mergeKeeps (l : Later) (fc : Fold.FoldChoice) (count : Index → Nat) (c
     show ((Nat.repeat (round fc count c) (left i) v).index.map Index.graphCount).getD _ = 1
     rw [h']
     simp [Index.graphCount, hempty]
+
+/-- The same for the count of the fold job, `nextFold`, whatever the graphs' `size`s are. -/
+theorem mergeKeeps_nextFold (l : Later) (fc : Fold.FoldChoice) (size : Listed → Nat) (c : Index → Choices) :
+    MergeKeeps (modelWithMerge l fc (fun i => Jobs.nextFold (size i.main) i.sealed.isEmpty i.building
+      ((i.opened.map size).getD 0) (i.unfolded.reverse.map size)) c) :=
+  mergeKeeps l fc _ c fun i hu ho => by
+    simp only [ho, Option.map_none, Option.getD_none]
+    exact Jobs.nextFold_pos _ _ _ _ (by simpa using hu)
 
 /-! ## Not covered
 

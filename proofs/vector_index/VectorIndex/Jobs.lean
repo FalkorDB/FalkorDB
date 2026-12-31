@@ -292,6 +292,19 @@ theorem upToFull_bound (main : Nat) (mergerFree : Bool) (sizes : List Nat) (open
         simp only [List.take_succ_cons, List.sum_cons]
         omega
 
+/-- With no open P, a job takes a graph if there is one. -/
+theorem nextFold_pos (main : Nat) (mergerFree building : Bool) (sizes : List Nat) (h : sizes ≠ []) :
+    0 < nextFold main mergerFree building 0 sizes := by
+  obtain ⟨size, rest, rfl⟩ := List.exists_cons_of_ne_nil h
+  have hempty : sealRule 0 main mergerFree building 0 = none := by
+    cases building with
+    | true => exact seal_building 0 main 0 mergerFree
+    | false =>
+      have := mt (seal_iff 0 main 0 mergerFree).1 (fun hs => hs.1 rfl)
+      simpa using this
+  simp only [nextFold, hempty, Option.isSome_none, Bool.false_eq_true, ite_false, upToFull]
+  split <;> omega
+
 /-- Once the index is built, P is not full before the last graph that a job takes, however large the
     build left it. -/
 theorem nextFold_bound (main : Nat) (mergerFree : Bool) (sizes : List Nat) (opened : Nat)
