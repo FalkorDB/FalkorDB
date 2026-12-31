@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import asdict
 from dataclasses import dataclass
 from functools import partial
@@ -56,8 +57,9 @@ SEED = 4311
 STATES = ("built", "loaded", "deleted")
 VECTORS = 1_000_000  # loaded, unless --vectors says fewer
 # GRAPH.DEBUG MVCC_STATS counters a merging index reports. Proposed names (#4030's signatures,
-# pending approval): a merge published a new main; a P was sealed; a write waited (once a write).
-STATS = ("vector_merge_publish", "vector_seal", "vector_write_wait")
+# pending approval): a fold put graphs into P; a P was sealed; a merge published a new main; a
+# write waited (once a write).
+STATS = ("vector_fold", "vector_seal", "vector_merge_publish", "vector_write_wait")
 BAR = "bar"  # a recall finding's gap bar: kept in raw/rows.csv, left out of result.json
 ROUNDS = 2  # each side's whole windows in an A B B A group: the same writes, round by round
 CONTROL_CHUNK = 1 << 24  # bytes the control's scan and gathers work through at a time
@@ -175,18 +177,24 @@ def index_stats(r: redis.Redis, reset: bool = False) -> dict | None:
     return {k: int(counts[k]) for k in STATS} if all(k in counts for k in STATS) else None
 
 
-def merged(r: redis.Redis, timeout_s: float) -> dict | None:
-    """The counters once every sealed P is merged and neither count moved for 2 s: P seals
-    after 1 s with no input, so the index is one graph again (#4030, Constraint 12)."""
+def merged(r: redis.Redis, timeout_s: float, ask: Callable[[], object]) -> dict | None:
+    """The counters once the index is one graph again (#4030, Constraint 12). Only a KNN has a P
+    sealed that took nothing in for 1 s, so `ask` sends one, 1 s after the last fold. Then every
+    sealed P is merged, and no count moved for 2 s."""
     seen, since, deadline = None, time.monotonic(), time.monotonic() + timeout_s
+    asked = False  # since the last fold
     while time.monotonic() < deadline:
         now = index_stats(r)
         if now is None:
             return None
-        pair = (now["vector_seal"], now["vector_merge_publish"])
-        if pair != seen:
-            seen, since = pair, time.monotonic()
-        elif pair[0] == pair[1] and time.monotonic() - since >= 2.0:
+        counts = (now["vector_fold"], now["vector_seal"], now["vector_merge_publish"])
+        if counts != seen:
+            asked = asked and counts[0] == seen[0]
+            seen, since = counts, time.monotonic()
+        elif not asked and time.monotonic() - since >= 1.0:
+            ask()
+            asked, since = True, time.monotonic()
+        elif asked and counts[1] == counts[2] and time.monotonic() - since >= 2.0:
             return now
         time.sleep(0.2)
     raise RuntimeError(f"the index did not merge into one graph in {timeout_s:.0f} s")
@@ -926,7 +934,7 @@ class Side:
             s.query(text)
             ms.append((time.monotonic() - t1) * 1e3)
         self.block(f"own unwind {at}", ms)
-        self.m.setdefault(f"own stats {at}", []).append(merged(s.r, p.settle_timeout_s))
+        self.m.setdefault(f"own stats {at}", []).append(self.merged(s))
         self.settle(s)
 
     def writer(self, s: Server, w: int) -> None:
@@ -1096,16 +1104,24 @@ class Side:
         self.hits[f"{state} k{k}"] = h
         self.m[f"recall {state} k{k}"] = float(h.mean() / truth.K)
 
+    def probe(self, s: Server) -> None:
+        """One KNN."""
+        s.query(knn(self.plan.vectors.queries[0], 1), read_only=True)
+
+    def merged(self, s: Server) -> dict | None:
+        """One graph again, where the index merges: its counters then."""
+        return merged(s.r, self.p.settle_timeout_s, partial(self.probe, s))
+
     def ready(self, s: Server, timeout_s: float = 7200.0) -> None:
         """The index answers: OPERATIONAL in db.indexes(), and a KNN not under construction."""
-        deadline, probe = time.monotonic() + timeout_s, knn(self.plan.vectors.queries[0], 1)
+        deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             status = s.query(
                 f"CALL db.indexes() YIELD label, status WHERE label = '{LABEL}' RETURN status", True
             )
             if status and all(row[0] == "OPERATIONAL" for row in status):
                 try:
-                    s.query(probe, read_only=True)
+                    self.probe(s)
                     return
                 except redis.ResponseError as exc:
                     if "under construction" not in str(exc):
@@ -1116,7 +1132,7 @@ class Side:
     def settle(self, s: Server) -> int:
         """Settled RSS: the server under settle_cpu cores, RSS within 1%, settle_samples 1 s samples in a row."""
         p, window, last = self.p, [], None
-        merged(s.r, p.settle_timeout_s)  # one graph first, where the index merges
+        self.merged(s)  # one graph first, where the index merges
         deadline = time.monotonic() + p.settle_timeout_s
         while time.monotonic() < deadline:
             (cpu, rss), now = sample(s.r), time.monotonic()
