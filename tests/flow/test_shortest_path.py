@@ -177,3 +177,46 @@ class testShortestPath(FlowTestsBase):
             except redis.ResponseError as e:
                 assert "A shortestPath requires bound nodes" in str(e)
 
+    def test08_untyped_lengths_match_a_plain_bfs(self):
+        """Without a type, a search follows the edges of every type, directed
+        or not, and stops following the ones that are deleted"""
+        g = self.db.select_graph("shortest_path_untyped")
+        n = 40
+        g.query(f"UNWIND range(0, {n - 1}) AS i CREATE (:N {{v: i}})")
+        for k, step in enumerate((3, 11, 17)):
+            g.query(
+                f"""MATCH (a:N), (b:N)
+                    WHERE a.v % 3 = {k} AND b.v = (a.v * 7 + {step}) % {n}
+                    CREATE (a)-[:R{k}]->(b)"""
+            )
+
+        def lengths(src, edges):
+            dist = {src: 0}
+            queue = [src]
+            for u in queue:
+                for a, b in edges:
+                    if a == u and b not in dist:
+                        dist[b] = dist[u] + 1
+                        queue.append(b)
+            return dist
+
+        def check():
+            edges = [tuple(r) for r in g.query("MATCH (a:N)-[e]->(b:N) RETURN a.v, b.v").result_set]
+            for pattern, followed in (
+                ("(a)-[*]->(b)", edges),
+                ("(a)-[*]-(b)", edges + [(b, a) for a, b in edges]),
+            ):
+                for src in range(0, n, 3):
+                    dist = lengths(src, followed)
+                    actual = g.query(
+                        f"""MATCH (a:N {{v: {src}}}), (b:N) WHERE b.v <> {src}
+                            WITH b, shortestPath({pattern}) AS p
+                            RETURN b.v, length(p)"""
+                    ).result_set
+                    expected = [[v, dist.get(v)] for v in range(n) if v != src]
+                    assert sorted(actual, key=lambda r: r[0]) == expected
+
+        check()
+        g.query("MATCH (a:N)-[e]->() WHERE a.v % 8 = 0 DELETE e")
+        check()
+        g.delete()

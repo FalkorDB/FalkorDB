@@ -13,12 +13,12 @@ open OpsTraverse.Search OpsTraverse.BidirBfs OpsTraverse.EvalSP OpsTraverse.Neig
 
 /-- The forward and backward neighbour functions `eval_shortest_path` builds
 (`new(g, rel_types, directed)`; `new_reversed` for the backward side when directed, else `new` again). -/
-def fwdN (rt : List String) (directed : Bool) (adj : Row) (allT : List Row) (typed : String → Option (Row × Row)) :
-    Nat → List Nat := neighbors (newNI rt directed adj allT typed)
+def fwdN (rt : List String) (directed : Bool) (adj : Row) (adjT : Row) (typed : String → Option (Row × Row)) :
+    Nat → List Nat := neighbors (newNI rt directed adj adjT typed)
 
-def bwdN (rt : List String) (directed : Bool) (adj : Row) (allT : List Row) (typed : String → Option (Row × Row)) :
+def bwdN (rt : List String) (directed : Bool) (adj : Row) (adjT : Row) (typed : String → Option (Row × Row)) :
     Nat → List Nat :=
-  if directed then neighbors (newRev rt allT typed) else neighbors (newNI rt false adj allT typed)
+  if directed then neighbors (newRev rt adjT typed) else neighbors (newNI rt false adj adjT typed)
 
 /-- `bfs_shortest_path` up to the returned `Value`, as `EvalSP`'s `bfs` parameter. -/
 def bfsSV (nf nb : Nat → List Nat) (fuel : Nat) (s d maxLevel minHops : Nat) : SV :=

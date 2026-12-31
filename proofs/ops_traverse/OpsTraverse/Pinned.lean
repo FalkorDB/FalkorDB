@@ -128,8 +128,8 @@ theorem pathElems_other_end {E : Type} (prev n : Nat) (e : E) (es : List (E × N
 
 /-- An undirected search expands the backward side exactly as the forward side. -/
 theorem bwdN_undirected (rt : List String) (adj : NeighborIter.Row)
-    (allT : List NeighborIter.Row)
+    (adjT : NeighborIter.Row)
     (typed : String → Option (NeighborIter.Row × NeighborIter.Row)) :
-    BspWire.bwdN rt false adj allT typed = BspWire.fwdN rt false adj allT typed := rfl
+    BspWire.bwdN rt false adj adjT typed = BspWire.fwdN rt false adj adjT typed := rfl
 
 end OpsTraverse.Pinned

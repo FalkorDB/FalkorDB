@@ -171,6 +171,7 @@ theorem growStep_small (chunk cap : Nat) (h : nextMul chunk (cap + max (cap / 4)
 
 def resizeNodeMs (g : G V) : G V :=
   { g with adj := g.adj.resize g.nodeCap g.nodeCap
+           adjT := g.adjT.resize g.nodeCap g.nodeCap
            nodeLabels := g.nodeLabels.resize g.nodeCap g.labelMs.length
            labelMs := g.labelMs.map (·.resize g.nodeCap g.nodeCap) }
   -- tensors: `Tensor::resize` keeps the logical triples (dims are not modelled on `Ten`)
@@ -183,7 +184,7 @@ def resize (chunk : Nat) (hc : 0 < chunk) (g : G V) : G V :=
   if g2.relCount > g2.relCap then
       { g2 with relCap := growCap chunk g2.relCap g2.relCount hc } else g2
 
--- RUST graph/src/graph/graph.rs `Graph::resize_node_matrices` [PROVEN] Schema.resize_post (resizeNodeMs)
+-- RUST graph/src/graph/graph.rs `Graph::resize_node_matrices` [PROVEN] Schema.resize_post (resizeNodeMs); AdjInv.AdjT_resizeNodeMs (adjacency and its transpose resized together)
 -- RUST graph/src/graph/graph.rs `Graph::resize` [PROVEN] Schema.resize_post, resize_keeps, resize_keeps_relTypes
 /-- Post-condition of `resize`: every dimension covers what it must hold. -/
 theorem resize_post (chunk : Nat) (hc : 0 < chunk) (g : G V) :

@@ -19,6 +19,7 @@
 //! ├──────────────────────────┬───────────────────────────────────────────┤
 //! │ adjacancy_matrix         │ Boolean matrix: src x dst -> bool        │
 //! │                          │ (union of all relationship types)        │
+//! │ adjacency_matrix_t       │ Its transpose: dst x src -> bool         │
 //! ├──────────────────────────┼───────────────────────────────────────────┤
 //! │ labels_matices[i]        │ Diagonal matrix per label:               │
 //! │                          │ node_id x node_id -> bool                │
@@ -400,6 +401,11 @@ impl From<String> for NodeOpError {
     }
 }
 
+/// The largest batch [`Graph::disconnect_pairs`] clears pair by pair. Building
+/// masks and removing through them costs more than that at 10,000 pairs and
+/// below, and less at 100,000 and above.
+const MAX_PAIRS_DISCONNECTED_ONE_BY_ONE: usize = 10_000;
+
 /// The main graph data structure.
 ///
 /// Stores nodes, relationships, labels, and properties using sparse matrices
@@ -432,6 +438,11 @@ pub struct Graph {
     zero_matrix: VersionedMatrix<bool>,
     /// Combined adjacency matrix (all relationship types)
     adjacancy_matrix: VersionedMatrix<bool>,
+    /// Transpose of `adjacancy_matrix` (dst → src), so an incoming hop without
+    /// a type reads one row instead of transposing the whole graph. Kept in
+    /// step by [`Self::connect_pairs`] and [`Self::disconnect_pairs`]; the RDB
+    /// does not carry it, so a load rebuilds it.
+    adjacency_matrix_t: VersionedMatrix<bool>,
     /// Matrix mapping nodes to their labels
     node_labels_matrix: VersionedMatrix<bool>,
     /// Per-label matrices (label ID → node membership)
@@ -872,6 +883,7 @@ impl Graph {
             relationship_ids: IdSpace::new(),
             zero_matrix: VersionedMatrix::<bool>::new(0, 0),
             adjacancy_matrix: VersionedMatrix::<bool>::new(n, n),
+            adjacency_matrix_t: VersionedMatrix::<bool>::new(n, n),
             node_labels_matrix: VersionedMatrix::<bool>::new(0, 0),
             labels_matices: Vec::new(),
             relationship_matrices: Vec::new(),
@@ -1006,6 +1018,8 @@ impl Graph {
             relationship_ids,
             zero_matrix: VersionedMatrix::<bool>::new(0, 0),
             adjacancy_matrix,
+            // Filled by `rebuild_derived_matrices`.
+            adjacency_matrix_t: VersionedMatrix::<bool>::new(0, 0),
             node_labels_matrix,
             labels_matices,
             relationship_matrices,
@@ -1056,8 +1070,9 @@ impl Graph {
         Ok(bound)
     }
 
-    /// Rebuild derived matrices after RDB load: each tensor's backward (`mt`)
-    /// matrix, the transpose of its forward (`m`). Edge types need no rebuild:
+    /// Rebuild derived matrices after RDB load: the adjacency transpose, and
+    /// each tensor's backward (`mt`) matrix, the transpose of its forward
+    /// (`m`). Edge types need no rebuild:
     /// [`Self::restore`] records them in `edge_endpoints` with the endpoints.
     pub fn rebuild_derived_matrices(&mut self) {
         // Decoded matrices keep the saving server's node_cap, which `grow_cap`
@@ -1078,6 +1093,8 @@ impl Graph {
             .unwrap_or(0);
         self.node_cap = self.node_cap.max(saved);
         self.resize_node_matrices();
+        self.adjacency_matrix_t =
+            VersionedMatrix::from_matrix(self.adjacancy_matrix.extract().transpose());
         for tensor in &mut self.relationship_matrices {
             tensor.rebuild_backward();
         }
@@ -1128,6 +1145,7 @@ impl Graph {
             relationship_ids: self.relationship_ids.new_version(),
             zero_matrix: self.zero_matrix.dup(),
             adjacancy_matrix: self.adjacancy_matrix.dup(),
+            adjacency_matrix_t: self.adjacency_matrix_t.dup(),
             node_labels_matrix: self.node_labels_matrix.dup(),
             labels_matices: self
                 .labels_matices
@@ -2485,9 +2503,8 @@ impl Graph {
     ///   pair leaves it when its last edge of any type goes), so one matrix
     ///   answers for every type.
     /// * Incoming: that matrix is stored by row, and a column question asked of
-    ///   it visits every row. Each type's backward adjacency holds the same
-    ///   pairs by destination, so the incoming side asks those instead —
-    ///   one bulk product per type, each following `nodes`.
+    ///   it visits every row. Its transpose holds the same pairs by
+    ///   destination, so the incoming side asks that instead.
     ///
     /// Both are `Aᵀ·x` over the indicator `x` of `nodes`, which GraphBLAS
     /// computes by pushing just the selected rows.
@@ -2497,6 +2514,7 @@ impl Graph {
         nodes: &RoaringTreemap,
     ) -> Option<u64> {
         let adj = &self.adjacancy_matrix;
+        let adj_t = &self.adjacency_matrix_t;
         if nodes.is_empty() || adj.nvals() == 0 {
             return None;
         }
@@ -2507,30 +2525,18 @@ impl Graph {
             return None;
         }
         let x = Vector::<bool>::from_sorted_indices(n, &ids);
-        let touched = adj.count_in_rows(&x) > 0
-            || self
-                .relationship_matrices
-                .iter()
-                .any(|t| t.count_pairs_into(&x) > 0);
-        if !touched {
+        if adj.count_in_rows(&x) == 0 && adj_t.count_in_rows(&x) == 0 {
             return None;
         }
 
         // Some node in the set has a relationship, and the buffer will be
         // refused: find the lowest, re-seeking one iterator per matrix.
         let mut out = adj.iter(0, 0);
-        let mut inc: Vec<_> = self
-            .relationship_matrices
-            .iter()
-            .map(|t| t.iter(0, 0, true))
-            .collect();
+        let mut inc = adj_t.iter(0, 0);
         ids.into_iter().find(|&id| {
             out.seek(id, id);
-            out.next().is_some()
-                || inc.iter_mut().any(|it| {
-                    it.seek(id, id);
-                    it.next().is_some()
-                })
+            inc.seek(id, id);
+            out.next().is_some() || inc.next().is_some()
         })
     }
 
@@ -2859,9 +2865,43 @@ impl Graph {
             endpoints.set(id, src, dst, type_slot);
         }
 
-        self.adjacancy_matrix
-            .set_all::<false>(srcs.iter().copied().zip(dsts.iter().copied()));
+        self.connect_pairs(srcs, dsts);
         Ok(())
+    }
+
+    /// Record that each `srcs[i] → dsts[i]` pair has a relationship, in the
+    /// adjacency matrix and its transpose.
+    fn connect_pairs(
+        &mut self,
+        srcs: &[u64],
+        dsts: &[u64],
+    ) {
+        let pairs = srcs.iter().copied().zip(dsts.iter().copied());
+        self.adjacency_matrix_t
+            .set_all::<false>(pairs.clone().map(|(src, dst)| (dst, src)));
+        self.adjacancy_matrix.set_all::<false>(pairs);
+    }
+
+    /// Record that each `srcs[i] → dsts[i]` pair lost its last relationship of
+    /// any type, in the adjacency matrix and its transpose. Pairs may repeat.
+    fn disconnect_pairs(
+        &mut self,
+        srcs: &[u64],
+        dsts: &[u64],
+    ) {
+        if srcs.len() <= MAX_PAIRS_DISCONNECTED_ONE_BY_ONE {
+            for (&src, &dst) in srcs.iter().zip(dsts) {
+                self.adjacancy_matrix.remove(src, dst);
+                self.adjacency_matrix_t.remove(dst, src);
+            }
+            return;
+        }
+        let mut mask = Matrix::<bool>::new(self.node_cap, self.node_cap);
+        mask.build(srcs, dsts);
+        self.adjacancy_matrix.remove_mask(&mask);
+        let mut mask_t = Matrix::<bool>::new(self.node_cap, self.node_cap);
+        mask_t.build(dsts, srcs);
+        self.adjacency_matrix_t.remove_mask(&mask_t);
     }
 
     /// Fold oversized delta-plus into the base for all shared matrices at
@@ -2876,6 +2916,7 @@ impl Graph {
             m.fold_latched();
         }
         self.adjacancy_matrix.fold_latched();
+        self.adjacency_matrix_t.fold_latched();
         for t in &mut self.relationship_matrices {
             t.fold_latched();
         }
@@ -2898,6 +2939,8 @@ impl Graph {
         self.zero_matrix.wait_base();
         self.adjacancy_matrix.fold_oversized();
         self.adjacancy_matrix.wait_base();
+        self.adjacency_matrix_t.fold_oversized();
+        self.adjacency_matrix_t.wait_base();
         self.node_labels_matrix.fold_oversized();
         self.node_labels_matrix.wait_base();
         for m in &mut self.labels_matices {
@@ -2916,6 +2959,7 @@ impl Graph {
     pub fn wait_all(&self) {
         self.zero_matrix.wait_all();
         self.adjacancy_matrix.wait_all();
+        self.adjacency_matrix_t.wait_all();
         self.node_labels_matrix.wait_all();
         for m in &self.labels_matices {
             m.wait_all();
@@ -2933,6 +2977,7 @@ impl Graph {
     pub fn is_synced(&self) -> bool {
         self.zero_matrix.is_synced()
             && self.adjacancy_matrix.is_synced()
+            && self.adjacency_matrix_t.is_synced()
             && self.node_labels_matrix.is_synced()
             && self.labels_matices.iter().all(VersionedMatrix::is_synced)
             && self.relationship_matrices.iter().all(Tensor::is_synced)
@@ -3012,6 +3057,13 @@ impl Graph {
     #[must_use]
     pub const fn adjacency_matrix(&self) -> &VersionedMatrix<bool> {
         &self.adjacancy_matrix
+    }
+
+    /// The transpose of [`Self::adjacency_matrix`]: row `n` holds the sources
+    /// of the relationships that point at `n`.
+    #[must_use]
+    pub const fn adjacency_matrix_t(&self) -> &VersionedMatrix<bool> {
+        &self.adjacency_matrix_t
     }
 
     #[must_use]
@@ -3105,26 +3157,18 @@ impl Graph {
             adj_candidates.extend(self.relationship_matrices[type_idx].remove_all(type_rels));
         }
 
-        // Update adjacancy_matrix for pairs that lost all edges.
-        if !adj_candidates.is_empty() {
-            if num_types > 1 {
-                // Multiple types — keep only pairs empty across all tensors.
-                adj_candidates.retain(|&(src, dst)| {
-                    !self
-                        .relationship_matrices
-                        .iter()
-                        .any(|tensor| tensor.get(src, dst).next().is_some())
-                });
-            }
-            if !adj_candidates.is_empty() {
-                let node_cap = self.node_cap;
-                let adj_rows: Vec<u64> = adj_candidates.iter().map(|&(src, _)| src).collect();
-                let adj_cols: Vec<u64> = adj_candidates.iter().map(|&(_, dst)| dst).collect();
-                let mut adj_mask = Matrix::<bool>::new(node_cap, node_cap);
-                adj_mask.build(&adj_rows, &adj_cols);
-                self.adjacancy_matrix.remove_mask(&adj_mask);
-            }
+        // Clear the adjacency of pairs that lost all edges.
+        if num_types > 1 {
+            // Multiple types — keep only pairs empty across all tensors.
+            adj_candidates.retain(|&(src, dst)| {
+                !self
+                    .relationship_matrices
+                    .iter()
+                    .any(|tensor| tensor.get(src, dst).next().is_some())
+            });
         }
+        let (adj_rows, adj_cols): (Vec<u64>, Vec<u64>) = adj_candidates.into_iter().unzip();
+        self.disconnect_pairs(&adj_rows, &adj_cols);
 
         Ok(endpoints)
     }
@@ -3280,15 +3324,10 @@ impl Graph {
             .release(&freed, &freed)
             .map_err(|e| e.to_string())?;
 
-        // Clear adjacency for every pair that lost its last edge, in one bulk
-        // `build` rather than a `setElement` per pair — matching what
-        // `delete_relationships` does. Both halves feed the same coordinate
-        // lists so a mass `DETACH DELETE` crosses the FFI boundary once, and
-        // `GxB_Matrix_build_Scalar` yields an iso mask (one shared value, not
-        // a byte per entry) that repeated `set` calls would not. It also
-        // collapses duplicate coordinates itself, so the cross-type repeats in
-        // `dead_adj_pairs` need no separate dedup pass — sorting them here
-        // would only re-do work the build has to do anyway.
+        // Clear adjacency for every pair that lost its last edge. Both halves
+        // feed the same coordinate lists, so a mass `DETACH DELETE` takes the
+        // bulk path of `disconnect_pairs`. That accepts repeated pairs, so the
+        // cross-type repeats in `dead_adj_pairs` need no separate dedup pass.
         let mut adj_rows: Vec<u64> =
             Vec::with_capacity(dead_adj_pairs.len() + check_adj_pairs.len());
         let mut adj_cols: Vec<u64> = Vec::with_capacity(adj_rows.capacity());
@@ -3306,11 +3345,7 @@ impl Graph {
                 adj_cols.push(dst);
             }
         }
-        if !adj_rows.is_empty() {
-            let mut adj_mask = Matrix::<bool>::new(self.node_cap, self.node_cap);
-            adj_mask.build(&adj_rows, &adj_cols);
-            self.adjacancy_matrix.remove_mask(&adj_mask);
-        }
+        self.disconnect_pairs(&adj_rows, &adj_cols);
 
         Ok(all_implicit)
     }
@@ -3566,6 +3601,7 @@ impl Graph {
 
     fn resize_node_matrices(&mut self) {
         self.adjacancy_matrix.resize(self.node_cap, self.node_cap);
+        self.adjacency_matrix_t.resize(self.node_cap, self.node_cap);
         self.node_labels_matrix
             .resize(self.node_cap, self.labels_matices.len() as u64);
         for label_matrix in &mut self.labels_matices {
@@ -5159,10 +5195,11 @@ impl Graph {
         }
 
         // --- relation matrices ---
-        // Per-type tensors plus the combined adjacency matrix and the zero
-        // matrix, matching what C's `Graph_memoryUsage` folds in here.
-        let mut relation_matrices_sz: usize =
-            self.adjacancy_matrix.memory_usage() + self.zero_matrix.memory_usage();
+        // Per-type tensors plus the combined adjacency matrix, its transpose
+        // and the zero matrix, matching what C's `Graph_memoryUsage` folds in here.
+        let mut relation_matrices_sz: usize = self.adjacancy_matrix.memory_usage()
+            + self.adjacency_matrix_t.memory_usage()
+            + self.zero_matrix.memory_usage();
         for rm in &self.relationship_matrices {
             relation_matrices_sz += rm.memory_usage();
         }
@@ -6087,6 +6124,116 @@ mod adjacency_cascade_tests {
                 "{name}: a traversal would still see a phantom edge"
             );
         }
+    }
+
+    /// The maintained transpose holds exactly the adjacency entries, swapped.
+    fn assert_transpose_in_step(
+        g: &Graph,
+        step: &str,
+    ) {
+        let mut expected: Vec<(u64, u64)> = g
+            .adjacency_matrix()
+            .iter(0, u64::MAX)
+            .map(|(src, dst)| (dst, src))
+            .collect();
+        expected.sort_unstable();
+        let actual: Vec<(u64, u64)> = g.adjacency_matrix_t().iter(0, u64::MAX).collect();
+        assert_eq!(actual, expected, "{step}");
+        assert_eq!(
+            g.adjacency_matrix_t().nrows(),
+            g.adjacency_matrix().ncols(),
+            "{step}"
+        );
+    }
+
+    /// Every write path moves the adjacency matrix and its transpose together.
+    #[test]
+    fn adjacency_transpose_follows_every_write() {
+        // Parallel edges, a pair shared by two types, a self-loop, both
+        // directions of one pair.
+        let mut g = build(
+            "adj_transpose",
+            6,
+            &[
+                (0, 1, "R"),
+                (0, 1, "R"),
+                (0, 1, "S"),
+                (1, 0, "R"),
+                (2, 2, "R"),
+                (5, 3, "S"),
+                (4, 3, "R"),
+            ],
+        );
+        assert_transpose_in_step(&g, "create");
+        assert_eq!(
+            g.adjacency_matrix_t().iter(3, 3).collect::<Vec<_>>(),
+            vec![(3, 4), (3, 5)],
+            "the sources of node 3"
+        );
+
+        g.fold_oversized_deltas();
+        let mut g = g.new_version();
+        assert_transpose_in_step(&g, "new version");
+
+        // Edge 0 shares its pair with edges 1 and 2, so the pair stays; edge 3
+        // is the only one of its pair.
+        let mut docs = IndexDocs::default();
+        g.open_id_batches().expect("a consistent space");
+        g.delete_relationships(&[0u64, 3].into_iter().collect(), &mut docs)
+            .unwrap();
+        assert_transpose_in_step(&g, "delete relationships");
+        assert_eq!(
+            g.adjacency_matrix_t().iter(0, 1).collect::<Vec<_>>(),
+            vec![(1, 0)]
+        );
+
+        delete_nodes_cascade(&mut g, &[2, 4]);
+        assert_transpose_in_step(&g, "delete nodes");
+
+        // Past the initial capacity of 16, so every matrix is resized.
+        let mut g = g.new_version();
+        g.open_id_batches().expect("a consistent space");
+        let ids: RoaringTreemap = g
+            .node_id_space()
+            .reserve(100_000, &RoaringTreemap::new())
+            .unwrap()
+            .into_iter()
+            .collect();
+        let last = ids.max().unwrap();
+        g.create_nodes(&ids).unwrap();
+        let rel_id = g
+            .relationship_id_space()
+            .reserve(1, &RoaringTreemap::new())
+            .unwrap()[0];
+        g.create_relationships_bulk(&ArcStr::from("R"), &[last], &[0], &[rel_id])
+            .unwrap();
+        assert_transpose_in_step(&g, "grow");
+        g.flush_for_bulk();
+        assert_transpose_in_step(&g, "bulk flush");
+
+        // Enough pairs to be cleared through a mask.
+        let count = MAX_PAIRS_DISCONNECTED_ONE_BY_ONE + 1;
+        let before = g.adjacency_matrix().nvals();
+        g.open_id_batches().expect("a consistent space");
+        let rel_ids = g
+            .relationship_id_space()
+            .reserve(count, &RoaringTreemap::new())
+            .unwrap();
+        let srcs: Vec<u64> = ids.iter().take(count).collect();
+        let dsts: Vec<u64> = ids.iter().skip(1).take(count).collect();
+        g.create_relationships_bulk(&ArcStr::from("R"), &srcs, &dsts, &rel_ids)
+            .unwrap();
+        assert_transpose_in_step(&g, "bulk create");
+        assert_eq!(g.adjacency_matrix().nvals(), before + count as u64);
+        g.delete_relationships(&rel_ids.into_iter().collect(), &mut docs)
+            .unwrap();
+        assert_transpose_in_step(&g, "bulk delete");
+        assert_eq!(g.adjacency_matrix().nvals(), before);
+
+        // What a load does: the RDB does not carry the transpose.
+        g.adjacency_matrix_t = VersionedMatrix::<bool>::new(0, 0);
+        g.rebuild_derived_matrices();
+        assert_transpose_in_step(&g, "load");
     }
 
     /// The converse: clearing must not overreach. An edge between surviving

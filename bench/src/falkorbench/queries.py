@@ -435,6 +435,9 @@ QUERIES = [
     Q("UNION ALL",           False, "MATCH (p:Person {id: 1}) RETURN p.id AS x UNION ALL MATCH (p:Person {id: 1}) RETURN p.id AS x", cg=True),
     Q("undirected",          False, "MATCH (a:Person {id: 5})-[:KNOWS]-(b) RETURN count(b)", cg=True),
     Q("multi-type",          False, "MATCH (a:Person {id: 5})-[r:KNOWS|MISSING]->(b) RETURN count(r)"),
+    # Reads one row of the adjacency transpose. Building that transpose per
+    # query instead made this lookup cost time in proportion to the graph.
+    Q("incoming, no type",   False, "MATCH (a:Person {id: 5})<-[r]-(b) RETURN count(r)"),
     Q("entity extras",       False, "MATCH (a:Person {id: 3})-[r:KNOWS]->(b) RETURN startNode(r).id, endNode(r).id, exists(a.name), hasLabels(a, ['Person']), typeOf(a.id), indegree(a), outdegree(a)"),
     Q("expand into WITH",    False, "MATCH (a:Person {id: 0}), (b:Person {id: 1}) WITH a, b MATCH (a)-[r:KNOWS]->(b) RETURN count(r)"),
     Q("self-loop match",     False, "MATCH (a:Person {id: 0})-[:KNOWS]->(a) RETURN count(a)"),

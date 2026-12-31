@@ -15,7 +15,6 @@ import VersionedMatrix.DeltaBook
 | `print`      | :806 (the sequence of layers printed) |
 | `clearDeltas`| :958 |
 | `fromMatrix` | :1074 |
-| `transpose`  | :1314 |
 | `clone`      | :669 |
 | `encode`/`decode` | :1327 / :1338 over a token stream of matrices |
 -/
@@ -138,18 +137,6 @@ theorem fromMatrix_spec (m : Mat Unit) (p : Pair) :
     RowsOk (fromMatrix m).dp ∧ RowsOk (fromMatrix m).dm := by
   refine ⟨?_, rfl, rfl, ofLayer_rowsOk _, ofLayer_rowsOk _⟩
   simp [effK, fromMatrix, ofLayer, keys, empty, VMMat.wait]
-
--- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::transpose` [PROVEN] VMOps.transpose: transpose_eff, transpose_bookkeeping
-/-- `transpose` (:1314). -/
-def transpose (v : BVM) : BVM := ⟨transposeM v.m, transposed v.dp, transposed v.dm, v.nf⟩
-theorem transpose_eff (v : BVM) (i j : Nat) : effK (transpose v) (i, j) ↔ effK v (j, i) := by
-  have hm : (i, j) ∈ keys (transposeM v.m) ↔ (j, i) ∈ keys v.m := by
-    simpa [transposed, relayer] using transposed_keys ⟨v.m, 0, 0, false, .empty⟩ i j
-  simp only [effK, transpose, transposed_keys, hm]
-theorem transpose_bookkeeping (v : BVM) :
-    (transpose v).nf = v.nf ∧ (transpose v).dp.count = v.dp.count ∧ (transpose v).dm.fold = v.dm.fold ∧
-    RowsOk (transpose v).dp ∧ RowsOk (transpose v).dm :=
-  ⟨rfl, rfl, rfl, sound_unknown _, sound_unknown _⟩
 
 -- RUST graph/src/graph/graphblas/versioned_matrix.rs `<VersionedMatrix<T> as Clone>::clone` [PROVEN] VMOps.clone: clone_eq
 /-- `Clone` (:669): shares the handles; observationally the same value
