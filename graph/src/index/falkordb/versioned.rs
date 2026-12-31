@@ -127,6 +127,11 @@ pub(crate) struct IndexEntry<K: VersionedIndex> {
     /// of the published copy means no other batch committed on the index since the batch's
     /// version was made.
     indexer_commits: u64,
+    /// Background jobs published on this index, other than its build's batches: a vector index's
+    /// folds, seals and merges. They change no entity and leave what the batches build alone, so
+    /// they are counted apart: a writer they overtook rebases ([`Graph::overtaken`]), and a batch
+    /// they overtook is caught up on, not discarded ([`Self::discarded_against`]).
+    job_commits: u64,
 }
 
 /// One indexer batch of index `name`: the work it read, and where the index's next batch resumes
@@ -199,11 +204,11 @@ impl From<WriteError> for BatchError {
 pub(crate) enum IndexerCommit {
     /// Nothing committed since: the batch's version was published as it is.
     Same,
-    /// Only other indexes' batches committed since: the batch's index was put into a new build
+    /// Only other indexes' batches and jobs committed since: the batch's index was put into a new build
     /// version of the published one, which was published.
     Swap,
-    /// Writers committed since, and no other batch on the batch's index: the index as the batch
-    /// left it, caught up on what the writers changed in it, was put into a new build version of
+    /// Writers, or jobs of the batch's index, committed since, and no other batch on it: the index as
+    /// the batch left it, caught up on what they changed in it, was put into a new build version of
     /// the published one, which was published.
     CatchUp(CatchUp),
     /// The batch's own work was discarded and nothing was published, for the reason given. The
@@ -279,9 +284,14 @@ pub(crate) trait VersionedIndex: Clone + Sized {
     /// What one indexer batch read, ready to add.
     type Batch;
     /// How an index of this kind is found in a version's [`FalkorDbIndex`].
-    type Name;
+    type Name: Clone + fmt::Debug;
     /// Buffers [`writer_record`](Self::writer_record) reuses from one index to the next.
     type Scratch: Default;
+
+    /// What a warning about index `name` calls it.
+    fn describe(name: &Self::Name) -> String {
+        format!("native index {name:?}")
+    }
 
     /// Index `name` in `index`, if it exists.
     fn entry<'a>(
@@ -315,8 +325,11 @@ pub(crate) trait VersionedIndex: Clone + Sized {
     /// Writer side, as it escalates: this is `published`'s copy of index `name`, which batches moved
     /// on after the writer's fork was made. Re-apply `written`, the entities the fork changed in
     /// it: their tuples as `published` has them come out, and as `fork` has them go in, while
-    /// `state` is `Building` only for an entity `fork` places below the cursor. A vector index holds
-    /// the fork's changes in graphs of their own, and takes those from `fork` instead.
+    /// `state` is `Building` only for an entity `fork` places below the cursor.
+    ///
+    /// If the index was `Ready` in the fork already, only a background job can have moved it on, and
+    /// `written` is empty: a kind with jobs takes the fork's changes from `fork`. A vector index does
+    /// so always, as it holds them in graphs of their own.
     fn writer_rebase(
         &mut self,
         state: &BuildState<Self::Cursor>,
@@ -381,13 +394,13 @@ impl<K: VersionedIndex> IndexEntry<K> {
             state,
             generation,
             indexer_commits: 0,
+            job_commits: 0,
         }
     }
 
-    /// Counts a job on a built index: a fold or a merge (#4325, #4326).
-    #[cfg(all(test, feature = "vector-index"))]
+    /// Counts a background job other than a batch, as it is published.
     pub(crate) const fn count_job(&mut self) {
-        self.indexer_commits += 1;
+        self.job_commits += 1;
     }
 
     /// Whether some entities are not indexed yet.
@@ -550,10 +563,10 @@ impl Graph {
     /// ([`Self::new_build_version`]), fits `published`, the current one:
     /// - its index was dropped or created again since, or another batch committed on it:
     ///   [`IndexerCommit::Discarded`];
-    /// - otherwise, a writer committed: [`IndexerCommit::CatchUp`], unless the catch-up would do
-    ///   more than the batch's limit ([`Discarded::CatchUpTooLarge`]);
+    /// - otherwise, a writer committed, or a fold of its index: [`IndexerCommit::CatchUp`], unless
+    ///   the catch-up would do more than the batch's limit ([`Discarded::CatchUpTooLarge`]);
     /// - otherwise, nothing committed since: [`IndexerCommit::Same`];
-    /// - otherwise only other indexes' batches did: [`IndexerCommit::Swap`].
+    /// - otherwise only other indexes' batches and jobs did: [`IndexerCommit::Swap`].
     pub(crate) fn indexer_fit(
         &self,
         published: &Self,
@@ -571,7 +584,7 @@ impl Graph {
                     CatchUp::Insert => (CatchUp::Insert, tuples as u64 + written.min(batch.read)),
                 }
             }),
-            // It takes the writers' graphs as they are, however many entities they hold.
+            // It takes the writers' graphs, and P, as they are, however many entities they hold.
             Prepared::Vector(batch) => self.batch_fit(published, batch, |_| (CatchUp::Refresh, 0)),
         }
     }
@@ -591,7 +604,9 @@ impl Graph {
         if let Some(why) = ours.discarded_against(theirs) {
             return IndexerCommit::Discarded(why);
         }
-        if published.version != self.version {
+        if published.version != self.version
+            || theirs.is_some_and(|theirs| theirs.job_commits != ours.job_commits)
+        {
             let written = theirs.map_or(0, |theirs| match &theirs.state {
                 BuildState::Building { written, .. } => written.since_last_indexer_step.len(),
                 BuildState::Ready => 0,
@@ -602,8 +617,8 @@ impl Graph {
             }
             return IndexerCommit::CatchUp(how);
         }
-        // No writer committed, so only batches can have changed an index since, and none did if
-        // none was published.
+        // No writer and no job of this index committed, so only batches and other indexes' jobs can
+        // have changed an index since, and none did if none was published.
         if published
             .falkordb_index
             .batch_published_since(&self.falkordb_index)
@@ -615,7 +630,7 @@ impl Graph {
     }
 
     /// A new build version of `published` with `batch`'s index as this version has it, in place
-    /// of its own: for a batch that only other indexes' batches committed after
+    /// of its own: for a batch that only other indexes' batches and jobs committed after
     /// ([`IndexerCommit::Swap`]).
     pub(crate) fn with_batch_index(
         &self,
@@ -630,7 +645,8 @@ impl Graph {
         version
     }
 
-    /// Used when writers committed after this version was made ([`IndexerCommit::CatchUp`]).
+    /// Used when writers committed, or a fold of `batch`'s index did, after this version was made
+    /// ([`IndexerCommit::CatchUp`]).
     /// Returns a new build version of `published` in which `batch`'s index is caught up with what
     /// those writers changed, the way `how` says:
     /// - [`CatchUp::Refresh`]: this version's copy, with the changed entities refreshed
@@ -718,6 +734,7 @@ impl Graph {
             BuildState::Ready => &none,
         };
         let mut caught = ours.clone();
+        caught.job_commits = theirs.job_commits;
         caught
             .index
             .indexer_catch_up(&caught.state, name, written, batch_version, published);
@@ -727,11 +744,11 @@ impl Graph {
     }
 
     /// For a writer's fork that no other writer's commit made stale, as it escalates: rebase it onto
-    /// the indexer batches committed since it was made. Each index here that a batch moved on in
+    /// the indexer batches and jobs committed since it was made. Each index here that one moved on in
     /// `published` becomes `published`'s copy, with what the fork changed in it put back
-    /// ([`VersionedIndex::writer_rebase`]). An index no batch moved on keeps the fork's copy, and so
-    /// does one the fork created, or dropped and created again. Batches change no data, so what the
-    /// writer read still holds.
+    /// ([`VersionedIndex::writer_rebase`]). An index none moved on keeps the fork's copy, and so does
+    /// one the fork created, or dropped and created again. Neither changes data, so what the writer
+    /// read still holds.
     pub(crate) fn rebase_onto_indexer_batches(
         &mut self,
         published: &Self,
@@ -752,8 +769,8 @@ impl Graph {
     }
 
     /// Whether [`Self::rebase_onto_indexer_batches`] has anything to do: whether an indexer batch
-    /// moved on, in `published`, an index of this version. Every escalating write asks, so it
-    /// looks no index up unless a batch was published since this version was made.
+    /// or a job moved on, in `published`, an index of this version. Every escalating write asks, so
+    /// it looks no index up unless one was published since this version was made.
     pub(crate) fn overtaken_by_indexer_batches(
         &self,
         published: &Self,
@@ -770,8 +787,9 @@ impl Graph {
                     .any(|name| self.overtaken::<VectorIndexVersion>(published, name)))
     }
 
-    /// Whether an indexer batch moved on, in `published`, index `name`: the same index (the same
-    /// generation), with more batches committed on it. No batch moves on a column that is `Ready`.
+    /// Whether an indexer batch or a job moved on, in `published`, index `name`: the same index (the
+    /// same generation), with more batches or jobs committed on it. Neither moves on a column that is
+    /// `Ready`.
     fn overtaken<K: VersionedIndex>(
         &self,
         published: &Self,
@@ -782,8 +800,8 @@ impl Graph {
             K::entry(&published.falkordb_index, name),
         ) {
             (Some(ours), Some(theirs)) => {
-                theirs.generation == ours.generation
-                    && theirs.indexer_commits != ours.indexer_commits
+                let moves = |entry: &IndexEntry<K>| (entry.indexer_commits, entry.job_commits);
+                theirs.generation == ours.generation && moves(theirs) != moves(ours)
             }
             _ => false,
         }

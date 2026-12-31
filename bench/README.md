@@ -768,13 +768,14 @@ phases 1 and 3 on each side in turn: the load, recall, one round of deletes.
 
 Settled: the index is one graph again, then five 1 s samples in a row of `INFO`'s CPU under
 0.02 cores and `used_memory_rss` within 1%. Both engines report these on any host. One graph
-again is read from `GRAPH.DEBUG MVCC_STATS`: `vector_seal` equal to `vector_merge_publish`, neither
-changed for 2 s (a P seals after 1 s with no input). The same counters, reset at the start of
-each window, check that the paced writes never waited (`vector_write_wait`) and that the
-one-writer window held 3 merges or more. The names are #4030's. RediSearch counts none of
-them, so on v6.4.0 and today's main these rows read "not reported" and settling is the
-CPU and RSS rule alone. KNN, writes and SETs are timed at the client, so a write's wait is
-included. Latencies at k 10 and 100, from the recall passes, are kept in `raw/measures.json`.
+again is read from `GRAPH.DEBUG MVCC_STATS`: a KNN sent at least 1 s after `vector_fold` last
+changed (only a KNN has a P sealed that took nothing in for 1 s), then `vector_seal` equal to
+`vector_merge_publish`, and none of the three changed for 2 s. The same counters, reset at the start
+of each window, check that the paced writes never waited (`vector_write_wait`) and that the
+one-writer window held 3 merges or more. The names are #4030's. RediSearch counts none of them, so
+on v6.4.0 and today's main these rows read "not reported" and settling is the CPU and RSS rule
+alone. KNN, writes and SETs are timed at the client, so a write's wait is included. Latencies at k
+10 and 100, from the recall passes, are kept in `raw/measures.json`.
 
 **Method** (`vector-sift-l2`). A machine can run slower for part of a run: in run 50304386937
 one image's half of a one-after-the-other run built and loaded 11% slower than the other's, with

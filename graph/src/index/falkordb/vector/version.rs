@@ -3,6 +3,7 @@
 
 use std::iter::once;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use arcstr::ArcStr;
 use roaring::RoaringTreemap;
@@ -10,6 +11,8 @@ use thiserror::Error;
 
 use super::build::VectorBatch;
 use super::error::{SearchError, WriteError};
+use super::fold::SealInputs;
+use super::folder::FoldSchedule;
 use super::insert::GraphWriter;
 use super::linker::WriteOptions;
 use super::rounds::{VECTOR_READ_BATCH, main_l_build};
@@ -19,10 +22,13 @@ use crate::entity_type::EntityType;
 use crate::graph::attribute_store::AttributeStore;
 use crate::graph::graph::Graph;
 use crate::index::falkordb::falkordb_index::{BuildCursor, FalkorDbIndex, IndexKey};
+use crate::index::falkordb::jobs::JobError;
 use crate::index::falkordb::online_build::Workers;
 use crate::index::falkordb::pending_writes::ChangedVectors;
 use crate::index::falkordb::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 use crate::index::vector_index_options::VectorIndexOptions;
+#[cfg(feature = "vector-index")]
+use crate::mvcc_stats::{self, Event};
 use crate::vector_kernels::Metric;
 
 const DEFAULT_M: usize = 16;
@@ -98,6 +104,16 @@ struct OpenWrite {
     entries: u64,
 }
 
+/// Which vector index: its entity kind, label or relationship type, and attribute.
+pub type VectorName = (EntityType, IndexKey);
+
+/// The schedule of each job of one vector index, which decides when it runs. Jobs of two kinds may run
+/// at the same time, so each has its own.
+#[derive(Default)]
+pub struct VectorSchedules {
+    pub fold: FoldSchedule,
+}
+
 /// One vector index in one version. A clone shares every graph.
 ///
 /// An id can have an entry in several graphs, and its newest entry says whether the index holds
@@ -108,8 +124,11 @@ pub struct VectorIndexVersion {
     pub main: Arc<VectorSearchGraph>,
     /// Full graphs that wait for their merge into `main`, oldest first.
     sealed: Arc<[Arc<VectorSearchGraph>]>,
-    /// The graph that `unfolded` is folded into.
+    /// P, the graph that `unfolded` is folded into.
     open: Option<Arc<VectorSearchGraph>>,
+    /// When `open` last took a graph in. `None` if it took one during the build: it is sealed as soon
+    /// as that ends.
+    last_input: Option<Instant>,
     /// The graphs that commits added since the last fold, oldest first.
     unfolded: Arc<[Arc<VectorSearchGraph>]>,
     /// The open W of the write that this version belongs to, once it has an entry. A published
@@ -117,6 +136,39 @@ pub struct VectorIndexVersion {
     open_write: Option<Box<OpenWrite>>,
     /// How many of `unfolded`'s last graphs that write froze. In a published version, 0.
     own_frozen: usize,
+    /// When the index's jobs run. Every version has the same, until the index is dropped.
+    pub schedules: Arc<VectorSchedules>,
+}
+
+/// How long P has been idle, if it last took a graph in at `last_input`. For ever if that was during
+/// the build, as it is sealed as soon as that ends.
+fn idle_since(last_input: Option<Instant>) -> Duration {
+    last_input.map_or(Duration::MAX, |at| at.elapsed())
+}
+
+/// A fold that is not published yet, or a seal alone: P as it will be, and what it was made of.
+pub struct Fold {
+    /// The P it read, if there was one.
+    read: Option<Arc<VectorSearchGraph>>,
+    /// The graphs it folded, the oldest unfolded ones. None for a seal alone.
+    folded: Vec<Arc<VectorSearchGraph>>,
+    open: Arc<VectorSearchGraph>,
+    last_input: Option<Instant>,
+    /// Whether P is sealed as the fold is published.
+    pub seal: bool,
+}
+
+impl Fold {
+    /// Counts it, once it is published.
+    #[cfg(feature = "vector-index")]
+    pub fn count_in_stats(&self) {
+        if !self.folded.is_empty() {
+            mvcc_stats::record(Event::VectorFold);
+        }
+        if self.seal {
+            mvcc_stats::record(Event::VectorSeal);
+        }
+    }
 }
 
 impl VectorIndexVersion {
@@ -128,10 +180,27 @@ impl VectorIndexVersion {
             main: Arc::new(VectorSearchGraph::new(m as u64)),
             sealed: Arc::default(),
             open: None,
+            last_input: None,
             unfolded: Arc::default(),
             open_write: None,
             own_frozen: 0,
+            schedules: Arc::default(),
         }
+    }
+
+    /// Where the vectors of index `name` are in `version`: its nodes' or relationships' attributes, and
+    /// the id of the attribute that holds them. `None` if the graph does not know the attribute's name,
+    /// as then no entity has a vector.
+    pub fn vector_source<'version>(
+        version: &'version Graph,
+        (entity, (_, attribute)): &VectorName,
+    ) -> Option<(&'version AttributeStore, u16)> {
+        let attributes = match entity {
+            EntityType::Node => version.node_attrs(),
+            EntityType::Relationship => version.relationship_attrs(),
+        };
+        let attribute = version.get_global_attribute_id(attribute)?;
+        Some((attributes, attribute as u16))
     }
 
     pub const fn options(&self) -> ResolvedVectorOptions {
@@ -369,26 +438,151 @@ impl VectorIndexVersion {
         Ok(search(&graphs, attributes, options, query, k)?)
     }
 
-    /// As the folder will publish it (#4325): the `count` oldest unfolded graphs go into the open P,
-    /// and then P is sealed if `seal`. `attributes` are this version's.
-    #[cfg(all(test, feature = "vector-index"))]
-    pub fn fold_oldest(
-        &mut self,
+    /// Whether commits added graphs that no fold has taken yet.
+    pub fn has_unfolded(&self) -> bool {
+        !self.unfolded.is_empty()
+    }
+
+    /// What the seal rule reads, for a P of `open` entries that took a graph in `idle` ago. The merger
+    /// is free if no sealed P waits, as the one a merge reads stays in `sealed` until it is published.
+    fn seal_inputs(
+        &self,
+        open: u64,
+        is_building: bool,
+        idle: Duration,
+    ) -> SealInputs {
+        SealInputs {
+            open,
+            main: self.main.entry_count(),
+            merger_free: self.sealed.is_empty(),
+            building: is_building,
+            idle,
+        }
+    }
+
+    /// What the folder does next: the fold of as many graphs as P has room for, the seal of P, or both.
+    /// `None` if there is nothing to do.
+    ///
+    /// # Errors
+    /// As [`Self::fold`].
+    pub fn next_fold(
+        &self,
+        is_building: bool,
         attributes: &AttributeStore,
         attribute: u16,
+    ) -> Result<Option<Fold>, WriteError> {
+        let count = self.graphs_to_fold(is_building);
+        let fold = self.fold(count, is_building, attributes, attribute)?;
+        Ok(fold.filter(|fold| fold.seal || !fold.folded.is_empty()))
+    }
+
+    /// How many of the oldest unfolded graphs the next fold takes: up to and including the first that
+    /// makes P large enough to seal, as if no two of the graphs had an entry for one id. None if P is so
+    /// already, as a build can leave it. While the index `is_building`, all of them.
+    fn graphs_to_fold(
+        &self,
+        is_building: bool,
+    ) -> usize {
+        let mut open = self.open.as_ref().map_or(0, |open| open.entry_count());
+        let is_full = |open| {
+            let inputs = self.seal_inputs(open, is_building, Duration::ZERO);
+            inputs.seal().is_some()
+        };
+        if is_full(open) {
+            return 0;
+        }
+        let last = self.unfolded.iter().position(|graph| {
+            open += graph.entry_count();
+            is_full(open)
+        });
+        last.map_or(self.unfolded.len(), |last| last + 1)
+    }
+
+    /// Folds the `count` oldest unfolded graphs into P, to be sealed if the seal rule then says so. With
+    /// a `count` of 0 it is P as it is, and `None` if there is none. `attributes` are this version's, and
+    /// `attribute` the id of the one that holds the vectors.
+    ///
+    /// A graph folded into no P is that P: a W is written as a fold writes P.
+    ///
+    /// # Errors
+    /// As [`VectorSearchGraph::fold`].
+    pub fn fold(
+        &self,
         count: usize,
-        seal: bool,
-    ) -> Result<(), WriteError> {
-        let options = self.main_write_options(attribute);
+        is_building: bool,
+        attributes: &AttributeStore,
+        attribute: u16,
+    ) -> Result<Option<Fold>, WriteError> {
         let (folded, newer) = self.unfolded.split_at(count.min(self.unfolded.len()));
-        let graph = self.open.take().map(Arc::unwrap_or_clone);
-        let graph = graph.unwrap_or_else(|| VectorSearchGraph::new(options.m as u64));
-        let open = Arc::new(graph.fold(folded, newer, attributes, options)?);
+        let options = self.write_options(attribute);
+        let open = match (&self.open, folded) {
+            (None, []) => return Ok(None),
+            (Some(graph), []) | (None, [graph]) => Arc::clone(graph),
+            (open, _) => {
+                let open = open.as_deref().cloned();
+                let open = open.unwrap_or_else(|| VectorSearchGraph::new(options.m as u64));
+                let mut open = open.fold(folded, newer, attributes, options)?;
+                open.shrink_to_fit();
+                Arc::new(open)
+            }
+        };
+        let of_the_build = is_building || (self.open.is_some() && self.last_input.is_none());
+        let last_input = match folded {
+            [] => self.last_input,
+            _ if of_the_build => None,
+            _ => Some(Instant::now()),
+        };
+        let inputs = self.seal_inputs(open.entry_count(), is_building, idle_since(last_input));
+        Ok(Some(Fold {
+            read: self.open.clone(),
+            folded: folded.to_vec(),
+            open,
+            last_input,
+            seal: inputs.seal().is_some(),
+        }))
+    }
+
+    /// Whether the seal rule ([`SealInputs::seal`], which holds P's idle second) says to seal P as it is,
+    /// in an index that is built. Not while a graph is unfolded: P takes it in first, and the commit that
+    /// added it has requested that fold.
+    #[cfg(feature = "vector-index")]
+    pub fn is_seal_due(&self) -> bool {
+        let open = self.open.as_ref().filter(|_| !self.has_unfolded());
+        open.is_some_and(|open| {
+            let inputs = self.seal_inputs(open.entry_count(), false, idle_since(self.last_input));
+            inputs.seal().is_some()
+        })
+    }
+
+    /// Puts `fold`, made of an earlier version, in the place of what it read, and seals P if it says so.
+    ///
+    /// # Errors
+    /// [`JobError::Overtaken`] if this version's P is not the one it read, or its oldest unfolded graphs
+    /// are not those it folded. Nothing is changed.
+    pub fn take_fold(
+        &mut self,
+        fold: &Fold,
+    ) -> Result<(), JobError> {
+        let same = |a: &Arc<_>, b: &Arc<_>| Arc::ptr_eq(a, b);
+        let same_open = match (&self.open, &fold.read) {
+            (Some(open), Some(read)) => same(open, read),
+            (open, read) => open.is_none() && read.is_none(),
+        };
+        let (Some((folded, newer)), true) =
+            (self.unfolded.split_at_checked(fold.folded.len()), same_open)
+        else {
+            return Err(JobError::Overtaken);
+        };
+        if !folded.iter().zip(&fold.folded).all(|(a, b)| same(a, b)) {
+            return Err(JobError::Overtaken);
+        }
         self.unfolded = newer.into();
-        if seal {
+        let open = Arc::clone(&fold.open);
+        if fold.seal {
             self.sealed = self.sealed.iter().cloned().chain(once(open)).collect();
+            (self.open, self.last_input) = (None, None);
         } else {
-            self.open = Some(open);
+            (self.open, self.last_input) = (Some(open), fold.last_input);
         }
         Ok(())
     }
@@ -401,8 +595,18 @@ impl VectorIndexVersion {
     ) {
         self.main = main;
         self.sealed = Arc::default();
-        self.open = None;
+        (self.open, self.last_input) = (None, None);
         self.unfolded = Arc::default();
+    }
+
+    #[cfg(all(test, feature = "vector-index"))]
+    pub const fn last_input(&self) -> Option<Instant> {
+        self.last_input
+    }
+
+    #[cfg(all(test, feature = "vector-index"))]
+    pub fn sealed_count(&self) -> usize {
+        self.sealed.len()
     }
 
     #[cfg(test)]
@@ -440,8 +644,12 @@ impl VersionedIndex for VectorIndexVersion {
     /// `None` once it is in main, or if the graph does not know the attribute's name
     /// ([`VectorBatch::read`]).
     type Batch = Option<VectorBatch>;
-    type Name = (EntityType, IndexKey);
+    type Name = VectorName;
     type Scratch = ();
+
+    fn describe((entity, (label, attribute)): &VectorName) -> String {
+        format!("vector index on {entity:?} {label}.{attribute}")
+    }
 
     fn entry<'a>(
         index: &'a FalkorDbIndex,
@@ -533,6 +741,8 @@ impl VersionedIndex for VectorIndexVersion {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use super::super::error::TestResult;
     use super::*;
     use crate::graph::shared_vector::{SharedVector, counting_allocator};
@@ -743,6 +953,83 @@ mod tests {
         // An empty graph is not searched.
         version.unfolded = Arc::new([graph(&[], &[])?, graph(&[3], &[1])?]);
         assert_eq!(state(&version), (vec![2, 3, 4, 5, 7], 5, 8));
+        Ok(())
+    }
+
+    /// #4325's cap: a job folds until P is large enough to seal, so a write of a million entries leaves
+    /// no P above 50,000 and one graph's. While the index builds, it folds everything at once.
+    #[test]
+    fn a_fold_takes_no_more_graphs_than_p_has_room_for() -> TestResult {
+        let deletes = |ids: Range<u64>| {
+            let mut graph = VectorSearchGraph::new(4);
+            graph.insert_tombstones(&ids.collect());
+            Arc::new(graph)
+        };
+        let attributes = AttributeStore::new();
+        for size in [50_000, 30_000, 700] {
+            let mut version = VectorIndexVersion::new(&VectorIndexOptions::default());
+            let graphs = 1_000_000 / size;
+            version.unfolded = (0..graphs)
+                .map(|at| deletes(at * size..(at + 1) * size))
+                .collect();
+            assert_eq!(version.graphs_to_fold(true) as u64, graphs);
+            while version.has_unfolded() {
+                let fold = version.next_fold(false, &attributes, ATTRIBUTE)?;
+                version.take_fold(&fold.expect("graphs to fold"))?;
+            }
+            let entries: Vec<u64> = version.sealed.iter().map(|p| p.entry_count()).collect();
+            // The merger is free for the first alone.
+            assert_eq!(entries[0], 4_096u64.next_multiple_of(size), "{size}");
+            let full = 50_000u64.next_multiple_of(size);
+            assert!(
+                entries[1..].iter().all(|&count| count == full),
+                "{size}: {entries:?}"
+            );
+            assert_eq!(version.entries_not_in_main(), graphs * size);
+        }
+        // A P that a build left above the limit is sealed as it is.
+        let mut version = VectorIndexVersion::new(&VectorIndexOptions::default());
+        version.open = Some(deletes(0..60_000));
+        version.unfolded = Arc::new([deletes(60_000..60_001)]);
+        assert_eq!(
+            [true, false].map(|building| version.graphs_to_fold(building)),
+            [1, 0]
+        );
+        let fold = version.next_fold(false, &attributes, ATTRIBUTE)?;
+        assert!(fold.is_some_and(|fold| fold.seal));
+        Ok(())
+    }
+
+    /// A fold goes in only where what it read still is: the same P, and the same oldest graphs.
+    #[test]
+    fn a_fold_over_other_graphs_is_refused() -> TestResult {
+        let (attributes, a, b) = (AttributeStore::new(), graph(&[], &[1])?, graph(&[], &[2])?);
+        let mut read = VectorIndexVersion::new(&VectorIndexOptions::default());
+        read.unfolded = Arc::new([Arc::clone(&a), Arc::clone(&b)]);
+        let fold = read
+            .fold(2, false, &attributes, ATTRIBUTE)?
+            .expect("graphs");
+        let refused = |change: &dyn Fn(&mut VectorIndexVersion)| {
+            let mut version = read.clone();
+            change(&mut version);
+            version.take_fold(&fold).err()
+        };
+        assert_eq!(refused(&|_| {}), None);
+        assert_eq!(refused(&|version| version.main = Arc::clone(&a)), None);
+        let overtaken = Some(JobError::Overtaken);
+        assert_eq!(
+            refused(&|version| version.open = Some(Arc::clone(&a))),
+            overtaken
+        );
+        assert_eq!(
+            refused(&|version| version.unfolded = Arc::new([Arc::clone(&a)])),
+            overtaken
+        );
+        let swapped = [Arc::clone(&b), Arc::clone(&a)];
+        assert_eq!(
+            refused(&|version| version.unfolded = Arc::new(swapped.clone())),
+            overtaken
+        );
         Ok(())
     }
 

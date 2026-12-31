@@ -434,14 +434,15 @@ theorem indexBuildRead_spec (en : Option EN) (r : Nat) :
     | building n w => simp [EN.buildingRead, hs]
 
 /-- `IndexEntry<VectorIndexVersion>` as the builder reads it (#4544): its generation, whether it is
-    `Building`, the `read` of `BuildState::Building { read, .. }`, and its
-    commit count, which each batch's publish raises (#4321). The vector
-    index's graphs are proofs/vector_index. -/
+    `Building`, the `read` of `BuildState::Building { read, .. }`, its
+    commit count, which each batch's publish raises (#4321), and its job count, which each fold's
+    does (#4325). The vector index's graphs are proofs/vector_index. -/
 structure VEN where
   generation : Nat
   building : Bool
   read : Nat
   commits : Nat := 0
+  jobs : Nat := 0
 
 /-- `Building { read, .. }` gives `Some(read)`, `Ready` gives `None`. -/
 def VEN.buildingRead (v : VEN) : Option Nat := if v.building then some v.read else none
@@ -548,7 +549,7 @@ theorem writerRebase_spec (c : IndexColumn) (st : BuildState) (ws : List Nat) (p
 theorem indexerCatchUp_spec (c : IndexColumn) (st : BuildState) (ws : List Nat) (batchVer published : Ver) :
     c.indexerCatchUp st ws batchVer published = c.refresh st ws batchVer published := rfl
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::overtaken` [PROVEN] Rebase.overtaken: overtaken_proj (same index, more batches), rebase_not_overtaken
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::overtaken` [PROVEN] Rebase.overtaken: overtaken_proj (same index, more batches), rebase_not_overtaken; a vector index, more batches or more jobs: VEN.rebase, vectorRebase_built, vectorRebase_job, vectorRebase_other
 /-- `Graph::overtaken` (`versioned.rs`): an index that a batch or a job moved on in the published copy:
     the same index (generation), more batches committed on it. No batch moves on a column that is
     `Ready`; a job moves on a vector index that is. -/
@@ -607,7 +608,7 @@ theorem rebase_inv (ours theirs : EN) (published fork : Ver) (n : BuildCursor) (
   rw [rebase_index_spec ours theirs published fork n w hs h]
   exact refresh_inv _ _ _ _ _ hk hinv hf hws hb
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::catch_up_index` [PROVEN] Rebase.EN.catchUp: catchUp_spec, catchUp_inv (given Frame)
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::catch_up_index` [PROVEN] Rebase.EN.catchUp: catchUp_spec, catchUp_inv (given Frame); a vector index's counters: VEN.catchUp, vectorCatchUp_counts
 /-- `Graph::catch_up_index` (`versioned.rs`): the batch's copy, its index refreshed over the entities
     writers changed (`since` of the published copy, none if it is `Ready`) from the batch's version to the
     published one. -/
@@ -974,7 +975,7 @@ theorem columnNames_mem (x : FalkorDbIndex) (e : EntityType) (k : IndexKey) :
     (e, k) ∈ x.columnNames ↔ k ∈ (x.columns e).map (·.1) := by
   cases e <;> simp [FalkorDbIndex.columnNames, List.mem_flatMap, List.mem_map]
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::rebase_onto_indexer_batches` [PROVEN] Rebase.rebaseAll: rebaseAll_keys, rebaseAll_entry (each column slot is its own, or rebase_index's with the published copy); a vector index: VEN.rebase, vectorRebase_built (one a job published takes its progress, a build's end included), vectorRebase_other (one that is another generation, or that no job published, keeps the fork's); its graphs are VectorIndexVersion::rebase_onto (proofs/vector_index Write.rebase_live)
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::rebase_onto_indexer_batches` [PROVEN] Rebase.rebaseAll: rebaseAll_keys, rebaseAll_entry (each column slot is its own, or rebase_index's with the published copy); a vector index: VEN.rebase, vectorRebase_built and vectorRebase_job (one a batch or a fold published takes its progress, a build's end included), vectorRebase_other (one that is another generation, or that neither published, keeps the fork's); its graphs are VectorIndexVersion::rebase_onto (proofs/vector_index Write.rebase_live)
 /-- `Graph::rebase_onto_indexer_batches` (`versioned.rs`): `rebase_index` on every column of the fork;
     `pub k` is the published version's entry under `k`. A column with no published counterpart, or one no batch
     moved on, keeps the fork's entry. -/
@@ -995,23 +996,75 @@ theorem rebaseAll_entry (fork : List (IndexKey × EN)) (pub : IndexKey → Optio
   unfold rebaseAll
   exact List.mem_map.2 ⟨(k, e), h, rfl⟩
 
-/-- A vector index a job moved on takes the published copy's state and count. Its graphs, the
+/-- A vector index a batch or a job moved on takes the published copy's state and counts. Its graphs, the
     published ones under the write's own, are proofs/vector_index's `Write.rebase_live`. -/
 def VEN.rebase (ours : VEN) : Option VEN → VEN
   | none => ours
   | some t =>
-    if t.generation == ours.generation && t.commits != ours.commits then t else ours
+    if t.generation == ours.generation && (t.commits != ours.commits || t.jobs != ours.jobs) then t else ours
 
-/-- A job published since the fork was made: the fork takes its progress, a build's end included. -/
+/-- A batch published since the fork was made: the fork takes its progress, a build's end included. -/
 theorem vectorRebase_built (ours t : VEN)
     (hg : t.generation = ours.generation) (hc : t.commits = ours.commits + 1) :
     ours.rebase (some t) = t := by
   simp [VEN.rebase, hg, hc]
 
-/-- Another index under the name, or one no job published on: the fork's copy stays. -/
+-- RUST graph/src/index/falkordb/versioned.rs `IndexEntry::count_job` [PROVEN] Rebase.VEN.countJob: vectorRebase_job (a fork made before the job is rebased onto it), vectorFit_catchUp (a batch read before it catches up on it)
+/-- `IndexEntry::count_job`, as a fold, a seal or a merge is published. -/
+def VEN.countJob (v : VEN) : VEN := { v with jobs := v.jobs + 1 }
+
+/-- A job published since the fork was made: the fork takes the published copy. -/
+theorem vectorRebase_job (ours : VEN) : ours.rebase (some ours.countJob) = ours.countJob := by
+  simp [VEN.rebase, VEN.countJob]
+
+/-- Another index under the name, or one neither a batch nor a job published on: the fork's copy stays. -/
 theorem vectorRebase_other (ours t : VEN)
-    (h : t.generation ≠ ours.generation ∨ t.commits = ours.commits) : ours.rebase (some t) = ours := by
-  rcases h with h | h <;> simp [VEN.rebase, h]
+    (h : t.generation ≠ ours.generation ∨ (t.commits = ours.commits ∧ t.jobs = ours.jobs)) :
+    ours.rebase (some t) = ours := by
+  rcases h with h | ⟨h, h'⟩
+  · simp [VEN.rebase, h]
+  · simp [VEN.rebase, h, h']
+
+/-- `Graph::batch_fit` for a vector index. `ours` is the batch's copy, `published` the published one;
+    `writer` says that the data version moved, `batch` that a batch or a job of any index was published. -/
+def vectorFit (writer batch : Bool) (ours : VEN) (published : Option VEN) : IndexerCommit :=
+  match published with
+  | none => .discarded .gone
+  | some t =>
+    if t.generation ≠ ours.generation then .discarded .gone
+    else if t.commits + 1 ≠ ours.commits then .discarded .anotherBatch
+    else if writer || t.jobs != ours.jobs then .catchUp .refresh
+    else if batch then .swap else .same
+
+/-- A writer or a job of the index published while the batch read: the batch catches up, and is not
+    discarded. -/
+theorem vectorFit_catchUp (writer batch : Bool) (ours t : VEN) (hg : t.generation = ours.generation)
+    (hc : t.commits + 1 = ours.commits) (h : writer = true ∨ t.jobs ≠ ours.jobs) :
+    vectorFit writer batch ours (some t) = .catchUp .refresh := by
+  rcases h with h | h <;> simp [vectorFit, hg, hc, h]
+
+/-- A batch that goes in as it is, which replaces the published copy, was made of a copy with every fold
+    in it. -/
+theorem vectorFit_current (writer batch : Bool) (ours t : VEN)
+    (h : vectorFit writer batch ours (some t) = .same ∨ vectorFit writer batch ours (some t) = .swap) :
+    t.jobs = ours.jobs ∧ writer = false := by
+  unfold vectorFit at h
+  dsimp only at h
+  split at h
+  · simp at h
+  · split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · next hn => simpa [and_comm] using hn
+
+/-- `Graph::catch_up_index` on a vector index's counters: the batch's, and the published job count. -/
+def VEN.catchUp (ours t : VEN) : VEN := { ours with jobs := t.jobs }
+
+/-- After a batch that caught up on a fold, the counters are as if the batch had come after it: the next
+    batch and the next fork see both. -/
+theorem vectorCatchUp_counts (t : VEN) (ours : VEN) (hc : t.commits + 1 = ours.commits) :
+    (ours.catchUp t).commits = t.commits + 1 ∧ (ours.catchUp t).jobs = t.jobs := ⟨hc.symm, rfl⟩
 
 -- RUST graph/src/index/falkordb/versioned.rs `Graph::overtaken_by_indexer_batches` [PROVEN] Rebase.overtakenAny: overtakenAny_iff (a batch published since and an index overtaken; `cols` is each column's answer and, since #4321, each vector index's), overtakenAny_no_batch
 /-- `Graph::overtaken_by_indexer_batches` (`versioned.rs`): a batch was published since this version

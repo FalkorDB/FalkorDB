@@ -50,13 +50,20 @@ def Listed.empty : Listed :=
   { graph := Stored.empty, ids := [], once := List.nodup_nil
     complete := fun x => by simp [empty_entry] }
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::graphs_not_in_main` [MODELLED] Index.newer, reversed: `sealed`, `open` and `unfolded` one after another, oldest first, then a write's own open W (Write.lean); tested by held_ids_and_the_counts_follow_the_newest_entry
 structure Index where
   given : Given
   building : Bool
   main : Listed
-  /-- Every other graph, newest first. -/
-  newer : List Listed
+  /-- The graphs that commits added since the last fold, newest first. -/
+  unfolded : List Listed
+  /-- P, which they are folded into (`open` is a Lean keyword). -/
+  opened : Option Listed
+  /-- The full Ps, which wait for their merge into `main`, newest first. -/
+  sealed : List Listed
+
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::graphs_not_in_main` [MODELLED] Index.newer, reversed: `sealed`, `open` and `unfolded` one after another, oldest first, then a write's own open W (Write.lean); tested by held_ids_and_the_counts_follow_the_newest_entry
+/-- Every graph but main, newest first. -/
+def Index.newer (i : Index) : List Listed := i.unfolded ++ (i.opened.toList ++ i.sealed)
 
 structure Version where
   /-- The label's entities. -/
@@ -73,7 +80,7 @@ def refuses (g : Given) : Bool :=
 
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::new` [CONDITIONAL] Index.new: createDrop (nothing held, one graph); the M that main is made with, 16 for a 0, is not modelled, tested by options_are_the_given_ones_or_the_defaults
 def Index.new (g : Given) (building : Bool) : Index :=
-  { given := g, building := building, main := Listed.empty, newer := [] }
+  { given := g, building := building, main := Listed.empty, unfolded := [], opened := none, sealed := [] }
 
 -- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::create_vector_index` [CONDITIONAL] createDrop; `has_entities` is whether the label's matrix (the type's tensor) has an entry, GraphBLAS's count; the `Indexer` refuses before it (`v.index.isSome`, `refuses`); the generation is not modelled, tested by a_vector_index_created_again_is_a_new_index and vector_ddl_takes_the_range_route, nor is the label's count, tested by a_label_is_indexed_while_it_has_a_vector_index
 def create (v : Version) (g : Given) : Except String Version :=
@@ -192,9 +199,9 @@ theorem graphCount_eq (i : Index) : i.graphCount = i.searched.length := by
 theorem holds_new (l : Later) (v : Version) (g : Given) (building : Bool) (h : v.ids = []) :
     Holds (model l) g.resolve { v with index := some (Index.new g building) } := by
   refine ⟨fun x => ?_, Stored.empty.toGraph, ?_, ?_, ?_⟩
-  · simp [Live, model, stack, Index.searched, Index.new, Listed.empty, newest, empty_entry,
+  · simp [Live, model, stack, Index.searched, Index.newer, Index.new, Listed.empty, newest, empty_entry,
       Engine.expected, h]
-  · simp [model, stack, Index.searched, Index.new, Listed.empty]
+  · simp [model, stack, Index.searched, Index.newer, Index.new, Listed.empty]
   · simp [empty_entry]
   · simp [empty_entry]
 

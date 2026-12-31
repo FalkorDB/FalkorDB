@@ -18,3 +18,4 @@ import VectorIndex.Staging
 import VectorIndex.Build
 import VectorIndex.Query
 import VectorIndex.Write
+import VectorIndex.Jobs
