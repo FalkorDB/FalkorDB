@@ -30,7 +30,7 @@ FLOOD_NODES = 1000
 FLOOD_QUERY = f"UNWIND range(1, {FLOOD_NODES}) AS x CREATE (:N)"
 # Long enough to keep a graph's writer (or a pool worker) busy while a burst is
 # queued behind it — about a second on a release build.
-HOLD_ROWS = 100_000_000
+HOLD_ROWS = 200_000_000
 HOLD_WRITE = f"UNWIND range(1, {HOLD_ROWS}) AS x WITH x WHERE x < 0 CREATE (:Hold)"
 HOLD_READ = f"UNWIND range(1, {HOLD_ROWS}) AS x WITH x WHERE x < 0 RETURN count(x)"
 DEFAULT_MAX_QUEUED_QUERIES = 10000
