@@ -299,7 +299,7 @@ def setEntry (x : FalkorDbIndex) (e : EntityType) (k : IndexKey) (en : IndexEntr
 def insertColumn (x : FalkorDbIndex) (e : EntityType) (label attr : String) (column : IndexColumn)
     (state : BuildState) : FalkorDbIndex :=
   x.columnsMut e (fun m => hmInsert m (label, attr) (IndexEntry.new column state))
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::create_column` [PROVEN] createNumeric (Ready; CREATE INDEX on a label with no entity, Ddl.createIndex_empty_ready, and the RDB-load path): numeric_createNumeric, entry_createNumeric (create_numeric until #3736; the column is a RangeIndex holding only its numeric kind)
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::create_column` [PROVEN] createNumeric (Ready, RDB-load path): numeric_createNumeric, entry_createNumeric (create_numeric until #3736; the column is a RangeIndex holding only its numeric kind)
 /-- `create_numeric`: an empty numeric column, `Ready`. -/
 def createNumeric (x : FalkorDbIndex) (e : EntityType) (label attr : String) : FalkorDbIndex :=
   x.insertColumn e label attr (.numeric NumericIndex.new) .ready

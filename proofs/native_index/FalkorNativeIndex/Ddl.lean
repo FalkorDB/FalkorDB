@@ -44,33 +44,18 @@ structure G.Fits (g : G) : Prop where
   nodes : ∀ label lm, g.labelNodes label = some lm → lm.length ≤ usizeMax
   edges : ∀ label t, g.typeEdges label = some t → t.length ≤ usizeMax
 
--- RUST graph/src/index/falkordb/graph_writes.rs `finish_build` [PROVEN] finishBuild (one unlimited indexer batch): finishBuild_entry (a column Building from the start ends Ready = from_entries of the live pairs; others untouched), finishBuild_idle (no column, or Ready: nothing changes), finishBuild_fields; createIndex_finish_ready (CREATE INDEX then finish_build of each attribute: every column Ready = from_entries)
-/-- `finish_build` (`graph_writes.rs`): one indexer batch with no limit on its size into the column,
-    which, if it is `Building`, reaches the end and flips it `Ready`. -/
-def finishBuild (g : G) (e : EntityType) (label attr : String) : G :=
+-- RUST graph/src/index/falkordb/graph_writes.rs `build_in_one_batch` [PROVEN] buildInOneBatch: buildInOneBatch_entry (the column exists, is Ready, its index = from_entries of the live pairs; others untouched), scan_all
+/-- `build_in_one_batch` (`graph_writes.rs`): create the column `Building`, then one indexer
+    batch with no limit on its size, which reaches the end and flips it `Ready`. -/
+def buildInOneBatch (g : G) (e : EntityType) (label attr : String) : G :=
+  let g := { g with idx := g.idx.createBuilding e label attr }
   (g.indexerPrepare (.column e (label, attr)) usizeMax).1
 
--- RUST graph/src/index/falkordb/graph_writes.rs `build_in_one_batch` [PROVEN] buildInOneBatch: buildInOneBatch_entry (the column exists, is Ready, its index = from_entries of the live pairs; others untouched), scan_all
-/-- `build_in_one_batch` (`graph_writes.rs`): create the column `Building`, then `finish_build`. -/
-def buildInOneBatch (g : G) (e : EntityType) (label attr : String) : G :=
-  finishBuild { g with idx := g.idx.createBuilding e label attr } e label attr
-
-/-- `Graph::native_build_total` (`graph.rs`; proven in graph_queries `Index.nativeBuildTotal`): the
-    label matrix's `nvals`, or the tensor's `edge_count`, 0 when absent. -/
-def G.buildTotal (g : G) : EntityType → String → Nat
-  | .node, label => ((g.labelNodes label).getD []).length
-  | .relationship, label => ((g.typeEdges label).getD []).length
-
--- RUST graph/src/index/falkordb/graph_writes.rs `create_index` [PROVEN] createIndex (each column created Building for the background builder, #2355, or Ready and empty when the label has no entity): createIndex_entry, createIndex_entry_building, createIndex_not_ready, createIndex_empty_ready (an empty label's column is Ready = from_entries of the live pairs, none), createIndex_nonrange (Vector: only without the `vector-index` feature; with it, FalkorDbIndex::create_vector_index, proofs/vector_index), createIndex_fields, createIndex_finish_ready
+-- RUST graph/src/index/falkordb/graph_writes.rs `create_index` [PROVEN] createIndex (each column created Building for the background builder, #2355): createIndex_entry, createIndex_not_ready, createIndex_nonrange (Vector: only without the `vector-index` feature; with it, FalkorDbIndex::create_vector_index, proofs/vector_index), createIndex_fields
 /-- `create_index` (`graph_writes.rs`): each listed attribute's column created `Building`, its cursor at
-    the start, for the background builder to fill (`online_build.rs`, the online build, #2355); or
-    `Ready` and empty (`create_column`) if the label has no entity. -/
+    the start, for the background builder to fill (`online_build.rs`, the online build, #2355). -/
 def createIndex (g : G) (t : FalkorDbIndex.IndexType) (e : EntityType) (label : String) (attrs : List String) : G :=
-  if t = .range then
-    let hasEntities := decide (0 < g.buildTotal e label)
-    { g with idx := attrs.foldl (fun x a =>
-        if hasEntities then x.createBuilding e label a else x.createNumeric e label a) g.idx }
-  else g
+  if t = .range then { g with idx := attrs.foldl (fun x a => x.createBuilding e label a) g.idx } else g
 
 /-- Every listed attribute's column built in one unlimited batch each (`build_in_one_batch`): what the RDB load
     builds for a label's Range fields (`populate`, `graph_writes.rs`), and what `create_index` did before
@@ -357,40 +342,6 @@ theorem addTree_nil (n : List Nat) : addTree [] n = n := by
     subst this; simp
   · simp [h, tIsEmpty, tFromSorted]
 
-/-- **`finish_build` builds a column `Building` from the start**: afterwards it is `Ready`, and its
-    index is `from_entries` of the label's live `(value, id)` pairs. Other columns are untouched. -/
-theorem finishBuild_entry (g : G) (hf : g.Fits) (e : EntityType) (label attr : String)
-    (h : g.idx.entry e label attr = some ⟨.numeric NumericIndex.new, .building (BuildCursor.new e)⟩)
-    (e' : EntityType) (l a : String) :
-    (finishBuild g e label attr).idx.entry e' l a =
-      if e = e' ∧ (label, attr) = (l, a) then
-        some ⟨.numeric (NumericIndex.fromEntries (collectEntries g e label attr)), .ready⟩
-      else g.idx.entry e' l a := by
-  unfold finishBuild G.indexerPrepare
-  have hscan : (IndexColumn.numeric NumericIndex.new).indexerRead g (e, (label, attr)) (BuildCursor.new e) usizeMax =
-      (⟨sortDedup (encodePairs (collectEntries g e label attr)),
-        sortDedup (encodeArrayPairs (collectEntries g e label attr))⟩, none) := scan_all g hf e label attr
-  simp only
-  rw [prepareBatch_building _ e (label, attr) usizeMax _ _ h, hscan]
-  show (g.idx.setEntry e (label, attr) _).entry e' l a = _
-  rw [entry_setEntry]
-  by_cases hk : e = e' ∧ (label, attr) = (l, a)
-  · rw [ite_eq_left hk, ite_eq_left hk]
-    simp only [h, Option.map_some]
-    congr 1
-    simp only [IndexColumn.addEncoded, NumericIndex.addEncoded, EncodedTuples.sortDedup, sortDedup_idem,
-      NumericIndex.new, NumericIndex.addTrees, addTree_nil, NumericIndex.fromEntries, tFromSorted]
-  · rw [ite_eq_right hk, ite_eq_right hk]
-
-/-- `finish_build` changes nothing on a column that is gone or already `Ready` (an empty label's
-    column, which `create_index` made `Ready`). -/
-theorem finishBuild_idle (g : G) (e : EntityType) (label attr : String)
-    (h : g.idx.entry e label attr = none ∨ ∃ c, g.idx.entry e label attr = some ⟨c, .ready⟩) :
-    finishBuild g e label attr = g := by
-  unfold finishBuild G.indexerPrepare
-  simp only
-  rw [prepareBatch_idle g e (label, attr) usizeMax h]
-
 /-- **`build_in_one_batch` builds the column**: afterwards it exists, is `Ready`, and its index is
     `from_entries` of the label's live `(value, id)` pairs (`collect*_entries`), so every theorem about
     a column built from the live graph (`range_agrees`, `point_agrees`, `inList_agrees`) applies. Other
@@ -401,13 +352,26 @@ theorem buildInOneBatch_entry (g : G) (hf : g.Fits) (e : EntityType) (label attr
       if e = e' ∧ (label, attr) = (l, a) then
         some ⟨.numeric (NumericIndex.fromEntries (collectEntries g e label attr)), .ready⟩
       else g.idx.entry e' l a := by
-  unfold buildInOneBatch
-  rw [finishBuild_entry { g with idx := g.idx.createBuilding e label attr } ⟨hf.nodes, hf.edges⟩ e label attr
-    (entry_createBuilding g.idx e label attr)]
+  unfold buildInOneBatch G.indexerPrepare
+  have h1 : ({ g with idx := g.idx.createBuilding e label attr } : G).idx.entry e (label, attr).1 (label, attr).2 =
+      some ⟨.numeric NumericIndex.new, .building (BuildCursor.new e)⟩ := entry_createBuilding _ _ _ _
+  have hscan : (IndexColumn.numeric NumericIndex.new).indexerRead { g with idx := g.idx.createBuilding e label attr }
+      (e, (label, attr)) (BuildCursor.new e) usizeMax =
+      (⟨sortDedup (encodePairs (collectEntries g e label attr)),
+        sortDedup (encodeArrayPairs (collectEntries g e label attr))⟩, none) := scan_all g hf e label attr
+  simp only
+  rw [prepareBatch_building _ e (label, attr) usizeMax _ _ h1, hscan]
+  show (g.idx.createBuilding e label attr |>.setEntry e (label, attr) _).entry e' l a = _
+  rw [entry_setEntry]
   by_cases hk : e = e' ∧ (label, attr) = (l, a)
-  · rw [ite_eq_left hk, ite_eq_left hk]; rfl
+  · rw [ite_eq_left hk, ite_eq_left hk]
+    have hh : (g.idx.createBuilding e label attr).entry e label attr =
+        some ⟨.numeric NumericIndex.new, .building (BuildCursor.new e)⟩ := entry_createBuilding _ _ _ _
+    simp only [hh, Option.map_some]
+    congr 1
+    simp only [IndexColumn.addEncoded, NumericIndex.addEncoded, EncodedTuples.sortDedup, sortDedup_idem,
+      NumericIndex.new, NumericIndex.addTrees, addTree_nil, NumericIndex.fromEntries, tFromSorted]
   · rw [ite_eq_right hk, ite_eq_right hk]
-    show (g.idx.createBuilding e label attr).entry e' l a = _
     unfold FalkorDbIndex.createBuilding
     rw [entry_insertColumn, ite_eq_right hk]
 
@@ -416,91 +380,42 @@ theorem createIndex_nonrange (g : G) (t : FalkorDbIndex.IndexType) (h : t ≠ .r
 
 /-- `create_index` changes only the index: the graph's data is as it was. -/
 theorem createIndex_fields (g : G) (e : EntityType) (label : String) (attrs : List String) :
-    ∃ i, createIndex g .range e label attrs = { g with idx := i } := by
-  simp only [createIndex, ↓reduceIte]; exact ⟨_, rfl⟩
+    ∃ i, createIndex g .range e label attrs = { g with idx := i } :=
+  ⟨attrs.foldl (fun x a => x.createBuilding e label a) g.idx, by simp [createIndex]⟩
 
-theorem foldInsert_entry (e : EntityType) (label : String) (c : IndexColumn) (st : BuildState) :
-    ∀ (attrs : List String) (x : FalkorDbIndex) (e' : EntityType) (l a : String),
-      (attrs.foldl (fun x a => x.insertColumn e label a c st) x).entry e' l a =
-        if e = e' ∧ l = label ∧ a ∈ attrs then some ⟨c, st⟩ else x.entry e' l a := by
-  intro attrs
-  induction attrs with
-  | nil => intro x e' l a; simp
-  | cons b bs ih =>
-    intro x e' l a
-    simp only [List.foldl_cons]
-    rw [ih, entry_insertColumn]
-    by_cases he : e = e' <;> by_cases hl : l = label <;> by_cases hab : a = b <;> by_cases hbs : a ∈ bs <;>
-      simp_all [eq_comm]
-
-/-- Each column `create_index` lists is created empty: `Building`, its cursor at the start, if the label
-    has an entity, else `Ready`; every other column is as it was. -/
+/-- Each column `create_index` lists is created `Building`, empty, its cursor at the start; every other column is
+    as it was. -/
 theorem createIndex_entry (g : G) (e : EntityType) (label : String) (attrs : List String) (e' : EntityType)
     (l a : String) :
     (createIndex g .range e label attrs).idx.entry e' l a =
-      if e = e' ∧ l = label ∧ a ∈ attrs then
-        some ⟨.numeric NumericIndex.new,
-          if 0 < g.buildTotal e label then .building (BuildCursor.new e) else .ready⟩
-      else g.idx.entry e' l a := by
-  simp only [createIndex, ↓reduceIte]
-  by_cases hpos : 0 < g.buildTotal e label
-  · simp only [hpos, decide_true, ite_true]
-    exact foldInsert_entry e label _ _ attrs g.idx e' l a
-  · simp only [hpos, decide_false, ite_false, Bool.false_eq_true]
-    exact foldInsert_entry e label _ _ attrs g.idx e' l a
-
-/-- On a label with an entity, each column `create_index` lists is created `Building`, empty, its
-    cursor at the start; every other column is as it was. -/
-theorem createIndex_entry_building (g : G) (e : EntityType) (label : String) (attrs : List String)
-    (hne : 0 < g.buildTotal e label) (e' : EntityType) (l a : String) :
-    (createIndex g .range e label attrs).idx.entry e' l a =
       if e = e' ∧ l = label ∧ a ∈ attrs then some ⟨.numeric NumericIndex.new, .building (BuildCursor.new e)⟩
       else g.idx.entry e' l a := by
-  rw [createIndex_entry]; simp only [hne, ite_true]
+  simp only [createIndex, ↓reduceIte]
+  induction attrs generalizing g with
+  | nil => simp
+  | cons b bs ih =>
+    simp only [List.foldl_cons]
+    have := ih { g with idx := g.idx.createBuilding e label b }
+    simp only at this
+    rw [this]
+    unfold FalkorDbIndex.createBuilding
+    rw [entry_insertColumn]
+    by_cases he : e = e' <;> by_cases hl : l = label <;> by_cases hab : a = b <;> by_cases hbs : a ∈ bs <;>
+      simp_all [eq_comm]
 
-/-- ... so a column `create_index` creates on a label with an entity serves no reads until its build
-    is over: `readyNumeric` declines it, and the planner and the scan operators scan instead. -/
+/-- ... so a column `create_index` creates serves no reads until its build is over: `readyNumeric` declines
+    it, and the planner and the scan operators scan instead. -/
 theorem createIndex_not_ready (g : G) (e : EntityType) (label : String) (attrs : List String) (a : String)
-    (h : a ∈ attrs) (hne : 0 < g.buildTotal e label) :
+    (h : a ∈ attrs) :
     (createIndex g .range e label attrs).idx.readyNumeric e label a = none := by
   unfold FalkorDbIndex.readyNumeric
-  rw [createIndex_entry_building g e label attrs hne]
+  rw [createIndex_entry]
   simp [h, IndexEntry.isBuilding]
 
-/-- A label with no entity has no live pair. -/
-theorem collectEntries_empty (g : G) (e : EntityType) (label attr : String) (hz : g.buildTotal e label = 0) :
-    collectEntries g e label attr = [] := by
-  cases e with
-  | node =>
-    simp only [collectEntries, collectNodeEntries]
-    cases hl : g.labelNodes label with
-    | none => simp
-    | some lm =>
-      have : lm = [] := by simpa [G.buildTotal, hl] using hz
-      subst this
-      cases g.attrId attr <;> simp
-  | relationship =>
-    simp only [collectEntries, collectEdgeEntries]
-    have : (g.typeEdges label).getD [] = [] := List.eq_nil_of_length_eq_zero (by simpa [G.buildTotal] using hz)
-    cases g.attrId attr <;> simp [this]
-
-theorem fromEntries_nil : NumericIndex.fromEntries [] = NumericIndex.new := rfl
-
-/-- **An empty label's column serves reads at once, and correctly**: it is `Ready`, and what
-    `readyNumeric` serves is `from_entries` of the label's live pairs (there are none), exactly what a
-    finished build holds (`buildInOneBatch_entry`). -/
-theorem createIndex_empty_ready (g : G) (e : EntityType) (label : String) (attrs : List String) (a : String)
-    (h : a ∈ attrs) (hz : g.buildTotal e label = 0) :
-    (createIndex g .range e label attrs).idx.readyNumeric e label a =
-      some (NumericIndex.fromEntries (collectEntries g e label a)) := by
-  unfold FalkorDbIndex.readyNumeric
-  rw [createIndex_entry, collectEntries_empty g e label a hz, fromEntries_nil]
-  simp [h, hz, IndexEntry.isBuilding, IndexColumn.ix]
-
-/-- `finish_build` changes the index only (graph data, hence `Fits`, are kept). -/
-theorem finishBuild_fields (g : G) (e : EntityType) (label attr : String) :
-    ∃ i, finishBuild g e label attr = { g with idx := i } := by
-  unfold finishBuild G.indexerPrepare
+/-- A build changes the index only (graph data, hence `Fits`, are kept). -/
+theorem buildInOneBatch_fields (g : G) (e : EntityType) (label attr : String) :
+    ∃ i, buildInOneBatch g e label attr = { g with idx := i } := by
+  unfold buildInOneBatch G.indexerPrepare
   simp only
   unfold G.prepareBatch
   split
@@ -508,98 +423,6 @@ theorem finishBuild_fields (g : G) (e : EntityType) (label attr : String) :
   · split
     · exact ⟨_, rfl⟩
     · exact ⟨_, rfl⟩
-
-/-- One `finish_build` of a listed attribute, from a state where every listed column is still as
-    `create_index` left it on a label with an entity or already built: its column is built, the
-    others keep their entry, and the graph data is `g`'s. -/
-theorem finishBuild_step (g : G) (hf : g.Fits) (e : EntityType) (label : String) (attrs : List String)
-    (i : FalkorDbIndex) (c : String) (hc : c ∈ attrs)
-    (hq : ∀ b ∈ attrs, i.entry e label b = some ⟨.numeric NumericIndex.new, .building (BuildCursor.new e)⟩ ∨
-      i.entry e label b = some ⟨.numeric (NumericIndex.fromEntries (collectEntries g e label b)), .ready⟩) :
-    ∃ i', finishBuild { g with idx := i } e label c = { g with idx := i' } ∧
-      i'.entry e label c = some ⟨.numeric (NumericIndex.fromEntries (collectEntries g e label c)), .ready⟩ ∧
-      ∀ b, b ≠ c → i'.entry e label b = i.entry e label b := by
-  obtain ⟨i', hi'⟩ := finishBuild_fields { g with idx := i } e label c
-  refine ⟨i', hi', ?_⟩
-  rcases hq c hc with hB | hR
-  · have key := finishBuild_entry { g with idx := i } ⟨hf.nodes, hf.edges⟩ e label c hB
-    rw [hi'] at key
-    refine ⟨?_, fun b hb => ?_⟩
-    · have := key e label c; simp only [and_self, ite_true] at this; exact this
-    · have := key e label b
-      have hk : ¬ (e = e ∧ (label, c) = (label, b)) := fun h => hb (by simp at h; exact h.symm)
-      rw [ite_eq_right hk] at this; exact this
-  · have hid := finishBuild_idle { g with idx := i } e label c (Or.inr ⟨_, hR⟩)
-    rw [hid] at hi'
-    have : i' = i := by cases hi'; rfl
-    subst this
-    exact ⟨hR, fun _ _ => rfl⟩
-
-/-- **CREATE INDEX with `finish_index_builds`** (`index_ddl.rs`, a caller that keeps the global lock):
-    `create_index` then `finish_build` of each attribute leaves every listed column `Ready`, holding
-    `from_entries` of the label's live pairs, whether the label had an entity or not. -/
-theorem createIndex_finish_ready (g : G) (hf : g.Fits) (e : EntityType) (label : String) (attrs : List String)
-    (a : String) (h : a ∈ attrs) :
-    (attrs.foldl (fun y b => finishBuild y e label b) (createIndex g .range e label attrs)).idx.readyNumeric
-        e label a = some (NumericIndex.fromEntries (collectEntries g e label a)) := by
-  let B : Option IndexEntry := some ⟨.numeric NumericIndex.new, .building (BuildCursor.new e)⟩
-  let R : String → Option IndexEntry :=
-    fun b => some ⟨.numeric (NumericIndex.fromEntries (collectEntries g e label b)), .ready⟩
-  have main : ∀ (L : List String), (∀ c ∈ L, c ∈ attrs) → ∀ (i : FalkorDbIndex),
-      (∀ b ∈ attrs, i.entry e label b = B ∨ i.entry e label b = R b) →
-      ∃ i', L.foldl (fun y b => finishBuild y e label b) { g with idx := i } = { g with idx := i' } ∧
-        (∀ b ∈ attrs, i'.entry e label b = B ∨ i'.entry e label b = R b) ∧
-        ∀ b, (b ∈ L ∨ i.entry e label b = R b) → i'.entry e label b = R b := by
-    intro L
-    induction L with
-    | nil =>
-      intro _ i hq
-      refine ⟨i, rfl, hq, fun b hb => ?_⟩
-      rcases hb with hb | hb
-      · simp at hb
-      · exact hb
-    | cons c cs ih =>
-      intro hL i hq
-      have hc : c ∈ attrs := hL c List.mem_cons_self
-      obtain ⟨i1, h1, hc1, hk1⟩ := finishBuild_step g hf e label attrs i c hc hq
-      have hq1 : ∀ b ∈ attrs, i1.entry e label b = B ∨ i1.entry e label b = R b := by
-        intro b hb
-        by_cases hbc : b = c
-        · subst hbc; exact Or.inr hc1
-        · rw [hk1 b hbc]; exact hq b hb
-      obtain ⟨i2, h2, hq2, hr2⟩ := ih (fun x hx => hL x (List.mem_cons_of_mem _ hx)) i1 hq1
-      refine ⟨i2, ?_, hq2, fun b hb => hr2 b ?_⟩
-      · simp only [List.foldl_cons]; rw [h1, h2]
-      · by_cases hbc : b = c
-        · subst hbc; exact Or.inr hc1
-        · rcases hb with hb | hb
-          · exact Or.inl (by simp [hbc] at hb; exact hb)
-          · exact Or.inr (by rw [hk1 b hbc]; exact hb)
-  obtain ⟨i0, h0⟩ := createIndex_fields g e label attrs
-  have hq0 : ∀ b ∈ attrs, i0.entry e label b = B ∨ i0.entry e label b = R b := by
-    intro b hb
-    have := createIndex_entry g e label attrs e label b
-    rw [h0] at this
-    simp only [hb, and_self, ite_true] at this
-    rw [this]
-    by_cases hpos : 0 < g.buildTotal e label
-    · left; simp [hpos, B]
-    · right
-      have hz : g.buildTotal e label = 0 := by omega
-      simp only [hpos, ite_false, R, collectEntries_empty g e label b hz, fromEntries_nil]
-  obtain ⟨i', h', _, hr⟩ := main attrs (fun _ h => h) i0 hq0
-  rw [h0, h']
-  unfold FalkorDbIndex.readyNumeric
-  show (i'.entry e label a).bind _ = _
-  rw [hr a (Or.inl h)]
-  simp [R, IndexEntry.isBuilding, IndexColumn.ix]
-
-/-- A build changes the index only (graph data, hence `Fits`, are kept). -/
-theorem buildInOneBatch_fields (g : G) (e : EntityType) (label attr : String) :
-    ∃ i, buildInOneBatch g e label attr = { g with idx := i } := by
-  unfold buildInOneBatch
-  obtain ⟨i, hi⟩ := finishBuild_fields { g with idx := g.idx.createBuilding e label attr } e label attr
-  exact ⟨i, by rw [hi]⟩
 
 theorem fits_of_fields (g g' : G) (hf : g.Fits) (h1 : g'.labelNodes = g.labelNodes) (h2 : g'.typeEdges = g.typeEdges) :
     g'.Fits := ⟨fun l lm h => hf.nodes l lm (by rw [← h1]; exact h), fun l t h => hf.edges l t (by rw [← h2]; exact h)⟩

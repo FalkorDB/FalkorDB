@@ -236,7 +236,6 @@ structure RtInit (P B : Type) where
   effects : Option B
   effectsCount : Nat
   buildEffects : Bool
-  finishIndexBuilds : Bool
 
 /-- `nested_plans` = the root's children after the first when the root is `NestedPlans`;
 the pending store opens its schema baseline only for a write query (`openWrite` =
@@ -250,7 +249,7 @@ def rtNew {P B : Type} (root : PT) (rootIsNested : Bool) (rootKids : List Nat) (
     write
     deadline := timeoutMs.map (now + ·)
     record := [], dedupers := [], mergeCache := [], memoN := [], memoR := []
-    effects := none, effectsCount := 0, buildEffects := true, finishIndexBuilds := false }
+    effects := none, effectsCount := 0, buildEffects := true }
 
 theorem rtNew_spec {P B : Type} (root : PT) (nested : Bool) (kids : List Nat) (w : Bool) (p : P)
     (ow : P → P) (now : Nat) (t : Option Nat) :
@@ -261,12 +260,6 @@ theorem rtNew_spec {P B : Type} (root : PT) (nested : Bool) (kids : List Nat) (w
     r.buildEffects = true := by
   refine ⟨rfl, fun h => by simp [rtNew, h], fun h => by simp [rtNew, h], fun h => by simp [rtNew, h],
     fun h => by simp [rtNew, h], rfl, rfl, rfl, rfl, rfl⟩
-
-/-- `finish_index_builds` starts unset: CREATE INDEX leaves a Range index to the background builder
-unless the host sets it (`graph_core::try_query_write`, `record_mut`). -/
-theorem rtNew_finish {P B : Type} (root : PT) (nested : Bool) (kids : List Nat) (w : Bool) (p : P)
-    (ow : P → P) (now : Nat) (t : Option Nat) :
-    (rtNew root nested kids w p ow now t : RtInit P B).finishIndexBuilds = false := rfl
 
 /-! ## Delegating accessors (:633, :643) -/
 

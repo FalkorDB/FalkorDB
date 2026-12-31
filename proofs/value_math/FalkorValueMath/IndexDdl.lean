@@ -40,7 +40,6 @@ structure St (G B : Type) where
   dropped : Nat          -- stats.indexes_dropped
   buffer : Option B      -- effects_buffer
   effectsCount : Nat
-  finishBuilds : Bool   -- finish_index_builds
   g : G
 
 structure DdlOps (F G E O B : Type) where
@@ -49,8 +48,6 @@ structure DdlOps (F G E O B : Type) where
   upgrade : Except String Unit
   gCreate : G → Option O → Except String G
   gDrop : G → Except String (G × Nat)
-  range : Bool                       -- index_type == IndexType::Range
-  gFinish : G → G                    -- graph_writes::finish_build of each attribute
   newBuf : B
   buildIndex : B → Bool → Option (V F) → Except String B   -- create?, options
 
@@ -84,9 +81,8 @@ def prep (options : Option E) : Except String (Option (V F) × Option O) :=
 
 def VEC : String := "Invalid vector index configuration"
 
--- RUST graph/src/runtime/index_ddl.rs `create_index` [PROVEN] IndexDdl createIndex/prep: ro_rejects, create_nonmap, create_eval_err, create_opts_err, create_upgrade_err, create_vector_no_opts, create_vector_none (#3094 vector needs options), create_graph_fail, create_ok, create_finish (a Range index is finished by finish_build iff finish_index_builds; native_index Ddl.createIndex_finish_ready)
-/-- `create_index` (:30). `vec` is `*index_type == IndexType::Vector`. After `g.create_index`, a
-Range index's columns are filled at once (`finish_build`) when `finish_index_builds` is set. -/
+-- RUST graph/src/runtime/index_ddl.rs `create_index` [PROVEN] IndexDdl createIndex/prep: ro_rejects, create_nonmap, create_eval_err, create_opts_err, create_upgrade_err, create_vector_no_opts, create_vector_none (#3094 vector needs options), create_graph_fail, create_ok
+/-- `create_index` (:30). `vec` is `*index_type == IndexType::Vector`. -/
 def createIndex (s : St G B) (nAttrs : Nat) (vec : Bool) (options : Option E) : Option String × St G B :=
   if !s.write then (some RO, s) else
   match prep D options with
@@ -98,9 +94,7 @@ def createIndex (s : St G B) (nAttrs : Nat) (vec : Bool) (options : Option E) : 
   | .ok () =>
   match D.gCreate s.g io with
   | .error err => (some err, { s with writer := true })
-  | .ok g' =>
-  let g' := if s.finishBuilds && D.range then D.gFinish g' else g'
-  emit D { s with writer := true, g := g', created := s.created + nAttrs } true ov
+  | .ok g' => emit D { s with writer := true, g := g', created := s.created + nAttrs } true ov
 
 -- RUST graph/src/runtime/index_ddl.rs `drop_index` [PROVEN] IndexDdl dropIndex: ro_rejects, drop_ok (dropped += graph count)
 /-- `drop_index` (:88). -/
@@ -200,10 +194,8 @@ theorem create_ok (s : St G B) (n : Nat) (vec : Bool) (o : Option E) (h : (creat
       | error e => simp [hg] at h
       | ok g' =>
         simp only [hg] at h ⊢
-        have hf := emit_frame D
-          ({ s with writer := true, g := (if s.finishBuilds && D.range then D.gFinish g' else g'), created := s.created + n }) true ov
-        have hc := emit_counts D
-          ({ s with writer := true, g := (if s.finishBuilds && D.range then D.gFinish g' else g'), created := s.created + n }) true ov
+        have hf := emit_frame D ({ s with writer := true, g := g', created := s.created + n }) true ov
+        have hc := emit_counts D ({ s with writer := true, g := g', created := s.created + n }) true ov
         simp_all
 
 /-- A failing `g.create_index` changes no statistic and emits nothing (only the write
@@ -212,16 +204,6 @@ theorem create_graph_fail (s : St G B) (n : Nat) (err : String) (hw : s.write = 
     (hu : D.upgrade = .ok ()) (hg : D.gCreate s.g none = .error err) :
     createIndex D s n false (none : Option E) = (some err, { s with writer := true }) := by
   simp [createIndex, prep, hw, hu, hg]
-
-/-- On success the graph is what `g.create_index` made, then, for a Range index under
-`finish_index_builds`, with every column filled (`finish_build`); otherwise as `g.create_index` left it. -/
-theorem create_finish (s : St G B) (n : Nat) (vec : Bool) (e : E) (m : List (String × V F)) (io : Option O)
-    (g' : G) (hw : s.write = true) (hv : D.evalOpts e = .ok (.map m)) (ho : D.toOpts m = .ok io)
-    (hvi : (vec && io.isNone) = false) (hu : D.upgrade = .ok ()) (hg : D.gCreate s.g io = .ok g') :
-    (createIndex D s n vec (some e)).2.g = if s.finishBuilds && D.range then D.gFinish g' else g' := by
-  simp only [createIndex, prep, hw, hv, ho, hvi, hu, hg, Except.map, Bool.not_true, Bool.false_eq_true,
-    ite_false]
-  exact (emit_frame D _ true _).1
 
 /-- `drop_index` success: `dropped += n` where `n` is what the graph reports. -/
 theorem drop_ok (s : St G B) (g' : G) (k : Nat) (hw : s.write = true) (hu : D.upgrade = .ok ())

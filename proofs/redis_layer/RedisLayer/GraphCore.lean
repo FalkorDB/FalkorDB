@@ -965,24 +965,6 @@ def logsTelemetry (replicated loading : Bool) : Bool := !(replicated || loading)
 theorem logsTelemetry_iff (r l : Bool) : logsTelemetry r l = true ↔ r = false ∧ l = false := by
   cases r <;> cases l <;> decide
 
--- RUST src/dispatch.rs `finishes_index_builds` [PROVEN] GraphCore.finishesIndexBuilds: finishesIndexBuilds_iff, finishesIndexBuilds_pool, finishesIndexBuilds_replicated (the thread is graph::thread_id::is_pool_thread, the flag the host's RM_GetContextFlags)
-/-- `dispatch::finishes_index_builds` (`dispatch.rs`): CREATE INDEX fills a Range index before it
-returns exactly off the thread pool (a caller that keeps the GIL: MULTI, a module) and not on a
-replica (`REPLICATED`). -/
-def finishesIndexBuilds (poolThread replicated : Bool) : Bool := !poolThread && !replicated
-
-theorem finishesIndexBuilds_iff (p r : Bool) :
-    finishesIndexBuilds p r = true ↔ p = false ∧ r = false := by
-  cases p <;> cases r <;> decide
-
-/-- A pool worker never finishes a build itself, whatever another client's MULTI says. -/
-theorem finishesIndexBuilds_pool (r : Bool) : finishesIndexBuilds true r = false := by
-  cases r <;> rfl
-
-/-- A replica applying the master's stream leaves the build to its background builder. -/
-theorem finishesIndexBuilds_replicated (p : Bool) : finishesIndexBuilds p true = false := by
-  cases p <;> rfl
-
 -- RUST src/graph_core.rs `query_sync` [PROVEN] GraphCore.syncOutcome/logsTelemetry (#3844 log_query): sync_err, sync_write_logs, sync_read_logs, sync_unserved_silent, sync_log_only
 /-- `query_sync`: read errors return without telemetry; reads log a read entry; writes run
 under `begin`, escalating or concurrent (#4133; `begin_writer` is gone), and log a write entry with zero wait, or fail through the divergence
