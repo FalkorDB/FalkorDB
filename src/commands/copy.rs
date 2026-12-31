@@ -111,10 +111,10 @@ impl CopyJob {
 
         // One encoding serves the copy and the replicas, so both decode the same bytes. It is
         // moved into a server string here because `Context::replicate` would make that copy of
-        // it under the GIL.
-        let payload = vec_save_graph(&source, &name);
+        // it under the GIL. The encoder's buffer goes at the end of the statement, before the
+        // decoding needs memory.
+        let payload = ValkeyString::create_from_slice(null_mut(), &vec_save_graph(&source, &name));
         drop(source);
-        let payload = ValkeyString::create_from_slice(null_mut(), &payload);
 
         let copy = vec_load_graph(payload.as_slice(), cache_size, name.text())
             .map_err(ValkeyError::String)?;

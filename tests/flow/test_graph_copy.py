@@ -430,23 +430,30 @@ class testGraphCopyBesideOtherClients():
         cls.src.query("UNWIND range(1, $n) AS i CREATE (:N {v: i, s: 'name' + toString(i)})",
                       {'n': cls.NODES})
 
-    def _during_copy(self, action):
-        """Run `action` while `GRAPH.COPY src dest` is being made, and return the copy's reply:
-        "OK" or the ResponseError. A copy that ended before `action` did proves nothing, so
-        it is made again."""
+    def _start_copy(self):
+        """Start `GRAPH.COPY src dest` on a connection of its own. Returns its thread and the
+        list its reply goes to: "OK" or the ResponseError."""
+        self.conn.delete("dest")
+        conn = self.env.getConnection()
+        reply = []
+
+        def copy():
+            try:
+                res = conn.execute_command("GRAPH.COPY", "src", "dest")
+                reply.append(res.decode() if isinstance(res, bytes) else res)
+            except ResponseError as e:
+                reply.append(e)
+
+        copier = threading.Thread(target=copy)
+        copier.start()
+        return copier, reply
+
+    def _during_copy(self, action, undo=lambda: None):
+        """Run `action` while the copy is being made, and return the copy's reply. A copy that
+        ended before `action` did proves nothing: `undo` takes the action back, and the copy is
+        made again."""
         for _ in range(10):
-            self.conn.delete("dest")
-            reply = []
-
-            def copy():
-                try:
-                    res = self.env.getConnection().execute_command("GRAPH.COPY", "src", "dest")
-                    reply.append(res.decode() if isinstance(res, bytes) else res)
-                except ResponseError as e:
-                    reply.append(e)
-
-            copier = threading.Thread(target=copy)
-            copier.start()
+            copier, reply = self._start_copy()
             # a client that waits for a worker is blocked: from then on the main
             # thread is done with the command
             blocked = False
@@ -459,30 +466,40 @@ class testGraphCopyBesideOtherClients():
             copier.join()
             if in_time:
                 return reply[0]
-        pytest.fail("no other command ran while a graph was copied")
+            undo()
+        raise AssertionError("no other command ran while a graph was copied")
 
     def _count(self, name):
         return self.db.select_graph(name).ro_query("MATCH (n) RETURN count(n)").result_set[0][0]
 
     def test01_the_server_answers_other_clients(self):
-        # on the main thread the copy let through the PINGs before and after it only
-        def ping():
-            for _ in range(20):
+        # The longest PING against the time of the copy, so that a slow machine does not
+        # matter: 1 when the copy is made on the main thread, about a half when only its
+        # decoding holds the server. A PING can also be slow by chance, a stall is there each
+        # time, so the best of a few copies counts.
+        best = 1
+        for _ in range(5):
+            copier, reply = self._start_copy()
+            start = time.perf_counter()
+            longest = 0
+            while copier.is_alive():
+                sent = time.perf_counter()
                 self.conn.ping()
-
-        assert self._during_copy(ping) == "OK"
-        assert self._count("dest") == self.NODES
+                longest = max(longest, time.perf_counter() - sent)
+            best = min(best, longest / (time.perf_counter() - start))
+            assert reply == ["OK"]
+            assert self._count("dest") == self.NODES
+        assert best < 0.2
 
     def test02_the_copy_is_the_source_when_the_command_came(self):
-        added = []
+        def undo():
+            self.src.query("MATCH (n:Late) DELETE n")
 
-        def write():
-            added.append(self.src.query("CREATE (:Late)").nodes_created)
-
-        assert self._during_copy(write) == "OK"
+        reply = self._during_copy(lambda: self.src.query("CREATE (:Late)"), undo)
+        assert reply == "OK"
         assert self._count("dest") == self.NODES
-        assert self._count("src") == self.NODES + len(added)
-        self.src.query("MATCH (n:Late) DELETE n")
+        assert self._count("src") == self.NODES + 1
+        undo()
 
     def test03_a_destination_created_meanwhile_is_kept(self):
         reply = self._during_copy(lambda: self.conn.set("dest", "mine"))
@@ -497,11 +514,14 @@ class testGraphCopyBesideOtherClients():
     def test04_a_copy_is_refused_in_a_pause(self):
         # nothing may be replicated in a pause: storing the copy then would
         # trip an assertion of the server's, as a query's write did in #2359
+        def unpause():
+            self.conn.execute_command("CLIENT", "UNPAUSE")
+
         try:
             reply = self._during_copy(
-                lambda: self.conn.execute_command("CLIENT", "PAUSE", "60000", "WRITE"))
+                lambda: self.conn.execute_command("CLIENT", "PAUSE", "60000", "WRITE"), unpause)
         finally:
-            self.conn.execute_command("CLIENT", "UNPAUSE")
+            unpause()
         assert "replica traffic is currently paused" in str(reply)
         assert self.conn.exists("dest") == 0
 
