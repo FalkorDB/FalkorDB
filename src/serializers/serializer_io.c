@@ -341,6 +341,12 @@ static bool _load_buffer
 	// make sure current buffer is depleted
 	ASSERT(buffer->count == buffer->cap);
 
+	// an in-memory payload is a single buffer, there's nothing to load after it
+	if(buffer->stream == NULL) {
+		SerializerIO_SetError(buffer->io, "payload ended unexpectedly");
+		return false;
+	}
+
 	// free old buffer
 	if(buffer->buffer != NULL) {
 		rm_free(buffer->buffer);
@@ -839,6 +845,128 @@ SerializerIO SerializerIOv2_FromBufferedRedisModuleIO
 	return serializer;
 }
 
+//------------------------------------------------------------------------------
+// In-memory payload reader
+//------------------------------------------------------------------------------
+
+// read a value of an untagged payload
+#define PAYLOAD_READ(suffix, t)                                             \
+static t Payload_Read##suffix(void *io) {                                   \
+	BufferedIO *buffer = (BufferedIO*)io;                                   \
+	t v = (t)0;                                                             \
+	if(unlikely((buffer->cap - buffer->count) < sizeof(t))) {               \
+		SerializerIO_SetError(buffer->io, "payload ended unexpectedly");    \
+		return v;                                                           \
+	}                                                                       \
+	memcpy(&v, buffer->buffer + buffer->count, sizeof(t));                  \
+	buffer->count += sizeof(t);                                             \
+	return v;                                                               \
+}
+
+PAYLOAD_READ(Unsigned, uint64_t)         // Payload_ReadUnsigned
+PAYLOAD_READ(Signed, int64_t)            // Payload_ReadSigned
+PAYLOAD_READ(Double, double)             // Payload_ReadDouble
+PAYLOAD_READ(Float, float)               // Payload_ReadFloat
+PAYLOAD_READ(LongDouble, long double)    // Payload_ReadLongDouble
+
+// read a buffer of an untagged payload
+static void *Payload_ReadBuffer
+(
+	void *io,       // serializer
+	size_t *lenptr  // number of bytes read
+) {
+	BufferedIO *buffer = (BufferedIO*)io;
+
+	if(lenptr != NULL) *lenptr = 0;
+
+	// the length is checked against what's left before it sizes an allocation
+	uint64_t len = Payload_ReadUnsigned(io);
+	if(unlikely(len > buffer->cap - buffer->count)) {
+		SerializerIO_SetError(buffer->io, "buffer length overruns the payload");
+		return NULL;
+	}
+
+	void *data = rm_malloc(len);
+	memcpy(data, buffer->buffer + buffer->count, len);
+	buffer->count += len;
+
+	if(lenptr != NULL) *lenptr = len;
+	return data;
+}
+
+// both layouts begin with the graph name, written as a buffer
+//
+// tagged:   SERIALIZER_TYPE_BYTES (0) followed by the 8 bytes length
+// untagged: the 8 bytes length, its low byte is 0 only when the length is a
+//           multiple of 256, in which case the 8 bytes which follow that byte
+//           read as a length with the name's first character as the top byte:
+//           at least 2^56, more than any payload holds
+static bool _PayloadIsTagged
+(
+	const char *payload,  // payload
+	size_t len            // payload length
+) {
+	const size_t prefix = sizeof(uint8_t) + sizeof(uint64_t);
+	if(len < prefix || payload[0] != SERIALIZER_TYPE_BYTES) {
+		return false;
+	}
+
+	uint64_t name_len;
+	memcpy(&name_len, payload + sizeof(uint8_t), sizeof(uint64_t));
+	return name_len <= len - prefix;
+}
+
+// create a decoder over a GRAPH.RESTORE payload, see serializer_io.h
+SerializerIO SerializerIO_FromPayload
+(
+	const char *payload,  // payload
+	size_t len            // payload length
+) {
+	ASSERT(payload != NULL);
+
+	SerializerIO serializer = rm_calloc(1, sizeof(struct SerializerIO_Opaque));
+	BufferedIO   *buffer_io = rm_calloc(1, sizeof(BufferedIO));
+
+	// no stream: the payload is all there is, and it isn't ours to free
+	buffer_io->io     = serializer;
+	buffer_io->cap    = len;
+	buffer_io->buffer = (unsigned char*)payload;
+
+	if(_PayloadIsTagged(payload, len)) {
+		serializer->ReadFloat      = BufferSerializerIOv2_ReadFloat;
+		serializer->ReadDouble     = BufferSerializerIOv2_ReadDouble;
+		serializer->ReadSigned     = BufferSerializerIOv2_ReadSigned;
+		serializer->ReadBuffer     = BufferSerializerIOv2_ReadBuffer;
+		serializer->ReadUnsigned   = BufferSerializerIOv2_ReadUnsigned;
+		serializer->ReadLongDouble = BufferSerializerIOv2_ReadLongDouble;
+	} else {
+		serializer->ReadFloat      = Payload_ReadFloat;
+		serializer->ReadDouble     = Payload_ReadDouble;
+		serializer->ReadSigned     = Payload_ReadSigned;
+		serializer->ReadBuffer     = Payload_ReadBuffer;
+		serializer->ReadUnsigned   = Payload_ReadUnsigned;
+		serializer->ReadLongDouble = Payload_ReadLongDouble;
+	}
+
+	// IsError stays unset: there's no backend that can fail, the readers above
+	// report a malformed payload through SerializerIO_SetError
+	serializer->stream      = buffer_io;
+	serializer->encoder     = false;
+	serializer->free_buff   = true;
+	serializer->payload_len = len;
+
+	return serializer;
+}
+
+// length of the payload 'io' was created over, see serializer_io.h
+size_t SerializerIO_PayloadLen
+(
+	SerializerIO io  // serializer
+) {
+	ASSERT(io != NULL);
+	return io->payload_len != 0 ? io->payload_len : SIZE_MAX;
+}
+
 // free BufferedIO
 void _BufferedIO_Free
 (
@@ -849,7 +977,8 @@ void _BufferedIO_Free
 	BufferedIO *_io = *io;
 
 	// free internal buffer if allocated
-	if(_io->buffer != NULL) {
+	// an in-memory payload (no stream) is borrowed
+	if(_io->buffer != NULL && _io->stream != NULL) {
 		rm_free(_io->buffer);
 	}
 

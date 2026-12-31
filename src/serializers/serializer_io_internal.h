@@ -52,6 +52,7 @@ struct SerializerIO_Opaque {
 	bool encoder;           // true is serializer is used for encoding, false decoding
 	void *stream;           // RedisModuleIO* or a Stream descriptor
 	bool free_buff;         // true if serializer has a buffer to free
+	size_t payload_len;     // length of an in-memory payload, 0 for a stream
 	bool error;             // decode failure flag (short read or bad data)
 	char error_reason[256];  // decoder-detected bad data, empty otherwise
 	bool (*IsError)(void*); // backend error probe, NULL for encoders

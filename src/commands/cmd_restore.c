@@ -6,8 +6,7 @@
 #include "RG.h"
 #include "../graph/graphcontext.h"
 #include "../replication/divergence_guard.h"
-#include "../serializers/serializer_io.h"
-#include "../serializers/decoders/current/v20/decode_v20.h"
+#include "../serializers/decoders/decode_graph.h"
 
 extern RedisModuleType *GraphContextRedisModuleType;
 
@@ -71,18 +70,28 @@ int Graph_Restore
 	// decode payload
 	//--------------------------------------------------------------------------
 	
-	// create memory stream
 	size_t len;
 	const char *payload = RedisModule_StringPtrLen(argv[2], &len);
 
-	FILE *stream = fmemopen((void*)payload, len, "r");
-	ASSERT(stream != NULL);
+	char reason[256];
+	GraphContext *gc =
+		RdbLoadGraphFromPayload(payload, len, argv[1], reason, sizeof(reason));
 
-	SerializerIO io = SerializerIO_FromStream(stream, false);
+	if(gc == NULL) {
+		// the master holds a graph this node can't decode: diverged
+		// a client calling GRAPH.RESTORE directly just gets the error
+		int flags = RedisModule_GetContextFlags(ctx);
+		if(flags & (REDISMODULE_CTX_FLAGS_REPLICATED |
+					REDISMODULE_CTX_FLAGS_LOADING)) {
+			DivergenceGuard_OnFailure(ctx,
+					RedisModule_StringPtrLen(argv[1], NULL), "GRAPH.RESTORE",
+					reason);
+		}
 
-	// decode graph
-	GraphContext *gc = RdbLoadGraphContext_latest (io, argv[1], false) ;
-	ASSERT (gc != NULL) ;
+		RedisModule_ReplyWithErrorFormat(ctx,
+				"ERR restore graph failed, invalid payload: %s", reason);
+		return REDISMODULE_OK;
+	}
 
 	// add graph to keyspace
 	key = RedisModule_OpenKey(ctx, argv[1], REDISMODULE_WRITE);
@@ -94,14 +103,6 @@ int Graph_Restore
 
 	// register graph context for BGSave
 	GraphContext_RegisterWithModule(gc);
-
-	//--------------------------------------------------------------------------
-	// clean up
-	//--------------------------------------------------------------------------
-
-	SerializerIO_Free(&io);
-
-	fclose(stream);
 
 	//--------------------------------------------------------------------------
 	// propagate

@@ -15,6 +15,18 @@
 // decoder (see decode_graph.c)
 GraphContext *RdbLoadGraph(RedisModuleIO *rdb, int encver);
 
+// load a graph from the payload of a GRAPH.RESTORE, written by either a C or a
+// Rust master
+// returns NULL if the payload can't be decoded, 'reason' tells why
+GraphContext *RdbLoadGraphFromPayload
+(
+	const char *payload,           // payload
+	size_t len,                    // payload length
+	const RedisModuleString *key,  // key the graph is restored to
+	char *reason,                  // [output] failure reason
+	size_t reason_len              // size of 'reason'
+);
+
 // log why a graph key failed to load, once, naming the key
 // silent for short reads, which Redis reports itself
 void RdbLoadGraph_LogFailure

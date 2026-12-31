@@ -121,6 +121,17 @@ static GraphContext *_DecodeHeader
 		return NULL;  // SetError longjmps (when armed) to the landing pad
 	}
 
+	// the entity counts size the datablocks allocated below. an in-memory payload
+	// holds the whole graph, each entity takes at least its 8 bytes id
+	uint64_t max_entities = SerializerIO_PayloadLen(rdb) / sizeof(EntityID);
+	if(node_count         > max_entities ||
+	   edge_count         > max_entities ||
+	   deleted_node_count > max_entities ||
+	   deleted_edge_count > max_entities) {
+		SerializerIO_SetError(rdb, EMSG_DECODE_ENTITY_COUNT);
+		return NULL;  // SetError longjmps (when armed) to the landing pad
+	}
+
 	Graph *g = GraphContext_GetGraph (gc) ;
 	GraphDecodeContext *decoding_context = GraphContext_GetDecodingCtx (gc) ;
 

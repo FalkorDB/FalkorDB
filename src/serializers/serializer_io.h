@@ -50,6 +50,27 @@ SerializerIO SerializerIOv2_FromBufferedRedisModuleIO
 );
 
 
+// create a decoder over a GRAPH.RESTORE payload held in memory
+//
+// the payload comes in one of two layouts, told apart by its first bytes:
+// - untagged, written by a C master, see SerializerIO_FromStream
+// - tagged, written by a Rust master, each value follows its type byte as in the
+//   RDB, see SerializerIOv2_FromBufferedRedisModuleIO
+//
+// the payload is borrowed and must outlive the serializer
+SerializerIO SerializerIO_FromPayload
+(
+	const char *payload,  // payload
+	size_t len            // payload length
+);
+
+// length of the payload 'io' was created over, see SerializerIO_FromPayload
+// SIZE_MAX for a stream, which can't tell how much it holds
+size_t SerializerIO_PayloadLen
+(
+	SerializerIO io  // serializer
+);
+
 //------------------------------------------------------------------------------
 // Serializer Write API
 //------------------------------------------------------------------------------

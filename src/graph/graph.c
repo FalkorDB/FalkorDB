@@ -450,10 +450,18 @@ static void _Graph_FreeRelationMatrices
 	uint n = arr_len (rels) ;
 
 	for (uint i = 0; i < n; i++) {
-		// in case relation contains multi-edges free tensor
-		// otherwise treat the relation matrix as a regular 2D matrix
+		GrB_Index nvals ;
+		GrB_OK (Delta_Matrix_nvals (&nvals, rels[i])) ;
+
+		// in case relation contains multi-edges (more edges than entries) free
+		// tensor, otherwise treat the relation matrix as a regular 2D matrix
 		// which is a bit faster to free
-		if (Graph_RelationshipContainsMultiEdge (g, i)) {
+		//
+		// fewer edges than entries: the decode was aborted before the relation's
+		// tensors were all loaded, its entries may still hold pointers of the
+		// process which encoded them, these must not be freed. the tensors which
+		// were loaded can't be told apart and are leaked
+		if (Graph_RelationEdgeCount (g, i) > nvals) {
 			Tensor_free (rels + i) ;
 		} else {
 			Delta_Matrix_free (rels + i) ;
