@@ -58,7 +58,7 @@ structure Rt (G : Type) where
   write : Bool
   baseline : Bool
 
--- RUST graph/src/runtime/runtime.rs `Runtime::new` [PROVEN] QueryGraph.new: new_published, new_fork, new_write_iff (write = fork.is_some()), new_inv (never both a published version and a fork), new_cur; Plan.rtNew: rtNew_spec; Misc.checkTimeout_spec (deadline). #3683: QueryGraph::{Published,Fork}; Cell.new/DropOrder/Proto.readNew (HeldRead) are history
+-- RUST graph/src/runtime/runtime.rs `Runtime::new` [PROVEN] QueryGraph.new: new_published, new_fork, new_write_iff (write = fork.is_some()), new_inv (never both a published version and a fork), new_cur; newEpoch (#4401 mutation_epoch starts at 0); Plan.rtNew: rtNew_spec; Misc.checkTimeout_spec (deadline). #3683: QueryGraph::{Published,Fork}; Cell.new/DropOrder/Proto.readNew (HeldRead) are history
 /-- `Runtime::new`: `(published, fork)` from the `QueryGraph`, `write = fork.is_some()`,
 the schema baseline only for a fork. -/
 def new {G : Type} : QueryGraph G → Rt G
@@ -96,7 +96,7 @@ def dropRef {G : Type} (rt : Rt G) : GraphRef G → Rt G
   | .published _ => rt
   | .fork _ => { rt with forkB := release rt.forkB }
 
--- RUST graph/src/runtime/runtime.rs `Runtime::graph_mut` [PROVEN] QueryGraph.graphMut: graphMut_panics_iff, graphMut_read_panics (read runtime has no fork), graphMut_write, graphMut_release, graphMut_after_publish. #3683; Cell.graphMut (assert!(write)) is history
+-- RUST graph/src/runtime/runtime.rs `Runtime::graph_mut` [PROVEN] QueryGraph.graphMut: graphMut_panics_iff, graphMut_read_panics (read runtime has no fork), graphMut_write, graphMut_release, graphMut_after_publish; #4401 epoch bump: graphMutEpoch_graph, graphMutEpoch_bumps. #3683; Cell.graphMut (assert!(write)) is history
 /-- `Runtime::graph_mut`: `fork.borrow_mut()` (panics unless no borrow is out), then
 `expect` (panics without a fork). The `RefMut` derefs to the fork. -/
 def graphMut {G : Type} (rt : Rt G) : R (G × Rt G) :=
@@ -109,6 +109,48 @@ def graphMut {G : Type} (rt : Rt G) : R (G × Rt G) :=
 
 /-- Dropping the `RefMut` returned by `graph_mut`. -/
 def dropMut {G : Type} (rt : Rt G) : Rt G := { rt with forkB := releaseMut rt.forkB }
+
+/-! #### `mutation_epoch` (#4401)
+
+The `Cell<u64>` counter is modelled beside `Rt` (a `Nat`; u64 cannot wrap from 0 one step at a
+time in practice): `Runtime::new` starts it at 0, `graph_mut` bumps it *before* the borrow (so even a
+panicking call counts), and nothing else writes it. -/
+
+/-- The epoch `Runtime::new` installs (`Cell::new(0)`). -/
+def newEpoch : Nat := 0
+
+-- RUST graph/src/runtime/runtime.rs `Runtime::mutation_epoch` [PROVEN] QueryGraph.mutationEpoch: graphMutEpoch_bumps, epochs_monotone, epoch_unchanged_no_mut (an equal epoch means no graph_mut ran in between)
+/-- `Runtime::mutation_epoch`: reads the counter. -/
+def mutationEpoch (e : Nat) : Nat := e
+
+/-- `graph_mut` with the epoch counter: `set(get() + 1)`, then `graphMut`. -/
+def graphMutEpoch {G : Type} (rt : Rt G) (e : Nat) : R (G × Rt G) × Nat := (graphMut rt, e + 1)
+
+theorem graphMutEpoch_graph {G : Type} (rt : Rt G) (e : Nat) :
+    (graphMutEpoch rt e).1 = graphMut rt := rfl
+
+/-- **PROVEN**: every `graph_mut` call, panicking or not, moves the epoch on. -/
+theorem graphMutEpoch_bumps {G : Type} (rt : Rt G) (e : Nat) :
+    mutationEpoch (graphMutEpoch rt e).2 = mutationEpoch e + 1 := rfl
+
+/-- The epoch after `k` `graph_mut` calls from `e`. -/
+def epochAfter (e : Nat) : Nat → Nat
+  | 0 => e
+  | k + 1 => (graphMutEpoch (G := Unit) ⟨none, none, .shared 0, false, false⟩ (epochAfter e k)).2
+
+theorem epochAfter_eq (e k : Nat) : epochAfter e k = e + k := by
+  induction k with
+  | zero => rfl
+  | succ k ih => simp [epochAfter, graphMutEpoch, ih]; omega
+
+/-- **PROVEN**: epochs never go back. -/
+theorem epochs_monotone (e k : Nat) : e ≤ epochAfter e k := by rw [epochAfter_eq]; omega
+
+/-- **PROVEN**: an operator that saw epoch `e` and sees it again knows no `graph_mut` ran in
+between (what `CondTraverseOp`'s typed hop relies on). -/
+theorem epoch_unchanged_no_mut (e k : Nat) (h : mutationEpoch (epochAfter e k) = mutationEpoch e) :
+    k = 0 := by
+  simp [mutationEpoch, epochAfter_eq] at h; exact h
 
 -- RUST graph/src/runtime/runtime.rs `Runtime::publish` [PROVEN] QueryGraph.publish: publish_ok, publish_refused, publish_write (the write flag stays), publish_inv, publish_twice_panics, publish_read_panics, graph_after_publish, graphMut_after_publish, graph_after_refusal
 /-- `Runtime::publish`. `fork.borrow_mut()` is a temporary of the first statement, so

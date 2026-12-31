@@ -443,13 +443,15 @@ impl GatherItem for Value {
 /// `One` is a single value (the scalar-`UNWIND`/single-node-per-row case),
 /// carried in an `Option` so it can be `take`n as the iterator drains; `Spread`
 /// is a small, arity-bounded run of values from a list *literal*
-/// (`UNWIND [a, b, c]`) held inline in a smallvec; `Many` boxes an iterator for
+/// (`UNWIND [a, b, c]`) held inline in a smallvec; `Buffered` is a run the
+/// operator already collected; `Many` boxes an iterator for
 /// an unbounded or lazy source (a property list, a `range(..)`, a label/index
 /// scan). At most one is ever live, since the emitter holds a single row's
 /// results at a time.
 pub enum RowIter<'a, I> {
     One(Option<I>),
     Spread(smallvec::IntoIter<[I; 4]>),
+    Buffered(std::vec::IntoIter<I>),
     Many(Box<dyn Iterator<Item = I> + 'a>),
 }
 
@@ -463,6 +465,12 @@ impl<'a, I> RowIter<'a, I> {
     /// held inline in a smallvec — no per-row heap allocation.
     pub(crate) const fn spread(iter: smallvec::IntoIter<[I; 4]>) -> Self {
         Self::Spread(iter)
+    }
+
+    /// A row whose results were already collected, drained without a box or a
+    /// virtual call per result.
+    pub(crate) fn buffered(items: Vec<I>) -> Self {
+        Self::Buffered(items.into_iter())
     }
 
     /// A row that yields several results, drained from a boxed iterator.
@@ -479,6 +487,7 @@ impl<I> Iterator for RowIter<'_, I> {
         match self {
             Self::Many(iter) => iter.next(),
             Self::Spread(iter) => iter.next(),
+            Self::Buffered(iter) => iter.next(),
             Self::One(item) => item.take(),
         }
     }
@@ -489,11 +498,46 @@ impl<I> Iterator for RowIter<'_, I> {
         match self {
             Self::Many(iter) => iter.size_hint(),
             Self::Spread(iter) => iter.size_hint(),
+            Self::Buffered(iter) => iter.size_hint(),
             Self::One(item) => {
                 let n = usize::from(item.is_some());
                 (n, Some(n))
             }
         }
+    }
+}
+
+/// Where [`emit_into`](BatchedResultEmitter::emit_into) collects a parent row's
+/// results: in the output columns while the batch has room, and past that in a
+/// buffer the next batches drain. The operator always runs a row to its end, so
+/// nothing it reads from the graph is left half read between two batches.
+pub struct RowSink<'s, I: GatherItem> {
+    binding: &'s I::Binding,
+    lanes: &'s mut I::Lanes,
+    /// Results the batch still has room for.
+    room: usize,
+    /// Results put in the lanes for this row.
+    packed: usize,
+    spill: Vec<I>,
+}
+
+impl<I: GatherItem> RowSink<'_, I> {
+    #[inline]
+    pub(crate) fn push(
+        &mut self,
+        item: I,
+    ) {
+        if self.packed < self.room {
+            item.push_into(self.binding, self.lanes);
+            self.packed += 1;
+        } else {
+            self.spill.push(item);
+        }
+    }
+
+    /// Whether the row has yielded nothing so far.
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.packed == 0 && self.spill.is_empty()
     }
 }
 
@@ -642,6 +686,20 @@ impl<'a, I: GatherItem> BatchedResultEmitter<'a, I> {
         let ceiling = self.pack_ceiling;
         let (row, iter) = self.pending.as_mut().expect("pending is set");
         let row = *row;
+        if let RowIter::Buffered(items) = iter {
+            let n = items.len().min(ceiling - *count);
+            if should_expand {
+                indices.extend(std::iter::repeat_n(row, n));
+            }
+            for item in items.by_ref().take(n) {
+                item.push_into(&self.binding, lanes);
+            }
+            *count += n;
+            if items.len() == 0 {
+                self.pending = None;
+            }
+            return;
+        }
         let mut drained = false;
         while *count < ceiling && !drained {
             if let Some(item) = iter.next() {
@@ -766,6 +824,56 @@ impl<'a, I: GatherItem> BatchedResultEmitter<'a, I> {
         Ok(self.finish_batch(&indices, lanes, count, should_expand))
     }
 
+    /// [`emit_lazy`](Self::emit_lazy) for an operator that has all of a row's
+    /// results at hand: it pushes them into the [`RowSink`] instead of handing
+    /// back an iterator, so they reach the output columns without a buffer per
+    /// row in between. A row that pushes nothing is skipped.
+    pub(crate) fn emit_into<F>(
+        &mut self,
+        mut f: F,
+    ) -> Option<Batch<'a>>
+    where
+        F: FnMut(&Batch<'a>, usize, &mut RowSink<'_, I>),
+    {
+        // See `emit_lazy`: an unseeded call must not spend the ceiling.
+        self.batch.as_ref()?;
+        let (should_expand, mut indices, mut lanes) = self.start_batch();
+        let mut count = 0usize;
+        while count < self.pack_ceiling {
+            if self.pending.is_some() {
+                self.drain_pending_entry(&mut indices, &mut lanes, &mut count, should_expand);
+                continue;
+            }
+            let batch = self.batch.as_ref()?;
+            if self.cursor >= batch.active_len() {
+                break;
+            }
+            let row = match batch.selection() {
+                Some(sel) => sel[self.cursor] as usize,
+                None => self.cursor,
+            };
+            self.cursor += 1;
+            let mut sink = RowSink {
+                binding: &self.binding,
+                lanes: &mut lanes,
+                room: self.pack_ceiling - count,
+                packed: 0,
+                spill: Vec::new(),
+            };
+            f(batch, row, &mut sink);
+            let RowSink { packed, spill, .. } = sink;
+            if should_expand {
+                indices.extend(std::iter::repeat_n(row, packed));
+            }
+            count += packed;
+            if !spill.is_empty() {
+                self.pending = Some((row, RowIter::buffered(spill)));
+            }
+        }
+        self.pack_ceiling = self.pack_ceiling.saturating_mul(2).min(BATCH_SIZE);
+        self.finish_batch(&indices, lanes, count, should_expand)
+    }
+
     /// Drop all queued state. Used by correlated (Apply) plans that re-seed the
     /// scan with a new argument batch and must not replay stale rows.
     pub(crate) fn reset(&mut self) {
@@ -886,5 +994,46 @@ mod tests {
             let _ = e.emit_lazy(|_b, _row| Ok(None)).expect("no batch seeded");
             assert_eq!(e.pack_ceiling, BATCH_SIZE);
         }
+    }
+
+    /// A row with more results than the batch has room for runs to its end in
+    /// one call and is emitted over several batches, in order and with its
+    /// parent's columns beside every result.
+    #[test]
+    fn emit_into_carries_a_wide_row_over_batches() {
+        let wide = 2 * BATCH_SIZE + 10;
+        let sizes = [3, 0, wide, 5];
+        let mut e = BatchedResultEmitter::<NodeId>::new(1, None);
+        e.seed(Batch::from_columns([Column::Ints(vec![10, 11, 12, 13])]));
+        let mut calls = Vec::new();
+        let mut got = Vec::new();
+        let mut batches = Vec::new();
+        while let Some(out) = e.emit_into(|_b, row, sink| {
+            calls.push(row);
+            for i in 0..sizes[row] {
+                sink.push(NodeId::from(i as u64));
+            }
+            assert_eq!(sink.is_empty(), sizes[row] == 0);
+        }) {
+            batches.push(out.len());
+            for i in 0..out.len() {
+                got.push((out.value_at(0, i), out.value_at(1, i)));
+            }
+        }
+        assert_eq!(calls, [0, 1, 2, 3], "each row runs once");
+        assert_eq!(batches, [BATCH_SIZE, BATCH_SIZE, 18]);
+        let expected: Vec<_> = sizes
+            .iter()
+            .enumerate()
+            .flat_map(|(row, &n)| {
+                (0..n).map(move |i| {
+                    (
+                        Some(Value::Int(10 + row as i64)),
+                        Some(Value::Node(NodeId::from(i as u64))),
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(got, expected);
     }
 }

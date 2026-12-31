@@ -175,7 +175,7 @@ structure CtState where
   /-- `union.rev` exists: a bidirectional multi-type pattern -/
   unionRev : Bool
 
--- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::build_state` [PROVEN] CTGlue.buildState: buildState_spec; multi-type branch (#3492): buildState_multi (union iterators carry the pattern, rev_iter never built), UnionGlue.fwdOkOf_multi (no_match iff no type exists)
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::build_state` [PROVEN] CTGlue.buildState: buildState_spec; multi-type branch (#3492): buildState_multi (union iterators carry the pattern, rev_iter never built), UnionGlue.fwdOkOf_multi (no_match iff no type exists); #4401 fwd_iter = build_fwd_iter (TypedHop.buildFwd_spec), label probes LabelProbe.new_spec
 /-- `resolve` = `g.resolve_label_ids` (`None` when a label is unknown); `typeId` =
 `get_type_id`; `fwdIter`/`revIter` = whether `build_unrestricted_iter` found the matrix. -/
 def buildState (resolve : List String → Option (List Nat)) (typeId : String → Option Nat)
@@ -296,7 +296,7 @@ theorem nullPad_spec {V : Type} (rows : List (Nat → Option V)) (un : List Nat)
 
 /-! ## `CondTraverseOp::next` (cond_traverse.rs) -/
 
--- RUST graph/src/runtime/ops/cond_traverse.rs `<CondTraverseOp as Iterator>::next` [PROVEN] CTGlue.ctPack + Drive.capDrive: ctNext_stream, capDrive_flatten; BidirDedup.dedupBatches (bug)
+-- RUST graph/src/runtime/ops/cond_traverse.rs `<CondTraverseOp as Iterator>::next` [PROVEN] CTGlue.ctPack + Drive.capDrive: ctNext_stream, capDrive_flatten; BidirDedup.dedupBatches (bug); #4401 emit_into per row (RuntimeCore Emitter.driveInto_flatten), typed hop or expand_row (TypedHop.rowOut_eq_expandRow)
 /-- Output batches for one child batch: the batched F·A path's batches when it handles the
 batch, else the emitter's packed batches followed (for OPTIONAL) by one null-padded batch of the
 rows that expanded to nothing. -/

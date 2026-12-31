@@ -1062,8 +1062,11 @@ impl Tensor {
         )
     }
 
-    /// Effective `(src, dst, first_edge_id)` triples of the forward adjacency.
-    fn fwd_iter(
+    /// Effective `(src, dst, first_edge_id)` triples of the forward adjacency:
+    /// [`Self::structural_iter`] with each pair's inline id, which the iterator
+    /// is already positioned on. The id is the pair's only edge unless it is
+    /// [`MULTI_EDGE`], which says to read the pair's ids with [`Self::get`].
+    pub(crate) fn fwd_iter(
         &self,
         min_row: u64,
         max_row: u64,
