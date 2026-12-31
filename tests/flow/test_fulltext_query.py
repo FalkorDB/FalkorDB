@@ -1,3 +1,4 @@
+import time
 from common import *
 from index_utils import *
 
@@ -405,3 +406,111 @@ class testFulltextIndexQuery():
             assert res.result_set == [['y']]
         finally:
             g.delete()
+
+    def test08_query_while_index_is_under_construction(self):
+        # regression (#3931): a full-text query used to answer from the
+        # half-built index, returning a partial count. It must never answer
+        # partially: while the index is under construction it is refused, as
+        # vector queries are (#3382), and once OPERATIONAL it answers in full.
+        #
+        # CREATE INDEX and the query run back to back in one MULTI/EXEC, but
+        # that does not pause population (RediSearch takes its own lock), so
+        # on a fast machine the build can finish before the query runs. Both
+        # outcomes are valid; a partial answer never is. Each label gets up to
+        # 5 fresh builds until a refusal is seen. If every build finishes
+        # first, the refusal path was not exercised and the test is skipped
+        # (there is no deterministic way to pause population); a partial
+        # answer seen on the way still fails it.
+        #
+        # VDoc and VLINK have a complete Vector index before their first
+        # full-text index, which goes into the RediSearch spec they have.
+        key = "fulltext_under_construction"
+        n = 20000
+        g = self.db.select_graph(key)
+        g.query(f"""UNWIND range(1, {n}) AS i
+                   CREATE (:Doc {{t: 'hello'}})-[:LINK {{t: 'hello'}}]->(:Other),
+                          (:VDoc {{t: 'hello', v: vecf32([i, 1])}})-[:VLINK {{t: 'hello', v: vecf32([i, 1])}}]->(:Other)""")
+        create_node_vector_index(g, 'VDoc', 'v', dim=2, sync=True)
+        create_edge_vector_index(g, 'VLINK', 'v', dim=2, sync=True)
+        conn = self.env.getConnection()
+
+        def check_never_partial(label, pattern, q):
+            status_q = f"CALL db.indexes() YIELD label, status WHERE label = '{label}' RETURN status"
+            refused = 0
+            partial = 0
+            for attempt in range(1, 6):
+                # a fresh build each attempt
+                if attempt > 1:
+                    g.query(f"DROP FULLTEXT INDEX FOR {pattern} ON (e.t)")
+                p = conn.pipeline(transaction=True)
+                p.execute_command("GRAPH.QUERY", key, f"CREATE FULLTEXT INDEX FOR {pattern} ON (e.t)")
+                p.execute_command("GRAPH.RO_QUERY", key, q)
+                created, answer = p.execute(raise_on_error=False)
+                assert not isinstance(created, Exception), str(created)
+                if isinstance(answer, Exception):
+                    assert f"The fulltext index on '{label}' is under construction" in str(answer)
+                    refused += 1
+                else:
+                    partial += answer[1] != [[n]]
+                    assert answer[1] == [[n]], f"{label} attempt {attempt}: partial answer {answer}"
+
+                # once OPERATIONAL the query answers in full (bounded poll, no sleep)
+                deadline = time.monotonic() + 120
+                while g.ro_query(status_q).result_set != [["OPERATIONAL"]]:
+                    if time.monotonic() > deadline:
+                        raise AssertionError(f"{label}: still under construction after 120s")
+                assert g.ro_query(q).result_set == [[n]]
+                if refused:
+                    break
+            # a partial answer also hit the half-built index (and failed above)
+            return refused + partial > 0
+
+        nodes = "CALL db.idx.fulltext.queryNodes('{}', 'hello') YIELD node RETURN count(node)"
+        edges = "CALL db.idx.fulltext.queryRelationships('{}', 'hello') YIELD relationship RETURN count(relationship)"
+        exercised = {
+            "Doc": check_never_partial("Doc", "(e:Doc)", nodes.format("Doc")),
+            "LINK": check_never_partial("LINK", "()-[e:LINK]-()", edges.format("LINK")),
+            "VDoc": check_never_partial("VDoc", "(e:VDoc)", nodes.format("VDoc")),
+            "VLINK": check_never_partial("VLINK", "()-[e:VLINK]-()", edges.format("VLINK")),
+        }
+        missed = [label for label, seen in exercised.items() if not seen]
+        if missed:
+            self.env.skip(f"{', '.join(missed)}: the index finished building before every query "
+                          "in 5 fresh builds, so the under-construction guard was not exercised")
+
+    def test09_query_while_another_index_on_the_label_is_built(self):
+        # The guard of test08 is for a fulltext index that is being built. Another index
+        # being built on the label must not refuse the query: not a Range index when the
+        # label's fulltext index is complete, and not a Vector index when the label has no
+        # fulltext index (no rows, as when the Vector index is ready). Each query runs in one
+        # MULTI/EXEC with the CREATE INDEX, as in test08; the answer is the same if the build
+        # finishes first.
+        key = "fulltext_beside_another_build"
+        n = 20000
+        g = self.db.select_graph(key)
+        g.query(f"""UNWIND range(1, {n}) AS i
+                   CREATE (:Doc {{t: 'hello', i: i}})-[:LINK {{t: 'hello', i: i}}]->(:Other),
+                          (:Vec {{v: vecf32([i, 1])}})-[:VLINK {{v: vecf32([i, 1])}}]->(:Other)""")
+        create_node_fulltext_index(g, 'Doc', 't', sync=True)
+        create_edge_fulltext_index(g, 'LINK', 't', sync=True)
+        conn = self.env.getConnection()
+
+        nodes = "CALL db.idx.fulltext.queryNodes('{}', 'hello') YIELD node RETURN count(node)"
+        edges = "CALL db.idx.fulltext.queryRelationships('{}', 'hello') YIELD relationship RETURN count(relationship)"
+        range_index = "CREATE INDEX FOR {} ON (e.i)"
+        vector_index = "CREATE VECTOR INDEX FOR {} ON (e.v) OPTIONS {{dimension: 2, similarityFunction: 'euclidean'}}"
+        for create, q, expected in (
+                (range_index.format("(e:Doc)"), nodes.format("Doc"), n),
+                (range_index.format("()-[e:LINK]-()"), edges.format("LINK"), n),
+                (vector_index.format("(e:Vec)"), nodes.format("Vec"), 0),
+                (vector_index.format("()-[e:VLINK]-()"), edges.format("VLINK"), 0)):
+            p = conn.pipeline(transaction=True)
+            p.execute_command("GRAPH.QUERY", key, create)
+            p.execute_command("GRAPH.RO_QUERY", key, q)
+            created, answer = p.execute(raise_on_error=False)
+            assert not isinstance(created, Exception), f"{create}: {created}"
+            assert not isinstance(answer, Exception), f"{create}: {answer}"
+            assert answer[1] == [[expected]], f"{create}: {answer[1]}"
+            wait_for_indices_to_sync(g)
+            assert g.ro_query(q).result_set == [[expected]]
+        g.delete()

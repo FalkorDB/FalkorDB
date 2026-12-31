@@ -704,6 +704,18 @@ impl Indexer {
         Ok(super::ScoredEdgeTripleIter::empty())
     }
 
+    /// Whether a fulltext query on `label` may be answered: see [`Index::answers_fulltext`]. A
+    /// label with no index has nothing to wait for.
+    #[must_use]
+    pub fn answers_fulltext(
+        &self,
+        label: &ArcStr,
+    ) -> bool {
+        self.index
+            .get(label)
+            .is_none_or(|index| index.answers_fulltext())
+    }
+
     /// Whether the index on `label` has no pending changes. A label with no
     /// index has none to wait for, so it counts as operational.
     #[must_use]
