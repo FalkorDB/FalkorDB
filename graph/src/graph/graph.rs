@@ -94,7 +94,8 @@ use crate::index::falkordb::{
 use crate::index::index_docs::IndexDocs;
 #[cfg(feature = "vector-index")]
 use crate::index::{
-    falkordb::vector::version::VectorQueryError, vector_index_options::VectorIndexOptions,
+    falkordb::{online_build, vector::version::VectorQueryError},
+    vector_index_options::VectorIndexOptions,
 };
 use crate::mvcc_stats::{self, Event};
 #[cfg(not(feature = "vector-index"))]
@@ -4641,7 +4642,7 @@ impl Graph {
     }
 
     /// The ids and scores of a KNN. The index, its vectors and the entity count are all this
-    /// version's.
+    /// version's. If the index's open graph is due for its seal, the KNN requests it, and does not wait.
     #[cfg(feature = "vector-index")]
     fn vector_query(
         &self,
@@ -4651,13 +4652,14 @@ impl Graph {
         query: &[f32],
         k: usize,
     ) -> Result<Vec<(u64, f64)>, VectorQueryError> {
-        let key = (label.clone(), ArcStr::from(field));
-        let index = self.falkordb_index.vector_index(entity, &key)?;
+        let name = (entity, (label.clone(), ArcStr::from(field)));
+        let index = self.falkordb_index.vector_index(entity, &name.1)?;
         // CREATE registers the attribute's name, so an index's attribute has an id.
-        let attribute = self.get_global_attribute_id(&key.1);
+        let attribute = self.get_global_attribute_id(&name.1.1);
         let (Some(index), Some(attribute)) = (index, attribute) else {
             return Ok(Vec::new());
         };
+        online_build::request_seal(self, &name);
         let (attributes, entity_count) = match entity {
             EntityType::Node => (&self.node_attrs, self.node_count()),
             EntityType::Relationship => (&self.relationship_attrs, self.relationship_count()),

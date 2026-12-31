@@ -33,7 +33,7 @@ const FULL: u64 = 50_000;
 /// The fewest entries the merger is given: max(2% of main, this many).
 const LEAST_MERGE: u64 = 4_096;
 
-/// How long P goes with no new input before it is sealed.
+/// How long P goes with no new input before a query has it sealed.
 pub const IDLE: Duration = Duration::from_secs(1);
 
 impl VectorSearchGraph {

@@ -6558,10 +6558,10 @@ mod vector_writes {
             let set = "SET n.embedding = vecf32([7, id(n)])";
             host.write(|g| run(g, &format!("MATCH (n) WHERE id(n) {ids} {set}")));
         };
-        let idle_seal_due = || index(&host.mvcc.read(), &name).index.idle_seal_due();
+        let last_input = || index(&host.mvcc.read(), &name).index.last_input();
         write("< 9");
         assert_eq!(folder.step(), Ok(true));
-        let due = idle_seal_due();
+        let first_input = last_input();
         write("> 50");
         let before = host.mvcc.read();
         // A vector goes without the index being told, as only a bug could do.
@@ -6593,16 +6593,15 @@ mod vector_writes {
         assert!(Arc::ptr_eq(&host.mvcc.read(), &before));
         assert_eq!(mem::take(&mut *host.warnings.lock()).len(), 1);
         assert_eq!(folder.step(), Ok(true));
-        assert!(due < idle_seal_due(), "P took a graph in later");
+        assert!(first_input < last_input(), "P took a graph in later");
         assert_holds(&host.mvcc.read(), &name, "folded");
     }
 
     /// Constraint 12: commits request folds, which take what they add, beside them. P is sealed once it
-    /// has been idle for a second, though nothing requests a fold then but the timer. While that P
-    /// waits for its merge, the next one stays open, even at a size that would seal it if none waited,
-    /// and nothing is on the timer.
+    /// has been idle for a second and a query then finds it so. While that P waits for its merge, the
+    /// next one stays open, even at a size that would seal it if none waited.
     #[test]
-    fn the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle() {
+    fn the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query() {
         let (mvcc, [name, _]) = built(0);
         let host = TestHost::new(mvcc);
         let builder = builder_on(&host, Sizing::fixed(100));
@@ -6612,17 +6611,27 @@ mod vector_writes {
             FoldJob::request_all(&builder, &host.mvcc, &host.mvcc.read());
         };
         let sealed = || index(&host.mvcc.read(), &name).index.sealed_count();
-        write("MATCH (n) WHERE id(n) = 7 SET n.embedding = vecf32([7, 60])");
-        wait_until("the first fold", || {
-            !index(&host.mvcc.read(), &name).index.has_unfolded()
-        });
-        // The timer is set by now, for a time that the next write makes too early. It is set again.
-        thread::sleep(Duration::from_millis(100));
+        // What a KNN does, on the module's builder.
+        let query = |version: &Graph| {
+            FoldJob::request_seal(&builder, version, &name);
+            wait_for_jobs(&builder);
+        };
         let before = Instant::now();
-        write("MATCH (n) WHERE id(n) = 7 SET n.embedding = vecf32([7, 61])");
-        wait_until("the seal after a second", || sealed() == 1);
-        assert!(before.elapsed() >= IDLE, "sealed too early");
-        // P is sealed neither at 4,096 entries nor after a second now: a slow machine changes nothing.
+        write("MATCH (n) WHERE id(n) = 7 SET n.embedding = vecf32([7, 60])");
+        wait_for_jobs(&builder);
+        let is_due = index(&host.mvcc.read(), &name).index.is_seal_due();
+        assert!(!is_due || before.elapsed() >= IDLE, "due too early");
+        thread::sleep(IDLE);
+        assert_eq!(sealed(), 0, "no query asked for the seal");
+        let unsealed = host.mvcc.read();
+        assert!(index(&unsealed, &name).index.is_seal_due());
+        // Nor would a query ask while a fold waits, as after one that failed.
+        let waiting = MvccGraph::from_graph(unsealed.new_version());
+        commit_write(&waiting, |g| run(g, "MATCH (n) WHERE id(n) = 8 DELETE n"));
+        assert!(!index(&waiting.read(), &name).index.is_seal_due());
+        query(&unsealed);
+        assert_eq!(sealed(), 1);
+        // P is not sealed at 4,096 entries now.
         for i in 0..300 {
             let person = i % 60;
             write(&format!(
@@ -6631,6 +6640,9 @@ mod vector_writes {
         }
         write("UNWIND range(1, 4096) AS i CREATE (:Person {embedding: vecf32([i, 30])})");
         wait_for_jobs(&builder);
+        // A query of the published version, and one that still reads the version before the seal.
+        query(&host.mvcc.read());
+        query(&unsealed);
         assert_eq!(sealed(), 1);
         let g = host.mvcc.read();
         assert_eq!(counts(&g, &name), (3, 1 + 60 + 4096));

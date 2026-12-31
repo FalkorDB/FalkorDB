@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use super::build::VectorBatch;
 use super::error::{SearchError, WriteError};
-use super::fold::{IDLE, SealInputs};
+use super::fold::SealInputs;
 use super::folder::FoldSchedule;
 use super::insert::GraphWriter;
 use super::linker::WriteOptions;
@@ -138,6 +138,12 @@ pub struct VectorIndexVersion {
     own_frozen: usize,
     /// When the index's jobs run. Every version has the same, until the index is dropped.
     pub schedules: Arc<VectorSchedules>,
+}
+
+/// How long P has been idle, if it last took a graph in at `last_input`. For ever if that was during
+/// the build, as it is sealed as soon as that ends.
+fn idle_since(last_input: Option<Instant>) -> Duration {
+    last_input.map_or(Duration::MAX, |at| at.elapsed())
 }
 
 /// A fold that is not published yet, or a seal alone: P as it will be, and what it was made of.
@@ -526,8 +532,7 @@ impl VectorIndexVersion {
             _ if of_the_build => None,
             _ => Some(Instant::now()),
         };
-        let idle = last_input.map_or(Duration::MAX, |at| at.elapsed());
-        let inputs = self.seal_inputs(open.entry_count(), is_building, idle);
+        let inputs = self.seal_inputs(open.entry_count(), is_building, idle_since(last_input));
         Ok(Some(Fold {
             read: self.open.clone(),
             folded: folded.to_vec(),
@@ -537,11 +542,16 @@ impl VectorIndexVersion {
         }))
     }
 
-    /// When P will have been idle long enough to be sealed, if nothing is folded into it until then.
-    /// `None` while a sealed P waits, as P is not sealed for being idle then.
-    pub fn idle_seal_due(&self) -> Option<Instant> {
-        let last_input = self.last_input.filter(|_| self.sealed.is_empty());
-        last_input.map(|at| at + IDLE)
+    /// Whether the seal rule ([`SealInputs::seal`], which holds P's idle second) says to seal P as it is,
+    /// in an index that is built. Not while a graph is unfolded: P takes it in first, and the commit that
+    /// added it has requested that fold.
+    #[cfg(feature = "vector-index")]
+    pub fn is_seal_due(&self) -> bool {
+        let open = self.open.as_ref().filter(|_| !self.has_unfolded());
+        open.is_some_and(|open| {
+            let inputs = self.seal_inputs(open.entry_count(), false, idle_since(self.last_input));
+            inputs.seal().is_some()
+        })
     }
 
     /// Puts `fold`, made of an earlier version, in the place of what it read, and seals P if it says so.
@@ -587,6 +597,11 @@ impl VectorIndexVersion {
         self.sealed = Arc::default();
         (self.open, self.last_input) = (None, None);
         self.unfolded = Arc::default();
+    }
+
+    #[cfg(all(test, feature = "vector-index"))]
+    pub const fn last_input(&self) -> Option<Instant> {
+        self.last_input
     }
 
     #[cfg(all(test, feature = "vector-index"))]

@@ -597,7 +597,7 @@ class testVecsim():
             return stats["vector_fold"], stats["vector_seal"]
 
         def counts_at_rest():
-            # the counters are the server's: they rest once no index has a fold or a seal left to do
+            # the counters are the server's: they rest once no index has a fold left to do
             before = None
             while before != (before := counts()):
                 time.sleep(1.5)  # longer than an open graph's idle second
@@ -607,12 +607,12 @@ class testVecsim():
         for i in range(0, 100, 10):
             self.write_each_kind(g, i, expected)
             self.assert_holds(g, expected)
-        # the open graph is sealed once it took nothing in for a second
+        assert counts_at_rest()[0] > folds
+        # a query has the open graph sealed, once that took nothing in for a second
         deadline = time.time() + 30
         while counts()[1] == seals:
             assert time.time() < deadline
-            time.sleep(0.05)
-        assert counts_at_rest()[0] > folds
+            self.assert_holds(g, expected)
         self.assert_holds(g, expected)
 
     def write_each_kind(self, g, i, expected):

@@ -13,8 +13,7 @@
 //! A batch of a vector index is long, so it shares its work with the pool's other workers
 //! ([`fan_out`]), and stops partway once its index is no longer wanted ([`Workers::is_wanted`]).
 //!
-//! The folds and seals of vector indexes run on the pool too ([`FoldJob`]), and so does what the
-//! builder's timer starts ([`Builder::run_at`]).
+//! The folds and seals of vector indexes run on the pool too ([`FoldJob`]).
 //!
 //! **A batch holds no lock while it reads.** It reads on a new build version of the published one
 //! ([`Graph::new_build_version`]), which only it holds, and then publishes through the host
@@ -42,12 +41,13 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::jobs::IndexJob;
-use super::timer::Timer;
 use super::vector::folder::FoldJob;
 use super::vector::version::VectorIndexVersion;
+#[cfg(feature = "vector-index")]
+use super::vector::version::VectorName;
 use super::versioned::{
     BatchError, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch, VersionedIndex,
 };
@@ -230,7 +230,6 @@ pub(crate) struct Builder {
     sizing: Sizing,
     pub(crate) host: Arc<dyn BuildHost>,
     pool: OnceLock<ThreadPool>,
-    timer: Timer,
     /// Set by the stop, for good. A batch checks it before it reads and again before it publishes:
     /// one that has not started reading does not, and one that waited to publish publishes
     /// nothing.
@@ -261,7 +260,6 @@ impl Builder {
             sizing,
             host,
             pool: OnceLock::new(),
-            timer: Timer::default(),
             stopped: AtomicBool::new(false),
             #[cfg(test)]
             while_reading: Mutex::new(None),
@@ -302,7 +300,6 @@ impl Builder {
         wait: Duration,
     ) -> bool {
         self.stopped.store(true, Ordering::SeqCst);
-        self.timer.stop();
         self.pool
             .get()
             .is_none_or(|pool| pool.shutdown_within(wait))
@@ -337,18 +334,6 @@ impl Builder {
     ) {
         if let Some(pool) = self.pool.get() {
             pool.spawn(task, None);
-        }
-    }
-
-    /// Run `task` at `due`, on the timer's thread ([`Timer::run_at`]). Not once the builder has stopped.
-    pub(crate) fn run_at(
-        &self,
-        due: Instant,
-        task: impl FnOnce() + Send + 'static,
-    ) {
-        if let Err(why) = self.timer.run_at(due, task) {
-            self.host
-                .warn(&format!("the index timer did not start: {why}"));
         }
     }
 
@@ -805,6 +790,18 @@ pub(crate) fn start_jobs(
     FoldJob::request_all(builder, graph, version);
 }
 
+/// Has P sealed in the vector index on `name`, if a query finds in `version` that it is due
+/// ([`FoldJob::request_seal`]). As [`enqueue`], nothing before the builder starts.
+#[cfg(feature = "vector-index")]
+pub(crate) fn request_seal(
+    version: &Graph,
+    name: &VectorName,
+) {
+    if let Some(builder) = BUILDER.get() {
+        FoldJob::request_seal(builder, version, name);
+    }
+}
+
 /// Start the builds a load left to do in `graph` ([`enqueue`]): those of its vector indexes whose
 /// label has entities. A load leaves them empty and `Building`, where it fills the Range columns
 /// itself.
@@ -846,6 +843,7 @@ impl Sizing {
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Barrier;
+    use std::time::Instant;
     use std::{hint, thread};
 
     use super::*;

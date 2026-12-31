@@ -3,16 +3,15 @@
 //! in [`jobs`](crate::index::falkordb::jobs).
 //!
 //! **What requests a fold** ([`IndexJob::request`]): a commit whose version has unfolded graphs,
-//! the build's last batch, as P is not sealed before, and the end of P's idle second, from the
-//! builder's timer, which is not set while a sealed P waits.
+//! the build's last batch, as P is not sealed before, and a query that finds P due for its seal, as
+//! once P is idle. Nothing else seals an idle P: only a query gains from it.
 //!
 //! An index has at most one folder at a time ([`RunRequests`]), so nothing else changes P or the oldest
 //! unfolded graphs, and a fold is never overtaken.
 //!
 //! [`SealInputs::seal`]: super::fold::SealInputs::seal
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use super::version::{VectorIndexVersion, VectorName, VectorSchedules};
 use crate::graph::graph::Graph;
@@ -25,8 +24,9 @@ use crate::index::falkordb::versioned::IndexEntry;
 #[derive(Default)]
 pub struct FoldSchedule {
     requests: RunRequests,
-    /// The timer is to request a fold.
-    timer_set: AtomicBool,
+    /// The graph, for a query that requests a seal, as it has one version of the graph alone. The first
+    /// job leaves it: there is no P to seal before.
+    graph: OnceLock<Weak<MvccGraph>>,
 }
 
 /// The folder of one index.
@@ -44,9 +44,11 @@ impl FoldJob {
         name: &VectorName,
         entry: &IndexEntry<VectorIndexVersion>,
     ) -> Self {
+        let schedules = Arc::clone(&entry.index.schedules);
+        schedules.fold.graph.get_or_init(|| Weak::clone(&graph));
         Self {
             target: JobTarget::new(builder, graph, name, entry),
-            schedules: Arc::clone(&entry.index.schedules),
+            schedules,
         }
     }
 
@@ -64,22 +66,20 @@ impl FoldJob {
         }
     }
 
-    /// Has the timer request a fold when P, in `index`, has been idle for long enough, unless a sealed P
-    /// waits. One timer at a time: if P takes a graph in before then, the fold it requests sets the next.
-    fn set_timer(
-        &self,
-        index: &VectorIndexVersion,
+    /// Requests the seal of P in the index on `name`, if it is due in `version`, which a query reads.
+    /// The query does not wait for it. The folder asks the published version again, so an old `version`
+    /// costs a step that does nothing.
+    #[cfg(feature = "vector-index")]
+    pub fn request_seal(
+        builder: &Arc<Builder>,
+        version: &Graph,
+        name: &VectorName,
     ) {
-        let schedule = &self.schedules.fold;
-        if let Some(due) = index.idle_seal_due()
-            && !schedule.timer_set.swap(true, Ordering::AcqRel)
+        if let Some(entry) = version.falkordb_index.vector_indexes.get(name)
+            && entry.index.is_seal_due()
+            && let Some(graph) = entry.index.schedules.fold.graph.get()
         {
-            let folder = self.clone();
-            self.target.builder.run_at(due, move || {
-                let schedule = &folder.schedules.fold;
-                schedule.timer_set.store(false, Ordering::Release);
-                folder.request();
-            });
+            Self::new(builder, Weak::clone(graph), name, entry).request();
         }
     }
 }
@@ -97,8 +97,7 @@ impl IndexJob for FoldJob {
         &self.schedules.fold.requests
     }
 
-    /// Makes and publishes the next fold, if there is one, and returns whether there was. If not, sets
-    /// the timer for P's idle second.
+    /// Makes and publishes the next fold, if there is one, and returns whether there was.
     ///
     /// # Errors
     ///
@@ -112,7 +111,6 @@ impl IndexJob for FoldJob {
         };
         let index = &entry.index;
         let Some(fold) = index.next_fold(entry.is_building(), attributes, attribute)? else {
-            self.set_timer(index);
             return Ok(false);
         };
         self.target.publish(|index| index.take_fold(&fold))?;
