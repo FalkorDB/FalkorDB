@@ -422,9 +422,10 @@ rather than in a local `BufferOps`. Since #3307 `D` is the whole `IndexDocs` (th
 graph's write methods fill the part they produce, including the native index's
 staged `native`) and `commit` is `g.commit_index_docs(&mut docs)` (`Graph::commit_index_docs`, graph.rs,
 `GQ.commitIndexDocs` in proofs/graph_queries): native apply, then the RediSearch node
-and edge documents. -/
+and edge documents. Since #4324 it may fail (an index that cannot take the changes, a bug),
+as `ApplyError::Graph`. -/
 def applyEffects {G R D} (openP : Except AErr (List R)) (applyRec : G → D → R → Except AErr (G × D))
-    (validate : G → Except NodeOpErr Unit) (commit : G → D → G) (g : G) (d : D) :
+    (validate : G → Except NodeOpErr Unit) (commit : G → D → Except AErr G) (g : G) (d : D) :
     Except AErr G :=
   match openP with
   | .error e => .error e
@@ -434,14 +435,14 @@ def applyEffects {G R D} (openP : Except AErr (List R)) (applyRec : G → D → 
     | .ok (g', d') =>
       match validate g' with
       | .error e => .error (fromNodeOp e)
-      | .ok () => .ok (commit g' d')
+      | .ok () => commit g' d'
 
 /-- **`apply_effects` succeeds only if every record applied and the graph
 validated**, and then the result is the committed state after all records. -/
 theorem applyEffects_ok {G R D} (openP applyRec validate commit) (g : G) (d : D) (g'' : G)
     (h : applyEffects (R := R) openP applyRec validate commit g d = .ok g'') :
     ∃ recs g' d', openP = .ok recs ∧ recs.foldlM (fun (st : G × D) r => applyRec st.1 st.2 r) (g, d) = .ok (g', d') ∧
-      validate g' = .ok () ∧ g'' = commit g' d' := by
+      validate g' = .ok () ∧ commit g' d' = .ok g'' := by
   unfold applyEffects at h
   cases ho : openP with
   | error e => rw [ho] at h; cases h
@@ -454,7 +455,7 @@ theorem applyEffects_ok {G R D} (openP applyRec validate commit) (g : G) (d : D)
       rw [hf] at h; simp only at h
       cases h1 : validate g' with
       | error e => rw [h1] at h; cases h
-      | ok u => cases u; rw [h1] at h; cases h; exact ⟨recs, g', d', rfl, hf, h1, rfl⟩
+      | ok u => cases u; rw [h1] at h; exact ⟨recs, g', d', rfl, hf, h1, h⟩
 
 /-- A buffer whose records all apply but which leaves an impossible id space is
 refused with the id space's own refusal, kind attached. -/
@@ -490,11 +491,11 @@ def stepWith {G R D} (shared : Bool) (isShared : R → Bool) (applyRec : G → D
     (st : G × D) (r : R) : Except AErr (G × D) :=
   if !shared && isShared r then .error .needsWriteLock else applyRec st.1 st.2 r
 
--- RUST graph/src/effects/v3/apply.rs `apply_effects_with` [PROVEN] ApplyHelpers.applyEffectsWith/stepWith: applyEffectsWith_true, foldlM_stepWith_noShared, applyEffects_eq_with_shared
+-- RUST graph/src/effects/v3/apply.rs `apply_effects_with` [PROVEN] ApplyHelpers.applyEffectsWith/stepWith: applyEffectsWith_true, foldlM_stepWith_noShared, applyEffects_eq_with_shared; #4324 commit_index_docs may fail: applyEffectsWith_commit_refused
 /-- `apply_effects_with`: `applyEffects` with the `shared` check in the record loop. -/
 def applyEffectsWith {G R D} (shared : Bool) (isShared : R → Bool) (openP : Except AErr (List R))
     (applyRec : G → D → R → Except AErr (G × D))
-    (validate : G → Except NodeOpErr Unit) (commit : G → D → G) (g : G) (d : D) :
+    (validate : G → Except NodeOpErr Unit) (commit : G → D → Except AErr G) (g : G) (d : D) :
     Except AErr G :=
   applyEffects openP (fun g d r => stepWith shared isShared applyRec (g, d) r) validate commit g d
 
@@ -502,16 +503,26 @@ def applyEffectsWith {G R D} (shared : Bool) (isShared : R → Bool) (openP : Ex
 /-- `apply_effects_beside_readers`. -/
 def applyEffectsBesideReaders {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
     (applyRec : G → D → R → Except AErr (G × D))
-    (validate : G → Except NodeOpErr Unit) (commit : G → D → G) (g : G) (d : D) : Except AErr G :=
+    (validate : G → Except NodeOpErr Unit) (commit : G → D → Except AErr G) (g : G) (d : D) : Except AErr G :=
   applyEffectsWith false isShared openP applyRec validate commit g d
 
 /-- **`apply_effects` is `apply_effects_with(.., true)`, the old model unchanged.** -/
 theorem applyEffects_eq_with_shared {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
     (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
-    (commit : G → D → G) (g : G) (d : D) :
+    (commit : G → D → Except AErr G) (g : G) (d : D) :
     applyEffects openP applyRec validate commit g d =
       applyEffectsWith true isShared openP applyRec validate commit g d := by
   simp [applyEffectsWith, stepWith]
+
+/-- #4324: a buffer whose records apply and validate, but whose index changes no index can take, is
+    refused with that error (`commit_index_docs(..).map_err(ApplyError::Graph)`), whatever `shared`. -/
+theorem applyEffectsWith_commit_refused {G R D} (shared : Bool) (isShared : R → Bool) (recs : List R)
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → Except AErr G) (g g' : G) (d d' : D) (e : AErr)
+    (hf : recs.foldlM (fun (st : G × D) r => stepWith shared isShared applyRec st r) (g, d) = .ok (g', d'))
+    (hv : validate g' = .ok ()) (hc : commit g' d' = .error e) :
+    applyEffectsWith shared isShared (.ok recs) applyRec validate commit g d = .error e := by
+  simp only [applyEffectsWith, applyEffects, hf, hv, hc]
 
 theorem foldlM_stepWith_noShared {G R D} (isShared : R → Bool) (applyRec : G → D → R → Except AErr (G × D)) :
     ∀ (recs : List R) (st : G × D), (∀ r ∈ recs, isShared r = false) →
@@ -529,7 +540,7 @@ theorem foldlM_stepWith_noShared {G R D} (isShared : R → Bool) (applyRec : G �
 under the lock.** -/
 theorem besideReaders_eq_of_noShared {G R D} (isShared : R → Bool) (recs : List R)
     (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
-    (commit : G → D → G) (g : G) (d : D) (h : ∀ r ∈ recs, isShared r = false) :
+    (commit : G → D → Except AErr G) (g : G) (d : D) (h : ∀ r ∈ recs, isShared r = false) :
     applyEffectsBesideReaders isShared (.ok recs) applyRec validate commit g d =
       applyEffects (.ok recs) applyRec validate commit g d := by
   simp only [applyEffectsBesideReaders, applyEffectsWith, applyEffects]
@@ -539,7 +550,7 @@ theorem besideReaders_eq_of_noShared {G R D} (isShared : R → Bool) (recs : Lis
 its first such record is refused with `NeedsWriteLock`, or an earlier one refused first. -/
 theorem besideReaders_ok_noShared {G R D} (isShared : R → Bool) (recs : List R)
     (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
-    (commit : G → D → G) (g g' : G) (d : D)
+    (commit : G → D → Except AErr G) (g g' : G) (d : D)
     (h : applyEffectsBesideReaders isShared (.ok recs) applyRec validate commit g d = .ok g') :
     ∀ r ∈ recs, isShared r = false := by
   unfold applyEffectsBesideReaders applyEffectsWith at h
@@ -568,7 +579,7 @@ theorem besideReaders_ok_noShared {G R D} (isShared : R → Bool) (recs : List R
 applied to `st`, the loop stops there with `NeedsWriteLock`; `apply_record` never sees it. -/
 theorem besideReaders_refuses_at_shared {G R D} (isShared : R → Bool) (pre post : List R) (r : R)
     (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
-    (commit : G → D → G) (g : G) (d : D) (st : G × D) (hr : isShared r = true)
+    (commit : G → D → Except AErr G) (g : G) (d : D) (st : G × D) (hr : isShared r = true)
     (hpre : pre.foldlM (fun (st : G × D) r => stepWith false isShared applyRec st r) (g, d) = .ok st) :
     applyEffectsBesideReaders isShared (.ok (pre ++ r :: post)) applyRec validate commit g d =
       .error .needsWriteLock := by
@@ -580,7 +591,7 @@ theorem besideReaders_refuses_at_shared {G R D} (isShared : R → Bool) (pre pos
 `apply_effects` would not refuse the same way.** -/
 theorem applyEffectsWith_true {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
     (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
-    (commit : G → D → G) (g : G) (d : D) :
+    (commit : G → D → Except AErr G) (g : G) (d : D) :
     applyEffectsWith true isShared openP applyRec validate commit g d =
       applyEffects openP applyRec validate commit g d :=
   (applyEffects_eq_with_shared isShared openP applyRec validate commit g d).symm

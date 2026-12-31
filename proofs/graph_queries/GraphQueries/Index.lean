@@ -145,16 +145,19 @@ theorem commitDocs_every_id (adds rems : List (Nat × List Nat)) (names : List S
   · cases h
     exact ⟨_, _, List.mem_map.2 ⟨_, hs, rfl⟩, _, List.mem_map.2 ⟨id, hi, rfl⟩⟩
 
--- RUST graph/src/graph/graph.rs `Graph::commit_index_docs` [PROVEN] Index.commitIndexDocs: commitIndexDocs_skip, commitIndexDocs_native_first, commitIndexDocs_empty (apply_index_writes = native index, proofs/index_layer; commit_index/commit_edge_index = commitDocs/commitEdgeDocs)
+-- RUST graph/src/graph/graph.rs `Graph::commit_index_docs` [PROVEN] Index.commitIndexDocs: commitIndexDocs_skip, commitIndexDocs_native_first, commitIndexDocs_empty; #4324 apply_index_writes may fail: commitIndexDocs_native_fails, commitIndexDocs_native_first_any (apply_index_writes = native index, proofs/index_layer; commit_index/commit_edge_index = commitDocs/commitEdgeDocs)
 /-- `commit_index_docs` (graph.rs): first `apply_index_writes` (the native index's
 staged `docs.native`; its semantics belong to
 proofs/native_index), then the RediSearch node documents iff `node_adds`/`node_removes` is
 non-empty, then the edge documents iff `edge_adds`/`edge_removes` is non-empty. The ops
-are the calls made, in order. -/
-def commitIndexDocs (nodeAddsEmpty nodeRemsEmpty edgeAddsEmpty edgeRemsEmpty : Bool) : List String :=
+are the calls made, in order. Since #4324 `apply_index_writes` may fail (`nativeOk = false`, an
+index that cannot take the changes, a bug), and `?` returns before RediSearch is called. -/
+def commitIndexDocs (nodeAddsEmpty nodeRemsEmpty edgeAddsEmpty edgeRemsEmpty : Bool)
+    (nativeOk : Bool := true) : List String :=
   ["apply_index_writes"] ++
-  (if nodeAddsEmpty && nodeRemsEmpty then [] else ["commit_index"]) ++
-  (if edgeAddsEmpty && edgeRemsEmpty then [] else ["commit_edge_index"])
+  (if !nativeOk then [] else
+    (if nodeAddsEmpty && nodeRemsEmpty then [] else ["commit_index"]) ++
+    (if edgeAddsEmpty && edgeRemsEmpty then [] else ["commit_edge_index"]))
 
 /-- A kind with no documents is skipped before its indexer lock is taken. -/
 theorem commitIndexDocs_skip (a b c d : Bool) :
@@ -165,6 +168,16 @@ theorem commitIndexDocs_skip (a b c d : Bool) :
 /-- The native part is applied first, before either RediSearch publish. -/
 theorem commitIndexDocs_native_first (a b c d : Bool) :
     (commitIndexDocs a b c d).head? = some "apply_index_writes" := by
+  simp [commitIndexDocs]
+
+/-- #4324: a native apply that fails calls no RediSearch indexer: RediSearch is unchanged. -/
+theorem commitIndexDocs_native_fails (a b c d : Bool) :
+    commitIndexDocs a b c d false = ["apply_index_writes"] := by
+  simp [commitIndexDocs]
+
+/-- The native part is applied first whether or not it fails. -/
+theorem commitIndexDocs_native_first_any (a b c d ok : Bool) :
+    (commitIndexDocs a b c d ok).head? = some "apply_index_writes" := by
   simp [commitIndexDocs]
 
 /-- Nothing queued: only the (no-op on empty) native apply runs, no indexer is called. -/
