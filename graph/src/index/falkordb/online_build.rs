@@ -13,6 +13,9 @@
 //! A batch of a vector index is long, so it shares its work with the pool's other workers
 //! ([`fan_out`]), and stops partway once its index is no longer wanted ([`Workers::is_wanted`]).
 //!
+//! The folds and seals of vector indexes run on the pool too ([`FoldJob`]), and so does what the
+//! builder's timer starts ([`Builder::run_at`]).
+//!
 //! **A batch holds no lock while it reads.** It reads on a new build version of the published one
 //! ([`Graph::new_build_version`]), which only it holds, and then publishes through the host
 //! ([`MvccGraph::commit_indexer_batch`]). What committed meanwhile decides how the batch goes in;
@@ -39,11 +42,15 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock, Weak};
-use std::thread;
 use std::time::{Duration, Instant};
 
+use super::jobs::IndexJob;
 use super::timer::Timer;
-use super::versioned::{BatchError, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch};
+use super::vector::folder::FoldJob;
+use super::vector::version::VectorIndexVersion;
+use super::versioned::{
+    BatchError, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch, VersionedIndex,
+};
 use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
 use crate::mvcc_stats::{self, Event};
@@ -322,23 +329,18 @@ impl Builder {
         self.spawn(move || job.run());
     }
 
-    /// Run `task` on the pool. A builder takes tasks once started: the module's is
-    /// started before any graph exists ([`start`]), and a test starts its own.
+    /// Run `task` on the pool. The module's builder is started before any graph exists ([`start`]). One
+    /// that is not started drops the task: a test that has one takes its jobs' steps itself.
     pub(crate) fn spawn(
         &self,
         task: impl FnOnce() + Send + 'static,
     ) {
-        debug_assert!(
-            self.pool.get().is_some(),
-            "a job was submitted before the builder started"
-        );
         if let Some(pool) = self.pool.get() {
             pool.spawn(task, None);
         }
     }
 
     /// Run `task` at `due`, on the timer's thread ([`Timer::run_at`]). Not once the builder has stopped.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until the folder"))]
     pub(crate) fn run_at(
         &self,
         due: Instant,
@@ -607,7 +609,24 @@ impl Job {
             Step::TooLarge => (entities / 2).max(sizing.floor),
             Step::Failed | Step::Done | Step::Cancelled => self.limit,
         };
+        if step == Step::Done {
+            self.request_fold(&mvcc);
+        }
         step
+    }
+
+    /// Requests a fold of the index, if a vector index, that the last batch has just made `Ready`: P
+    /// was not sealed until now.
+    fn request_fold(
+        &self,
+        mvcc: &Arc<MvccGraph>,
+    ) {
+        if let IndexId::Vector(entity, key) = &self.id {
+            let (version, name) = (mvcc.read(), (*entity, key.clone()));
+            if let Some(entry) = VectorIndexVersion::entry(&version.falkordb_index, &name) {
+                FoldJob::new(&self.builder, Weak::clone(&self.graph), &name, entry).request();
+            }
+        }
     }
 
     /// The batch's read, with no lock of the host's held, or what the job does instead if there is
@@ -655,7 +674,7 @@ impl Job {
         }
         let delay_ms = TEST_BATCH_DELAY_MS.load(Ordering::Relaxed);
         if delay_ms > 0 {
-            thread::sleep(Duration::from_millis(delay_ms));
+            std::thread::sleep(Duration::from_millis(delay_ms));
         }
         #[cfg(test)]
         let hold = self.builder.while_reading.lock().take();
@@ -766,6 +785,26 @@ pub(crate) fn enqueue(
     }
 }
 
+/// Starts the jobs that a writer's commit leaves to do, once it has published `version` over
+/// `replaced` in `graph`. As [`enqueue`], nothing before the builder starts.
+/// - The build of each `Building` index that `version` brings in, new or created again: a job per
+///   generation, started only by the commit that brings it in, so a commit made during the build
+///   starts none.
+/// - The fold of each vector index that has graphs to fold ([`FoldJob::request_all`]).
+pub(crate) fn start_jobs(
+    graph: &Arc<MvccGraph>,
+    replaced: &Graph,
+    version: &Graph,
+) {
+    let Some(builder) = BUILDER.get() else {
+        return;
+    };
+    for (id, generation) in version.indexes_to_build_since(Some(replaced)) {
+        builder.enqueue(Arc::downgrade(graph), id, generation);
+    }
+    FoldJob::request_all(builder, graph, version);
+}
+
 /// Start the builds a load left to do in `graph` ([`enqueue`]): those of its vector indexes whose
 /// label has entities. A load leaves them empty and `Building`, where it fills the Range columns
 /// itself.
@@ -805,9 +844,9 @@ impl Sizing {
 
 #[cfg(test)]
 mod tests {
-    use std::hint;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Barrier;
+    use std::{hint, thread};
 
     use super::*;
 

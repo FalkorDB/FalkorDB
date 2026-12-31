@@ -284,9 +284,14 @@ pub(crate) trait VersionedIndex: Clone + Sized {
     /// What one indexer batch read, ready to add.
     type Batch;
     /// How an index of this kind is found in a version's [`FalkorDbIndex`].
-    type Name;
+    type Name: Clone + fmt::Debug;
     /// Buffers [`writer_record`](Self::writer_record) reuses from one index to the next.
     type Scratch: Default;
+
+    /// What a warning about index `name` calls it.
+    fn describe(name: &Self::Name) -> String {
+        format!("native index {name:?}")
+    }
 
     /// Index `name` in `index`, if it exists.
     fn entry<'a>(
@@ -320,8 +325,11 @@ pub(crate) trait VersionedIndex: Clone + Sized {
     /// Writer side, as it escalates: this is `published`'s copy of index `name`, which batches moved
     /// on after the writer's fork was made. Re-apply `written`, the entities the fork changed in
     /// it: their tuples as `published` has them come out, and as `fork` has them go in, while
-    /// `state` is `Building` only for an entity `fork` places below the cursor. A vector index holds
-    /// the fork's changes in graphs of their own, and takes those from `fork` instead.
+    /// `state` is `Building` only for an entity `fork` places below the cursor.
+    ///
+    /// If the index was `Ready` in the fork already, only a background job can have moved it on, and
+    /// `written` is empty: a kind with jobs takes the fork's changes from `fork`. A vector index does
+    /// so always, as it holds them in graphs of their own.
     fn writer_rebase(
         &mut self,
         state: &BuildState<Self::Cursor>,
@@ -391,7 +399,6 @@ impl<K: VersionedIndex> IndexEntry<K> {
     }
 
     /// Counts a background job other than a batch, as it is published.
-    #[cfg(all(test, feature = "vector-index"))]
     pub(crate) const fn count_job(&mut self) {
         self.job_commits += 1;
     }

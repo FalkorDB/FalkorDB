@@ -12,6 +12,7 @@ use thiserror::Error;
 use super::build::VectorBatch;
 use super::error::{SearchError, WriteError};
 use super::fold::{IDLE, SealInputs};
+use super::folder::FoldSchedule;
 use super::insert::GraphWriter;
 use super::linker::WriteOptions;
 use super::rounds::{VECTOR_READ_BATCH, main_l_build};
@@ -26,6 +27,8 @@ use crate::index::falkordb::online_build::Workers;
 use crate::index::falkordb::pending_writes::ChangedVectors;
 use crate::index::falkordb::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 use crate::index::vector_index_options::VectorIndexOptions;
+#[cfg(feature = "vector-index")]
+use crate::mvcc_stats::{self, Event};
 use crate::vector_kernels::Metric;
 
 const DEFAULT_M: usize = 16;
@@ -101,6 +104,16 @@ struct OpenWrite {
     entries: u64,
 }
 
+/// Which vector index: its entity kind, label or relationship type, and attribute.
+pub type VectorName = (EntityType, IndexKey);
+
+/// The schedule of each job of one vector index, which decides when it runs. Jobs of two kinds may run
+/// at the same time, so each has its own.
+#[derive(Default)]
+pub struct VectorSchedules {
+    pub fold: FoldSchedule,
+}
+
 /// One vector index in one version. A clone shares every graph.
 ///
 /// An id can have an entry in several graphs, and its newest entry says whether the index holds
@@ -123,6 +136,8 @@ pub struct VectorIndexVersion {
     open_write: Option<Box<OpenWrite>>,
     /// How many of `unfolded`'s last graphs that write froze. In a published version, 0.
     own_frozen: usize,
+    /// When the index's jobs run. Every version has the same, until the index is dropped.
+    pub schedules: Arc<VectorSchedules>,
 }
 
 /// A fold that is not published yet, or a seal alone: P as it will be, and what it was made of.
@@ -135,6 +150,19 @@ pub struct Fold {
     last_input: Option<Instant>,
     /// Whether P is sealed as the fold is published.
     pub seal: bool,
+}
+
+impl Fold {
+    /// Counts it, once it is published.
+    #[cfg(feature = "vector-index")]
+    pub fn count_in_stats(&self) {
+        if !self.folded.is_empty() {
+            mvcc_stats::record(Event::VectorFold);
+        }
+        if self.seal {
+            mvcc_stats::record(Event::VectorSeal);
+        }
+    }
 }
 
 impl VectorIndexVersion {
@@ -150,7 +178,23 @@ impl VectorIndexVersion {
             unfolded: Arc::default(),
             open_write: None,
             own_frozen: 0,
+            schedules: Arc::default(),
         }
+    }
+
+    /// Where the vectors of index `name` are in `version`: its nodes' or relationships' attributes, and
+    /// the id of the attribute that holds them. `None` if the graph does not know the attribute's name,
+    /// as then no entity has a vector.
+    pub fn vector_source<'version>(
+        version: &'version Graph,
+        (entity, (_, attribute)): &VectorName,
+    ) -> Option<(&'version AttributeStore, u16)> {
+        let attributes = match entity {
+            EntityType::Node => version.node_attrs(),
+            EntityType::Relationship => version.relationship_attrs(),
+        };
+        let attribute = version.get_global_attribute_id(attribute)?;
+        Some((attributes, attribute as u16))
     }
 
     pub const fn options(&self) -> ResolvedVectorOptions {
@@ -533,30 +577,6 @@ impl VectorIndexVersion {
         Ok(())
     }
 
-    /// As the folder will publish it (#4325): the `count` oldest unfolded graphs go into the open P,
-    /// and then P is sealed if `seal`. `attributes` are this version's.
-    #[cfg(all(test, feature = "vector-index"))]
-    pub fn fold_oldest(
-        &mut self,
-        attributes: &AttributeStore,
-        attribute: u16,
-        count: usize,
-        seal: bool,
-    ) -> Result<(), WriteError> {
-        let options = self.main_write_options(attribute);
-        let (folded, newer) = self.unfolded.split_at(count.min(self.unfolded.len()));
-        let graph = self.open.take().map(Arc::unwrap_or_clone);
-        let graph = graph.unwrap_or_else(|| VectorSearchGraph::new(options.m as u64));
-        let open = Arc::new(graph.fold(folded, newer, attributes, options)?);
-        self.unfolded = newer.into();
-        if seal {
-            self.sealed = self.sealed.iter().cloned().chain(once(open)).collect();
-        } else {
-            self.open = Some(open);
-        }
-        Ok(())
-    }
-
     /// As the last merge will publish it (#4326): `main` holds everything.
     #[cfg(all(test, feature = "vector-index"))]
     pub fn merge_all(
@@ -567,6 +587,11 @@ impl VectorIndexVersion {
         self.sealed = Arc::default();
         (self.open, self.last_input) = (None, None);
         self.unfolded = Arc::default();
+    }
+
+    #[cfg(all(test, feature = "vector-index"))]
+    pub fn sealed_count(&self) -> usize {
+        self.sealed.len()
     }
 
     #[cfg(test)]
@@ -604,8 +629,12 @@ impl VersionedIndex for VectorIndexVersion {
     /// `None` once it is in main, or if the graph does not know the attribute's name
     /// ([`VectorBatch::read`]).
     type Batch = Option<VectorBatch>;
-    type Name = (EntityType, IndexKey);
+    type Name = VectorName;
     type Scratch = ();
+
+    fn describe((entity, (label, attribute)): &VectorName) -> String {
+        format!("vector index on {entity:?} {label}.{attribute}")
+    }
 
     fn entry<'a>(
         index: &'a FalkorDbIndex,

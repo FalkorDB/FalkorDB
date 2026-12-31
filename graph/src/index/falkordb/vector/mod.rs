@@ -10,7 +10,8 @@
 //! [`fan_out`](super::online_build::fan_out). [`reachability`] ends a merge: main's entry point, and a link to every record a search from it could not reach.
 //! [`error`] is what they return when they cannot go on.
 //! [`version`] is one index in one version of the graph: its options, and the graphs a query
-//! searches. [`build`] puts one batch of the CREATE build into main.
+//! searches. [`build`] puts one batch of the CREATE build into main. [`folder`] folds and seals in the
+//! background, on the build pool.
 
 #![cfg_attr(
     not(any(test, feature = "vector-index")),
@@ -27,8 +28,9 @@ pub mod delete_step;
 
 pub mod error;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "no caller until the folder"))]
 pub mod fold;
+
+pub mod folder;
 
 pub mod insert;
 
@@ -44,5 +46,4 @@ pub mod search;
 
 pub mod search_graph;
 
-#[expect(dead_code, reason = "no caller until the folder")]
 pub mod version;

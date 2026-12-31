@@ -21,7 +21,6 @@ pub mod geo;
 
 pub mod graph_writes;
 
-#[expect(dead_code, reason = "no caller until the folder")]
 pub mod jobs;
 
 pub mod numeric;

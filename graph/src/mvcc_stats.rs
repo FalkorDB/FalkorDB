@@ -28,9 +28,10 @@ pub enum Event {
     ConcurrentPublishRefused,
     /// An indexer batch published with nothing committed since it read.
     BatchSame,
-    /// An indexer batch swapped its index into a version another index's batch published.
+    /// An indexer batch swapped its index into a version another index's batch or job published.
     BatchSwap,
-    /// An indexer batch caught up on writers' changes by taking them into its own copy of the index.
+    /// An indexer batch caught up on writers' changes, or a fold's, by taking them into its own copy of
+    /// the index.
     BatchCatchUpRefresh,
     /// An indexer batch caught up on writers' changes by inserting itself into theirs.
     BatchCatchUpInsert,
@@ -62,11 +63,24 @@ pub enum Event {
     /// A RediSearch spec lost its last holder, which freed it: the spec of a dropped, rebuilt or
     /// rolled-back index.
     IndexSpecRetired,
+    /// A fold put the graphs that commits added to a vector index into its open one, P.
+    #[cfg(feature = "vector-index")]
+    VectorFold,
+    /// A vector index's P was sealed: it takes no more graphs, and waits for its merge.
+    #[cfg(feature = "vector-index")]
+    VectorSeal,
 }
+
+/// How many events there are.
+const EVENTS: usize = 20 + VECTOR_EVENTS;
+#[cfg(feature = "vector-index")]
+const VECTOR_EVENTS: usize = 2;
+#[cfg(not(feature = "vector-index"))]
+const VECTOR_EVENTS: usize = 0;
 
 impl Event {
     /// Every event, in the order `GRAPH.DEBUG MVCC_STATS` lists them.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; EVENTS] = [
         Self::StaleRerun,
         Self::StaleRerunAsWriter,
         Self::LockedEscalation,
@@ -87,6 +101,10 @@ impl Event {
         Self::IndexPopulationStarted,
         Self::IndexPopulationStale,
         Self::IndexSpecRetired,
+        #[cfg(feature = "vector-index")]
+        Self::VectorFold,
+        #[cfg(feature = "vector-index")]
+        Self::VectorSeal,
     ];
 
     /// The name `GRAPH.DEBUG MVCC_STATS` reports it under.
@@ -113,6 +131,10 @@ impl Event {
             Self::IndexPopulationStarted => "index_population_started",
             Self::IndexPopulationStale => "index_population_stale",
             Self::IndexSpecRetired => "index_spec_retired",
+            #[cfg(feature = "vector-index")]
+            Self::VectorFold => "vector_fold",
+            #[cfg(feature = "vector-index")]
+            Self::VectorSeal => "vector_seal",
         }
     }
 }

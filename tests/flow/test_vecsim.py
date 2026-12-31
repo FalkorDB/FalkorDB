@@ -572,23 +572,61 @@ class testVecsim():
             while nodes_read() < 100:
                 time.sleep(0.02)
             for i in (10, 380):
-                for write in [f"MATCH (n:V {{i: {i}}}) DELETE n",
-                              f"MATCH (n:V {{i: {i + 2}}}) SET n.e = NULL",
-                              f"MATCH (n:V {{i: {i + 4}}}) SET n.e = vecf32([1, 2, 3])",
-                              f"MATCH (n:V {{i: {i + 6}}}) REMOVE n:V",
-                              f"MATCH (n:V {{i: {i + 8}}}) SET n.e = vecf32([{i + 1000}, 0])",
-                              f"CREATE (:V {{i: {i + 2000}, e: vecf32([{i + 2000}, 0])}})",
-                              "CREATE (n:V {i: -1, e: vecf32([3000, 0])}) WITH n DELETE n"]:
-                    g.query(write)
-                for gone in range(i, i + 8, 2):
-                    del expected[gone]
-                expected[i + 8] = i + 1000
-                expected[i + 2000] = i + 2000
+                self.write_each_kind(g, i, expected)
             # the batch that reads the last 50 has not begun
             assert nodes_read() <= 300
         finally:
             self.conn.execute_command("GRAPH.DEBUG", "INDEX_BUILD", 0, 0)
         wait_for_indices_to_sync(g, timeout=60)
+        self.assert_holds(g, expected)
+
+    def test18_writes_beside_folds_are_kept(self):
+        # writes to a built index while the background folder folds the ones before them, then none
+        if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
+            return  # RediSearch has no fold
+
+        g = self.db.select_graph("vecsim_writes_beside_folds")
+        g.query("UNWIND range(0, 99) AS i CREATE (:V {i: i, e: vecf32([i, 0])})")
+        expected = {i: i for i in range(100)}
+        g.create_node_vector_index("V", "e", dim=2, similarity_function="euclidean")
+        wait_for_indices_to_sync(g)
+
+        def count(event):
+            stats = self.conn.execute_command("GRAPH.DEBUG", "MVCC_STATS")
+            return dict(zip(stats[::2], stats[1::2]))[event]
+
+        # the counters are the server's: wait until no job of an earlier test is left to change them
+        jobs, before = ("vector_fold", "vector_seal"), None
+        while before != (before := [count(job) for job in jobs]):
+            time.sleep(1.5)  # longer than an open graph's idle second
+        folds, seals = before
+        for i in range(0, 100, 10):
+            self.write_each_kind(g, i, expected)
+            self.assert_holds(g, expected)
+        # the open graph is sealed once it took nothing in for a second
+        deadline = time.time() + 30
+        while count("vector_seal") == seals:
+            assert time.time() < deadline
+            time.sleep(0.05)
+        assert count("vector_fold") > folds
+        self.assert_holds(g, expected)
+
+    def write_each_kind(self, g, i, expected):
+        # every kind of write to an indexed node, from i on; expected maps each i left to its x
+        for write in [f"MATCH (n:V {{i: {i}}}) DELETE n",
+                      f"MATCH (n:V {{i: {i + 2}}}) SET n.e = NULL",
+                      f"MATCH (n:V {{i: {i + 4}}}) SET n.e = vecf32([1, 2, 3])",
+                      f"MATCH (n:V {{i: {i + 6}}}) REMOVE n:V",
+                      f"MATCH (n:V {{i: {i + 8}}}) SET n.e = vecf32([{i + 1000}, 0])",
+                      f"CREATE (:V {{i: {i + 2000}, e: vecf32([{i + 2000}, 0])}})",
+                      "CREATE (n:V {i: -1, e: vecf32([3000, 0])}) WITH n DELETE n"]:
+            g.query(write)
+        for gone in range(i, i + 8, 2):
+            del expected[gone]
+        expected[i + 8] = i + 1000
+        expected[i + 2000] = i + 2000
+
+    def assert_holds(self, g, expected):
         rows = g.ro_query("""CALL db.idx.vector.queryNodes('V', 'e', 1000, vecf32([0, 0]))
                              YIELD node, score RETURN node.i ORDER BY score""").result_set
         assert [i for i, in rows] == sorted(expected, key=expected.get)

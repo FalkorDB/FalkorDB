@@ -19,11 +19,10 @@ use std::sync::Arc;
 use super::error::WriteError;
 use super::insert::GraphWriter;
 use super::search_graph::VectorSearchGraph;
-use super::version::VectorIndexVersion;
-use crate::entity_type::EntityType;
+use super::version::{VectorIndexVersion, VectorName};
 use crate::graph::attribute_store::AttributeStore;
 use crate::graph::graph::Graph;
-use crate::index::falkordb::falkordb_index::{BuildCursor, IndexKey};
+use crate::index::falkordb::falkordb_index::BuildCursor;
 use crate::index::falkordb::graph_writes::scan_entities;
 use crate::index::falkordb::online_build::Workers;
 
@@ -42,22 +41,20 @@ impl VectorBatch {
     /// Neither if the graph does not know the attribute's name, as then no entity has a vector.
     pub(super) fn read(
         version: &Graph,
-        (entity, (label, attribute)): &(EntityType, IndexKey),
+        name: &VectorName,
         from: BuildCursor,
         budget: usize,
     ) -> (Option<Self>, Option<BuildCursor>) {
-        let Some(attribute) = version.get_global_attribute_id(attribute) else {
+        let source = VectorIndexVersion::vector_source(version, name);
+        let Some((attributes, attribute)) = source else {
             return (None, None);
         };
+        let (_, (label, _)) = name;
         let mut ids = Vec::new();
         let next = scan_entities(version, label, from, budget, |id| ids.push(id));
-        let attributes = match entity {
-            EntityType::Node => version.node_attrs(),
-            EntityType::Relationship => version.relationship_attrs(),
-        };
         let batch = Self {
             ids,
-            attribute: attribute as u16,
+            attribute,
             attributes: attributes.clone(),
         };
         (Some(batch), next)
