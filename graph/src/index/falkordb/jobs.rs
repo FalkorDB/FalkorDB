@@ -99,23 +99,19 @@ pub(crate) trait IndexJob: Sized + Send + 'static {
     /// If it published nothing though there may be something to do.
     fn step(&self) -> Result<bool, JobError>;
 
-    /// Has the job run at least once more from now on, and starts it if it rests.
+    /// Has the job run at least once more from now on, and puts it on the pool if it rests
+    /// ([`Builder::run_steps`]).
     fn request(self) {
         let is_first = self.requests().add();
         if is_first {
-            self.submit();
+            let builder = Arc::clone(&self.target().builder);
+            builder.run_steps(move || self.run());
         }
     }
 
-    /// Puts the job on the pool.
-    fn submit(self) {
-        let builder = Arc::clone(&self.target().builder);
-        builder.spawn(move || self.run());
-    }
-
-    /// One step, on a worker of the pool, and a warning if it failed. The job goes back to the pool's
-    /// end while it publishes, and for a request that came during the step.
-    fn run(self) {
+    /// One step, and a warning if it failed. Returns whether the job has to run again: the step
+    /// published something, or a request came during it.
+    fn run(&self) -> bool {
         let step = || match self.step() {
             Ok(published) => published,
             Err(JobError::NotWanted | JobError::Overtaken) => false,
@@ -129,10 +125,7 @@ pub(crate) trait IndexJob: Sized + Send + 'static {
                 false
             }
         };
-        let runs_again = self.requests().run_step(step);
-        if runs_again {
-            self.submit();
-        }
+        self.requests().run_step(step)
     }
 }
 

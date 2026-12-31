@@ -1,10 +1,11 @@
 //! The background index builder: builds every `Building` index, in every graph, in batches, on a
 //! pool of its own.
 //!
-//! A commit that brings in a `Building` index starts a [`Job`] for it ([`MvccGraph::commit`]), and
-//! so does a load that leaves one ([`MvccGraph::from_graph`]). A job builds one generation of one
-//! index ([`IndexEntry::generation`]): it runs one batch on the pool, and submits itself again
-//! while that generation is `Building`, unless the batch's version was refused ([`Step::Failed`]).
+//! A commit that brings in a `Building` index starts a [`BuildJob`] for it
+//! ([`MvccGraph::commit`]), and so does a load that leaves one ([`MvccGraph::from_graph`]). A job
+//! builds one generation of one index ([`IndexEntry::generation`]): it runs one batch after another
+//! on the pool ([`Builder::run_steps`]) while that generation is `Building`, unless a batch fails
+//! ([`Step::Failed`]).
 //! An index dropped, or dropped and created again, is another generation, so its job ends, and the
 //! commit that created the new one started a job of its own. Each generation is started once, so no
 //! two jobs build one index. A job holds its graph weakly: once the graph is gone, so is the job.
@@ -116,7 +117,7 @@ impl BuildHost for LocalHost {
 /// commit catches up, under the host's global lock, on what writers changed in its index while it
 /// read, and holds what it read in memory until then: a batch bounds both. A job's batches grow:
 /// each reads as many entities as the index's batches have read so far, between `floor` and the
-/// job's limit ([`Job::limit`]). With no writers they go 10,000, 10,000, 20,000, 40,000, ...,
+/// job's limit ([`BuildJob::limit`]). With no writers they go 10,000, 10,000, 20,000, 40,000, ...,
 /// doubling, and reach the 4M cap on the 11th, once 5.12M entities are read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sizing {
@@ -182,7 +183,7 @@ pub fn set_test_sizing(
 
 impl Sizing {
     /// How many entities a batch reads, when its index's batches have read `read` and its job's
-    /// [`Job::limit`] is `limit`: `read`, between `floor` and `limit`.
+    /// [`BuildJob::limit`] is `limit`: `read`, between `floor` and `limit`.
     pub(crate) fn batch(
         self,
         read: u64,
@@ -195,7 +196,7 @@ impl Sizing {
     }
 }
 
-/// What a job's batch did, and so what the job does next ([`Job::step`]).
+/// What a job's batch did, and so what the job does next ([`BuildJob::step`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     /// The batch was published, and the job's generation is still `Building`. The next batch may
@@ -225,7 +226,7 @@ pub(crate) enum Step {
     Cancelled,
 }
 
-/// Runs jobs on a pool of its own. The builder is one ([`start`], [`stop`], [`enqueue`]); tests
+/// Runs jobs on a pool of its own. The builder is one ([`start`], [`stop`], [`start_jobs`]); tests
 /// make their own.
 pub(crate) struct Builder {
     sizing: Sizing,
@@ -306,7 +307,7 @@ impl Builder {
             .is_none_or(|pool| pool.shutdown_within(wait))
     }
 
-    /// Start the [`Job`] that builds generation `generation` of index `id` of `graph`. Never
+    /// Start the [`BuildJob`] that builds generation `generation` of index `id` of `graph`. Never
     /// blocks: [`MvccGraph::commit`] calls it under the host's global lock.
     ///
     /// [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
@@ -316,15 +317,22 @@ impl Builder {
         id: IndexId,
         generation: u64,
     ) {
-        self.submit(Job::new(Arc::clone(self), graph, id, generation));
+        let mut job = BuildJob::new(Arc::clone(self), graph, id, generation);
+        self.run_steps(move || matches!(job.step(), Step::More | Step::TooLarge));
     }
 
-    /// Run `job`'s next batch on the pool.
-    fn submit(
-        &self,
-        job: Job,
+    /// Run a job on the pool: its `step`, again and again until one returns `false`. After each step
+    /// the job goes to the back of the pool's queue, so jobs take turns, however few the workers.
+    pub(crate) fn run_steps(
+        self: &Arc<Self>,
+        mut step: impl FnMut() -> bool + Send + 'static,
     ) {
-        self.spawn(move || job.run());
+        let builder = Arc::clone(self);
+        self.spawn(move || {
+            if step() {
+                builder.run_steps(step);
+            }
+        });
     }
 
     /// Run `task` on the pool. The module's builder is started before any graph exists ([`start`]). One
@@ -501,7 +509,7 @@ pub fn test_spawn(threads: usize) -> Spawn {
 
 /// The build of one generation of one index: one batch at a time on its builder's pool, until that
 /// generation is `Ready` or gone, or a batch's version is refused ([`Step::Failed`]).
-pub(crate) struct Job {
+pub(crate) struct BuildJob {
     builder: Arc<Builder>,
     /// Held weakly, so the job does not keep a deleted graph alive: once the key is deleted and no
     /// query still holds the graph, it is freed, and the job's batch, or its next one, finds it
@@ -515,7 +523,7 @@ pub(crate) struct Job {
     pub(crate) limit: usize,
 }
 
-impl Job {
+impl BuildJob {
     pub(crate) fn new(
         builder: Arc<Builder>,
         graph: Weak<MvccGraph>,
@@ -532,14 +540,18 @@ impl Job {
         }
     }
 
-    /// One batch, on a worker of the pool, then the job submits itself again unless it is over.
-    fn run(mut self) {
-        match self.step() {
-            Step::More | Step::TooLarge => {
-                let builder = Arc::clone(&self.builder);
-                builder.submit(self);
-            }
-            Step::Done | Step::Cancelled | Step::Failed => {}
+    /// Starts the build of each `Building` index that `version`, published in `graph`, has and
+    /// `replaced` has not, new or created again ([`Graph::indexes_to_build_since`]): a job per
+    /// generation. Only the commit that brings an index in starts one, so a commit made during the
+    /// build starts none. A graph just loaded replaces nothing.
+    pub(crate) fn start_all(
+        builder: &Arc<Builder>,
+        graph: &Arc<MvccGraph>,
+        replaced: Option<&Graph>,
+        version: &Graph,
+    ) {
+        for (id, generation) in version.indexes_to_build_since(replaced) {
+            builder.enqueue(Arc::downgrade(graph), id, generation);
         }
     }
 
@@ -716,7 +728,7 @@ impl Job {
     }
 }
 
-/// What a batch's read hands its publish ([`Job::read`]).
+/// What a batch's read hands its publish ([`BuildJob::read`]).
 struct Read {
     /// The published version the batch read.
     version: Arc<Graph>,
@@ -771,26 +783,12 @@ pub fn stop() -> bool {
         .is_none_or(|builder| builder.stop_within(STOP_WAIT))
 }
 
-/// Start the build of generation `generation` of index `id` of `graph` ([`Builder::enqueue`]).
+/// Starts the jobs that a writer's commit leaves to do, once it has published `version` over
+/// `replaced` in `graph`: each kind of job picks its indexes.
+///
 /// Before the builder starts, nothing: the module starts it before any graph exists, and no unit
 /// test starts it. Tests share a process, so its jobs would build other tests' indexes while they
 /// run; a test that runs jobs makes a builder of its own.
-pub(crate) fn enqueue(
-    graph: Weak<MvccGraph>,
-    id: IndexId,
-    generation: u64,
-) {
-    if let Some(builder) = BUILDER.get() {
-        builder.enqueue(graph, id, generation);
-    }
-}
-
-/// Starts the jobs that a writer's commit leaves to do, once it has published `version` over
-/// `replaced` in `graph`. As [`enqueue`], nothing before the builder starts.
-/// - The build of each `Building` index that `version` brings in, new or created again: a job per
-///   generation, started only by the commit that brings it in, so a commit made during the build
-///   starts none.
-/// - The fold of each vector index that has graphs to fold ([`FoldJob::request_all`]).
 pub(crate) fn start_jobs(
     graph: &Arc<MvccGraph>,
     replaced: &Graph,
@@ -799,14 +797,12 @@ pub(crate) fn start_jobs(
     let Some(builder) = BUILDER.get() else {
         return;
     };
-    for (id, generation) in version.indexes_to_build_since(Some(replaced)) {
-        builder.enqueue(Arc::downgrade(graph), id, generation);
-    }
+    BuildJob::start_all(builder, graph, Some(replaced), version);
     FoldJob::request_all(builder, graph, version);
 }
 
 /// Has P sealed in the vector index on `name`, if a query finds in `version` that it is due
-/// ([`FoldJob::request_seal`]). As [`enqueue`], nothing before the builder starts.
+/// ([`FoldJob::request_seal`]). As [`start_jobs`], nothing before the builder starts.
 #[cfg(feature = "vector-index")]
 pub(crate) fn request_seal(
     version: &Graph,
@@ -817,12 +813,12 @@ pub(crate) fn request_seal(
     }
 }
 
-/// Start the builds a load left to do in `graph` ([`enqueue`]): those of its vector indexes whose
-/// label has entities. A load leaves them empty and `Building`, where it fills the Range columns
-/// itself.
+/// Start the builds a load left to do in `graph` ([`BuildJob::start_all`]): those of its vector
+/// indexes whose label has entities. A load leaves them empty and `Building`, where it fills the
+/// Range columns itself. As [`start_jobs`], nothing before the builder starts.
 pub(crate) fn enqueue_loaded(graph: &Arc<MvccGraph>) {
-    for (id, generation) in graph.read().indexes_to_build_since(None) {
-        enqueue(Arc::downgrade(graph), id, generation);
+    if let Some(builder) = BUILDER.get() {
+        BuildJob::start_all(builder, graph, None, &graph.read());
     }
 }
 
@@ -858,8 +854,9 @@ impl Sizing {
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Barrier;
+    use std::sync::mpsc::TryRecvError;
     use std::time::Instant;
-    use std::{hint, thread};
+    use std::{hint, iter, thread};
 
     use super::*;
 
@@ -954,6 +951,35 @@ mod tests {
         });
         let lost = fan_out(&spawn, (), 33, |(), range| assert_ne!(range.start, 0));
         assert!(lost.is_none());
+    }
+
+    /// Two jobs on one worker take turns: after each step a job goes to the back of the pool's queue. A
+    /// step that returns `false` is its job's last, and the pool lets go of the job.
+    #[test]
+    fn jobs_take_turns_until_their_last_step() {
+        let builder = Builder::new(SIZING, Arc::new(LocalHost::default()));
+        builder.start(1);
+        // The worker waits until both jobs are on the queue.
+        let both_queued = Arc::new(Mutex::new(()));
+        let not_yet = both_queued.lock();
+        let worker = Arc::clone(&both_queued);
+        builder.spawn(move || drop(worker.lock()));
+        let (sender, receiver) = channel();
+        for (job, mut steps_left) in [("first", 3), ("second", 2)] {
+            let sender = sender.clone();
+            builder.run_steps(move || {
+                steps_left -= 1;
+                sender.send(job).is_ok() && steps_left > 0
+            });
+        }
+        drop(sender);
+        drop(not_yet);
+        let next_step = || receiver.recv_timeout(Duration::from_secs(10)).ok();
+        // One more than there are, so that a job that never ends does not hold the test.
+        let steps: Vec<_> = iter::from_fn(next_step).take(6).collect();
+        assert_eq!(steps, ["first", "second", "first", "second", "first"]);
+        let nobody_sends = Err(TryRecvError::Disconnected);
+        assert_eq!(receiver.try_recv(), nobody_sends, "a job is still held");
     }
 
     /// A test's batch up to the builder's floor is fixed; above it, the builder's own sizing

@@ -1,7 +1,7 @@
 //! The CREATE build (#4030, Design "During the build").
 //!
 //! A vector index is built as a Range column is: in batches of the label's next entities, from a
-//! cursor, each a job's step ([`Job`]) that publishes what it made. A batch goes straight into
+//! cursor, each a job's step ([`BuildJob`]) that publishes what it made. A batch goes straight into
 //! main, in rounds ([`GraphWriter::insert_new`]), and is as large as what main has read so far. The
 //! last batch flips the index `Ready`; until then no query reads main.
 //!
@@ -12,7 +12,7 @@
 //! nothing is merged into main until the index is `Ready`. A batch that still comes across a vector
 //! deleted since main got it ends the build ([`WriteError::NoVector`]).
 //!
-//! [`Job`]: crate::index::falkordb::online_build::Job
+//! [`BuildJob`]: crate::index::falkordb::online_build::BuildJob
 
 use std::sync::Arc;
 
