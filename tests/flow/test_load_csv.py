@@ -423,6 +423,30 @@ class testLoadLocalCSV():
         finally:
             g.delete()
 
+    def test16_duplicate_headers_keep_last_nonempty_value(self):
+        name = 'duplicate_headers.csv'
+        create_csv_file(name, [['a', 'b', 'a', 'a']], [
+            ['x', '1', '', ''],
+            ['x', '2', 'y', ''],
+            ['x', '3', 'y', 'z'],
+            ['', '4', '', ''],
+            ['', '5', 'y', ''],
+        ])
+
+        q = """LOAD CSV WITH HEADERS FROM $file AS row
+               CREATE (p:Row) SET p = row
+               RETURN row, p ORDER BY row.b"""
+        result = self.graph.query(q, {'file': 'file://' + name}).result_set
+        assert [row for row, _ in result] == [
+            {'a': 'x', 'b': '1'},
+            {'a': 'y', 'b': '2'},
+            {'a': 'z', 'b': '3'},
+            {'b': '4'},
+            {'a': 'y', 'b': '5'},
+        ]
+        assert list(result[-1][0]) == ['a', 'b']
+        assert all(node.properties == row for row, node in result)
+
 
 class testLoadRemoteCSV():
     @classmethod
