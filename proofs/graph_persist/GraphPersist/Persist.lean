@@ -12,7 +12,7 @@ Source: origin/main `3fec7d7c9`.
 The v19 payload of one graph is a sequence of tagged words (`Tok`, from `Codec`): header,
 schema, payload directory, then each payload. This file models the encoder
 (`encode_graph`, `build_payloads`, `build_multi_key_payloads`) and the three decoders
-(`rdb_load_graph`, `load_graph_from_reader` behind `pipe_load_graph`/`vec_load_graph`,
+(`rdb_load_graph`, `load_graph_from_reader` behind `vec_load_graph`,
 `decode_payloads_into_pending` + `finalize_pending_graph`) and proves, compositionally:
 
 * `RT d toks a` — decoder `d` reads `toks ++ r` back as `a` leaving `r`, **and** on every

@@ -2,8 +2,8 @@ import RedisLayer.BufferedIO
 /-!
 # Readers of the v19 byte layer, and the write→read round trip
 
-`BufferedReader` (`buffered_io.rs`) and `PipeReader` share their
-read logic and differ only in where a chunk comes from: `Src.load` is `load_chunk`
+`BufferedReader` (`buffered_io.rs`) reads an RDB's chunks or, borrowed, one in-memory
+payload (`from_slice`); the two differ only in where a chunk comes from: `Src.load` is `load_chunk`
 ( /) and `Src.blob` is the `TYPE_BLOB` arm of `read_buffer` ( /). `Res.crash` is a Rust panic or UB (indexing `buf[pos]` of an empty chunk,
 `load_string_buffer(NULL)`).
 -/
@@ -57,14 +57,6 @@ def readBytes (n : Nat) (r : Rd σ) : Res (Bytes × Rd σ) :=
 -- RUST src/serializers/buffered_io.rs `BufferedReader::read_signed` [PROVEN] BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64 bit patterns)
 -- RUST src/serializers/buffered_io.rs `BufferedReader::read_double` [PROVEN] BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64 bit patterns)
 -- RUST src/serializers/buffered_io.rs `BufferedReader::read_buffer` [PROVEN] readW .buf (inline + blob): readW_inline, readW_blob, rdb_roundtrip
--- RUST src/serializers/buffered_io.rs `<PipeReader as Reader>::read_unsigned` [PROVEN] readW over pipeSrc: pipe_roundtrip
--- RUST src/serializers/buffered_io.rs `<PipeReader as Reader>::read_signed` [PROVEN] readW over pipeSrc: pipe_roundtrip
--- RUST src/serializers/buffered_io.rs `<PipeReader as Reader>::read_double` [PROVEN] readW over pipeSrc: pipe_roundtrip
--- RUST src/serializers/buffered_io.rs `<PipeReader as Reader>::read_buffer` [PROVEN] readW over pipeSrc: pipe_roundtrip
--- RUST src/serializers/buffered_io.rs `PipeReader::new` [PROVEN] readW over pipeSrc: pipe_roundtrip
--- RUST src/serializers/buffered_io.rs `PipeReader::ensure_available` [PROVEN] readW over pipeSrc: pipe_roundtrip
--- RUST src/serializers/buffered_io.rs `PipeReader::read_tag` [PROVEN] readW over pipeSrc: pipe_roundtrip
--- RUST src/serializers/buffered_io.rs `PipeReader::read_bytes` [PROVEN] readW over pipeSrc: pipe_roundtrip
 /-- `read_unsigned/signed/double/buffer`; the `W` argument only says which. -/
 def readW : W → Rd σ → Res (W × Rd σ)
   | .u _, r => (readTag S TYPE_UNSIGNED r).bind fun r =>
@@ -104,53 +96,5 @@ def listSrc (null : Bool) : Src (List Bytes) where
   blob := fun l => if null then .err else match l with
     | [] => .err
     | c :: cs => .ok (c, cs)
-
--- RUST src/serializers/buffered_io.rs `PipeReader::load_chunk` [PROVEN] pipeLoad: pipeLoad_frame, pipeLoad_end (zero length = end of stream)
--- RUST src/serializers/buffered_io.rs `write_all_fd` [AXIOMATISED] std File::write_all/read_exact on the pipe fd (OS I/O); pipeLoad models a short read as Err
--- RUST src/serializers/buffered_io.rs `read_all_fd` [AXIOMATISED] std File::write_all/read_exact on the pipe fd (OS I/O); pipeLoad models a short read as Err
-/-- `PipeReader::load_chunk` on the byte stream of the pipe: an 8-byte LE
-length, then that many bytes; length 0 is end-of-stream (`Err`). The blob arm is `load_chunk` and then the whole chunk. -/
-def pipeLoad (s : Bytes) : Res (Bytes × Bytes) :=
-  if s.length < 8 then .err else
-  let len := fromLE (s.take 8)
-  if len = 0 then .err else
-  if (s.drop 8).length < len then .err else .ok ((s.drop 8).take len, (s.drop 8).drop len)
-
-def pipeSrc : Src Bytes where
-  load := pipeLoad
-  blob := pipeLoad
-
-/-- `PipeWriter`'s byte stream (`flush`, blob, `finish`):
-each chunk the buffered writer would save, length-prefixed, then a zero length. -/
-def frame (cs : List Bytes) : Bytes := (cs.map fun c => le 8 c.length ++ c).flatten
-
--- RUST src/serializers/buffered_io.rs `PipeWriter::new` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
--- RUST src/serializers/buffered_io.rs `PipeWriter::flush` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
--- RUST src/serializers/buffered_io.rs `PipeWriter::accommodate` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
--- RUST src/serializers/buffered_io.rs `PipeWriter::finish` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
--- RUST src/serializers/buffered_io.rs `<PipeWriter as Writer>::write_unsigned` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
--- RUST src/serializers/buffered_io.rs `<PipeWriter as Writer>::write_signed` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
--- RUST src/serializers/buffered_io.rs `<PipeWriter as Writer>::write_double` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
--- RUST src/serializers/buffered_io.rs `<PipeWriter as Writer>::write_buffer` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-def pipeStream (B : Nat) (xs : List W) : Bytes := frame (writeAll B xs) ++ le 8 0
-
-theorem pipeLoad_frame (c : Bytes) (cs : List Bytes) (t : Bytes)
-    (hc : c ≠ []) (hl : c.length < 256^8) :
-    pipeLoad (frame (c :: cs) ++ t) = .ok (c, frame cs ++ t) := by
-  have hlen : fromLE (le 8 c.length) = c.length := fromLE_le 8 _ hl
-  have hne : c.length ≠ 0 := by simpa using hc
-  simp only [pipeLoad, frame, List.map_cons, List.flatten_cons, List.append_assoc]
-  have e1 : (le 8 c.length ++ (c ++ ((cs.map fun c => le 8 c.length ++ c).flatten ++ t))).take 8
-      = le 8 c.length := by simpa using List.take_left (l₁ := le 8 c.length) (l₂ := (c ++ ((cs.map fun c => le 8 c.length ++ c).flatten ++ t)))
-  have e2 : (le 8 c.length ++ (c ++ ((cs.map fun c => le 8 c.length ++ c).flatten ++ t))).drop 8
-      = c ++ ((cs.map fun c => le 8 c.length ++ c).flatten ++ t) := by
-    simpa using List.drop_left (l₁ := le 8 c.length) (l₂ := (c ++ ((cs.map fun c => le 8 c.length ++ c).flatten ++ t)))
-  rw [e1, e2, hlen]
-  simp [hne]
-  rw [ite_eq_right (by omega), ite_eq_right (by omega)]
-
-/-- End of stream: the terminator makes the next `load_chunk` fail cleanly. -/
-theorem pipeLoad_end (t : Bytes) : pipeLoad (le 8 0 ++ t) = .err := by
-  simp [pipeLoad, le, fromLE]
 
 end RedisLayer.BufferedIO

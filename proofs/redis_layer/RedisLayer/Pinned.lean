@@ -226,14 +226,7 @@ theorem parseCount_bounds :
     Bulk.parseCount (b "9223372036854775808") = none ∧
     Bulk.parseCount (b "9") = some 9 := by decide
 
-/-! ## Pipe framing and restore payloads -/
-
-/-- The pipe stream is the framed chunks followed by eight zero bytes. -/
-theorem pipeStream_terminator (B : Nat) (xs : List BufferedIO.W) :
-    (BufferedIO.pipeStream B xs).drop (BufferedIO.frame (BufferedIO.writeAll B xs)).length
-      = [0, 0, 0, 0, 0, 0, 0, 0] := by
-  simp only [BufferedIO.pipeStream, List.drop_left]
-  decide
+/-! ## Restore payloads -/
 
 /-- An empty restore payload is not a tagged one. -/
 theorem isTagged_empty : BufferedIO.Stream.isTagged [] = false := rfl

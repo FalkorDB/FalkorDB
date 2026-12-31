@@ -169,7 +169,7 @@ theorem encoder_counts_pos (C : Codecs M Tn Nm Ix Cn) (g : G M Tn Nm Ix Cn) (hw 
 
 /-! ## The round trips, for the PR -/
 
-/-- **Single key** (`vec_save_graph`/`pipe_save_graph`/one-key RDB): graph_persist's
+/-- **Single key** (`vec_save_graph`/one-key RDB): graph_persist's
 `load_encode`, for the PR's encoder. -/
 theorem load_encode_pr (rn re : RSet) (C : Codecs M Tn Nm Ix Cn) (g : G M Tn Nm Ix Cn)
     (hw : WF C g) (hb : Backs rn re g) (dest : Nm) :
