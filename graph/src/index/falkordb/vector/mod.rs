@@ -12,6 +12,7 @@
 //! [`version`] is one index in one version of the graph: its options, and the graphs a query
 //! searches. [`build`] puts one batch of the CREATE build into main, and [`merge`] the oldest sealed P.
 //! [`folder`] folds and seals in the background, and [`merger`] merges, on the build pool.
+//! [`write_wait`] is how long a write waits so as not to run far ahead of them.
 
 #![cfg_attr(
     not(any(test, feature = "vector-index")),
@@ -50,3 +51,5 @@ pub mod search;
 pub mod search_graph;
 
 pub mod version;
+
+pub mod write_wait;

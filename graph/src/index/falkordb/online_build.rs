@@ -43,8 +43,12 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock, Weak};
+#[cfg(feature = "vector-index")]
+use std::thread;
 use std::time::Duration;
 
+#[cfg(feature = "vector-index")]
+use super::falkordb_index::FalkorDbIndex;
 use super::jobs::IndexJob;
 use super::vector::folder::FoldJob;
 use super::vector::version::VectorIndexVersion;
@@ -81,6 +85,11 @@ pub trait BuildHost: Send + Sync {
     ) {
         eprintln!("{message}");
     }
+
+    /// Whether this thread holds what [`Self::publish`] takes. A write must not sleep then: no job could
+    /// publish.
+    #[cfg(feature = "vector-index")]
+    fn holds_publish_lock(&self) -> bool;
 }
 
 /// The host of this crate's tests, without Redis: its global lock is a mutex of its own, in the
@@ -109,6 +118,12 @@ impl BuildHost for LocalHost {
     ) {
         let _global = self.lock();
         f();
+    }
+
+    /// No test's write reaches the builder's wait: none starts the builder.
+    #[cfg(feature = "vector-index")]
+    fn holds_publish_lock(&self) -> bool {
+        false
     }
 }
 
@@ -855,6 +870,23 @@ pub(crate) fn request_seal(
 ) {
     if let Some(builder) = BUILDER.get() {
         FoldJob::request_seal(builder, version, name);
+    }
+}
+
+/// Makes a write that is too far ahead of the merges sleep, once `index`, its version's, has taken its
+/// changes in ([`FalkorDbIndex::take_write_wait`]). As [`start_jobs`], nothing before the builder starts.
+#[cfg(feature = "vector-index")]
+pub(crate) fn wait_for_merges(index: &mut FalkorDbIndex) {
+    let Some(builder) = BUILDER.get() else {
+        return;
+    };
+    if builder.host.holds_publish_lock() {
+        return;
+    }
+    let wait = index.take_write_wait();
+    if !wait.is_zero() {
+        mvcc_stats::record(Event::VectorWriteWait);
+        thread::sleep(wait);
     }
 }
 

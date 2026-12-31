@@ -20,7 +20,7 @@ inductive Res | int (i : Int) | ok | err (s : String) | wrongArity | noReply
 `Event::ALL` in order with `Event::name`; the counts are a list in that order (`COUNTS`, one relaxed
 atomic each: a `record` is one indivisible add, so the list is the state between any two calls). -/
 
--- RUST graph/src/mvcc_stats.rs `Event::name` [PROVEN] Commands.eventNames (#4133, over Event::ALL): eventNames_nodup, eventNames_length (a build without the feature `vector-index`); with it, `vector_fold`, `vector_seal` and `vector_merge_publish` at the end: Commands.eventNamesVector: eventNamesVector_nodup, eventNamesVector_length, eventNamesVector_prefix
+-- RUST graph/src/mvcc_stats.rs `Event::name` [PROVEN] Commands.eventNames (#4133, over Event::ALL): eventNames_nodup, eventNames_length (a build without the feature `vector-index`); with it, `vector_fold`, `vector_seal`, `vector_merge_publish` and `vector_write_wait` at the end: Commands.eventNamesVector: eventNamesVector_nodup, eventNamesVector_length, eventNamesVector_prefix
 /-- `Event::name` over `Event::ALL` (the `Event` discriminant is its index). -/
 def eventNames : List String :=
   ["stale_rerun", "stale_rerun_as_writer", "locked_escalation", "concurrent_writer",
@@ -51,13 +51,13 @@ theorem eventNames_nodup : eventNames.Nodup := by decide
 theorem eventNames_length : eventNames.length = 20 := rfl
 
 /-- `Event::name` over `Event::ALL` in a build with the feature `vector-index`: `VectorFold`,
-    `VectorSeal` and `VectorMerge` follow the 20 others. -/
+    `VectorSeal`, `VectorMerge` and `VectorWriteWait` follow the 20 others. -/
 def eventNamesVector : List String :=
-  eventNames ++ ["vector_fold", "vector_seal", "vector_merge_publish"]
+  eventNames ++ ["vector_fold", "vector_seal", "vector_merge_publish", "vector_write_wait"]
 
 theorem eventNamesVector_nodup : eventNamesVector.Nodup := by decide
 
-theorem eventNamesVector_length : eventNamesVector.length = 23 := rfl
+theorem eventNamesVector_length : eventNamesVector.length = 24 := rfl
 
 /-- The feature changes no other event's place or name. -/
 theorem eventNamesVector_prefix : eventNamesVector.take eventNames.length = eventNames := by decide
