@@ -20,12 +20,12 @@ Concurrency (several writers racing the swap) is proofs/search_concurrency's; he
 | `M.isStale` | `is_stale`  |
 | `prepare` | `prepare`  (`fold_oversized_deltas` and `finish_version` change no logical data) |
 | `M.publish` | `publish`  |
-| `M.commit` | `commit`  (feature-gated `to_build`/`online_build::enqueue` omitted) |
+| `M.commit` | `commit`  (the jobs it starts, `online_build::start_jobs`, omitted) |
 | `M.dropEvents` | `Drop`  |
 
 `debug_assert!(writer || published.version == new_graph.version)` of `prepare` is a debug-build
-check on batch commits (`writer = false`, only `commit_indexer_batch` passes it); the release
-build has no such arm and this model follows the release build.
+check on batch and job commits (`writer = false`, from `commit_indexer_batch` and `commit_job`); the
+release build has no such arm and this model follows the release build.
 
 Theorems: `fromGraph_read` (what a load publishes is what is read), `fork_not_stale`,
 `commit_ok` (a success publishes exactly the validated fork as version + 1, data unchanged),

@@ -310,7 +310,7 @@ def Version.with (v : Version) (d : Data) : Version :=
 def dataAfter (ops : List CommitOp) (d : Data) : Data :=
   ops.foldl (fun d op => op.change d) d
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::publish` [CONDITIONAL] Write.write's `newer`: writeKeeps; the write's graphs, the open W frozen, become the version's, newest first here; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::publish` [CONDITIONAL] Write.write's `unfolded`: writeKeeps; the write's graphs, the open W frozen, become the version's, newest first here; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
 -- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply_vector_writes` [CONDITIONAL] Write.commitOps: writeKeeps, for each index alone, whatever order the map gives them in, with its entity kind's attributes; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold and a_write_adds_an_entry_only_for_a_vector_it_changes
 /-- The index a write began from, as its Commit ops find it. -/
 def baseOf (i : Index) : Base := ⟨i.building, graphsOf i.newer ++ [i.main.graph.toGraph]⟩
@@ -323,7 +323,7 @@ def write (c : Choice) (v : Version) (w : Write) : Version × Bool :=
     | some i =>
       let after := commitOps c i.given.resolve (w.ops.map (·, baseOf i)) (dataOf v, Own.none)
       ({ Version.with v after.1 with
-          index := some { i with newer := after.2.graphs ++ i.newer } }, true)
+          index := some { i with unfolded := after.2.graphs ++ i.unfolded } }, true)
   else (v, false)
 
 theorem mem_expected (l : Later) (o : Options) (v : Version) (x : EntityId) :
@@ -385,7 +385,7 @@ theorem writeKeeps (l : Later) (c : Choice) :
       | some i =>
         let after := commitOps c i.given.resolve (w.ops.map (·, baseOf i)) (dataOf v, Own.none)
         have h : (write c v w).1 = { Version.with v after.1 with
-            index := some { i with newer := after.2.graphs ++ i.newer } } := by
+            index := some { i with unfolded := after.2.graphs ++ i.unfolded } } := by
           simp only [write, hw, hi, ite_true, after]
         refine ⟨by simp [model, h, hi], by simp [model, h, hi], ?_⟩
         intro o ho _ ⟨hlive, g, hlast, hconnected⟩
@@ -397,8 +397,9 @@ theorem writeKeeps (l : Later) (c : Choice) :
         · have hstack : Live (stack (write c v w).1) x
               ↔ Live (graphsOf (after.2.graphs ++ i.newer) ++ [i.main.graph.toGraph]) x := by
             rw [h]
-            exact live_stack { Version.with v after.1 with
-              index := some { i with newer := after.2.graphs ++ i.newer } } _ rfl x
+            have := live_stack { Version.with v after.1 with
+              index := some { i with unfolded := after.2.graphs ++ i.unfolded } } _ rfl x
+            simpa only [baseOf, Index.newer, List.append_assoc] using this
           have hdata : dataOf (write c v w).1 = after.1 := by rw [h]; rfl
           have hexpected := mem_expected { l with W := Write, write := write c }
             i.given.resolve (write c v w).1 x
@@ -434,9 +435,9 @@ theorem follows_append (o : Options) (d d' d'' : Data) (newer older : List Graph
     simp only [Option.orElse_none]
     exact ⟨fun e he => hsame ▸ (h x).1 e he, fun he => hsame.trans ((h x).2 he)⟩
 
-/-! ## A build with writes beside it
+/-! ## A build with writes and folds beside it
 
-The build's batches and the writes take turns. A batch stands at the version it read. The writes that
+The build's batches, the writes and the folds take turns. A batch stands at the version it read. The writes that
 commit before it publishes come after it here: they change nothing of main, and the batch changes nothing
 of the graphs above main. A write that a batch overtook also comes after it: it moves onto what the batch
 published, and a batch changes no data.
@@ -463,6 +464,9 @@ inductive Step (o : Options) : Building → Building → Prop
       (h : ∀ x, main.entry x = if range x = true ∧ b.main.entry x = none ∧ newest b.newer x = none ∧
         (wanted o b.data x).isSome = true then some .record else b.main.entry x) :
       Step o b { b with main := main, passed := fun x => b.passed x || range x }
+  /-- A fold: other graphs, with each id's newest entry as it was (Jobs.lean's `takeFold_newest`). -/
+  | fold (b : Building) (gs : List Graph) (h : ∀ x, newest gs x = newest b.newer x) :
+      Step o b { b with newer := gs }
 
 inductive Steps (o : Options) : Building → Building → Prop
   | refl (b : Building) : Steps o b b
@@ -529,6 +533,9 @@ theorem step_right (o : Options) (b b' : Building) (h : Step o b b') (hb : Right
       split
       · simp
       · exact hb.noTombstone x
+  | fold gs h =>
+    exact ⟨fun x e he => hb.newer x e ((h x).symm.trans he),
+      fun x hx => hb.main x ((h x).symm.trans hx), hb.noTombstone⟩
 
 theorem steps_right (o : Options) (b b' : Building) (h : Steps o b b') (hb : Right o b) : Right o b' := by
   induction h with
@@ -536,7 +543,7 @@ theorem steps_right (o : Options) (b b' : Building) (h : Steps o b b') (hb : Rig
   | step _ _ _ hstep ih => exact step_right o _ _ hstep ih
 
 /-- Once the cursor has passed every place, the index holds what it must for the data the writes left,
-    however the writes and the batches took turns. -/
+    however the writes, the folds and the batches took turns. -/
 theorem build_keeps_writes (o : Options) (d : Data) (b : Building) (h : Steps o (.new d) b)
     (hall : ∀ x, b.passed x = true) (x : EntityId) :
     Live (b.newer ++ [b.main]) x ↔ (wanted o b.data x).isSome = true := by

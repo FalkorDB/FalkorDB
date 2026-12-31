@@ -11,7 +11,8 @@ whatever the newer graphs decide; so does folding several of the oldest at once
 it decides.
 
 The Rust fold takes a prefix of the oldest frozen graphs, and reads them as one graph g, each id's
-newest entry among them (`combine`). It opens a writer over P, with the prefix's tombstones and the graphs newer than the prefix,
+newest entry among them (`combine`). It opens a writer over P, with the prefix's tombstones and one graph
+that has an entry for each id the graphs newer than the prefix decide,
 and runs a loop over the prefix's live records. `loops` is them as they run:
 
 | here | there |
@@ -231,7 +232,7 @@ def sealRule (opened main : Nat) (mergerFree building : Bool) (idle : Nat) : Opt
   if building || opened == 0 then none
   else if mergerFree && 4096 ≤ opened && main ≤ opened * 50 then some .mergerFree
   else if 50000 ≤ opened then some .full
-  else if 1000000000 ≤ idle then some .idle
+  else if mergerFree && 1000000000 ≤ idle then some .idle
   else none
 
 /-- Never while the index builds. -/
@@ -240,10 +241,12 @@ theorem seal_building (opened main idle : Nat) (mergerFree : Bool) :
   simp [sealRule]
 
 /-- P is sealed exactly when it holds an entry and one trigger holds: the merger is free (no merge
-    running and no sealed P waiting) and P holds at least max(2% of main, 4,096); P holds 50,000; or 1 s passed with no new input. -/
+    running and no sealed P waiting) and P holds at least max(2% of main, 4,096); P holds 50,000; or
+    the merger is free and 1 s passed with no new input. -/
 theorem seal_iff (opened main idle : Nat) (mergerFree : Bool) :
     (sealRule opened main mergerFree false idle).isSome ↔ opened ≠ 0 ∧
-      ((mergerFree ∧ 4096 ≤ opened ∧ main ≤ opened * 50) ∨ 50000 ≤ opened ∨ 1000000000 ≤ idle) := by
+      ((mergerFree ∧ 4096 ≤ opened ∧ main ≤ opened * 50) ∨ 50000 ≤ opened ∨
+        (mergerFree ∧ 1000000000 ≤ idle)) := by
   unfold sealRule
   by_cases h0 : opened = 0
   · simp [h0]
@@ -254,16 +257,21 @@ theorem seal_iff (opened main idle : Nat) (mergerFree : Bool) :
       cases mergerFree <;> simp_all
     by_cases hf : 50000 ≤ opened
     · simp [h0, hb, hf]
-    · by_cases hi : 1000000000 ≤ idle
-      · simp [h0, hb, hf, hi]
-      · simp [h0, hb, hf, hi, ha]
+    · rw [hb]
+      by_cases hi : mergerFree = true ∧ 1000000000 ≤ idle
+      · obtain ⟨hm, hi⟩ := hi
+        simp [h0, hf, hm, hi]
+      · have hc : (mergerFree && decide (1000000000 ≤ idle)) = false := by
+          cases mergerFree <;> simp_all
+        simp only [hc]
+        simp [h0, hf, hi, ha]
 
 /-- Which trigger: the merger's first, then 50,000, then the time. -/
 theorem seal_trigger (opened main idle : Nat) (mergerFree : Bool) (h : opened ≠ 0) :
     sealRule opened main mergerFree false idle =
       if mergerFree ∧ 4096 ≤ opened ∧ main ≤ opened * 50 then some .mergerFree
       else if 50000 ≤ opened then some .full
-      else if 1000000000 ≤ idle then some .idle
+      else if mergerFree ∧ 1000000000 ≤ idle then some .idle
       else none := by
   simp [sealRule, h, Bool.and_assoc]
 
