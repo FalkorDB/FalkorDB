@@ -24,9 +24,8 @@ main does not matter, and a fold may take turns with a build's batches (`Write.S
 A fold that also seals is `fold`, then `sealOpen`.
 
 What the model leaves out:
-- **When a job runs**, but for the count of its requests (`RunRequests`): the timer and the pool. Tested by
-  the_timer_runs_tasks_as_they_are_due_until_the_builder_stops and
-  the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle.
+- **When a job runs**, but for the count of its requests (`RunRequests`): who requests it, and the pool. Tested by
+  the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query.
 - **The identity of the graphs.** The Rust compares addresses; here they are the same graphs.
 - **A fold that cannot be made** publishes nothing: tested by
   a_fold_that_fails_changes_nothing_and_the_next_one_succeeds.
@@ -116,7 +115,7 @@ theorem foldInto_newest (c : FoldChoice) (p : Listed) (gs : List Listed) (rest :
   simp only [newest, foldInto, foldMany, fold_entry, after, combine]
   cases newest (graphsOf gs) x <;> rfl
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::fold` [CONDITIONAL] Jobs.folded: folded_newest, foldSealKeep, for any links; VectorSearchGraph::fold's row is in Fold.lean; no graph to fold gives P as it is; when P last took a graph in is not modelled, and whether P is then sealed is `sealRule` (Fold.lean) on P' and that time: both tested by the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle, a_fold_that_fails_changes_nothing_and_the_next_one_succeeds and a_fold_and_a_build_batch_keep_each_others_work
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::fold` [CONDITIONAL] Jobs.folded: folded_newest, foldSealKeep, for any links; VectorSearchGraph::fold's row is in Fold.lean; no graph to fold gives P as it is; when P last took a graph in is not modelled, and whether P is then sealed is `sealRule` (Fold.lean) on P' and that time: both tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query, a_fold_that_fails_changes_nothing_and_the_next_one_succeeds and a_fold_and_a_build_batch_keep_each_others_work
 /-- P once the graphs `gs`, newest first, are folded into it. One graph folded into no P is that P. -/
 def folded (c : FoldChoice) (p : Option Listed) (gs : List Listed) : Option Listed :=
   match p, gs with
@@ -354,29 +353,27 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/jobs.rs `IndexJob::target` [NOT COVERED] a declaration
 -- RUST graph/src/index/falkordb/jobs.rs `IndexJob::requests` [NOT COVERED] a declaration
 -- RUST graph/src/index/falkordb/jobs.rs `IndexJob::step` [NOT COVERED] a declaration; the folder's is below
--- RUST graph/src/index/falkordb/jobs.rs `IndexJob::request` [NOT COVERED] `RunRequests::add`, and the job on the pool; tested by the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle
--- RUST graph/src/index/falkordb/jobs.rs `IndexJob::submit` [NOT COVERED] the job on the pool; tested by the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle
--- RUST graph/src/index/falkordb/jobs.rs `IndexJob::run` [NOT COVERED] a step in `RunRequests::run_step`, and a log line if it failed; tested by the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle and a_fold_that_fails_changes_nothing_and_the_next_one_succeeds
+-- RUST graph/src/index/falkordb/jobs.rs `IndexJob::request` [NOT COVERED] `RunRequests::add`, and the job on the pool; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
+-- RUST graph/src/index/falkordb/jobs.rs `IndexJob::submit` [NOT COVERED] the job on the pool; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
+-- RUST graph/src/index/falkordb/jobs.rs `IndexJob::run` [NOT COVERED] a step in `RunRequests::run_step`, and a log line if it failed; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query and a_fold_that_fails_changes_nothing_and_the_next_one_succeeds
 -- RUST graph/src/index/falkordb/vector/folder.rs `FoldJob::new` [NOT COVERED] a constructor; tested by a_write_and_a_fold_keep_each_others_work
--- RUST graph/src/index/falkordb/vector/folder.rs `FoldJob::set_timer` [NOT COVERED] a task on the builder's timer, one at a time; tested by the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle
--- RUST graph/src/index/falkordb/vector/folder.rs `FoldJob::request_all` [NOT COVERED] requests a fold of each index with unfolded graphs; tested by the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle
+-- RUST graph/src/index/falkordb/vector/folder.rs `FoldJob::request_seal` [NOT COVERED] `IndexJob::request` for a query, if `VectorIndexVersion::is_seal_due`; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
+-- RUST graph/src/index/falkordb/vector/folder.rs `FoldJob::request_all` [NOT COVERED] requests a fold of each index with unfolded graphs; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
 -- RUST graph/src/index/falkordb/vector/folder.rs `<FoldJob as IndexJob>::target` [NOT COVERED] a field
 -- RUST graph/src/index/falkordb/vector/folder.rs `<FoldJob as IndexJob>::requests` [NOT COVERED] a field
 -- RUST graph/src/index/falkordb/vector/folder.rs `<FoldJob as IndexJob>::step` [NOT COVERED] `folded` with `nextFold`'s count and the seal rule, on the version read; its publish is `takeFold_newest`'s; tested by a_write_and_a_fold_keep_each_others_work, a_fold_and_a_build_batch_keep_each_others_work and a_fold_of_a_dropped_index_publishes_nothing
 -- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::commit_job` [NOT COVERED] publishes what a job made in a build version, as an indexer batch's commit does (proofs/native_index's Batch.lean); tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold
 -- RUST graph/src/index/falkordb/jobs.rs `JobTarget::entry_mut` [NOT COVERED] `JobTarget::entry`, to change; tested by a_fold_of_a_dropped_index_publishes_nothing and a_write_and_a_fold_keep_each_others_work
--- RUST graph/src/index/falkordb/online_build.rs `Builder::run_at` [NOT COVERED] a task for the timer; tested by the_timer_runs_tasks_as_they_are_due_until_the_builder_stops
--- RUST graph/src/index/falkordb/timer.rs `Timer::run_at` [NOT COVERED] a task for the timer's thread; tested by the_timer_runs_tasks_as_they_are_due_until_the_builder_stops
--- RUST graph/src/index/falkordb/timer.rs `Timer::stop` [NOT COVERED] ends the timer's thread; tested by the_timer_runs_tasks_as_they_are_due_until_the_builder_stops
--- RUST graph/src/index/falkordb/timer.rs `run_tasks` [NOT COVERED] threads and time are outside the model; tested by the_timer_runs_tasks_as_they_are_due_until_the_builder_stops
 -- RUST graph/src/index/falkordb/online_build.rs `Job::request_fold` [NOT COVERED] `IndexJob::request` as a build ends
 -- RUST graph/src/index/falkordb/online_build.rs `start_jobs` [NOT COVERED] if the module started its builder, `Builder::enqueue` for each of `Graph::indexes_to_build_since`, and `FoldJob::request_all`
+-- RUST graph/src/index/falkordb/online_build.rs `request_seal` [NOT COVERED] `FoldJob::request_seal`, if the module started its builder; tested by tests/flow/test_vecsim.py's test18_writes_beside_folds_are_kept
 
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::vector_source` [NOT COVERED] an attribute store and an id; tested by a_write_and_a_fold_keep_each_others_work
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::describe` [NOT COVERED] the index's name in a warning; tested by a_fold_that_fails_changes_nothing_and_the_next_one_succeeds
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::has_unfolded` [NOT COVERED] whether `unfolded` is empty; tested by a_write_and_a_fold_keep_each_others_work
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::seal_inputs` [NOT COVERED] what `sealRule` is given: the merger is free if no sealed P waits; tested by the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle and a_fold_takes_no_more_graphs_than_p_has_room_for
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::seal_inputs` [NOT COVERED] what `sealRule` is given: the merger is free if no sealed P waits; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query and a_fold_takes_no_more_graphs_than_p_has_room_for
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::next_fold` [NOT COVERED] `folded` with `nextFold`'s count, or none if that neither folds nor seals; tested by a_fold_takes_no_more_graphs_than_p_has_room_for and a_fold_and_a_build_batch_keep_each_others_work
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::idle_seal_due` [NOT COVERED] a time; tested by the_folder_folds_what_commits_add_and_seals_p_when_it_is_idle
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::is_seal_due` [NOT COVERED] whether `sealRule` seals P as it is, if no graph is unfolded; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
+-- RUST graph/src/index/falkordb/vector/version.rs `idle_since` [NOT COVERED] a time; tested by the_folder_folds_what_commits_add_and_seals_an_idle_p_for_a_query
 -- RUST graph/src/index/falkordb/vector/version.rs `Fold::count_in_stats` [NOT COVERED] two counters; tested by tests/flow/test_vecsim.py
 end VectorIndex.Jobs
