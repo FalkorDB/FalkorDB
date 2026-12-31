@@ -220,6 +220,17 @@ impl VectorSearchGraph {
         either_width!(&mut self.records, blocks => blocks.set(id, links))
     }
 
+    /// The broken edit of the Constraint 19 controls: [`Self::set_links`] without the copy, in a block
+    /// other graphs may share.
+    #[cfg(all(test, feature = "vector-index"))]
+    pub fn set_links_in_place(
+        &mut self,
+        id: u64,
+        links: &[u64],
+    ) {
+        either_width!(&mut self.records, blocks => blocks.set_in_place(id, links));
+    }
+
     /// Drops `id`'s record and its links. Links to it, and a tombstone of it, stay. A graph whose
     /// entry point goes this way has none until the caller sets one. Whether `id` had a record.
     pub fn remove_record(

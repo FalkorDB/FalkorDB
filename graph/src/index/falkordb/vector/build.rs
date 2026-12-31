@@ -8,9 +8,9 @@
 //! **Writers.** A batch reads one published version, and passes over the ids that the version's
 //! newer graphs decide. What a writer commits later goes into a newer graph still, so whatever main
 //! holds for that id is hidden. That needs two things of the other jobs: a write puts an entry in
-//! for every id it changes, in main or not, and nothing is merged into main until the index is
-//! `Ready`. Until #4324 no write does: a batch that comes across a vector deleted since main got it
-//! ends the build ([`WriteError::NoVector`]).
+//! for every id whose vector it changes, in main or not ([`VectorIndexVersion::apply_write`]), and
+//! nothing is merged into main until the index is `Ready`. A batch that still comes across a vector
+//! deleted since main got it ends the build ([`WriteError::NoVector`]).
 //!
 //! [`Job`]: crate::index::falkordb::online_build::Job
 

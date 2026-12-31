@@ -548,26 +548,24 @@ theorem writerRebase_spec (c : IndexColumn) (st : BuildState) (ws : List Nat) (p
 theorem indexerCatchUp_spec (c : IndexColumn) (st : BuildState) (ws : List Nat) (batchVer published : Ver) :
     c.indexerCatchUp st ws batchVer published = c.refresh st ws batchVer published := rfl
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::overtaken` [PROVEN] Rebase.overtaken: overtaken_proj (same index, still Building, more batches), rebase_not_overtaken
-/-- `Graph::overtaken` (`versioned.rs`): an index still `Building` here that a batch moved on in the
-    published copy: the same index (generation), more batches committed on it. -/
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::overtaken` [PROVEN] Rebase.overtaken: overtaken_proj (same index, more batches), rebase_not_overtaken
+/-- `Graph::overtaken` (`versioned.rs`): an index that a batch or a job moved on in the published copy:
+    the same index (generation), more batches committed on it. No batch moves on a column that is
+    `Ready`; a job moves on a vector index that is. -/
 def overtaken (ours theirs : EN) : Bool :=
-  ours.isBuilding && theirs.generation == ours.generation && theirs.commits != ours.commits
+  theirs.generation == ours.generation && theirs.commits != ours.commits
 
 -- RUST graph/src/index/falkordb/versioned.rs `Graph::rebase_index` [PROVEN] Rebase.EN.rebase: rebase_not_overtaken, rebase_progress (the batches' generation, commit count and cursor are kept), rebase_keeps_writes, rebase_index_spec, rebase_inv (given Frame); the #3567 fix: rebased_commit_keeps_chain, rebased_batch_fits
 /-- `Graph::rebase_index` (`versioned.rs`), the slot after it, with `published` and `fork` the two
     versions: the published copy, with the fork's recorded writes re-applied (`refresh`) and still recorded. -/
 def EN.rebase (ours theirs : EN) (published fork : Ver) : EN :=
   if overtaken ours theirs then
-    match ours.state with
-    | .ready => ours
-    | .building _ w =>
-      let written := w.byThis
-      let idx := theirs.index.writerRebase theirs.state.proj written published fork
-      let st : BS := match theirs.state with
-        | .building n tw => .building n ⟨tw.since, written⟩
-        | .ready => .ready
-      ⟨idx, st, theirs.generation, theirs.commits, theirs.read⟩
+    let written := match ours.state with | .building _ w => w.byThis | .ready => []
+    let idx := theirs.index.writerRebase theirs.state.proj written published fork
+    let st : BS := match theirs.state with
+      | .building n tw => .building n ⟨tw.since, written⟩
+      | .ready => .ready
+    ⟨idx, st, theirs.generation, theirs.commits, theirs.read⟩
   else ours
 
 /-- Not overtaken: the fork keeps its own copy. -/
@@ -581,10 +579,7 @@ theorem rebase_progress (ours theirs : EN) (published fork : Ver) (h : overtaken
     (ours.rebase theirs published fork).generation = theirs.generation ∧
     (ours.rebase theirs published fork).commits = theirs.commits ∧
     (ours.rebase theirs published fork).state.proj = theirs.state.proj := by
-  cases ours with | mk i s g c =>
-    cases s with
-    | ready => simp [overtaken, EN.isBuilding] at h
-    | building n w => cases hs : theirs.state <;> simp [EN.rebase, h, hs, BS.proj]
+  cases hs : theirs.state <;> simp [EN.rebase, h, hs, BS.proj]
 
 /-- **The fork's writes stay recorded**: `by_this_version` is carried over, so the publish that follows hands
     them on to `since`. -/
@@ -871,10 +866,9 @@ theorem catchUpBy_saturating (written batch : Nat) (hb : batch < W) :
 
 /-- Whether `ours` was overtaken, as `SE`s: `overtaken` on the projection. -/
 def overtakenSE (ours theirs : SE) : Bool :=
-  ours.en.isBuilding && theirs.generation == ours.generation && theirs.commits != ours.commits
+  theirs.generation == ours.generation && theirs.commits != ours.commits
 
-theorem overtaken_proj (ours theirs : EN) : overtakenSE ours.proj theirs.proj = overtaken ours theirs := by
-  cases ours with | mk i s g c => cases s <;> simp [overtakenSE, overtaken, EN.proj, EN.isBuilding, IndexEntry.isBuilding, BS.proj]
+theorem overtaken_proj (ours theirs : EN) : overtakenSE ours.proj theirs.proj = overtaken ours theirs := rfl
 
 /-- The entry slot after `rebase_index` as `V` sees it (`f` = the refreshed column). -/
 def rebasedSE (ours theirs : SE) (f : IndexColumn) : SE :=
@@ -956,7 +950,7 @@ theorem fromId_kind (e : EntityType) (id : Nat) (endpoints : Nat → Option (Nat
 /-- `BuildState::building` (`versioned.rs`): no entity written yet. -/
 theorem BS.mk_spec (next : BuildCursor) : (BS.mk next).next = some next ∧ (BS.mk next).proj = .building next := ⟨rfl, rfl⟩
 
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::publish` [PROVEN] Rebase.publishAll (IndexEntry::publish on every column entry): publishAll_proj (no column, state, generation or count changes)
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::publish` [PROVEN] Rebase.publishAll (IndexEntry::publish on every column entry): publishAll_proj (no column, state, generation or count changes); #4324 each vector index takes the write's graphs, VectorIndexVersion::publish (proofs/vector_index Write.lean)
 /-- `FalkorDbIndex::publish` (`falkordb_index.rs`): `IndexEntry::publish` on every column entry. -/
 def publishAll (l : List (IndexKey × EN)) : List (IndexKey × EN) := l.map (fun p => (p.1, p.2.publish))
 
@@ -980,7 +974,7 @@ theorem columnNames_mem (x : FalkorDbIndex) (e : EntityType) (k : IndexKey) :
     (e, k) ∈ x.columnNames ↔ k ∈ (x.columns e).map (·.1) := by
   cases e <;> simp [FalkorDbIndex.columnNames, List.mem_flatMap, List.mem_map]
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::rebase_onto_indexer_batches` [PROVEN] Rebase.rebaseAll: rebaseAll_keys, rebaseAll_entry (each column slot is its own, or rebase_index's with the published copy); #4321 a vector index: VEN.rebase, vectorRebase_built (one built since stays built), vectorRebase_other (one that is another generation, or that no job published, keeps the fork's)
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::rebase_onto_indexer_batches` [PROVEN] Rebase.rebaseAll: rebaseAll_keys, rebaseAll_entry (each column slot is its own, or rebase_index's with the published copy); a vector index: VEN.rebase, vectorRebase_built (one a job published takes its progress, a build's end included), vectorRebase_other (one that is another generation, or that no job published, keeps the fork's); its graphs are VectorIndexVersion::rebase_onto (proofs/vector_index Write.rebase_live)
 /-- `Graph::rebase_onto_indexer_batches` (`versioned.rs`): `rebase_index` on every column of the fork;
     `pub k` is the published version's entry under `k`. A column with no published counterpart, or one no batch
     moved on, keeps the fork's entry. -/
@@ -1001,18 +995,18 @@ theorem rebaseAll_entry (fork : List (IndexKey × EN)) (pub : IndexKey → Optio
   unfold rebaseAll
   exact List.mem_map.2 ⟨(k, e), h, rfl⟩
 
-/-- `rebase_index` on a vector index (#4321): overtaken, as for a column, it becomes the published
-    copy, since `writer_rebase` re-applies nothing: no write reaches a vector index before #4324. -/
+/-- A vector index a job moved on takes the published copy's state and count. Its graphs, the
+    published ones under the write's own, are proofs/vector_index's `Write.rebase_live`. -/
 def VEN.rebase (ours : VEN) : Option VEN → VEN
   | none => ours
   | some t =>
-    if ours.building && t.generation == ours.generation && t.commits != ours.commits then t else ours
+    if t.generation == ours.generation && t.commits != ours.commits then t else ours
 
-/-- A build published since the fork was made: the fork takes the built index. -/
-theorem vectorRebase_built (ours t : VEN) (hb : ours.building = true)
+/-- A job published since the fork was made: the fork takes its progress, a build's end included. -/
+theorem vectorRebase_built (ours t : VEN)
     (hg : t.generation = ours.generation) (hc : t.commits = ours.commits + 1) :
     ours.rebase (some t) = t := by
-  simp [VEN.rebase, hb, hg, hc]
+  simp [VEN.rebase, hg, hc]
 
 /-- Another index under the name, or one no job published on: the fork's copy stays. -/
 theorem vectorRebase_other (ours t : VEN)

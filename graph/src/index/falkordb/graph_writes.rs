@@ -13,8 +13,8 @@
 //! once per unit of work and not once per write call.
 //!
 //! A vector index takes part in the same way, with one difference: what is staged for it is only
-//! which entities changed. Applying the changes drops them until #4324, which reads the vectors
-//! the entities have then.
+//! which entities go in and which come out. Applying the changes reads the vectors the entities have
+//! then.
 //!
 //! The graph calls each function **before** it changes anything itself, so the old values,
 //! labels and types are still there to read: the B-tree is keyed by `(value, id)`, so removing an
@@ -131,20 +131,26 @@ impl<'g> Staging<'g> {
     }
 
     /// Node `id`'s current attributes going into (`add`) or out of label `label_id`'s columns, and
-    /// no other label's: a label add or remove changes only that label's columns.
+    /// no other label's: a label add or remove changes only that label's columns. The label's vector
+    /// indexes lose the node whatever its attributes are ([`IndexChanges::label_lost`]).
     fn node_under_label(
         &mut self,
         id: u64,
         label_id: usize,
         add: bool,
     ) {
-        let label = self.name(label_id);
-        for (attr, value) in self.g.get_node_all_attrs(NodeId::from(id)) {
+        let (g, label) = (self.g, self.name(label_id));
+        for (attr, value) in g.get_node_all_attrs(NodeId::from(id)) {
             if add {
-                self.add(label, &attr, &value, id);
+                let had_label = || g.node_has_label_id(id.into(), LabelId(label_id));
+                self.changes
+                    .label_gained(&g.falkordb_index, label, &attr, &value, id, had_label);
             } else {
                 self.remove(label, &attr, &value, id);
             }
+        }
+        if !add {
+            self.changes.label_lost(&g.falkordb_index, label, id);
         }
     }
 }

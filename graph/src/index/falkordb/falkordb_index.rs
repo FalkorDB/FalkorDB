@@ -14,8 +14,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashSet;
+use thiserror::Error;
 
 use crate::entity_type::EntityType;
+use crate::graph::attribute_store::AttributeStore;
 use crate::graph::endpoint_index::EndpointIndex;
 use crate::graph::graph::{Graph, NodeId, RelationshipId};
 #[cfg(any(test, feature = "vector-index"))]
@@ -31,6 +33,7 @@ use super::online_build::Workers;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
+use super::vector::error::WriteError;
 use super::vector::version::VectorIndexVersion;
 #[cfg(any(test, feature = "vector-index"))]
 use super::vector::version::VectorQueryError;
@@ -594,6 +597,14 @@ impl BuildCursor {
     }
 }
 
+/// Why an index could not take a write's changes: a bug, never a user's input. The write's version is
+/// dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum IndexWriteError {
+    #[error("the vector index could not be written: {0}")]
+    Vector(#[from] WriteError),
+}
+
 /// The graph's FalkorDB indexes: one CoW column per indexed `(label, attr)`.
 ///
 /// Node and edge (relationship) columns live in separate maps — a node label and
@@ -909,6 +920,17 @@ impl FalkorDbIndex {
         }
     }
 
+    /// Whether there is a vector index on `(label, attr)`, built or not.
+    pub(super) fn has_vector_index(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+        attr: &ArcStr,
+    ) -> bool {
+        let name = (entity, (label.clone(), attr.clone()));
+        self.vector_indexes.contains_key(&name)
+    }
+
     /// The vector index on `key` for a query to read, or `None` if there is none. While that index
     /// builds it is an error, whatever the label's other indexes do.
     #[cfg(any(test, feature = "vector-index"))]
@@ -1001,13 +1023,17 @@ impl FalkorDbIndex {
         }
     }
 
-    /// Ready this version to be published: each index's sets of written entities are settled
-    /// ([`IndexEntry::publish`]).
+    /// Ready this version to be published: each column's sets of written entities are settled
+    /// ([`IndexEntry::publish`]), and each vector index takes the write's own graphs
+    /// ([`VectorIndexVersion::publish`]).
     pub(crate) fn publish(&mut self) {
         self.node_columns
             .values_mut()
             .chain(self.edge_columns.values_mut())
             .for_each(IndexEntry::publish);
+        for entry in self.vector_indexes.values_mut() {
+            entry.index.publish();
+        }
     }
 
     /// Every column, by kind and key.
@@ -1058,9 +1084,10 @@ impl FalkorDbIndex {
         }
     }
 
-    /// Apply a unit of work's staged changes and leave `writes` empty. This is the single write
-    /// primitive: the write paths only stage from graph state, into `writes`. Owners reach it
-    /// through [`Graph::apply_index_writes`](crate::graph::graph::Graph::apply_index_writes).
+    /// Apply a unit of work's staged changes to the columns, which leaves only the vector indexes' in
+    /// `writes` ([`Self::apply_vector_writes`]). The write paths only stage from graph state, into
+    /// `writes`. Owners reach both through
+    /// [`Graph::apply_index_writes`](crate::graph::graph::Graph::apply_index_writes).
     ///
     /// `self` must be the index of the private version the changes were staged against. The index
     /// is part of the graph version, so a version that is later refused takes these changes down
@@ -1084,8 +1111,34 @@ impl FalkorDbIndex {
             writes.drain(EntityType::Relationship),
             &place,
         );
-        // Until #4324 applies them to the vector indexes, the staged vector changes are dropped.
-        writes.vectors.clear();
+    }
+
+    /// Apply a unit of work's staged vector changes, which leaves `writes` with none
+    /// ([`VectorIndexVersion::apply_write`]). `self` must be as for [`Self::apply`]. `attributes` are
+    /// an entity kind's in that version, and `attribute_id` the id a name has there. An index dropped
+    /// since its changes were staged is skipped.
+    ///
+    /// # Errors
+    /// As [`VectorIndexVersion::apply_write`].
+    pub(crate) fn apply_vector_writes<'graph>(
+        &mut self,
+        writes: &mut PendingIndexWrites,
+        attributes: impl Fn(EntityType) -> &'graph AttributeStore,
+        attribute_id: impl Fn(&ArcStr) -> Option<usize>,
+    ) -> Result<(), IndexWriteError> {
+        for (name, changed) in writes.vectors.drain() {
+            let Some(entry) = self.vector_indexes.get_mut(&name) else {
+                continue;
+            };
+            // CREATE registers the attribute's name, so an index's attribute has an id.
+            let Some(attribute) = attribute_id(&name.1.1) else {
+                continue;
+            };
+            let is_building = entry.is_building();
+            let (index, attributes) = (&mut entry.index, attributes(name.0));
+            index.apply_write(changed, attributes, attribute as u16, is_building)?;
+        }
+        Ok(())
     }
 
     /// One entity kind's part of [`apply`](Self::apply): each column records its changes as its

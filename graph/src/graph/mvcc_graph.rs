@@ -72,6 +72,8 @@ use thiserror::Error;
 
 use crate::graph::graph::{Graph, NodeOpError};
 use crate::index::falkordb::online_build;
+#[cfg(all(test, feature = "vector-index"))]
+use crate::index::falkordb::vector::error::TestResult;
 use crate::index::falkordb::versioned::{IndexerCommit, PreparedBatch};
 use crate::mvcc_stats::{self, Event};
 
@@ -165,8 +167,8 @@ impl MvccGraph {
 
     /// Bring a writer's `fork`, which is not stale ([`Self::is_stale`]), onto the indexer batches
     /// published since it was made. A batch changes no data, so what the writer read still holds:
-    /// each index the batches moved on becomes the published copy, with their progress, and what
-    /// the fork wrote in it is re-applied (`Graph::rebase_onto_indexer_batches`).
+    /// each index the batches moved on takes what they published, with their progress, and keeps
+    /// what the fork wrote in it (`Graph::rebase_onto_indexer_batches`).
     ///
     /// For a writer that forked before it held the write lock, as it escalates, right after
     /// [`Self::is_stale`]: what it publishes and reads from then on has the batches' progress, and
@@ -176,8 +178,7 @@ impl MvccGraph {
         fork: &mut Graph,
     ) {
         let published = self.graph.load_full();
-        // Until a build runs in the background, no published column is `Building`, and nothing
-        // is rebased.
+        // Nothing is rebased unless a job published while the fork was written.
         if fork.overtaken_by_indexer_batches(&published) {
             fork.rebase_onto_indexer_batches(&published);
         }
@@ -316,6 +317,20 @@ impl MvccGraph {
         };
         self.publish(&published, Arc::new(version))?;
         Ok(fit)
+    }
+
+    /// Publish `change` to the indexes as a job does: in a new build version of the published one.
+    #[cfg(all(test, feature = "vector-index"))]
+    pub(crate) fn commit_job(
+        &self,
+        change: impl FnOnce(&mut Graph) -> TestResult,
+    ) -> TestResult {
+        let published = self.graph.load_full();
+        let mut version = published.new_build_version();
+        change(&mut version)?;
+        Self::prepare(&published, &mut version, false)?;
+        self.publish(&published, Arc::new(version))?;
+        Ok(())
     }
 
     /// The checks and the last changes before `new_graph` is published over `published`, the

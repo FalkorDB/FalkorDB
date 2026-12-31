@@ -1498,7 +1498,8 @@ impl Pending {
         // where each write call used to leave it, so nothing that runs after the writes sees the
         // index in a different state than before. SETs run before DELETEs above, so one batch can
         // hold an entry's add and then its remove; `apply` keeps only the last.
-        g.apply_index_writes(&mut self.index_docs);
+        g.apply_index_writes(&mut self.index_docs)
+            .map_err(|e| e.to_string())?;
 
         // Enforce constraints before accumulating index operations.
         // The constraint checks read the attribute store, which already has
@@ -2261,7 +2262,7 @@ mod native_unique_tests {
         }
         g.set_nodes_attributes(&attrs, &mut docs)
             .expect("attributes set");
-        g.apply_index_writes(&mut docs);
+        g.apply_index_writes(&mut docs).expect("index written");
         ids
     }
 
@@ -2582,7 +2583,7 @@ mod native_unique_tests {
             .collect();
         let mut docs = IndexDocs::default();
         g.import_relationship_attrs(&attrs, &mut docs);
-        g.apply_index_writes(&mut docs);
+        g.apply_index_writes(&mut docs).expect("index written");
 
         assert!(looked_up(
             &g,

@@ -119,8 +119,8 @@ fn apply_effects_with(
     // RediSearch's documents. A record may undo an earlier one's entry — the cancelled pair, or
     // an UPDATE followed by a DELETE of the same node — and the native apply keeps only each
     // entry's last change.
-    g.commit_index_docs(&mut docs);
-    Ok(())
+    g.commit_index_docs(&mut docs)
+        .map_err(|e| ApplyError::Graph(e.to_string()))
 }
 
 /// Whether `record` changes what every version of the graph shares rather than only the version

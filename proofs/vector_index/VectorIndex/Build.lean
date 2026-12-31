@@ -25,10 +25,9 @@ What it proves beside the claim: a batch adds exactly those of its ids that have
 leaves main connected (`insertBatch_spec`), so main is searchable after every batch, not only the last.
 
 What the model leaves out:
-- **Writes during the build.** The batches read one version, and the build publishes at that version.
-  No write reaches a vector index before #4324, so the index has no graph but main. That a batch
-  passes over what newer graphs decide is `Rounds.batch_entry`'s; that a batch keeps those graphs is
-  tested by a_vector_build_and_the_writers_beside_it_keep_out_of_each_others_way.
+- **Writes during the build.** The batches here read one version, and the build publishes at that
+  version, so the index has no graph but main. Batches with writes between them, and the graphs the
+  writes put above main, are `Write.build_keeps_writes`.
 - **How a batch commits.** That it goes into the published copy of the same generation, or is
   discarded, is proofs/native_index's `Online.lean` and `Batch.lean`, for every kind of index.
 - **A batch that cannot be made, or is no longer wanted**: it publishes nothing; tested by
@@ -106,7 +105,7 @@ def afterRounds (c : Choices) (v : Version) (o : Options) (main : Stored) (ids :
 -- RUST graph/src/index/falkordb/vector/build.rs `VectorBatch::read` [CONDITIONAL] Choices.batches: the ids that `scan_entities` (proofs/native_index's row) visits from the cursor on; that the vectors are the read version's is tested by a_vector_index_builds_in_batches_the_same_on_any_number_of_threads
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_read` [CONDITIONAL] `VectorBatch::read`, the row above
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_add` [CONDITIONAL] Build.runBatches: the batch goes into the main that the one before it left: insertBatch_spec
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_catch_up` [NOT COVERED] it runs only when a writer commits during a batch, which the model leaves out; that the batch's main and the writers' graphs both stay is tested by a_vector_build_and_the_writers_beside_it_keep_out_of_each_others_way
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_catch_up` [CONDITIONAL] Write.Step.batch: a batch changes main alone, and the graphs of the writes committed while it ran stay above it: build_keeps_writes; tested by a_vector_build_and_the_writers_beside_it_keep_out_of_each_others_way and a_write_and_a_build_batch_keep_each_others_work
 def insertBatch (c : Choices) (v : Version) (o : Options) (main : Stored) (ids : List EntityId) :
     Stored :=
   let rounds := afterRounds c v o main ids

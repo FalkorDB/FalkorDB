@@ -36,6 +36,18 @@ pub(crate) struct IndexWrite {
     pub(crate) add: bool,
 }
 
+/// The entities whose vector may change for one vector index, each by its last staged change: put in,
+/// or taken out. Only ids are kept: applying the changes reads the vector an entity has then.
+///
+/// A query that creates or drops a vector index does nothing else, so the index is the same for all
+/// the changes of a unit of work.
+#[derive(Default)]
+pub(crate) struct ChangedVectors {
+    /// Each has the index's label or type, and a vector, valid or not.
+    pub(crate) added: RoaringTreemap,
+    pub(crate) removed: RoaringTreemap,
+}
+
 /// The native-index changes one graph write makes, in the order it makes them: what each write
 /// function in [`graph_writes`](super::graph_writes) returns. It only describes the changes;
 /// [`PendingIndexWrites::extend`] stages them.
@@ -43,7 +55,7 @@ pub struct IndexChanges {
     entity: EntityType,
     changes: Vec<(IndexKey, IndexWrite)>,
     /// Per vector index, the entities whose vector the write changes ([`Self::vector_changed`]).
-    vectors: HashMap<IndexKey, RoaringTreemap>,
+    vectors: HashMap<IndexKey, ChangedVectors>,
 }
 
 impl IndexChanges {
@@ -63,16 +75,60 @@ impl IndexChanges {
         self.changes.is_empty() && self.vectors.is_empty()
     }
 
-    /// The vector that entity `id` has for vector index `key` changes: it gets one, loses it, or
-    /// has another. Only the id is kept, in a set: #4324, which applies the changes, reads what the
-    /// entity has then, so neither their order nor their number matters.
-    #[cfg(feature = "vector-index")]
+    /// A vector of entity `id` goes into vector index `key` (`add`), or comes out of it.
     pub(crate) fn vector_changed(
         &mut self,
         key: IndexKey,
         id: u64,
+        add: bool,
     ) {
-        self.vectors.entry(key).or_default().insert(id);
+        let changed = self.vectors.entry(key).or_default();
+        let (now, before) = if add {
+            (&mut changed.added, &mut changed.removed)
+        } else {
+            (&mut changed.removed, &mut changed.added)
+        };
+        now.insert(id);
+        before.remove(id);
+    }
+
+    /// Entity `id` gains `label`, so `value` goes into column `(label, attr)`, as in [`Self::add`].
+    /// If it `had_label` already, a column takes the entry it has and stays the same, but a vector
+    /// index would insert the vector again, so it does not get it. `had_label` reads the label
+    /// matrix, so it is asked only for a vector index.
+    pub(crate) fn label_gained(
+        &mut self,
+        index: &FalkorDbIndex,
+        label: &ArcStr,
+        attr: &ArcStr,
+        value: &Value,
+        id: u64,
+        had_label: impl FnOnce() -> bool,
+    ) {
+        // A column has no key for a vector.
+        let is_in = matches!(value, Value::VecF32(_))
+            && index.has_vector_index(self.entity, label, attr)
+            && had_label();
+        if !is_in {
+            self.add(index, label, attr, value, id);
+        }
+    }
+
+    /// Entity `id` loses `label`: it comes out of every vector index on it, whatever its attributes
+    /// are now. On a replica they are already those the write leaves, and may hold a vector no more:
+    /// an effects buffer has the update before the label's removal, and the update names only the
+    /// labels the entity keeps.
+    pub(crate) fn label_lost(
+        &mut self,
+        index: &FalkorDbIndex,
+        label: &ArcStr,
+        id: u64,
+    ) {
+        for (entity, key) in index.vector_indexes.keys() {
+            if *entity == self.entity && key.0 == *label {
+                self.vector_changed(key.clone(), id, false);
+            }
+        }
     }
 
     /// `(value, id)` comes out of column `(label, attr)`, if `index` has that column and the
@@ -114,7 +170,7 @@ impl IndexChanges {
         add: bool,
     ) {
         #[cfg(feature = "vector-index")]
-        self.push_vector(index, label, attr, value, id);
+        self.push_vector(index, label, attr, value, id, add);
         let changes = &mut self.changes;
         index.for_each_stored_key(self.entity, label, attr, value, |kind, key| {
             changes.push((
@@ -135,12 +191,10 @@ impl IndexChanges {
         attr: &ArcStr,
         value: &Value,
         id: u64,
+        add: bool,
     ) {
-        if matches!(value, Value::VecF32(_)) {
-            let name = (self.entity, (label.clone(), attr.clone()));
-            if index.vector_indexes.contains_key(&name) {
-                self.vector_changed(name.1, id);
-            }
+        if matches!(value, Value::VecF32(_)) && index.has_vector_index(self.entity, label, attr) {
+            self.vector_changed((label.clone(), attr.clone()), id, add);
         }
     }
 }
@@ -162,7 +216,7 @@ pub struct PendingIndexWrites {
     ///
     /// The map's order is random, and no result may depend on it (Constraint 18 of #4030). None
     /// does while each index takes its own ids alone, in the set's ascending order.
-    pub(crate) vectors: HashMap<(EntityType, IndexKey), RoaringTreemap>,
+    pub(crate) vectors: HashMap<(EntityType, IndexKey), ChangedVectors>,
 }
 
 impl PendingIndexWrites {
@@ -204,8 +258,12 @@ impl PendingIndexWrites {
         for (key, write) in changes.changes {
             columns.entry(key).or_default().push(write);
         }
-        for (key, ids) in changes.vectors {
-            *self.vectors.entry((changes.entity, key)).or_default() |= ids;
+        for (key, changed) in changes.vectors {
+            let staged = self.vectors.entry((changes.entity, key)).or_default();
+            staged.added -= &changed.removed;
+            staged.removed -= &changed.added;
+            staged.added |= changed.added;
+            staged.removed |= changed.removed;
         }
     }
 }
@@ -391,7 +449,8 @@ mod tests {
         assert!(adds.is_empty());
     }
 
-    /// Vector changes are a set of ids per index, over every write staged, and [`clear`] drops them.
+    /// Vector changes are two sets of ids per index, over every write staged: those the last change
+    /// put in, and those it took out. [`clear`] drops them.
     ///
     /// [`clear`]: PendingIndexWrites::clear
     #[cfg(feature = "vector-index")]
@@ -400,21 +459,35 @@ mod tests {
         let mut writes = PendingIndexWrites::default();
         let key: IndexKey = (ArcStr::from("L"), ArcStr::from("v"));
         for (entity, ids) in [
-            (EntityType::Node, [3, 1, 3]),
-            (EntityType::Relationship, [1, 1, 1]),
-            (EntityType::Node, [2, 1, 1]),
+            (
+                EntityType::Node,
+                vec![(5, true), (5, false), (3, false), (1, true), (4, true)],
+            ),
+            (
+                EntityType::Relationship,
+                vec![(1, true), (1, false), (1, true), (1, false)],
+            ),
+            (
+                EntityType::Node,
+                vec![(2, false), (2, true), (3, true), (1, false), (4, true)],
+            ),
         ] {
             let mut changes = IndexChanges::new(entity);
             assert!(changes.is_empty());
-            for id in ids {
-                changes.vector_changed(key.clone(), id);
+            for (id, add) in ids {
+                changes.vector_changed(key.clone(), id, add);
             }
             assert!(!changes.is_empty());
             writes.extend(changes);
         }
-        let ids = |entity| -> Vec<u64> { writes.vectors[&(entity, key.clone())].iter().collect() };
-        assert_eq!(ids(EntityType::Node), [1, 2, 3]);
-        assert_eq!(ids(EntityType::Relationship), [1]);
+        for (entity, added, removed) in [
+            (EntityType::Node, vec![2, 3, 4], vec![1, 5]),
+            (EntityType::Relationship, vec![], vec![1]),
+        ] {
+            let changed = &writes.vectors[&(entity, key.clone())];
+            assert!(changed.added.iter().eq(added));
+            assert!(changed.removed.iter().eq(removed));
+        }
         assert!(!writes.is_empty());
         writes.clear();
         assert!(writes.is_empty());

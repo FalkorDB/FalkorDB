@@ -141,13 +141,13 @@ impl GraphWriter {
 }
 
 /// How many vectors [`WriteOptions::retain_valid_vectors`] reads at once, into one buffer.
-const VECTOR_READ_BATCH: usize = 256;
+pub(super) const VECTOR_READ_BATCH: usize = 256;
 
 impl WriteOptions {
     /// Keeps the ids whose vector in `attributes` is valid: of the index's dimension, with every
     /// element finite (#4030's reference). An index of dimension 0 keeps none, an empty vector
     /// included.
-    fn retain_valid_vectors(
+    pub(super) fn retain_valid_vectors(
         self,
         attributes: &AttributeStore,
         ids: &mut Vec<u64>,

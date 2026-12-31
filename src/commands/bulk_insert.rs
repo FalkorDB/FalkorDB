@@ -506,9 +506,7 @@ fn process_node_token(
     // The native index's changes go into the fork once per token, not with the insert-wide
     // RediSearch documents: holding every token's entries until the whole insert finished would
     // grow with the insert, for one batched tree op per column saved per token.
-    g.apply_index_writes(docs);
-
-    Ok(())
+    g.apply_index_writes(docs).map_err(|e| e.to_string())
 }
 
 fn process_edge_token(
@@ -576,7 +574,7 @@ fn process_edge_token(
     if !resolved_rel_attrs.is_empty() {
         // Same as the node path: collect now, publish once the whole insert has succeeded.
         g.import_relationship_attrs_resolved(&mut resolved_rel_attrs, type_id, docs);
-        g.apply_index_writes(docs);
+        g.apply_index_writes(docs).map_err(|e| e.to_string())?;
         unsafe { maybe_yield(raw_ctx) };
     }
 
@@ -913,7 +911,8 @@ pub fn graph_bulk_insert(
         // this version stale: it was forked under the write lock held here.)
         let result = result.and_then(|()| {
             fork.validate().map_err(|e| e.to_string())?;
-            fork.commit_index_docs(&mut docs);
+            fork.commit_index_docs(&mut docs)
+                .map_err(|e| e.to_string())?;
             tg.graph
                 .commit(fork)
                 .map(|_published| ())
@@ -1050,7 +1049,9 @@ pub fn graph_bulk_insert(
                     // forked, or a Fulltext or Vector index appeared; the batch then
                     // builds again. Replicated under the same GIL hold, so no later
                     // write reaches a replica ahead of it.
-                    fork.apply_index_writes(&mut docs);
+                    if let Err(e) = fork.apply_index_writes(&mut docs) {
+                        break 'phase Err(e.to_string());
+                    }
                     let published = session.publish_concurrent(|tg| {
                         let live = key_of_write(&Context::new(ts_ctx), &graph, &admitted)?;
                         tg.graph.commit_concurrent(fork)?;
@@ -1101,7 +1102,9 @@ pub fn graph_bulk_insert(
                 if let Err(e) = fork.validate() {
                     break 'phase Err(e.to_string());
                 }
-                fork.commit_index_docs(&mut docs);
+                if let Err(e) = fork.commit_index_docs(&mut docs) {
+                    break 'phase Err(e.to_string());
+                }
                 if let Err(e) = session
                     .with_graph_mut(|tg| tg.graph.commit(fork))
                     .expect("writer mode after upgrade_to_write")

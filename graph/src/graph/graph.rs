@@ -88,7 +88,7 @@ use crate::index::falkordb::falkordb_index::ScanFilter;
 use crate::index::falkordb::versioned::IndexId;
 use crate::index::falkordb::{
     cch::{CchError, CchIndex, CchIndexDef},
-    falkordb_index::{BuildCursor, FalkorDbIndex},
+    falkordb_index::{BuildCursor, FalkorDbIndex, IndexWriteError},
     graph_writes,
 };
 use crate::index::index_docs::IndexDocs;
@@ -3965,10 +3965,13 @@ impl Graph {
 
     /// Apply a unit of work's staged native-index changes (`docs.native`) to this version's index.
     /// `self` must be the private version the changes were staged against.
+    ///
+    /// # Errors
+    /// If an index cannot take them, which is a bug. This version is then not published.
     pub fn apply_index_writes(
         &mut self,
         docs: &mut IndexDocs,
-    ) {
+    ) -> Result<(), IndexWriteError> {
         {
             // A `Building` column asks where a written entity sits in build order.
             let endpoints = &self.edge_endpoints;
@@ -3976,6 +3979,15 @@ impl Graph {
                 BuildCursor::from_id(entity, id, endpoints)
             });
         }
+        let names = &self.schema.property_keys;
+        self.falkordb_index.apply_vector_writes(
+            &mut docs.native,
+            |entity| match entity {
+                EntityType::Node => &self.node_attrs,
+                EntityType::Relationship => &self.relationship_attrs,
+            },
+            |attribute| names.get_index_of(attribute),
+        )
     }
 
     /// Commit a unit of work's index changes into this version: the native index's staged changes,
@@ -3985,17 +3997,21 @@ impl Graph {
     /// ([`Self::apply_index_writes`]) and publishes RediSearch's later.
     ///
     /// A kind with no documents is skipped before its indexer lock is taken.
+    ///
+    /// # Errors
+    /// As [`Self::apply_index_writes`]. RediSearch is unchanged.
     pub fn commit_index_docs(
         &mut self,
         docs: &mut IndexDocs,
-    ) {
-        self.apply_index_writes(docs);
+    ) -> Result<(), IndexWriteError> {
+        self.apply_index_writes(docs)?;
         if !docs.node_adds.is_empty() || !docs.node_removes.is_empty() {
             self.commit_index(&mut docs.node_adds, &mut docs.node_removes);
         }
         if !docs.edge_adds.is_empty() || !docs.edge_removes.is_empty() {
             self.commit_edge_index(&mut docs.edge_adds, &mut docs.edge_removes);
         }
+        Ok(())
     }
 
     /// Write node index documents to RediSearch, taking the node indexer lock.

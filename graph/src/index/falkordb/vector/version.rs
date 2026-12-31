@@ -9,16 +9,18 @@ use roaring::RoaringTreemap;
 use thiserror::Error;
 
 use super::build::VectorBatch;
-use super::error::SearchError;
+use super::error::{SearchError, WriteError};
+use super::insert::GraphWriter;
 use super::linker::WriteOptions;
-use super::rounds::main_l_build;
+use super::rounds::{VECTOR_READ_BATCH, main_l_build};
 use super::search::{SearchOptions, search};
-use super::search_graph::VectorSearchGraph;
+use super::search_graph::{Entry, VectorSearchGraph};
 use crate::entity_type::EntityType;
 use crate::graph::attribute_store::AttributeStore;
 use crate::graph::graph::Graph;
 use crate::index::falkordb::falkordb_index::{BuildCursor, FalkorDbIndex, IndexKey};
 use crate::index::falkordb::online_build::Workers;
+use crate::index::falkordb::pending_writes::ChangedVectors;
 use crate::index::falkordb::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 use crate::index::vector_index_options::VectorIndexOptions;
 use crate::vector_kernels::Metric;
@@ -29,6 +31,9 @@ const DEFAULT_EF_RUNTIME: usize = 10;
 
 /// The largest M that CREATE accepts: 2M links have to be countable in 16 bits.
 const MAX_M: usize = 32_767;
+
+/// A write's W is frozen at this many entries, and the write goes on in another.
+const FULL_WRITE: u64 = 50_000;
 
 impl VectorIndexOptions {
     /// Whether CREATE refuses these options: at a dimension above 0, an M of 1 or above [`MAX_M`],
@@ -83,10 +88,20 @@ pub enum VectorQueryError {
     Search(#[from] SearchError),
 }
 
+/// A write's W: the graph the write's changes go into. Only the write's own queries search it.
+#[derive(Clone)]
+struct OpenWrite {
+    /// Open from one change to the next: opening a writer reads every list, and a query can commit
+    /// once a row.
+    writer: GraphWriter,
+    /// How many ids have an entry in it.
+    entries: u64,
+}
+
 /// One vector index in one version. A clone shares every graph.
 ///
 /// An id can have an entry in several graphs, and its newest entry says whether the index holds
-/// it. From oldest to newest: `main`, `sealed`, `open`, `unfolded`.
+/// it. From oldest to newest: `main`, `sealed`, `open`, `unfolded`, `open_write`.
 #[derive(Clone)]
 pub struct VectorIndexVersion {
     options: ResolvedVectorOptions,
@@ -97,6 +112,11 @@ pub struct VectorIndexVersion {
     open: Option<Arc<VectorSearchGraph>>,
     /// The graphs that commits added since the last fold, oldest first.
     unfolded: Arc<[Arc<VectorSearchGraph>]>,
+    /// The open W of the write that this version belongs to, once it has an entry. A published
+    /// version has none.
+    open_write: Option<Box<OpenWrite>>,
+    /// How many of `unfolded`'s last graphs that write froze. In a published version, 0.
+    own_frozen: usize,
 }
 
 impl VectorIndexVersion {
@@ -109,6 +129,8 @@ impl VectorIndexVersion {
             sealed: Arc::default(),
             open: None,
             unfolded: Arc::default(),
+            open_write: None,
+            own_frozen: 0,
         }
     }
 
@@ -136,7 +158,149 @@ impl VectorIndexVersion {
         }
     }
 
-    /// Every graph but main, oldest first.
+    /// What writing a W needs: [`Self::main_write_options`], but an insert's search keeps R = 2M
+    /// candidates.
+    pub fn write_options(
+        &self,
+        attribute: u16,
+    ) -> WriteOptions {
+        let options = self.main_write_options(attribute);
+        WriteOptions {
+            l_build: options.m.saturating_mul(2),
+            ..options
+        }
+    }
+
+    /// Takes a write's changes into its W, `attributes` being those of the write's own version, and
+    /// `attribute` the id of the one that holds the vectors. An entity of `added` whose vector is
+    /// valid becomes a record. Any other, and each of `removed`, becomes a tombstone, unless the index
+    /// does not hold it. While the index `is_building` it always does: a batch may have read a vector
+    /// for it.
+    ///
+    /// The tombstones go in first: an insert reads the vector of any record it meets in W, and a
+    /// deleted one's is gone. Then the records, both by ascending id.
+    ///
+    /// # Errors
+    /// If W cannot be written, which is a bug. It may be half written: the write is abandoned.
+    pub fn apply_write(
+        &mut self,
+        ChangedVectors { added, removed }: ChangedVectors,
+        attributes: &AttributeStore,
+        attribute: u16,
+        is_building: bool,
+    ) -> Result<(), WriteError> {
+        let options = self.write_options(attribute);
+        let (mut ids, mut batch) = (added.iter(), Vec::with_capacity(VECTOR_READ_BATCH));
+        let mut records = RoaringTreemap::new();
+        loop {
+            batch.clear();
+            batch.extend(ids.by_ref().take(VECTOR_READ_BATCH));
+            if batch.is_empty() {
+                break;
+            }
+            options.retain_valid_vectors(attributes, &mut batch);
+            records.extend(batch.iter().copied());
+        }
+        for id in &(removed | (added - &records)) {
+            if is_building || self.holds(id) {
+                self.write_entry(options, id, |writer| writer.insert_tombstone(id))?;
+            }
+        }
+        for id in &records {
+            self.write_entry(options, id, |writer| writer.insert(attributes, id))?;
+        }
+        Ok(())
+    }
+
+    /// Has `write` give `id` an entry in the open W, starting one if there is none. A full W is
+    /// frozen.
+    fn write_entry(
+        &mut self,
+        options: WriteOptions,
+        id: u64,
+        write: impl FnOnce(&mut GraphWriter) -> Result<(), WriteError>,
+    ) -> Result<(), WriteError> {
+        let open = if let Some(open) = &mut self.open_write {
+            open
+        } else {
+            let graph = VectorSearchGraph::new(options.m as u64);
+            let writer = GraphWriter::new(graph, options, &[])?;
+            self.open_write
+                .insert(Box::new(OpenWrite { writer, entries: 0 }))
+        };
+        open.entries += u64::from(open.writer.graph().entry(id).is_none());
+        write(&mut open.writer)?;
+        if open.entries == FULL_WRITE {
+            self.freeze_write();
+        }
+        Ok(())
+    }
+
+    /// Whether the index holds `id`: its newest entry is a record.
+    fn holds(
+        &self,
+        id: u64,
+    ) -> bool {
+        let mut graphs = self.graphs_but_main().chain(once(self.main.as_ref()));
+        graphs.find_map(|graph| graph.entry(id)) == Some(Entry::Record)
+    }
+
+    /// The write's own graphs: those it froze, and its open W.
+    fn own_graphs(&self) -> impl Iterator<Item = &VectorSearchGraph> {
+        self.frozen_graphs()
+            .map(Arc::as_ref)
+            .chain(self.open_write.iter().map(|open| open.writer.graph()))
+    }
+
+    /// The graphs the write froze: the last `own_frozen` of `unfolded`.
+    fn frozen_graphs(&self) -> impl Iterator<Item = &Arc<VectorSearchGraph>> {
+        let published = self.unfolded.len().saturating_sub(self.own_frozen);
+        self.unfolded.iter().skip(published)
+    }
+
+    /// Freezes the open W, if there is one, onto the end of `unfolded`.
+    pub fn freeze_write(&mut self) {
+        let Some(open) = self.open_write.take() else {
+            return;
+        };
+        let mut graph = open.writer.into_graph();
+        graph.shrink_to_fit();
+        let unfolded = self.unfolded.iter().cloned();
+        self.unfolded = unfolded.chain(once(Arc::new(graph))).collect();
+        self.own_frozen += 1;
+    }
+
+    /// Readies this version to be published: the write's graphs, frozen, are now the version's.
+    pub fn publish(&mut self) {
+        self.freeze_write();
+        self.own_frozen = 0;
+    }
+
+    /// Moves the write, whose W is frozen ([`Self::freeze_write`]), onto `head`: a later published
+    /// version of this index, with the same data as the one the write began from. `head`'s graphs,
+    /// and then the write's own.
+    pub fn rebase_onto(
+        &mut self,
+        head: &Self,
+    ) {
+        let unfolded = head.unfolded.iter().chain(self.frozen_graphs());
+        *self = Self {
+            unfolded: unfolded.cloned().collect(),
+            own_frozen: self.own_frozen,
+            ..head.clone()
+        };
+    }
+
+    /// How many entries the write's own graphs have, one per id per graph.
+    #[cfg_attr(
+        not(all(test, feature = "vector-index")),
+        expect(dead_code, reason = "no caller until #4327")
+    )]
+    pub fn own_entries(&self) -> u64 {
+        self.own_graphs().map(VectorSearchGraph::entry_count).sum()
+    }
+
+    /// Every graph but main and a write's open W, oldest first.
     pub fn graphs_not_in_main(&self) -> impl DoubleEndedIterator<Item = &Arc<VectorSearchGraph>> {
         self.sealed
             .iter()
@@ -147,18 +311,23 @@ impl VectorIndexVersion {
     /// How many entries the graphs other than main have, one per id per graph.
     #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4327"))]
     pub fn entries_not_in_main(&self) -> u64 {
-        self.graphs_not_in_main()
-            .map(|graph| graph.entry_count())
-            .sum()
+        let frozen = self.graphs_not_in_main().map(|graph| graph.entry_count());
+        let open = self.open_write.iter().map(|open| open.entries);
+        frozen.chain(open).sum()
     }
 
-    /// The graphs a query searches, newest first: every other graph that has an entry, then main,
-    /// even an empty one.
-    fn searched_graphs(&self) -> impl Iterator<Item = &Arc<VectorSearchGraph>> {
-        self.graphs_not_in_main()
-            .rev()
+    /// Every graph but main, newest first: a write's open W, and then the others.
+    fn graphs_but_main(&self) -> impl Iterator<Item = &VectorSearchGraph> {
+        let open = self.open_write.iter().map(|open| open.writer.graph());
+        open.chain(self.graphs_not_in_main().rev().map(Arc::as_ref))
+    }
+
+    /// The graphs a query searches, newest first: every other graph that has an entry, a write's
+    /// open W first, and then main, even an empty one.
+    pub fn searched_graphs(&self) -> impl Iterator<Item = &VectorSearchGraph> {
+        self.graphs_but_main()
             .filter(|graph| graph.entry_count() > 0)
-            .chain(once(&self.main))
+            .chain(once(self.main.as_ref()))
     }
 
     #[cfg(test)]
@@ -196,8 +365,44 @@ impl VectorIndexVersion {
                 given => given,
             },
         };
-        let graphs: Vec<_> = self.searched_graphs().map(Arc::as_ref).collect();
+        let graphs: Vec<_> = self.searched_graphs().collect();
         Ok(search(&graphs, attributes, options, query, k)?)
+    }
+
+    /// As the folder will publish it (#4325): the `count` oldest unfolded graphs go into the open P,
+    /// and then P is sealed if `seal`. `attributes` are this version's.
+    #[cfg(all(test, feature = "vector-index"))]
+    pub fn fold_oldest(
+        &mut self,
+        attributes: &AttributeStore,
+        attribute: u16,
+        count: usize,
+        seal: bool,
+    ) -> Result<(), WriteError> {
+        let options = self.main_write_options(attribute);
+        let (folded, newer) = self.unfolded.split_at(count.min(self.unfolded.len()));
+        let graph = self.open.take().map(Arc::unwrap_or_clone);
+        let graph = graph.unwrap_or_else(|| VectorSearchGraph::new(options.m as u64));
+        let open = Arc::new(graph.fold(folded, newer, attributes, options)?);
+        self.unfolded = newer.into();
+        if seal {
+            self.sealed = self.sealed.iter().cloned().chain(once(open)).collect();
+        } else {
+            self.open = Some(open);
+        }
+        Ok(())
+    }
+
+    /// As the last merge will publish it (#4326): `main` holds everything.
+    #[cfg(all(test, feature = "vector-index"))]
+    pub fn merge_all(
+        &mut self,
+        main: Arc<VectorSearchGraph>,
+    ) {
+        self.main = main;
+        self.sealed = Arc::default();
+        self.open = None;
+        self.unfolded = Arc::default();
     }
 
     #[cfg(test)]
@@ -205,14 +410,12 @@ impl VectorIndexVersion {
         Arc::make_mut(&mut self.main)
     }
 
-    /// Adds `graph`, the newest, as a write's commit does (#4324).
-    #[cfg(test)]
-    pub fn push_unfolded(
-        &mut self,
-        graph: VectorSearchGraph,
-    ) {
-        let unfolded = self.unfolded.iter().cloned();
-        self.unfolded = unfolded.chain([Arc::new(graph)]).collect();
+    /// Breaks the open W ([`GraphWriter::forget_linkers`]).
+    #[cfg(all(test, feature = "vector-index"))]
+    pub fn break_write(&mut self) {
+        if let Some(open) = &mut self.open_write {
+            open.writer.forget_linkers();
+        }
     }
 
     /// The ids whose newest entry is a record.
@@ -220,8 +423,7 @@ impl VectorIndexVersion {
     pub fn held_ids(&self) -> RoaringTreemap {
         let mut held = RoaringTreemap::new();
         let mut decided = RoaringTreemap::new();
-        let newest_first = self.graphs_not_in_main().rev();
-        for graph in newest_first.chain(once(&self.main)) {
+        for graph in self.searched_graphs() {
             held |= graph.record_set() - graph.tombstones() - &decided;
             decided |= graph.record_set() | graph.tombstones();
         }
@@ -255,7 +457,8 @@ impl VersionedIndex for VectorIndexVersion {
         index.vector_indexes.get_mut(name)
     }
 
-    /// Nothing: no write reaches a vector index until #4324, and then in a graph of its own.
+    /// Nothing: a write's changes come in through [`FalkorDbIndex::apply_vector_writes`], which has
+    /// the attributes of the write's version.
     fn writer_record(
         &mut self,
         _state: &mut BuildState<BuildCursor>,
@@ -265,16 +468,20 @@ impl VersionedIndex for VectorIndexVersion {
     ) {
     }
 
-    /// The fork has written nothing in the index, as no write reaches a vector index until #4324:
-    /// the published copy is right as it is.
+    /// Puts the graphs of the write `fork` belongs to on top of this copy's.
     fn writer_rebase(
         &mut self,
         _state: &BuildState<BuildCursor>,
-        _name: &Self::Name,
+        name: &Self::Name,
         _written: &RoaringTreemap,
         _published: &Graph,
-        _fork: &Graph,
+        fork: &Graph,
     ) {
+        if let Some(ours) = Self::entry(&fork.falkordb_index, name) {
+            let mut write = ours.index.clone();
+            write.rebase_onto(self);
+            *self = write;
+        }
     }
 
     /// Keeps the batch's main, and takes everything else from the published copy.

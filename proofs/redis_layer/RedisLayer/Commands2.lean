@@ -592,11 +592,21 @@ and no RediSearch document outlives the discarded fork. -/
 /- `keyed` (#3863): the worker's `key_of_write`, asked after escalation and before
 `validate`; `false` = `Err`, the batch is refused. The inline path is on the main thread, where
 `key_of_write` always answers (`GraphCore.keyOfWrite_main`), so it is `true` there. -/
--- RUST src/commands/bulk_insert.rs `graph_bulk_insert` [PROVEN] Commands.bulkFlow/bulkReply: publishOps (commit_index_docs since #3307): publishOps_nonempty, publishOps_no_indexer; bulk_begin_failure_discards, bulk_append_failure_keeps, bulk_unkeyed_refused, bulk_flushed_refused (worker key_of_write since #3863), bulkArgv_admitted, bulkArgv_renamed (replicated under the live key), bulk_reply_c (reply wording = C since #3301; rfl between two copies of the text, a record not a regression guard); Bulk.ceiling_sound; #4133 concurrent path (no Fulltext/Vector index): Commands2.bulkFlowConc: bulkConc_stale_reruns, bulkConc_same_as_locked, bulkConc_no_indexer; NeedsWriteLock at publish re-runs: bulkConc_rs_reruns, bulkConc_no_indexer_rs
-def bulkFlow (begin ok : Bool) (valid : Bool := true) (keyed : Bool := true) : List String :=
-  if ok && keyed && valid then ["validate", "publish", "commit", "replicate", "reply"]
+-- RUST src/commands/bulk_insert.rs `graph_bulk_insert` [PROVEN] Commands.bulkFlow/bulkReply: publishOps (commit_index_docs since #3307): publishOps_nonempty, publishOps_no_indexer; bulk_begin_failure_discards, bulk_append_failure_keeps, bulk_unkeyed_refused, bulk_flushed_refused (worker key_of_write since #3863), bulkArgv_admitted, bulkArgv_renamed (replicated under the live key), bulk_index_failure_discards and bulkConc_index_failure (#4324: commit_index_docs / apply_index_writes may fail); bulk_reply_c (reply wording = C since #3301; rfl between two copies of the text, a record not a regression guard); Bulk.ceiling_sound; #4133 concurrent path (no Fulltext/Vector index): Commands2.bulkFlowConc: bulkConc_stale_reruns, bulkConc_same_as_locked, bulkConc_no_indexer; NeedsWriteLock at publish re-runs: bulkConc_rs_reruns, bulkConc_no_indexer_rs
+def bulkFlow (begin ok : Bool) (valid : Bool := true) (keyed : Bool := true) (indexed : Bool := true) :
+    List String :=
+  if ok && keyed && valid && indexed then ["validate", "publish", "commit", "replicate", "reply"]
   else (if ok && keyed then ["validate"] else []) ++
     ((if begin then ["discard"] else []) ++ ["error"])
+
+/-- #4324: `indexed = false` is a `commit_index_docs` that fails (an index that cannot take the
+changes, a bug) after `validate`: its native apply fails before RediSearch is called, so nothing is
+published, committed or replicated, and a `BEGIN` removes its key, as for a refused `validate`. -/
+theorem bulk_index_failure_discards (b : Bool) :
+    bulkFlow b true true true false = bulkFlow b true false ∧ "publish" ∉ bulkFlow b true true true false ∧
+      "replicate" ∉ bulkFlow b true true true false ∧
+      ("discard" ∈ bulkFlow b true true true false ↔ b = true) := by
+  cases b <;> decide
 
 theorem bulk_begin_failure_discards : "discard" ∈ bulkFlow true false := by decide
 theorem bulk_append_failure_keeps : "discard" ∉ bulkFlow false false := by decide
@@ -622,16 +632,24 @@ theorem bulk_flushed_refused (sel : Nat) (ks : List Char → Option Nat) (reg : 
 /-- `graph_bulk_insert`'s worker as a concurrent writer (#4133): a batch that staged no RediSearch
 document (`upgrade_to_write(fork, !docs.is_empty())` on a graph with no Fulltext or Vector index)
 publishes through `publish_concurrent`: `authorize_write` (`auth`), `key_of_write` (`keyed`),
-then `apply_index_writes` (native only: there is no RediSearch document) and `commit_concurrent`,
+then `apply_index_writes` (native only: there is no RediSearch document) and `commit_concurrent` (`indexed`: whether
+`apply_index_writes`, run on the fork just before the publish, succeeds; #4324),
 which refuses a stale version (`stale`: rerun, `none`) and validates (`valid`), then replicate.
 `rs`: the graph has a Fulltext or Vector index at the publish, which `publish_concurrent` refuses
 after `auth` and before `key_of_write` (`NeedsWriteLock`: rerun, `none`).
 A refusal joins the token error, as on the locked path (`bulkFlow`). -/
-def bulkFlowConc (begin ok auth keyed stale valid : Bool) (rs : Bool := false) : Option (List String) :=
-  if ok && auth && rs then none
+def bulkFlowConc (begin ok auth keyed stale valid : Bool) (rs : Bool := false) (indexed : Bool := true) :
+    Option (List String) :=
+  if ok && !indexed then some ((if begin then ["discard"] else []) ++ ["error"])
+  else if ok && auth && rs then none
   else if ok && auth && keyed && stale then none
   else some (if ok && auth && keyed && valid then ["apply_index_writes", "commit", "replicate", "reply"]
     else (if begin then ["discard"] else []) ++ ["error"])
+
+/-- #4324: `apply_index_writes` on the fork fails (`indexed = false`, a bug) before
+`publish_concurrent`: the batch is refused, not rerun, and nothing is published or replicated. -/
+theorem bulkConc_index_failure (b a k st v rs : Bool) :
+    bulkFlowConc b true a k st v rs false = some ((if b then ["discard"] else []) ++ ["error"]) := rfl
 
 /-- A stale concurrent publish publishes nothing and builds the batch again (`rerun_as_writer`). -/
 theorem bulkConc_stale_reruns (b v : Bool) : bulkFlowConc b true true true true v = none := rfl

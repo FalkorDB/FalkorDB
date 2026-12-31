@@ -306,8 +306,9 @@ structure GOps (G : Type) where
   deleteRels : G → List Nat → Option (G × List Nat)
   /-- `Graph::apply_index_writes` (graph.rs): applies the staged native-index changes
   (`index_docs.native`) to this version; a no-op without `index-falkordb`. Its semantics are
-  proofs/index_layer's. -/
-  applyIndexWrites : G → G
+  proofs/index_layer's. `none` = `Err(IndexWriteError)` (#4324: a vector index that cannot take
+  the changes, a bug), which `commit` returns. -/
+  applyIndexWrites : G → Option G
   constraintsOk : G → P → Bool
 
 structure CS (G : Type) where
@@ -378,8 +379,14 @@ for the whole `Commit`, since #3307) and then `enforce_constraints` (:1471, fn :
 the index-document absorb (:1478) is `PD.absorb_spec`. -/
 def finish (o : GOps G) (p : P) (c : CS G) : Option (P × G × Stats) :=
   let p' := { p with deletedR := c.imp.foldl sins [] ++ c.act }
-  let g' := o.applyIndexWrites c.g
-  if o.constraintsOk g' p' then some (p', g', c.s) else none
+  (o.applyIndexWrites c.g).bind fun g' =>
+    if o.constraintsOk g' p' then some (p', g', c.s) else none
+
+/-- #4324: an index that cannot take the staged changes refuses the commit before the constraints
+    are checked (`apply_index_writes(..).map_err(..)?`). -/
+theorem finish_index_refused (o : GOps G) (p : P) (c : CS G) (h : o.applyIndexWrites c.g = none) :
+    finish o p c = none := by
+  simp [finish, h]
 
 def commit (o : GOps G) (p : P) (g0 : G) (s0 : Stats) : Option (P × G × Stats) :=
   (stCreate o p ⟨g0, s0, [], []⟩).bind fun c1 => (stRels o p c1).bind fun c2 =>
@@ -458,7 +465,7 @@ theorem stDelete_s (o : GOps G) (p : P) (c c' : CS G) (h : stDelete o p c = some
   · obtain ⟨r, -, rfl⟩ := Option.map_eq_some_iff.1 h11
     exact ⟨b1, b2, b3, b4, by simp [b5] <;> omega⟩
 
--- RUST graph/src/runtime/pending.rs `Pending::commit` [PROVEN] PC.commit_spec, PC.stCancelTypes_registers/stCancelTypes_mono (#3461: every cancelled relationship's type registered) (stats, deleted_relationships; graph ops incl. id-space creates/deletes uninterpreted) + Props.read_your_writes_* + Labels.commit_eq_ref + Stats.c_eq_rust_plus_cancelled; labels_removed adds staged_labels_removed (#3459, commit_spec)
+-- RUST graph/src/runtime/pending.rs `Pending::commit` [PROVEN] PC.commit_spec, PC.finish_index_refused (#4324: apply_index_writes may fail, and the commit with it), PC.stCancelTypes_registers/stCancelTypes_mono (#3461: every cancelled relationship's type registered) (stats, deleted_relationships; graph ops incl. id-space creates/deletes uninterpreted) + Props.read_your_writes_* + Labels.commit_eq_ref + Stats.c_eq_rust_plus_cancelled; labels_removed adds staged_labels_removed (#3459, commit_spec)
 /-- **`commit_spec`**. -/
 theorem commit_spec (o : GOps G) (p : P) (g0 : G) (s0 : Stats) (r : P × G × Stats)
     (h : commit o p g0 s0 = some r) :
@@ -484,7 +491,7 @@ theorem commit_spec (o : GOps G) (p : P) (g0 : G) (s0 : Stats) (r : P × G × St
   have ha : c4.act = [] := by rw [a4, a3, a2, a1]
   obtain ⟨d1, d2, d3, d4, d5⟩ := stDelete_s o p _ c5 h5 hi ha
   unfold finish at h6
-  dsimp only at h6
+  obtain ⟨g', -, h6⟩ := Option.bind_eq_some_iff.1 h6
   split at h6
   · rename_i hok; cases h6
     simp only [e1, e2, e3] at f1 f2 f3 f4 f5
