@@ -337,6 +337,26 @@ theorem live_stack (v : Version) (i : Index) (h : v.index = some i) (x : EntityI
   simp only [Live, baseOf, stack, h, Index.searched, List.map_append, newest_filter, graphsOf, List.map_cons,
     List.map_nil]
 
+/-- `Holds`, on the graphs with no entry too. -/
+theorem holds_iff (l : Later) (o : Options) (v : Version) (i : Index) (hi : v.index = some i) :
+    Holds (model l) o v ↔
+      (∀ x, Live (graphsOf i.newer ++ [i.main.graph.toGraph]) x ↔ x ∈ (model l).expected o v) ∧
+        ConnectedUnder (graphsOf i.newer) i.main.graph.toGraph := by
+  have hstack : stack v = graphsOf (i.newer.filter Listed.hasEntry) ++ [i.main.graph.toGraph] := by
+    simp [stack, hi, Index.searched, graphsOf]
+  have hlive : ∀ rest x, newest (graphsOf (i.newer.filter Listed.hasEntry) ++ rest) x
+      = newest (graphsOf i.newer ++ rest) x := fun rest x => newest_filter i.newer rest x
+  have hnone : ∀ x, newest (graphsOf (i.newer.filter Listed.hasEntry)) x = newest (graphsOf i.newer) x :=
+    fun x => by simpa using hlive [] x
+  show ((∀ x, Live (stack v) x ↔ _) ∧ ∃ g, (stack v).getLast? = some g ∧
+    ConnectedUnder (stack v).dropLast g) ↔ _
+  rw [hstack]
+  simp only [Live, hlive, List.getLast?_append, List.getLast?_singleton, Option.some_or,
+    Option.some.injEq, exists_eq_left', List.dropLast_concat]
+  refine and_congr_right fun _ => ⟨fun h => ?_, fun h => ?_⟩
+  · exact h.mono fun x hx => (hnone x).trans hx
+  · exact h.mono fun x hx => (hnone x).symm.trans hx
+
 /-- A write on a built index that holds: `Holds`, in this file's words. -/
 theorem write_holds (c : Choice) (v : Version) (i : Index) (ops : List CommitOp)
     (hi : v.index = some i)
@@ -388,29 +408,23 @@ theorem writeKeeps (l : Later) (c : Choice) :
             index := some { i with unfolded := after.2.graphs ++ i.unfolded } } := by
           simp only [write, hw, hi, ite_true, after]
         refine ⟨by simp [model, h, hi], by simp [model, h, hi], ?_⟩
-        intro o ho _ ⟨hlive, g, hlast, hconnected⟩
+        intro o ho _ hv
+        have hlive := hv.1
         have ho : i.given.resolve = o := by simpa [model, hi] using ho
         subst ho
         have hholds := write_holds c v i w.ops hi
           (fun x => (hlive x).trans (mem_expected _ _ v x))
-        refine ⟨fun x => ?_, i.main.graph.toGraph, ?_, ?_⟩
-        · have hstack : Live (stack (write c v w).1) x
-              ↔ Live (graphsOf (after.2.graphs ++ i.newer) ++ [i.main.graph.toGraph]) x := by
-            rw [h]
-            have := live_stack { Version.with v after.1 with
-              index := some { i with unfolded := after.2.graphs ++ i.unfolded } } _ rfl x
-            simpa only [baseOf, Index.newer, List.append_assoc] using this
-          have hdata : dataOf (write c v w).1 = after.1 := by rw [h]; rfl
+        refine (holds_iff _ _ (write c v w).1 _ (by rw [h])).2 ⟨fun x => ?_, ?_⟩
+        · have hdata : dataOf (write c v w).1 = after.1 := by rw [h]; rfl
           have hexpected := mem_expected { l with W := Write, write := write c }
             i.given.resolve (write c v w).1 x
           rw [hdata] at hexpected
-          exact (hstack.trans (hholds x)).trans hexpected.symm
-        · show (stack (write c v w).1).getLast? = _
-          rw [h]
-          simp [stack, Index.searched]
-        · have hlast : (stack v).getLast? = some g := hlast
-          have : i.main.graph.toGraph = g := by simpa [stack, hi, Index.searched] using hlast
-          exact this ▸ hconnected
+          simpa only [Index.newer, List.append_assoc] using (hholds x).trans hexpected.symm
+        · refine ((holds_iff _ _ v i hi).1 hv).2.mono fun x hx => ?_
+          simp only [Index.newer, graphsOf, List.map_append, List.append_assoc] at hx ⊢
+          rw [Fold.newest_append] at hx
+          revert hx
+          cases newest (after.2.graphs.map (·.graph.toGraph)) x <;> simp
 
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_rebase` [CONDITIONAL] `VectorIndexVersion::rebase_onto`, the row below, with the published copy as `head`; tested by a_write_and_a_build_batch_keep_each_others_work
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::rebase_onto` [CONDITIONAL] Write.rebase_live: a job changes no data, so the version it published is right for the data the write began from, and the write's graphs may go on top of it; tested by random_writes_and_jobs_leave_exactly_what_the_index_must_hold

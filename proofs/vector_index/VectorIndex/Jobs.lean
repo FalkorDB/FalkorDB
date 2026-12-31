@@ -191,6 +191,21 @@ theorem fold_live (c : FoldChoice) (count : Index → Nat) (v : Version) (x : En
     rw [takeFold_newest c i i.opened _ _ rfl (List.take_append_drop _ _).symm]
     rfl
 
+/-- The graphs above main decide the same ids after a fold. -/
+theorem fold_newer (c : FoldChoice) (count : Index → Nat) (v : Version) (x : EntityId) :
+    newest (stack (fold c count v)).dropLast x = newest (stack v).dropLast x := by
+  cases hi : v.index with
+  | none => simp [fold, stack, hi]
+  | some i =>
+    have h := takeFold_newest c i i.opened _ _ rfl
+      (List.take_append_drop (i.unfolded.length - count i) _).symm [] x
+    have hfilter : ∀ i : Index, newest ((i.newer.filter Listed.hasEntry).map (·.graph.toGraph)) x
+        = newest (graphsOf i.newer) x := fun i => by simpa [graphsOf] using newest_filter i.newer [] x
+    simp only [List.append_nil] at h
+    simp only [stack, fold, hi, Option.map_some, Index.searched, List.map_append, List.map_cons, List.map_nil,
+      List.dropLast_concat, hfilter]
+    exact h
+
 theorem sealOpen_stack (v : Version) : stack (sealOpen v) = stack v := by
   cases hi : v.index with
   | none => simp [sealOpen, stack, hi]
@@ -209,9 +224,11 @@ theorem foldSealKeep (l : Later) (c : FoldChoice) (count : Index → Nat)
   intro (v : Version)
   have hkeeps : ∀ f : Version → Version, (∀ x, Live (stack (f v)) x ↔ Live (stack v) x) →
       (f v).ids = v.ids → (f v).prop = v.prop → (stack (f v)).getLast? = (stack v).getLast? →
+      (∀ x, newest (stack (f v)).dropLast x = newest (stack v).dropLast x) →
       ∀ o, Holds (modelWithJobs l c count reads) o v → Holds (modelWithJobs l c count reads) o (f v) := by
-    intro f hlive hids hprop hlast o ⟨h, g, hg, hc⟩
-    refine ⟨fun x => (hlive x).trans ((h x).trans ?_), g, hlast.trans hg, hc⟩
+    intro f hlive hids hprop hlast hnewer o ⟨h, g, hg, hc⟩
+    refine ⟨fun x => (hlive x).trans ((h x).trans ?_), g, hlast.trans hg,
+      hc.mono fun x hx => (hnewer x).symm.trans hx⟩
     simp only [Engine.expected, modelWithJobs, model, hids, hprop]
   refine ⟨fun f hf => ?_, ?_, fun k q => ?_⟩
   · have hf : f = fold c count ∨ f = sealOpen := by
@@ -222,10 +239,12 @@ theorem foldSealKeep (l : Later) (c : FoldChoice) (count : Index → Nat)
     · have hlast : (stack (fold c count v)).getLast? = (stack v).getLast? := by
         rw [stack_last, stack_last]
         cases hi : v.index <;> simp [fold, hi, Index.takeFold]
-      refine ⟨fold_live c count v, ?_, ?_, rfl, rfl, hkeeps _ (fold_live c count v) rfl rfl hlast⟩ <;>
+      refine ⟨fold_live c count v, ?_, ?_, rfl, rfl, hkeeps _ (fold_live c count v) rfl rfl hlast
+        (fold_newer c count v)⟩ <;>
         cases hi : v.index <;> simp [modelWithJobs, model, fold, hi, Index.takeFold]
     · have hlive : ∀ x, Live (stack (sealOpen v)) x ↔ Live (stack v) x := by simp [sealOpen_stack]
-      refine ⟨hlive, ?_, ?_, rfl, rfl, hkeeps _ hlive rfl rfl (by rw [sealOpen_stack])⟩ <;>
+      refine ⟨hlive, ?_, ?_, rfl, rfl, hkeeps _ hlive rfl rfl (by rw [sealOpen_stack])
+        (by simp [sealOpen_stack])⟩ <;>
         cases hi : v.index <;> simp [modelWithJobs, model, sealOpen, hi, Index.sealOpen]
   · cases hi : v.index <;>
       simp [modelWithJobs, model, sealOpen, hi, Index.graphCount, sealOpen_newer]

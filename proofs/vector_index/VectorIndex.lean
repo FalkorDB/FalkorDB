@@ -19,3 +19,4 @@ import VectorIndex.Build
 import VectorIndex.Query
 import VectorIndex.Write
 import VectorIndex.Jobs
+import VectorIndex.Merge
