@@ -1249,7 +1249,7 @@ class testIndexCreationFlow():
         before = state(graph)
         assert before[0][4] == 'OPERATIONAL'
         copy = graph.copy("many_fields_copy")
-        # a native vector index (the vector-index feature) builds after the load
+        # a vector index builds after the load
         wait_for_indices_to_sync(copy, timeout=60)
         assert state(copy) == before
 
