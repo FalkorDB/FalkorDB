@@ -227,7 +227,7 @@ inductive Seal where
 deriving DecidableEq
 
 /-- `mergerFree`: no merge running and no sealed P waiting. The time is in nanoseconds. -/
--- RUST graph/src/index/falkordb/vector/fold.rs `SealInputs::seal` [PROVEN] Fold.sealRule: seal_iff (sealed exactly when P holds an entry and a trigger holds), seal_building, seal_trigger; in Nat, `open * 50` cannot overflow, and the Rust's saturating_mul gives the same comparison; tested by each_seal_trigger_fires_at_its_boundary
+-- RUST graph/src/index/falkordb/vector/fold.rs `SealInputs::seal` [PROVEN] Fold.sealRule: seal_iff (sealed exactly when P holds an entry and a trigger holds), seal_building, seal_trigger, seal_idle_waits (the idle trigger waits for a free merger); in Nat, `open * 50` cannot overflow, and the Rust's saturating_mul gives the same comparison; tested by each_seal_trigger_fires_at_its_boundary
 def sealRule (opened main : Nat) (mergerFree building : Bool) (idle : Nat) : Option Seal :=
   if building || opened == 0 then none
   else if mergerFree && 4096 ≤ opened && main ≤ opened * 50 then some .mergerFree
@@ -265,6 +265,11 @@ theorem seal_iff (opened main idle : Nat) (mergerFree : Bool) :
           cases mergerFree <;> simp_all
         simp only [hc]
         simp [h0, hf, hi, ha]
+
+/-- While a sealed P waits for the merger, P is not sealed for being idle, however long: only by size. -/
+theorem seal_idle_waits (opened main idle : Nat) (h : opened < 50000) :
+    sealRule opened main false false idle = none := by
+  simp [sealRule, Nat.not_le.2 h]
 
 /-- Which trigger: the merger's first, then 50,000, then the time. -/
 theorem seal_trigger (opened main idle : Nat) (mergerFree : Bool) (h : opened ≠ 0) :
