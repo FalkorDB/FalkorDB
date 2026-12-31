@@ -238,7 +238,8 @@ pub(crate) struct Builder {
     /// nothing.
     stopped: AtomicBool,
     /// While the host replays a log ([`Self::set_replaying`]), the builds to start once that is over:
-    /// each one's graph, index and generation.
+    /// each one's graph, index and generation. Under a lock of its own, as `GRAPH.COPY` starts the
+    /// builds of its copy on a worker, without the host's global lock.
     waiting: Mutex<Option<Vec<(Weak<MvccGraph>, IndexId, u64)>>>,
     /// Run once by the next batch while it reads, holding what it holds then, on the batch's
     /// version: for a test that needs a batch held there, or what it read.

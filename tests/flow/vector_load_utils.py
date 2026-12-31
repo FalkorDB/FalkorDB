@@ -1,5 +1,5 @@
 """What a vector index must be after its graph is loaded, whichever way: what the tests of the RDB
-(test_rdb_load.py) and of replication (test_replication_states.py) share."""
+(test_rdb_load.py) and of replication (test_replication.py) share."""
 
 import asyncio
 import os

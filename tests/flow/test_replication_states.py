@@ -2,10 +2,6 @@ from common import *
 from itertools import permutations
 from enum import Enum
 import random
-import time
-
-from vector_load_utils import (NATIVE, check_builds_beside_the_server, check_option_indexes,
-                               create_option_indexes, create_vectors_to_load, slow_index_builds)
 
 
 class Connection(Enum):
@@ -161,75 +157,3 @@ class testReplicationState():
                     print(f"connection_permutation: {connection_permutation}")
                     assert False
 
-
-
-class testVectorIndexReplication():
-    """A replica's vector indexes after a full sync, and through a failover."""
-
-    @classmethod
-    def setup_class(cls):
-        if SANITIZER:
-            pytest.skip("sanitizer is not working correctly with replication")
-        cls.env, cls.db = Env(useSlaves=True, env='oss')
-        cls.primary, cls.replica = cls.env.getConnection(), cls.env.getSlaveConnection()
-        # where each finds the other
-        info = cls.replica.info("replication")
-        cls.primary_address = (info["master_host"], info["master_port"])
-        info = cls.primary.info("replication")["slave0"]
-        cls.replica_address = (info["ip"], info["port"])
-
-    @classmethod
-    def teardown_class(cls):
-        # CI's classes share the servers: the next one needs the replica attached
-        cls.replica.slaveof(*cls.primary_address)
-
-    def setup_method(self):
-        for conn in (self.primary, self.replica):
-            conn.slaveof()
-            conn.flushall()
-
-    def teardown_method(self):
-        for conn in (self.primary, self.replica):
-            conn.slaveof()
-            slow_index_builds(conn, slow=False)
-
-    # `replica` loads `primary`'s data in a full sync, which it has done once this returns.
-    def full_sync(self, replica, primary, address):
-        before = primary.info("stats")["sync_full"]
-        replica.slaveof(*address)
-        deadline = time.monotonic() + 60
-        while True:
-            info = replica.info("replication")
-            if info["master_link_status"] == "up" and not info["master_sync_in_progress"]:
-                break
-            assert time.monotonic() < deadline, info
-            time.sleep(0.01)
-        assert primary.info("stats")["sync_full"] == before + 1
-
-    def test_the_options_survive_a_full_sync(self):
-        create_option_indexes(Graph(self.primary, "g"))
-        self.full_sync(self.replica, self.primary, self.primary_address)
-        check_option_indexes(Graph(self.replica, "g"))
-
-    @pytest.mark.skipif(not NATIVE, reason="RediSearch builds the index")
-    def test_a_full_sync_and_a_failover_build_beside_the_clients(self):
-        create_vectors_to_load(Graph(self.primary, "g"))
-        slow_index_builds(self.primary)
-        slow_index_builds(self.replica)
-        self.full_sync(self.replica, self.primary, self.primary_address)
-        promoted = Graph(self.replica, "g")
-
-        # the build goes on in the new primary, which takes writes
-        def promote_and_write():
-            self.replica.slaveof()
-            promoted.query("UNWIND range(1, 5) AS i CREATE (:V {v: vecf32([i, 0.5])})")
-            return 5
-
-        check_builds_beside_the_server(promoted, self.env.replica_host, self.env.replica_port,
-                                       meanwhile=promote_and_write)
-
-        # the old primary took a write of its own, so it loads all of the new one's data
-        Graph(self.primary, "g").query("CREATE (:V {v: vecf32([1, 1])})")
-        self.full_sync(self.primary, self.replica, self.replica_address)
-        assert Graph(self.primary, "g").ro_query("MATCH (n:V) RETURN count(n)").result_set == [[205]]
-        check_builds_beside_the_server(Graph(self.primary, "g"), self.env.host, self.env.port, nodes=205)
