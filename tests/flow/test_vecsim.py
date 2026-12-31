@@ -430,8 +430,9 @@ class testVecsim():
         wait_for_indices_to_sync(g)
 
     def test14_server_answers_while_an_index_builds(self):
-        # a build needs the global lock only to publish: PINGs, reads and writes
-        # go on while it runs. its status line counts the label's nodes its batches have read
+        # a build needs the global lock only to publish: PINGs go on while it
+        # runs, and so do reads and writes, on its graph and on another. its
+        # status line counts the label's nodes its batches have read
         if "vector-index" not in os.getenv("FALKORDB_FEATURES", ""):
             return  # RediSearch builds the index
 
@@ -440,6 +441,15 @@ class testVecsim():
         g.query("""UNWIND range(1, $n) AS i
                    CREATE (:V {e: vecf32([rand(), rand(), rand(), rand(), rand(), rand(), rand(), rand()])}),
                           (:V {other: i})""", params={'n': vectors})
+        other = self.db.select_graph("vecsim_build_other")
+        other.query("CREATE (:N {v: 0})")
+        latencies = []
+
+        def timed(query, q):
+            t0 = time.monotonic()
+            result = query(q)
+            latencies.append(time.monotonic() - t0)
+            return result
 
         async def run():
             probe = PingProbe(self.env.port, host=self.env.host)
@@ -450,14 +460,16 @@ class testVecsim():
             counts, writes = [], 0
             while True:
                 q = "CALL db.indexes() YIELD label, status WHERE label = 'V' RETURN status"
-                status = (await call(g.ro_query, q)).result_set[0][0]
+                status = (await call(timed, g.ro_query, q)).result_set[0][0]
                 if status == "OPERATIONAL":
                     break
                 assert time.monotonic() - started < 120, status
                 line = re.fullmatch(r"\[Indexing\] (\d+)/(\d+): UNDER CONSTRUCTION", status)
                 counts.append((int(line[1]), int(line[2])))
-                await call(g.query, "CREATE (:Written)")
+                await call(timed, g.query, "CREATE (:Written)")
+                await call(timed, other.query, "MATCH (n:N) SET n.v = n.v + 1")
                 writes += 1
+                assert (await call(timed, other.ro_query, "MATCH (n:N) RETURN n.v")).result_set == [[writes]]
             return counts, writes, time.monotonic() - started, await probe.stop()
 
         counts, writes, build_sec, worst = asyncio.run(run())
@@ -465,8 +477,10 @@ class testVecsim():
         assert all(total == 2 * vectors for _, total in counts), counts
         assert writes > 10
         assert g.ro_query("MATCH (w:Written) RETURN count(w)").result_set == [[writes]]
-        # holding the global lock, the worst PING would be the whole build
+        # a build that held the global lock, or its graph's, would keep a PING or a
+        # query waiting until it is done
         assert worst < build_sec / 2, f"worst PING {worst:.3f}s during a {build_sec:.1f}s build"
+        assert max(latencies) < build_sec / 2, f"worst query {max(latencies):.3f}s during a {build_sec:.1f}s build"
 
     def test15_errors_and_their_order(self):
         # A KNN query on a built index is refused for its arguments first, then for its vector's
