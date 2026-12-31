@@ -22,3 +22,4 @@ import VectorIndex.Jobs
 import VectorIndex.Merge
 import VectorIndex.Load
 import VectorIndex.Examples
+import VectorIndex.WriteWait
