@@ -849,25 +849,52 @@ SerializerIO SerializerIOv2_FromBufferedRedisModuleIO
 // In-memory payload reader
 //------------------------------------------------------------------------------
 
-// read a value of an untagged payload
-#define PAYLOAD_READ(suffix, t)                                             \
-static t Payload_Read##suffix(void *io) {                                   \
-	BufferedIO *buffer = (BufferedIO*)io;                                   \
-	t v = (t)0;                                                             \
-	if(unlikely((buffer->cap - buffer->count) < sizeof(t))) {               \
-		SerializerIO_SetError(buffer->io, "payload ended unexpectedly");    \
-		return v;                                                           \
-	}                                                                       \
-	memcpy(&v, buffer->buffer + buffer->count, sizeof(t));                  \
-	buffer->count += sizeof(t);                                             \
-	return v;                                                               \
+// copy the next 'n' bytes of an untagged payload into 'value'
+// fails the decode and leaves 'value' as is if fewer bytes are left
+static void _Payload_Read
+(
+	BufferedIO *buffer,  // payload
+	void *value,         // [output] value
+	size_t n             // size of value
+) {
+	if(unlikely(n > buffer->cap - buffer->count)) {
+		SerializerIO_SetError(buffer->io, "payload ended unexpectedly");
+		return;
+	}
+
+	memcpy(value, buffer->buffer + buffer->count, n);
+	buffer->count += n;
 }
 
-PAYLOAD_READ(Unsigned, uint64_t)         // Payload_ReadUnsigned
-PAYLOAD_READ(Signed, int64_t)            // Payload_ReadSigned
-PAYLOAD_READ(Double, double)             // Payload_ReadDouble
-PAYLOAD_READ(Float, float)               // Payload_ReadFloat
-PAYLOAD_READ(LongDouble, long double)    // Payload_ReadLongDouble
+// read an unsigned of an untagged payload
+static uint64_t Payload_ReadUnsigned
+(
+	void *io  // serializer
+) {
+	uint64_t v = 0;
+	_Payload_Read((BufferedIO*)io, &v, sizeof(v));
+	return v;
+}
+
+// read a signed of an untagged payload
+static int64_t Payload_ReadSigned
+(
+	void *io  // serializer
+) {
+	int64_t v = 0;
+	_Payload_Read((BufferedIO*)io, &v, sizeof(v));
+	return v;
+}
+
+// read a double of an untagged payload
+static double Payload_ReadDouble
+(
+	void *io  // serializer
+) {
+	double v = 0;
+	_Payload_Read((BufferedIO*)io, &v, sizeof(v));
+	return v;
+}
 
 // read a buffer of an untagged payload
 static void *Payload_ReadBuffer
@@ -932,20 +959,17 @@ SerializerIO SerializerIO_FromPayload
 	buffer_io->cap    = len;
 	buffer_io->buffer = (unsigned char*)payload;
 
+	// the types the current encoding is made of
 	if(_PayloadIsTagged(payload, len)) {
-		serializer->ReadFloat      = BufferSerializerIOv2_ReadFloat;
-		serializer->ReadDouble     = BufferSerializerIOv2_ReadDouble;
-		serializer->ReadSigned     = BufferSerializerIOv2_ReadSigned;
-		serializer->ReadBuffer     = BufferSerializerIOv2_ReadBuffer;
-		serializer->ReadUnsigned   = BufferSerializerIOv2_ReadUnsigned;
-		serializer->ReadLongDouble = BufferSerializerIOv2_ReadLongDouble;
+		serializer->ReadDouble   = BufferSerializerIOv2_ReadDouble;
+		serializer->ReadSigned   = BufferSerializerIOv2_ReadSigned;
+		serializer->ReadBuffer   = BufferSerializerIOv2_ReadBuffer;
+		serializer->ReadUnsigned = BufferSerializerIOv2_ReadUnsigned;
 	} else {
-		serializer->ReadFloat      = Payload_ReadFloat;
-		serializer->ReadDouble     = Payload_ReadDouble;
-		serializer->ReadSigned     = Payload_ReadSigned;
-		serializer->ReadBuffer     = Payload_ReadBuffer;
-		serializer->ReadUnsigned   = Payload_ReadUnsigned;
-		serializer->ReadLongDouble = Payload_ReadLongDouble;
+		serializer->ReadDouble   = Payload_ReadDouble;
+		serializer->ReadSigned   = Payload_ReadSigned;
+		serializer->ReadBuffer   = Payload_ReadBuffer;
+		serializer->ReadUnsigned = Payload_ReadUnsigned;
 	}
 
 	// IsError stays unset: there's no backend that can fail, the readers above
