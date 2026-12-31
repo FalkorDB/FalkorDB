@@ -3,6 +3,9 @@ from rdb_payload import (GraphValue, crc64, module_type_id, rdb_len, rdb_len_byt
                          rdb_module_values, reframe, T_ARRAY, T_INT64, T_INTERN_STRING,
                          T_NULL, T_STRING, T_VECTOR_F32)
 from index_utils import create_node_range_index, create_node_vector_index, wait_for_indices_to_sync
+from vector_load_utils import (METRICS, NATIVE, OPTION_VECTORS, check_builds_beside_the_server,
+                               check_option_indexes, create_option_index, create_option_indexes,
+                               create_vectors_to_load, option_indexes, slow_index_builds, with_defaults)
 from constraint_utils import create_mandatory_node_constraint, create_unique_node_constraint
 from infra.env import uses_existing_service
 import os
@@ -35,29 +38,46 @@ def _read_resp(f):
     raise RuntimeError(f"unexpected RESP type {t!r}")
 
 
-def capture_restore_payload(conn, src, dst):
-    """The `GRAPH.RESTORE` payload `GRAPH.COPY src dst` replicates, read by
-    posing as a replica on a raw socket."""
-    # The server's address as the test connection sees it: a local server, or
-    # the CI service container.
-    kw = conn.connection_pool.connection_kwargs
-    s = socket.create_connection((kw["host"], kw["port"]))
-    try:
-        f = s.makefile("rb")
-        s.sendall(b"*3\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n")
+class ReplicaStream():
+    """What the server replicates from now on, read by posing as a replica on a raw socket."""
+
+    def __init__(self, conn):
+        # The server's address as the test connection sees it: a local server, or
+        # the CI service container.
+        kw = conn.connection_pool.connection_kwargs
+        self.socket = socket.create_connection((kw["host"], kw["port"]), timeout=60)
+        self.file = f = self.socket.makefile("rb")
+        self.socket.sendall(b"*3\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n")
         _read_line(f)
-        s.sendall(b"*3\r\n$5\r\nPSYNC\r\n$1\r\n?\r\n$2\r\n-1\r\n")
+        self.socket.sendall(b"*3\r\n$5\r\nPSYNC\r\n$1\r\n?\r\n$2\r\n-1\r\n")
         line = _read_line(f)
         while not line.startswith(b"$"):
             line = _read_line(f)
         f.read(int(line[1:]))  # the RDB snapshot, which has no trailing CRLF
-        conn.execute_command("GRAPH.COPY", src, dst)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.file.close()
+        self.socket.close()
+
+    def payload(self, command):
+        """The payload of the next `command <key> <payload>`."""
         while True:
-            cmd = _read_resp(f)
-            if isinstance(cmd, list) and cmd and cmd[0].upper() == b"GRAPH.RESTORE":
+            cmd = _read_resp(self.file)
+            if isinstance(cmd, list) and cmd and cmd[0].upper() == command:
                 return cmd[2]
-    finally:
-        s.close()
+
+    def effects(self, count):
+        return [self.payload(b"GRAPH.EFFECT") for _ in range(count)]
+
+
+def capture_restore_payload(conn, src, dst):
+    """The `GRAPH.RESTORE` payload `GRAPH.COPY src dst` replicates."""
+    with ReplicaStream(conn) as stream:
+        conn.execute_command("GRAPH.COPY", src, dst)
+        return stream.payload(b"GRAPH.RESTORE")
 
 
 def _unsigned(v):
@@ -506,7 +526,8 @@ class testRdbLoad():
         self.conn.flushall()
         src = self.db.select_graph("src")
         src.query("CREATE INDEX FOR (a:A) ON (a.v)")
-        src.query("CREATE (:A {v: 1})-[:R {w: 2}]->(:B {v: 3})")
+        create_node_vector_index(src, "B", "e", dim=2)
+        src.query("CREATE (:A {v: 1})-[:R {w: 2}]->(:B {v: 3, e: vecf32([1, 2])})")
         dump = self.conn.dump("src")
         assert module_encver(dump) == 20
 
@@ -516,7 +537,10 @@ class testRdbLoad():
             self.conn.restore(dst, 0, with_module_encver(dump, encver))
             g = self.db.select_graph(dst)
             assert g.query(q).result_set == [[1, 2, 3]]
-            assert [r[0] for r in g.ro_query("CALL db.indexes()").result_set] == ["A"]
+            assert sorted(r[0] for r in g.ro_query("CALL db.indexes()").result_set) == ["A", "B"]
+            wait_for_indices_to_sync(g, timeout=60)
+            knn = "CALL db.idx.vector.queryNodes('B', 'e', 1, vecf32([1, 2])) YIELD node RETURN node.v"
+            assert g.ro_query(knn).result_set == [[3]]
             # saved again, it is written as version 20
             assert module_encver(self.conn.dump(dst)) == 20
 
@@ -826,6 +850,133 @@ class testRestoreCorrupt():
 # ours, since the server reports a short read itself.
 
 FAILED = "Failed loading graph key"
+
+
+class testVectorIndexOptions():
+    """A vector index has the options it was created with after every way a graph is loaded or
+    replicated. The words it is written in are spelled out here, since a reader and a writer that both
+    changed would still agree: servers of other versions read them."""
+
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(enableDebugCommand=True)
+        cls.conn = cls.env.getConnection()
+
+    def setup_method(self):
+        self.conn.flushall()
+
+    def create(self, key):
+        graph = self.db.select_graph(key)
+        create_option_indexes(graph)
+        return graph
+
+    def check(self, *keys):
+        for key in keys:
+            check_option_indexes(self.db.select_graph(key))
+
+    def test_the_words_of_an_index_in_the_rdb(self):
+        self.create("g")
+        fields = GraphValue(_dump_body(self.conn, "g")[0], 1).fields
+        written = {}
+        for kind in ("node_schema", "edge_schema"):
+            for i in range(fields[f"{kind}_count"].value):
+                label = fields[f"{kind}[{i}].name"].value.rstrip(b"\0").decode()
+                written[label] = tuple(fields[f"{kind}[{i}].index.field[0].{word}"].value for word in (
+                    "dimension", "similarity", "M", "ef_construction", "ef_runtime"))
+        expected = {}
+        for label, _, options in option_indexes():
+            dimension, metric, *rest = with_defaults(options)  # a default is written as its value
+            expected[label] = (dimension, METRICS.index(metric), *rest)
+        assert written == expected
+
+    def test_the_words_of_an_index_in_its_effect(self):
+        with ReplicaStream(self.conn) as stream:
+            g = self.db.select_graph("g")
+            g.query(OPTION_VECTORS)
+            effects = stream.effects(1)
+            for _, pattern, options in option_indexes():
+                create_option_index(g, pattern, options)
+                effects += stream.effects(1)
+                dimension, metric, *rest = options
+                # five fulltext options, not given, and the dimension; then a flag before each of the
+                # others, and its word if it is given
+                words = bytes(5) + struct.pack("<Q", dimension)
+                for value in (*rest, METRICS.index(metric)):
+                    words += b"\0" if value is None else b"\1" + struct.pack("<Q", value)
+                assert effects[-1].endswith(words), options
+        for effect in effects:
+            assert self.conn.execute_command("GRAPH.EFFECT", "applied", effect) == "OK"
+        self.check("g", "applied")
+
+    def test_the_options_survive_every_load(self):
+        self.create("g").copy("copied")
+        self.conn.restore("restored", 0, self.conn.dump("g"))
+        self.conn.execute_command("GRAPH.RESTORE", "from_copy", capture_restore_payload(self.conn, "g", "g2"))
+        self.check("copied", "restored", "from_copy")
+        self.env.dumpAndReload()
+        self.check("g")
+        # one entity in each key, so the graph is built once its last key is in
+        vkey_max = self.db.config_get("VKEY_MAX_ENTITY_COUNT")
+        self.db.config_set("VKEY_MAX_ENTITY_COUNT", 1)
+        try:
+            self.env.dumpAndReload()
+        finally:
+            self.db.config_set("VKEY_MAX_ENTITY_COUNT", vkey_max)
+        self.check("g", "copied", "restored", "from_copy")
+
+
+class testVectorIndexLoadBuilds():
+    """A loaded vector index is built from its graph, beside the server, whichever way the graph is loaded."""
+
+    @classmethod
+    def setup_class(cls):
+        if not NATIVE:
+            pytest.skip("RediSearch builds the index")
+        cls.env, cls.db = Env(enableDebugCommand=True)
+        cls.conn = cls.env.getConnection()
+
+    def teardown_method(self):
+        slow_index_builds(self.conn, slow=False)
+        self.conn.flushall()
+
+    def reload(self):
+        self.env.dumpAndReload()
+
+    def reload_several_keys(self):
+        # one key for every 50 entities: the graph is installed once its last key is in
+        vkey_max = self.db.config_get("VKEY_MAX_ENTITY_COUNT")
+        self.db.config_set("VKEY_MAX_ENTITY_COUNT", 50)
+        try:
+            self.env.dumpAndReload()
+        finally:
+            self.db.config_set("VKEY_MAX_ENTITY_COUNT", vkey_max)
+
+    def restore(self):
+        self.conn.restore("g", 0, self.conn.dump("g"), replace=True)
+
+    def copy(self):
+        self.conn.execute_command("GRAPH.COPY", "g", "copied")
+        return "copied"
+
+    def graph_restore(self):
+        payload = capture_restore_payload(self.conn, "g", "copied")
+        self.conn.execute_command("GRAPH.RESTORE", "restored", payload)
+        return "restored"
+
+    @pytest.mark.parametrize("load", [reload, reload_several_keys, restore, copy, graph_restore])
+    def test_a_load_starts_the_build_and_does_not_wait_for_it(self, load):
+        create_vectors_to_load(self.db.select_graph("g"))
+        slow_index_builds(self.conn)
+        key = load(self) or "g"
+        check_builds_beside_the_server(self.db.select_graph(key), self.env.host, self.env.port)
+
+    def test_a_restarted_server_builds_beside_its_clients(self):
+        # the new server's builds are not slowed: these take long enough
+        vectors = 20000
+        create_vectors_to_load(self.db.select_graph("g"), vectors, efConstruction=1000)
+        self.env.restart_and_reload()
+        check_builds_beside_the_server(self.db.select_graph("g"), self.env.host, self.env.port,
+                                       vectors, vectors)
 
 
 def _dump_body(conn, key):
