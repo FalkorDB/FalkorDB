@@ -24,8 +24,8 @@ namespace GBW
 /-- A stored entry `(row, col)`. -/
 abbrev Entry := Nat × Nat
 
-/-- `depleted` is set (matrix.rs) when there is no current
-entry or the current row exceeds `max_row`. -/
+/-- The iterator is depleted (matrix.rs: `Iter::row == DEPLETED`) when there is
+no current entry or the current row exceeds `max_row`. -/
 def depletedFor : List Entry → Nat → Bool
   | [], _ => true
   | e :: _, maxRow => decide (e.1 > maxRow)
@@ -174,5 +174,44 @@ theorem drain_no_duplication (entries : List Entry) (minRow maxRow : Nat)
 theorem drain_empty_matrix (minRow maxRow : Nat) :
     drainSeek [] minRow maxRow = [] := by
   simp [drainSeek, drainL, depletedFor]
+
+-- RUST graph/src/graph/graphblas/matrix.rs `Iter::settle` [PROVEN] RowIter.settleRow_none_iff_depleted / settleRow_some (cached row or DEPLETED)
+/-- `settle` (matrix.rs): having moved to the first stored entry on a row `≥` the
+target (the `NO_VALUE` loop folded in, as above), cache its row in `Iter::row`,
+or `DEPLETED` (`none`) when nothing is left or the row exceeds `max_row`. -/
+def settleRow : List Entry → Nat → Option Nat
+  | [], _ => none
+  | e :: _, maxRow => if e.1 ≤ maxRow then some e.1 else none
+
+/-- The cached row is `DEPLETED` exactly when the old `depleted` flag was set,
+so `row == DEPLETED` in `next` is the old `depleted` test. -/
+theorem settleRow_none_iff_depleted (l : List Entry) (maxRow : Nat) :
+    settleRow l maxRow = none ↔ depletedFor l maxRow = true := by
+  cases l with
+  | nil => simp [settleRow, depletedFor]
+  | cons e _ =>
+    by_cases h : e.1 ≤ maxRow
+    · simp [settleRow, depletedFor, h]
+    · simp [settleRow, depletedFor, h]; omega
+
+/-- When not depleted, the cached row is the row of the current entry, which is
+what `extract` now reads instead of `getRowIndex`. -/
+theorem settleRow_some (e : Entry) (rest : List Entry) (maxRow r : Nat)
+    (h : settleRow (e :: rest) maxRow = some r) : r = e.1 := by
+  by_cases he : e.1 ≤ maxRow
+  · simp [settleRow, he] at h; omega
+  · simp [settleRow, he] at h
+
+/-- `next`'s shortcut (matrix.rs): at the end of row `max_row` it sets `DEPLETED`
+without calling `nextRow`. Sound: every remaining entry is on a later row, so
+the old `nextRow` + `depleted` recomputation was depleted too. -/
+theorem next_last_row_depleted (e : Entry) (rest : List Entry) (maxRow : Nat)
+    (hrow : e.1 = maxRow) (hend : ∀ f ∈ rest, e.1 < f.1) :
+    depletedFor rest maxRow = true := by
+  cases rest with
+  | nil => rfl
+  | cons f _ =>
+    have := hend f (by simp)
+    simp [depletedFor]; omega
 
 end GBW
