@@ -95,6 +95,13 @@ class testConfig(FlowTestsBase):
         expected_response = config_value
         assert response == expected_response
 
+        # C's strtoll accepts leading ASCII whitespace in integer configs.
+        response = self.redis_con.execute_command("GRAPH.CONFIG", "SET", config_name, " 5")
+        assert response == "OK"
+        assert self.db.config_get(config_name) == 5
+        response = self.db.config_set(config_name, config_value)
+        assert response == "OK"
+
         config_name = "QUERY_MEM_CAPACITY"
         config_value = 1<<20 # 1MB
 
