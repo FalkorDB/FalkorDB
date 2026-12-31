@@ -4367,6 +4367,36 @@ fn the_planner_uses_a_column_only_once_this_version_built_it() {
     assert!(!planned(&before), "the version before is still Building");
 }
 
+/// CREATE INDEX on a label or type with no entity has nothing to build: its column is `Ready` at
+/// once, with no batch run, and holds what is written after it. With an entity it is `Building`.
+#[test]
+fn create_index_on_an_empty_label_or_type_is_ready_at_once() {
+    let _ = init_functions();
+    let v = ArcStr::from("v");
+    let (mut g, label, _) = people_with(&v, &[]);
+    let ty = ArcStr::from("R");
+    let create_index = |g: &mut Graph, entity: EntityType, name: &ArcStr| {
+        graph_writes::create_index(g, &IndexType::Range, entity, name, std::slice::from_ref(&v));
+    };
+    create_index(&mut g, EntityType::Node, &label);
+    create_index(&mut g, EntityType::Relationship, &ty);
+    assert!(g.is_indexed(&label, &v, &IndexType::Range));
+    assert!(g.is_edge_indexed(&ty, &v, &IndexType::Range));
+
+    let id = add_person(&mut g, &v, 20);
+    let plan = g
+        .get_plan("MATCH (n:Person) WHERE n.v = 20 RETURN n.v")
+        .expect("plans");
+    assert!(plans_index_scan(&plan));
+    assert_eq!(range_scan(&g, &label, &v, 0, 100), [id]);
+
+    // Created again, now that the label has an entity.
+    let before = g.new_version();
+    create_index(&mut g, EntityType::Node, &label);
+    assert!(!g.is_indexed(&label, &v, &IndexType::Range), "Building");
+    assert_eq!(g.indexes_to_build_since(Some(&before)).len(), 1);
+}
+
 /// A plan made while a column was `Ready` can run on a version where the column is `Building`
 /// again: dropped and created anew between planning and running. The index scan then stands in a
 /// scan of the label or type that keeps only what the column would answer, though filter pushdown

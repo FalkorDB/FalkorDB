@@ -760,7 +760,8 @@ impl FalkorDbIndex {
     }
 
     /// Create an empty column for `(entity, label, attr)` in the `Ready`
-    /// state, replacing any existing one. Used by the RDB-load path
+    /// state, replacing any existing one. Used by CREATE INDEX on a label with no entity
+    /// ([`graph_writes::create_index`](super::graph_writes::create_index)), and by the RDB-load path
     /// ([`create_unpopulated`](Self::create_unpopulated)), whose populate rebuilds it once every
     /// entity is in, before any read is served. An edge column's docs are `edge_id`s.
     pub fn create_column(

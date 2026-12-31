@@ -51,11 +51,24 @@ def buildInOneBatch (g : G) (e : EntityType) (label attr : String) : G :=
   let g := { g with idx := g.idx.createBuilding e label attr }
   (g.indexerPrepare (.column e (label, attr)) usizeMax).1
 
--- RUST graph/src/index/falkordb/graph_writes.rs `create_index` [PROVEN] createIndex (each column created Building for the background builder, #2355): createIndex_entry, createIndex_not_ready, createIndex_nonrange (Vector: only without the `vector-index` feature; with it, FalkorDbIndex::create_vector_index, proofs/vector_index), createIndex_fields
+/-- `Graph::native_build_total` (`graph.rs`): the entities of `label` (the label matrix's `nvals`), or of
+    relationship type `label` (the tensor's `edge_count`); `0` when there is no such matrix. Its coverage row is
+    in graph_queries (`Index.nativeBuildTotal`); here it is read off this model's label lists. -/
+def nativeBuildTotal (g : G) (e : EntityType) (label : String) : Nat :=
+  match e with
+  | .node => ((g.labelNodes label).getD []).length
+  | .relationship => ((g.typeEdges label).getD []).length
+
+-- RUST graph/src/index/falkordb/graph_writes.rs `create_index` [PROVEN] createIndex (each column created Building for the background builder, #2355, or Ready and empty when the label or type has no entity, #4608): createIndex_entry, createIndex_not_ready, createIndex_ready_empty (= buildInOneBatch's column), createIndex_nonrange (Vector: only without the `vector-index` feature; with it, FalkorDbIndex::create_vector_index, proofs/vector_index), createIndex_fields
 /-- `create_index` (`graph_writes.rs`): each listed attribute's column created `Building`, its cursor at
-    the start, for the background builder to fill (`online_build.rs`, the online build, #2355). -/
+    the start, for the background builder to fill (`online_build.rs`, the online build, #2355), or `Ready`
+    and empty (`create_column`) when the label or type has no entity (#4608). -/
 def createIndex (g : G) (t : FalkorDbIndex.IndexType) (e : EntityType) (label : String) (attrs : List String) : G :=
-  if t = .range then { g with idx := attrs.foldl (fun x a => x.createBuilding e label a) g.idx } else g
+  if t = .range then
+    let hasEntities := decide (0 < nativeBuildTotal g e label)
+    { g with idx := attrs.foldl (fun x a => if hasEntities then x.createBuilding e label a
+                                            else x.createNumeric e label a) g.idx }
+  else g
 
 /-- Every listed attribute's column built in one unlimited batch each (`build_in_one_batch`): what the RDB load
     builds for a label's Range fields (`populate`, `graph_writes.rs`), and what `create_index` did before
@@ -381,36 +394,80 @@ theorem createIndex_nonrange (g : G) (t : FalkorDbIndex.IndexType) (h : t ≠ .r
 /-- `create_index` changes only the index: the graph's data is as it was. -/
 theorem createIndex_fields (g : G) (e : EntityType) (label : String) (attrs : List String) :
     ∃ i, createIndex g .range e label attrs = { g with idx := i } :=
-  ⟨attrs.foldl (fun x a => x.createBuilding e label a) g.idx, by simp [createIndex]⟩
+  by simp only [createIndex, ↓reduceIte]; exact ⟨_, rfl⟩
 
-/-- Each column `create_index` lists is created `Building`, empty, its cursor at the start; every other column is
-    as it was. -/
+/-- Each column `create_index` lists is created empty: `Building`, its cursor at the start, when the label or
+    type has an entity, else `Ready`; every other column is as it was. -/
 theorem createIndex_entry (g : G) (e : EntityType) (label : String) (attrs : List String) (e' : EntityType)
     (l a : String) :
     (createIndex g .range e label attrs).idx.entry e' l a =
-      if e = e' ∧ l = label ∧ a ∈ attrs then some ⟨.numeric NumericIndex.new, .building (BuildCursor.new e)⟩
+      if e = e' ∧ l = label ∧ a ∈ attrs then
+        some ⟨.numeric NumericIndex.new,
+          if 0 < nativeBuildTotal g e label then .building (BuildCursor.new e) else .ready⟩
       else g.idx.entry e' l a := by
   simp only [createIndex, ↓reduceIte]
-  induction attrs generalizing g with
+  generalize hb : decide (0 < nativeBuildTotal g e label) = b
+  have hst : (if 0 < nativeBuildTotal g e label then BuildState.building (BuildCursor.new e) else .ready) =
+      (if b = true then .building (BuildCursor.new e) else .ready) := by
+    subst hb; by_cases h : 0 < nativeBuildTotal g e label <;> simp [h]
+  rw [hst]
+  clear hst hb
+  generalize g.idx = x
+  induction attrs generalizing x with
   | nil => simp
-  | cons b bs ih =>
+  | cons c cs ih =>
     simp only [List.foldl_cons]
-    have := ih { g with idx := g.idx.createBuilding e label b }
-    simp only at this
-    rw [this]
-    unfold FalkorDbIndex.createBuilding
-    rw [entry_insertColumn]
-    by_cases he : e = e' <;> by_cases hl : l = label <;> by_cases hab : a = b <;> by_cases hbs : a ∈ bs <;>
-      simp_all [eq_comm]
+    rw [ih]
+    cases b <;>
+    simp only [Bool.false_eq_true, ↓reduceIte, FalkorDbIndex.createBuilding, FalkorDbIndex.createNumeric] <;>
+    (rw [entry_insertColumn]
+     by_cases he : e = e'
+     · subst he
+       by_cases hl : l = label
+       · subst hl
+         by_cases hab : a = c
+         · subst hab; simp [IndexEntry.new]
+         · have hab' : c ≠ a := fun h => hab h.symm
+           by_cases hbs : a ∈ cs <;> simp [hab, hab', hbs]
+       · have hl' : label ≠ l := fun h => hl h.symm
+         simp [hl, hl']
+     · simp [he])
 
-/-- ... so a column `create_index` creates serves no reads until its build is over: `readyNumeric` declines
-    it, and the planner and the scan operators scan instead. -/
+/-- ... so a column `create_index` creates on a label or type with an entity serves no reads until its build
+    is over: `readyNumeric` declines it, and the planner and the scan operators scan instead. -/
 theorem createIndex_not_ready (g : G) (e : EntityType) (label : String) (attrs : List String) (a : String)
-    (h : a ∈ attrs) :
+    (h : a ∈ attrs) (hne : 0 < nativeBuildTotal g e label) :
     (createIndex g .range e label attrs).idx.readyNumeric e label a = none := by
   unfold FalkorDbIndex.readyNumeric
   rw [createIndex_entry]
-  simp [h, IndexEntry.isBuilding]
+  simp [h, hne, IndexEntry.isBuilding]
+
+/-- On a label or type with no entity, the column `create_index` creates is the very column a build of it
+    in one unlimited batch leaves (`buildInOneBatch_entry`: `Ready`, holding `from_entries` of the live
+    pairs, here none), so it serves reads at once and they are exact. -/
+theorem createIndex_ready_empty (g : G) (hf : g.Fits) (e : EntityType) (label : String) (attrs : List String)
+    (a : String) (h : a ∈ attrs) (h0 : nativeBuildTotal g e label = 0) :
+    (createIndex g .range e label attrs).idx.entry e label a = (buildInOneBatch g e label a).idx.entry e label a ∧
+    collectEntries g e label a = [] := by
+  have hc : collectEntries g e label a = [] := by
+    cases e with
+    | node =>
+      simp only [nativeBuildTotal] at h0
+      unfold collectEntries collectNodeEntries
+      cases hl : g.labelNodes label with
+      | none => simp
+      | some lm =>
+        rw [hl] at h0; simp at h0; subst h0
+        cases g.attrId a <;> simp
+    | relationship =>
+      simp only [nativeBuildTotal] at h0
+      unfold collectEntries collectEdgeEntries
+      have : (g.typeEdges label).getD [] = [] := List.eq_nil_of_length_eq_zero h0
+      cases g.attrId a <;> simp [this]
+  refine ⟨?_, hc⟩
+  rw [createIndex_entry, buildInOneBatch_entry g hf, hc]
+  simp [h, h0]
+  rfl
 
 /-- A build changes the index only (graph data, hence `Fits`, are kept). -/
 theorem buildInOneBatch_fields (g : G) (e : EntityType) (label attr : String) :
