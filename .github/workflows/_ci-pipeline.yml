@@ -201,12 +201,15 @@ jobs:
           { grep -E '^tests/flow/[^:]*\.py(::|$)' "$TESTS_FILE" || true
             git diff --diff-filter=AMR --name-only HEAD^1 HEAD | grep -E '^tests/flow/test_[^/]*\.py$' || true
           } | sort -u > "$RUNNER_TEMP/selected.txt"
-          tests=$(jq -Rnc '[inputs]' < "$RUNNER_TEMP/selected.txt")
-          echo "scope=selected" >> "$GITHUB_OUTPUT"
-          echo "tests=${tests:-[]}" >> "$GITHUB_OUTPUT"
-          # What runs, as flow-test-matrix will split it.
+          # What runs: the split's entries, which flow-test-matrix packs into
+          # shards (it splits them again, to the same entries). It gets these,
+          # not the ids above: it reads the list from an environment variable,
+          # which Linux caps at 128 KiB, and the ids of a change that reaches
+          # most tests are longer. The entries name whole files and classes.
           python3 tests/flow/test_matrix_split.py --only "$RUNNER_TEMP/selected.txt" 2>/dev/null \
             | sed -n 's/^test_files=//p' > "$RUNNER_TEMP/entries.json"
+          echo "scope=selected" >> "$GITHUB_OUTPUT"
+          echo "tests=$(cat "$RUNNER_TEMP/entries.json")" >> "$GITHUB_OUTPUT"
           jq -r '([.[] | select(contains("::") | not)] | length) as $whole
                  | [.[] | select(split("::") | length == 2)] as $classes
                  | [.[] | select(split("::") | length > 2)] as $tests

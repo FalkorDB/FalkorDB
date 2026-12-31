@@ -27,6 +27,7 @@ on:
       - "tests/flow/durations.json"
       - ".github/workflows/_flow-flavour.yml"
       - ".github/workflows/_flow-artifact.yml"
+      - ".github/workflows/_ci-pipeline.yml"
   merge_group:
 
 permissions:

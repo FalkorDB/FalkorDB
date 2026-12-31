@@ -129,6 +129,50 @@ def test_an_empty_selection_leaves_every_bucket_empty(tmp_path):
         assert buckets == {"services": [], "spawn": [], "all": []}
 
 
+def run_step(job, step_id, env, directory):
+    """Run a step of _ci-pipeline.yml as its shell script, and return its outputs."""
+    workflow = yaml.safe_load((WORKFLOWS / "_ci-pipeline.yml").read_text())
+    [step] = [s for s in workflow["jobs"][job]["steps"] if s.get("id") == step_id]
+    directory.mkdir()
+    output = directory / "output"
+    runner = {"RUNNER_TEMP": directory, "GITHUB_OUTPUT": output,
+              "GITHUB_STEP_SUMMARY": directory / "summary"}
+    subprocess.run(
+        ["bash", "-c", step["run"]], cwd=ROOT, check=True, capture_output=True,
+        env={**os.environ, **{name: str(value) for name, value in {**runner, **env}.items()}},
+    )
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
+def test_a_selection_of_most_tests_reaches_the_split(tmp_path):
+    # All but the last test of each class, so that few collapse into whole files.
+    ids = [f"{path}::{cls}::{test}" for path in split.flow_files()
+           for cls, (_, tests) in split.collected_units(path).items() for test in tests[:-1]]
+    # Linux refuses to start a process with an environment variable this long.
+    limit = 128 * 1024
+    assert len(json.dumps(ids)) > limit
+    picked = tmp_path / "picked.txt"
+    picked.write_text("\n".join(ids) + "\n")
+    # The step also asks git for the test files the pull request edits: none here.
+    git = tmp_path / "bin" / "git"
+    git.parent.mkdir()
+    git.write_text("#!/bin/sh\n")
+    git.chmod(0o755)
+
+    pick = run_step("select-tests", "pick", {
+        "ALL": "false", "TESTS_FILE": picked, "PATH": f"{git.parent}:{os.environ['PATH']}",
+    }, tmp_path / "pick")
+    assert pick["scope"] == "selected"
+    # Room to grow: the variable holds the list's name and value.
+    assert len(pick["tests"]) < limit / 2
+
+    matrix = run_step("flow-test-matrix", "set-matrix", {
+        "SELECT": "true", "SCOPE": pick["scope"], "SELECTED": pick["tests"], "SHARD_SECONDS": "300",
+    }, tmp_path / "matrix")
+    assert matrix["scope"] == "selected"
+    assert json.loads(matrix["shards"]) == outputs("--only", str(picked))["shards"]
+
+
 def a_file_with_classes(count=3):
     """A flow test file pytest collects at least `count` classes or functions from,
     and their names in the file's order."""
