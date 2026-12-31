@@ -158,6 +158,7 @@
 // decoder versions (v14..v20). the varying entity kind is passed as a short
 // descriptor argument rather than baked into a distinct message
 #define EMSG_DECODE_LIMIT               "%s %llu exceeds limit"
+#define EMSG_DECODE_ENTITY_COUNT        "more entities than the payload can hold"
 #define EMSG_DECODE_ID_RANGE            "%s %llu out of range"
 #define EMSG_DECODE_RELATION_ID_RANGE   "%s %d out of range"
 #define EMSG_DECODE_COUNT_MISMATCH      "%s count mismatch"

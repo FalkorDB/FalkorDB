@@ -72,7 +72,7 @@ static GraphContext *_DecodeVersion
 	}
 }
 
-// load a graph key encoded with 'encver', see decode_graph.h.
+// decode a graph from 'io', returns NULL if the decode failed
 //
 // this is the single decode dispatcher: it installs one abort handler (landing
 // pad) for the whole decode. every decoder (v14 .. latest) reads through the
@@ -81,16 +81,12 @@ static GraphContext *_DecodeVersion
 // no read in the call tree tests for an error by hand. a decoder stashes the
 // in-flight graph via SerializerIO_SetContext so this landing pad can tear it
 // down after a jump unwound the decoder's own locals
-GraphContext *RdbLoadGraph
+static GraphContext *_Decode
 (
-	RedisModuleIO *rdb,  // redis IO
-	int encver           // encoding version
+	SerializerIO io,               // serializer
+	const RedisModuleString *key,  // key name
+	int encver                     // encoding version
 ) {
-	const RedisModuleString *key = RedisModule_GetKeyNameFromIO (rdb) ;
-
-	SerializerIO io = _SerializerForVersion (rdb, encver) ;
-	ASSERT (io != NULL) ;
-
 	GraphContext *gc = NULL ;
 
 	if (SerializerIO_Try (io) == 0) {
@@ -103,14 +99,7 @@ GraphContext *RdbLoadGraph
 	}
 	SerializerIO_Disarm (io) ;
 
-	// detect a short read / IO error before the serializer is torn down
-	bool io_error = SerializerIO_Error (io) ;
-	if (io_error) {
-		RdbLoadGraph_LogFailure (rdb, io) ;
-	}
-	SerializerIO_Free (&io) ;
-
-	if (io_error) {
+	if (SerializerIO_Error (io)) {
 		// abort the load and return NULL so Redis fails cleanly (a truncated
 		// RESTORE errors, a truncated replication stream retries). a graph that
 		// isn't registered yet (ref count 0) was created by this virtual key and
@@ -122,6 +111,58 @@ GraphContext *RdbLoadGraph
 		}
 		return NULL ;
 	}
+
+	return gc ;
+}
+
+// load a graph key encoded with 'encver', see decode_graph.h.
+GraphContext *RdbLoadGraph
+(
+	RedisModuleIO *rdb,  // redis IO
+	int encver           // encoding version
+) {
+	SerializerIO io = _SerializerForVersion (rdb, encver) ;
+	ASSERT (io != NULL) ;
+
+	GraphContext *gc =
+		_Decode (io, RedisModule_GetKeyNameFromIO (rdb), encver) ;
+
+	if (SerializerIO_Error (io)) {
+		RdbLoadGraph_LogFailure (rdb, io) ;
+	}
+	SerializerIO_Free (&io) ;
+
+	return gc ;
+}
+
+// load a graph from the payload of a GRAPH.RESTORE, see decode_graph.h.
+GraphContext *RdbLoadGraphFromPayload
+(
+	const char *payload,           // payload
+	size_t len,                    // payload length
+	const RedisModuleString *key,  // key the graph is restored to
+	char *reason,                  // [output] failure reason
+	size_t reason_len              // size of 'reason'
+) {
+	SerializerIO io = SerializerIO_FromPayload (payload, len) ;
+
+	GraphContext *gc = _Decode (io, key, GRAPH_ENCODING_LATEST_V) ;
+
+	if (gc == NULL) {
+		const char *why = SerializerIO_ErrorReason (io) ;
+		snprintf (reason, reason_len, "%s", why != NULL ? why : "unknown") ;
+	} else if (GraphDecodeContext_GetProcessedKeyCount (
+				GraphContext_GetDecodingCtx (gc)) != 0) {
+		// the decoder resets the count once it has every key of the graph. a
+		// payload is the whole graph, one that claims further keys never ends
+		snprintf (reason, reason_len, "payload isn't a whole graph") ;
+		// as above, a registered graph belongs to the keys it was loaded from
+		if (GraphContext_RefCount (gc) == 0) {
+			GraphContext_Free (gc) ;
+		}
+		gc = NULL ;
+	}
+	SerializerIO_Free (&io) ;
 
 	return gc ;
 }
