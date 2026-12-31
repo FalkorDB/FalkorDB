@@ -58,3 +58,4 @@ See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for t
 /-! ## Rust functions covered without a declaration of their own -/
 
 -- RUST graph/src/index/falkordb/online_build.rs `start` [PROVEN] static BUILDER init + Builder::start: the pool is the interleaving parameter (see Builder::start)
+-- RUST graph/src/index/falkordb/versioned.rs `<BatchError as From<WriteError>>::from` [NOT COVERED] keeps `NotWanted` apart from a vector index's other errors; tested by a_vector_batch_nobody_wants_publishes_nothing and a_vector_batch_that_cannot_be_made_ends_the_build

@@ -4,7 +4,21 @@
 A shard is a list of flow test files that one CI job runs, so the job's
 start-up (runner, container, checkout) is paid once per shard instead of once
 per file. tests/flow/test_matrix_split.py packs the shards; this script runs
-one of them. The files come as a JSON array in $SHARD_FILES.
+one of them. The files come as a JSON array in $SHARD_FILES. An entry may name
+a test class in a file (`tests/flow/test_x.py::testX`) or a test
+(`tests/flow/test_x.py::testX::test01`) instead of the whole file: what a pull
+request's change can reach. The classes of one file run together, as one
+`./flow.sh` run and one row of the results; each test runs alone, in a
+`./flow.sh` run and a row of its own, with its class's set-up.
+
+A test that fails alone runs alone once more, right after. If it passes then,
+it is flaky, which may be the change's doing: its first row stays failed, and
+fails the shard. If it fails again, its whole class runs, right after. If the
+class passes, and so does each of the test's cases in it, the test needs an
+earlier test of its class (it passes after them, and fails without them every
+time): the change did not break it, so its two rows show "needs its class",
+with a warning, and do not fail the shard. Otherwise (the class fails, or the
+test is skipped or missing in it) the test's rows stay failed.
 
 Each file keeps what it had as a job of its own: its own `./flow.sh` run with
 FAIL_FAST, its own exit status and its own timeout (--file-timeout). A failed
@@ -47,12 +61,14 @@ Results:
   shows as "skipped" in the table and the JSON, with no annotation: several
   files skip on purpose (in a release build, or under a sanitizer), and a
   warning on every run would be read as noise;
-- the logs of each failed file in --logs/<file>/: flow.sh empties
-  tests/flow/logs at every start, so they are moved out before the next file.
+- the logs of each failed file in --logs/<file>/ (--logs/<file>--<class or
+  test>/ for a run of part of it): flow.sh empties tests/flow/logs at every
+  start, so they are moved out before the next file.
 """
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -65,7 +81,16 @@ import time
 import xml.etree.ElementTree as ET
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# The result of a test that failed alone twice and passed with its class.
+NEEDS_CLASS = "needs its class"
+
 FLOW_LOGS = os.path.join(REPO_ROOT, "tests", "flow", "logs")
+
+# A failed run's log folder name is cut past this many bytes, with a hash of the whole
+# name after the cut: a run of many classes of one file names them all, and a file
+# system takes at most 255 bytes.
+LOG_NAME_BYTES = 128
 
 # How long a restarted server and its replica get to answer and link again.
 SERVER_WAIT_SECONDS = 90
@@ -103,6 +128,13 @@ def spawned_reports():
         with open(path, errors="replace") as f:
             reports += sanitizer_reports(f.read())
     return reports
+
+def annotation_property(value):
+    """`value` as a workflow command's property (`title=`): GitHub ends the
+    properties at the first `::`, so `:` and `,` are escaped, with `%` first."""
+    for char, code in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A"), (":", "%3A"), (",", "%2C")):
+        value = value.replace(char, code)
+    return value
 
 
 # ── the shared service ──────────────────────────────────────────────────────
@@ -338,13 +370,67 @@ def counts(junit):
     return total - failures - errors - skipped, failures, errors, skipped
 
 
-def run_file(path, timeout, junit, shard):
-    """Run one file with ./flow.sh. Returns (exit code or None on timeout, seconds).
+def passed_in(junit, test):
+    """Whether `test` (`file::Class::test`) passed in the run whose JUnit XML is `junit`: it
+    reported, each of its parametrized cases too, and none failed, erred or skipped. pytest names
+    a case's class by its node id: the file's dotted path, then its classes."""
+    path, *rest = test.split("::")
+    classname = ".".join([path.removesuffix(".py").replace("/", "."), *rest[:-1]])
+    try:
+        cases = [c for c in ET.parse(junit).getroot().iter("testcase")
+                 if c.get("classname") == classname
+                 and (c.get("name") or "").split("[", 1)[0] == rest[-1]]
+    except (OSError, ET.ParseError):
+        return False
+    return bool(cases) and all(c.find(bad) is None for c in cases
+                               for bad in ("failure", "error", "skipped"))
+
+
+def runs(entries):
+    """$SHARD_FILES' entries as `./flow.sh` runs, in the order their files first
+    come: [{"file", "nodeids": None to run the whole file, "alone": a test run
+    alone}]. A file's classes run together, before its tests, each alone; a file
+    that is also named whole runs whole."""
+    order, classes, tests = [], {}, {}
+    for entry in entries:
+        path, _, rest = entry.partition("::")
+        if path not in classes:
+            order.append(path)
+            classes[path], tests[path] = [], []
+        if classes[path] is None:
+            continue
+        if not rest:
+            classes[path] = None
+        elif "::" in rest:
+            tests[path].append(entry)
+        else:
+            classes[path].append(entry)
+    out = []
+    for path in order:
+        if classes[path] is None:
+            out.append({"file": path, "nodeids": None, "alone": False})
+            continue
+        if classes[path]:
+            out.append({"file": path, "nodeids": classes[path], "alone": False})
+        out += [{"file": path, "nodeids": [t], "alone": True} for t in tests[path]
+                if t.rsplit("::", 1)[0] not in classes[path]]
+    return out
+
+
+def run_file(path, timeout, junit, shard, nodeids=None):
+    """Run one file with ./flow.sh, or only `nodeids`, some of its classes or one test.
+    Returns (exit code or None on timeout, seconds).
 
     A timeout is annotated as it happens, before the up to two minutes of
     stopping the file: a job that hits its own deadline meanwhile still names
     the file."""
     env = dict(os.environ, TEST=path, FAIL_FAST="1")
+    if nodeids:
+        # flow.sh reads a list of node ids from TESTS_FILE; TEST would win over it
+        del env["TEST"]
+        env["TESTS_FILE"] = f"{junit}.tests"
+        with open(env["TESTS_FILE"], "w") as f:
+            f.writelines(n + "\n" for n in nodeids)
     env["PYTEST_ADDOPTS"] = f"{env.get('PYTEST_ADDOPTS', '')} --junitxml={junit}".strip()
     start = time.monotonic()
     proc = subprocess.Popen(["./flow.sh"], cwd=REPO_ROOT, env=env, start_new_session=True)
@@ -407,9 +493,15 @@ def stop_group(proc, grace):
         log(f"a process of the stopped file is still there after {KILL_WAIT_SECONDS} s")
 
 
-def keep_logs(path, logs_dir):
-    """Move this file's tests/flow/logs out before the next flow.sh empties it."""
-    dest = os.path.join(logs_dir, os.path.basename(path)[:-3])
+def keep_logs(path, logs_dir, part=None):
+    """Move this file's tests/flow/logs out before the next flow.sh empties it;
+    `part` names the classes or test the run was, when it was not the whole file
+    (the results JSON names them in full)."""
+    name = os.path.basename(path)[:-3] + (f"--{part.replace('::', '--')}" if part else "")
+    if len(name.encode()) > LOG_NAME_BYTES:
+        digest = hashlib.sha1(name.encode()).hexdigest()[:12]
+        name = name.encode()[:LOG_NAME_BYTES - 14].decode(errors="ignore") + "--" + digest
+    dest = os.path.join(logs_dir, name)
     os.makedirs(dest, exist_ok=True)
     if os.path.isdir(FLOW_LOGS):
         for name in os.listdir(FLOW_LOGS):
@@ -420,17 +512,20 @@ def keep_logs(path, logs_dir):
 # ── the shard ───────────────────────────────────────────────────────────────
 
 def summary(name, results, restarts, broken):
-    icon = {"passed": "✅", "failed": "❌", "timeout": "⏱️", "skipped": "⚠️", "not run": "⛔"}
+    icon = {"passed": "✅", "failed": "❌", "timeout": "⏱️", "skipped": "⚠️", "not run": "⛔",
+            NEEDS_CLASS: "⚠️"}
     lines = [f"### {name}", "",
              "| File | Result | Passed | Failed | Skipped | Seconds |",
              "|---|---|---:|---:|---:|---:|"]
     for r in results:
         failed = (r["failed"] or 0) + (r["errors"] or 0)
+        alone = (", alone again" if r.get("again") else ", alone") if r.get("alone") else ""
+        only = f" ({', '.join(r['classes'])}{alone})" if r.get("classes") else ""
         # Without this a file whose tests all passed would show as failed, with
         # no failure in the table.
         reports = (f", sanitizer reports: {r['sanitizer_reports']}"
                    if r["sanitizer_reports"] else "")
-        lines.append(f"| `{r['file']}` | {icon.get(r['result'], '')} {r['result']}{reports} | "
+        lines.append(f"| `{r['file']}`{only} | {icon.get(r['result'], '')} {r['result']}{reports} | "
                      f"{r['passed'] if r['passed'] is not None else ''} | "
                      f"{failed if r['passed'] is not None else ''} | "
                      f"{r['skipped'] if r['passed'] is not None else ''} | {r['seconds']} |")
@@ -460,9 +555,10 @@ def main():
     p.add_argument("--replica-alias", default="replica")
     args = p.parse_args()
 
-    files = json.loads(os.environ["SHARD_FILES"])
+    files = runs(json.loads(os.environ["SHARD_FILES"]))
     if not files:
         raise SystemExit("error: SHARD_FILES is empty")
+    total = len(files)
     os.makedirs(args.logs, exist_ok=True)
     services = Services(args) if args.services else None
     results, restarts, broken = [], [], None
@@ -471,19 +567,35 @@ def main():
         if why:
             broken = f"the servers were not ready before the first file: {why}"
     tmp = tempfile.mkdtemp(prefix="shard-")
-    for i, path in enumerate(files):
-        r = {"file": path, "result": "not run", "exit_code": None, "passed": None,
-             "failed": None, "errors": None, "skipped": None, "sanitizer_reports": 0,
-             "seconds": 0}
+    stopped = False  # after what looked like the last run
+    i = -1
+    while i + 1 < len(files):
+        i += 1
+        run = files[i]
+        path, nodeids = run["file"], run["nodeids"]
+        r = {"file": path, "classes": [n.split("::", 1)[1] for n in nodeids] if nodeids else None,
+             "alone": run["alone"], "result": "not run", "exit_code": None, "passed": None,
+             "failed": None, "errors": None, "skipped": None,
+             "sanitizer_reports": 0, "seconds": 0}
+        if "rerun_of" in run:
+            r["rerun_of"] = run["rerun_of"]
+        if run.get("again"):
+            r["again"] = True
         results.append(r)
         if broken:
             continue
+        if stopped:
+            stopped = False
+            why = services.recover()
+            if why:
+                broken = f"the servers did not come back before {path}: {why}"
+                continue
         # To the microsecond: the report of the server stopped after the file
         # before may be less than a second old.
         since = f"{time.time():.6f}"
         log(f"::group::{path}")
         junit = os.path.join(tmp, f"{i}.xml")
-        code, r["seconds"] = run_file(path, args.file_timeout, junit, args.name)
+        code, r["seconds"] = run_file(path, args.file_timeout, junit, args.name, nodeids)
         log("::endgroup::")
         r["exit_code"] = code
         c = counts(junit)
@@ -509,8 +621,10 @@ def main():
                     broken = f"the servers did not come back after {path}: {failed}"
             elif args.restart_each_file:
                 # No file needs them again, and starting them would load what
-                # the last file left.
+                # the last file left. A rerun of this test, decided below once
+                # its reports are read, starts them again first.
                 failed = services.stop()
+                stopped = True
                 if failed:
                     broken = f"the servers could not be stopped after {path}: {failed}"
 
@@ -532,15 +646,44 @@ def main():
             log(f"::error title={path}::{path}: a server printed {len(reports)} sanitizer "
                 f"report(s) in {args.name}: {reports[0].splitlines()[-1]}")
 
+        first = run.get("rerun_of", len(results) - 1)  # the test's first run alone
+        if run.get("rerun_of") is not None and not run["alone"]:
+            if r["result"] == "passed" and passed_in(junit, f"{path}::{results[first]['classes'][0]}"):
+                for alone in (x for x in results if x is results[first] or
+                              (x.get("rerun_of") == first and x["alone"])):
+                    alone["result"] = NEEDS_CLASS
+                test = results[first]["classes"][0]
+                log(f"::warning title={annotation_property(test)}::{path}::{test} fails alone, "
+                    f"twice, and passes after the earlier tests of its class: it needs one of "
+                    f"them, so this change did not break it ({args.name})")
+        elif run["alone"] and r["result"] == "failed" and not r["sanitizer_reports"]:
+            # Once more alone, right after: a flaky test passes now. Then its class whole: does
+            # the test only need its class? Not after a sanitizer report: a memory error is
+            # one whatever ran before, and a passing class would excuse it.
+            files.insert(i + 1, {"file": path, "nodeids": nodeids, "alone": True, "again": True,
+                                 "rerun_of": first} if not run.get("again") else
+                         {"file": path, "nodeids": [nodeids[0].rsplit("::", 1)[0]],
+                          "alone": False, "rerun_of": first})
+
         if r["result"] in ("failed", "timeout"):
-            dest = keep_logs(path, args.logs)
+            part = ", ".join(r["classes"]) if r["classes"] else None
+            if part and run.get("again"):
+                part += "::again"  # the second run alone: its logs beside the first's, not over them
+            dest = keep_logs(path, args.logs, part)
             if services:
                 try:
                     services.logs_since(since, dest)
                 except Exception as e:  # noqa: BLE001 - the logs are extra; the result is not
                     log(f"{path}: the servers' logs could not be saved: {e}")
-            if code:  # a timeout was annotated when it happened, a report just above
+            rerun_next = (run["alone"] and i + 1 < len(files)
+                          and files[i + 1].get("rerun_of") == first)
+            if code and not rerun_next:
+                # a timeout was annotated when it happened, a sanitizer report
+                # above; a test that failed alone is annotated once its reruns have run
                 log(f"::error title={path}::{path} failed (exit {code}) in {args.name}")
+            elif rerun_next:
+                log(f"{path}::{r['classes'][0]} failed alone"
+                    + ("; running its class" if run.get("again") else "; running it alone again"))
 
     if broken:
         log(f"::error title={args.name}::{broken}")
@@ -555,7 +698,30 @@ def main():
     else:
         log(table)
     bad = [r["file"] for r in results if r["result"] in ("failed", "timeout", "not run")]
-    log(f"{len(files) - len(bad)} of {len(files)} files passed or skipped"
+    # a test that failed alone is annotated here, with what its reruns did
+    for n, r in enumerate(results):
+        # (one with a sanitizer report was annotated with it, and did not run again)
+        if (r.get("alone") and "rerun_of" not in r and r["result"] == "failed"
+                and not r["sanitizer_reports"]):
+            again = next((x for x in results if x.get("rerun_of") == n and x["alone"]), None)
+            whole = next((x for x in results if x.get("rerun_of") == n and not x["alone"]), None)
+            if again is None or again["result"] == "not run":
+                what = "and did not run again"
+            elif again["result"] in ("passed", "skipped"):
+                what = "then passed alone: it is flaky"
+            else:
+                did = {"failed": "failed", "timeout": "timed out"}[again["result"]]
+                if whole is None or whole["result"] == "not run":
+                    what = f"then {did} alone again, and its class did not run"
+                elif whole["result"] in ("passed", "skipped"):
+                    what = (f"then {did} alone again, and its class {whole['result']}, "
+                            f"but the test did not pass in it")
+                else:
+                    what = f"then {did} alone again, and its class {whole['result']}"
+            log(f"::error title={r['file']}::{r['file']}::{r['classes'][0]} failed alone, "
+                f"{what}, in {args.name}")
+    log(f"{len(results) - len(bad)} of {len(results)} runs passed or skipped"
+        + (f" ({total} planned)" if total != len(results) else "")
         + (f"; not passed: {' '.join(bad)}" if bad else ""))
     # `broken` fails the shard even when every file passed: after the last
     # file there is none left to mark "not run", and the servers still broke.

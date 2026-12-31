@@ -38,11 +38,12 @@ structure GInv (g : G V) : Prop where
   ep : ∀ t tn, g.relMs[t]? = some tn → ∀ x ∈ tn,
     g.endpoints x.2.2 = some (x.1, x.2.1) ∧ g.relTypes x.2.2 = some t
 
-/-- **Under `GInv`, `first_node_with_relationships` returns the lowest node with a relationship.** -/
-theorem firstNodeWithRels_spec_inv (g : G V) (hg : GInv g) (B : BulkOps g) (nodes : List Nat)
-    (hs : nodes.Pairwise (· < ·)) :
+/-- **Under `GInv` (and `AdjT`, the adjacency transpose it reads for the incoming side),
+`first_node_with_relationships` returns the lowest node with a relationship.** -/
+theorem firstNodeWithRels_spec_inv (g : G V) (hg : GInv g) (hT : AdjT g) (B : BulkOps g)
+    (nodes : List Nat) (hs : nodes.Pairwise (· < ·)) :
     firstNodeWithRels g B nodes = nodes.find? (hasRel g) :=
-  firstNodeWithRels_spec g hg.adj B nodes hs
+  firstNodeWithRels_spec g hg.adj hT B nodes hs
 
 /-- An empty graph has it. -/
 theorem GInv_newG (n e v : Nat) (name : String) : GInv (newG n e v name : G V) := by
@@ -242,12 +243,14 @@ theorem GInv_createCore (g4 : G V) (es : List (Nat × Nat × Nat)) (ids : List N
       endpoints := fun x => match es.find? (·.2.2 == x) with
         | some y => some (y.1, y.2.1) | none => g4.endpoints x
       adj := es.foldl (fun m y => m.set y.1 y.2.1) g4.adj
+      adjT := es.foldl (fun m y => m.set y.2.1 y.1) g4.adjT
       relTypes := fun x => if x ∈ ids then some slot else g4.relTypes x } : G V) ∧
     TInv ({ g4 with
       relMs := g4.relMs.modify t (· ++ es)
       endpoints := fun x => match es.find? (·.2.2 == x) with
         | some y => some (y.1, y.2.1) | none => g4.endpoints x
       adj := es.foldl (fun m y => m.set y.1 y.2.1) g4.adj
+      adjT := es.foldl (fun m y => m.set y.2.1 y.1) g4.adjT
       relTypes := fun x => if x ∈ ids then some slot else g4.relTypes x } : G V) := by
   have ht' := ht.symm
   subst ht'
@@ -521,7 +524,7 @@ theorem GInvX_delete (g g' : G V) (X X' : Nat × Nat × Nat → Prop) (hg : GInv
     (he : g'.endpoints = fun x => if x ∈ ids then none else g.endpoints x)
     (ht : g'.relTypes = fun x => if x ∈ ids then none else g.relTypes x)
     (hn : g'.nodeCap = g.nodeCap)
-    (ha : g'.adj = g.adj.removeMask g.nodeCap g.nodeCap cand)
+    (ha : g'.adj = g.adj.removePairs g.nodeCap cand)
     (hX : ∀ t0 tn0 x, g.relMs[t0]? = some tn0 → x ∈ tn0 → (x.2.2, t0) ∉ et → ¬ X x)
     (hcl1 : ∀ t0 tn0 x, g.relMs[t0]? = some tn0 → x ∈ tn0 → (x.2.2, t0) ∉ et → ¬ X' x →
       (x.1, x.2.1) ∉ cand)
@@ -529,9 +532,9 @@ theorem GInvX_delete (g g' : G V) (X X' : Nat × Nat × Nat → Prop) (hg : GInv
       (x.1, x.2.1) ∈ cand ∨ remainingEdge g'.relMs x.1 x.2.1 = true) :
     GInvX g' X' := by
   have hadj : g'.adj.ents = g.adj.ents.filter (fun p => p ∉ cand) := by
-    rw [ha]; simp [Mat.removeMask, hg.dim.1, hg.dim.2]
+    rw [ha, Mat.removePairs_eq _ _ _ hg.dim.1 hg.dim.2]; simp [Mat.removeMask, hg.dim.1, hg.dim.2]
   have hdim : g'.adj.nr = g.adj.nr ∧ g'.adj.nc = g.adj.nc := by
-    rw [ha]; simp [Mat.removeMask, hg.dim.1, hg.dim.2]
+    rw [ha, Mat.removePairs_eq _ _ _ hg.dim.1 hg.dim.2]; simp [Mat.removeMask, hg.dim.1, hg.dim.2]
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro p hp
     rw [hadj, List.mem_filter] at hp
@@ -989,9 +992,187 @@ theorem Built_inv (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g : G V)
   | del g r dn ex _ hok ih =>
     exact ⟨GInv_commitDeletes O g r dn ex ih.1 hok, TInv_commitDeletes O g r dn ex ih.2 hok⟩
 
+/-! ## The adjacency transpose (`adjacency_matrix_t`)
+
+The untyped incoming hop reads one row of `adjacency_matrix_t` (`build_transposed_iter`). `AdjT`
+says it is the transpose of the adjacency matrix: `Graph::new` starts both empty, `connect_pairs` /
+`disconnect_pairs` set and clear each pair in both (the one-by-one and the mask paths alike),
+`resize_node_matrices` resizes both to `node_cap × node_cap`, and after a load
+`rebuild_derived_matrices` rebuilds it from the adjacency matrix, so it holds there with no
+hypothesis on the decoded graph. -/
+
+-- `AdjT` and `adjT_mem` are in FirstRel.lean (`first_node_with_relationships` reads the transpose).
+
+theorem AdjT_newG (n e v : Nat) (name : String) : AdjT (newG n e v name : G V) :=
+  Mat.IsT_empty n n
+
+theorem AdjT_resizeNodeMs (g : G V) (h : AdjT g) : AdjT (resizeNodeMs g) :=
+  Mat.IsT_resize g.adjT g.adj g.nodeCap g.nodeCap h
+
+theorem AdjT_resize (chunk : Nat) (hc : 0 < chunk) (g : G V) (h : AdjT g) :
+    AdjT (resize chunk hc g) := by
+  have key := AdjT_resizeNodeMs ({ g with nodeCap := growCap chunk g.nodeCap g.nodeCount hc } : G V) h
+  simp only [resize]
+  (repeat' split) <;> first | exact key | exact h
+
+theorem AdjT_growForNodes (chunk : Nat) (hc : 0 < chunk) (g : G V) (nodes : List Nat) (h : AdjT g) :
+    AdjT (growForNodes chunk hc g nodes) := by
+  apply AdjT_resize
+  unfold mnl2
+  split
+  · split
+    · exact AdjT_resizeNodeMs _ h
+    · exact h
+  · exact h
+
+theorem AdjT_createNodes (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g r : G V)
+    (nodes : List Nat) (h : AdjT g) (hok : createNodes O chunk hc g nodes = .ok r) : AdjT r := by
+  unfold createNodes at hok
+  split at hok
+  · cases hok
+  · cases hok
+    exact AdjT_growForNodes chunk hc _ nodes h
+
+theorem AdjT_getRelMatMut (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : String) (h : AdjT g) :
+    AdjT (getRelMatMut chunk hc g s).1 := by
+  by_cases hm : s ∈ g.types
+  · simp only [getRelMatMut, hm, ite_true]; exact h
+  · simp only [getRelMatMut, hm, ite_false]
+    exact AdjT_resize chunk hc _ h
+
+theorem AdjT_createCore (g4 : G V) (es : List (Nat × Nat × Nat)) (ids : List Nat) (slot t : Nat)
+    (h4 : AdjT g4) :
+    AdjT ({ g4 with
+      relMs := g4.relMs.modify t (· ++ es)
+      endpoints := fun x => match es.find? (·.2.2 == x) with
+        | some y => some (y.1, y.2.1) | none => g4.endpoints x
+      adj := es.foldl (fun m y => m.set y.1 y.2.1) g4.adj
+      adjT := es.foldl (fun m y => m.set y.2.1 y.1) g4.adjT
+      relTypes := fun x => if x ∈ ids then some slot else g4.relTypes x } : G V) :=
+  Mat.IsT_foldl_set g4.adjT g4.adj es (fun y => (y.1, y.2.1)) h4
+
+/-- **`create_relationships_bulk` keeps the transpose** (`connect_pairs` sets `(dst, src)` in it
+for every `(src, dst)` it sets in the adjacency matrix); no premise on the batch. -/
+theorem AdjT_createRelsBulk (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g r : G V) (ty : String)
+    (srcs dsts ids : List Nat) (hg : AdjT g)
+    (h : createRelsBulk O chunk hc g ty srcs dsts ids = .ok r) : AdjT r := by
+  unfold createRelsBulk at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  rename_i slot _
+  split at h
+  · cases h
+  rename_i sp _
+  cases h
+  generalize hg2 : (match ids.max? with
+      | some m => if m + 1 > (setRelIds g sp).relCap then
+          { setRelIds g sp with relCap := growCap chunk (setRelIds g sp).relCap (m + 1) hc } else setRelIds g sp
+      | none => setRelIds g sp) = g2
+  have h2 : AdjT g2 := by
+    rw [← hg2]
+    split
+    · split <;> exact hg
+    · exact hg
+  have h4 := AdjT_resize chunk hc _ (AdjT_getRelMatMut chunk hc g2 ty h2)
+  have := AdjT_createCore (resize chunk hc (getRelMatMut chunk hc g2 ty).1) (srcs.zip (dsts.zip ids))
+    ids slot (getRelMatMut chunk hc g2 ty).2 h4
+  subst hg2
+  exact this
+
+/-- **`delete_relationships` keeps the transpose** (`disconnect_pairs` clears `(dst, src)` in it for
+every `(src, dst)` it clears in the adjacency matrix, through either path). -/
+theorem AdjT_deleteRels (O : IdSpaceOps) (g r : G V) (rels : List Nat)
+    (out : List (Nat × Nat × Nat × Nat)) (hg : AdjT g) (h : deleteRels O g rels = .ok (r, out)) :
+    AdjT r := by
+  unfold deleteRels at h
+  split at h
+  · cases h; exact hg
+  · simp only at h
+    split at h
+    · cases h
+    · cases h
+      exact Mat.IsT_removePairs _ _ _ _ hg
+
+/-- …and `delete_implicit_edges` keeps it. -/
+theorem AdjT_deleteImplicit (O : IdSpaceOps) (g r : G V) (dn ex : List Nat)
+    (out : List (Nat × Nat × Nat × Nat)) (hg : AdjT g) (h : deleteImplicit O g dn ex = .ok (r, out)) :
+    AdjT r := by
+  unfold deleteImplicit at h
+  split at h
+  · cases h; exact hg
+  · simp only at h
+    split at h
+    · cases h
+    · cases h
+      exact Mat.IsT_removePairs _ _ _ _ hg
+
+/-- Pairs that lost their last edge leave the transpose too. -/
+theorem deleteRels_adjT (O : IdSpaceOps) (g : G V) (rels : List Nat) (r : G V)
+    (out : List (Nat × Nat × Nat × Nat))
+    (h : deleteRels O g rels = .ok (r, out)) (hw : g.adj.nr = g.nodeCap ∧ g.adj.nc = g.nodeCap)
+    (hT : AdjT g) (e t s d : Nat) (hm : (e, t, s, d) ∈ out) (hr : remainingEdge r.relMs s d = false) :
+    (d, s) ∉ r.adjT.ents := by
+  rw [adjT_mem r (AdjT_deleteRels O g r rels out hT h)]
+  exact deleteRels_adj O g rels r out h hw e t s d hm hr
+
+theorem AdjT_commitDeletes (O : IdSpaceOps) (g r : G V) (dn ex : List Nat) (hg : AdjT g)
+    (h : commitDeletes O g dn ex = .ok r) : AdjT r := by
+  unfold commitDeletes at h
+  by_cases hdn : dn = []
+  · simp only [hdn, ite_true] at h
+    split at h
+    · cases h
+    · rename_i gr out hr
+      cases h
+      exact AdjT_deleteRels O g r ex out hg (by simpa using hr)
+  · simp only [hdn, ite_false] at h
+    cases hI : deleteImplicit O g dn ex with
+    | error e => simp [hI] at h
+    | ok p =>
+      obtain ⟨gi, out⟩ := p
+      simp only [hI] at h
+      cases hR : deleteRels O gi ex with
+      | error e => simp [hR] at h
+      | ok q =>
+        obtain ⟨gr, out2⟩ := q
+        simp only [hR] at h
+        cases h
+        exact AdjT_deleteRels O gi r ex out2 (AdjT_deleteImplicit O g gi dn ex out hg hI) hR
+
+theorem AdjT_deleteNodes (O : IdSpaceOps) (g r : G V) (dn : List Nat) (pairs : List (Nat × Nat))
+    (hg : AdjT g) (h : deleteNodes O g dn = .ok (r, pairs)) : AdjT r := by
+  unfold deleteNodes at h
+  split at h
+  · cases h
+  · cases h; exact hg
+
+/-- **After a load the transpose is exact**, whatever was decoded: `rebuild_derived_matrices`
+builds it from the resized adjacency matrix. -/
+theorem AdjT_rebuildNodeMs (g : G V) : AdjT (rebuildNodeMs g) := Mat.IsT_transpose _
+
+/-- `new_version` dups both matrices. -/
+theorem AdjT_newVersion (g : G V) (hg : AdjT g) : AdjT (newVersion g) := hg
+
+/-- **Every graph the engine's mutators build keeps the transpose exact.** -/
+theorem Built_adjT (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g : G V)
+    (hb : Built O chunk hc g) : AdjT g := by
+  induction hb with
+  | new n e v name => exact AdjT_newG n e v name
+  | nodes g r ns _ hok ih => exact AdjT_createNodes O chunk hc g r ns ih hok
+  | rels g r ty srcs dsts ids _ _ _ hok ih => exact AdjT_createRelsBulk O chunk hc g r ty srcs dsts ids ih hok
+  | delNodes g r dn pairs _ hok ih => exact AdjT_deleteNodes O g r dn pairs ih hok
+  | del g r dn ex _ hok ih => exact AdjT_commitDeletes O g r dn ex ih hok
+
+/-- **For every graph the engine's mutators build, `first_node_with_relationships` returns the
+lowest node of the set with a relationship in either direction** (`Built_inv` and `Built_adjT`
+discharge both premises of `firstNodeWithRels_spec_inv`). -/
 theorem firstNodeWithRels_built (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g : G V)
     (hb : Built O chunk hc g) (B : BulkOps g) (nodes : List Nat) (hs : nodes.Pairwise (· < ·)) :
     firstNodeWithRels g B nodes = nodes.find? (hasRel g) :=
-  firstNodeWithRels_spec_inv g (Built_inv O chunk hc g hb).1 B nodes hs
+  firstNodeWithRels_spec_inv g (Built_inv O chunk hc g hb).1 (Built_adjT O chunk hc g hb) B nodes hs
 
 end GQ

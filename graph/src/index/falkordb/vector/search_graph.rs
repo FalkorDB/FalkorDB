@@ -320,7 +320,6 @@ impl VectorSearchGraph {
 
     /// Frees the spare room edits left, for a graph about to be published. Blocks shared with
     /// another graph stay as they are.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no caller until #4321"))]
     pub fn shrink_to_fit(&mut self) {
         either_width!(&mut self.records, blocks => blocks.shrink_to_fit());
         // A clone has no spare room.

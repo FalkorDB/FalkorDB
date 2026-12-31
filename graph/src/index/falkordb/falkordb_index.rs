@@ -27,11 +27,14 @@ use super::cch::{CchError, CchIndex, CchIndexDef};
 use super::docs::{DistinctIter, DocIter};
 use super::encode::{ColumnKey, KeyKind};
 use super::graph_writes;
+use super::online_build::Workers;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
 use super::vector::version::VectorIndexVersion;
-use super::versioned::{BuildState, IndexEntry, VersionedIndex};
+#[cfg(any(test, feature = "vector-index"))]
+use super::vector::version::VectorQueryError;
+use super::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 
 /// Identifies one index column: `(label, attribute)`.
 ///
@@ -247,6 +250,32 @@ impl IndexColumn {
         self.remove_encoded(&mut removes);
         self.add_encoded(&mut adds);
     }
+
+    /// Indexer side, under the lock: a batch that writers overtook catches up by inserting itself
+    /// ([`CatchUp::Insert`](super::versioned::CatchUp::Insert)). `self` is `published`'s copy of
+    /// the column, with its cursor at `from`. `batch` was read from `from` up to `next` on an older
+    /// version, and `written` holds the entities writers changed since. Insert `batch` without the
+    /// `written` entities, then add the `written` entities that `published` places from `from` up
+    /// to `next`, with their values in `published`.
+    pub(super) fn indexer_insert(
+        &mut self,
+        (entity, key): &(EntityType, IndexKey),
+        batch: &EncodedTuples,
+        written: &RoaringTreemap,
+        from: BuildCursor,
+        next: Option<BuildCursor>,
+        published: &Graph,
+    ) {
+        let mut adds = batch.clone();
+        adds.retain_docs(|id| !written.contains(id));
+        // Add the written entities in the batch's range, with their values in `published`. Those
+        // below `from` are already right in this copy. Their places are found before any value is
+        // read, so a written entity outside the range costs no attribute read under the host's
+        // locks.
+        let in_range = placed_in(written, *entity, Some(from), next, published);
+        graph_writes::entity_tuples(published, *entity, key, &in_range, self, &mut adds);
+        self.add_encoded(&mut adds);
+    }
 }
 
 /// The entities of `written` whose place in a column's build order, in `version`, is at or after
@@ -388,30 +417,6 @@ impl VersionedIndex for IndexColumn {
         self.refresh(state, name, written, batch_version, published);
     }
 
-    fn indexer_insert(
-        &mut self,
-        (entity, key): &(EntityType, IndexKey),
-        batch: &EncodedTuples,
-        written: &RoaringTreemap,
-        from: BuildCursor,
-        next: Option<BuildCursor>,
-        published: &Graph,
-    ) {
-        let mut adds = batch.clone();
-        adds.retain_docs(|id| !written.contains(id));
-        // Add the written entities in the batch's range, with their values in `published`. Those
-        // below `from` are already right in this copy. Their places are found before any value is
-        // read, so a written entity outside the range costs no attribute read under the host's
-        // locks.
-        let in_range = placed_in(written, *entity, Some(from), next, published);
-        graph_writes::entity_tuples(published, *entity, key, &in_range, self, &mut adds);
-        self.add_encoded(&mut adds);
-    }
-
-    fn batch_len(batch: &EncodedTuples) -> usize {
-        batch.len()
-    }
-
     /// The column's next `budget` nodes or edges from `from`, at their values in `version`,
     /// encoded and sorted ([`graph_writes::scan`]).
     fn indexer_read(
@@ -427,8 +432,10 @@ impl VersionedIndex for IndexColumn {
     fn indexer_add(
         &mut self,
         batch: &mut EncodedTuples,
-    ) {
+        _workers: &Workers<'_>,
+    ) -> Result<(), BatchError> {
         self.add_encoded(batch);
+        Ok(())
     }
 
     fn memory_usage(&self) -> usize {
@@ -887,7 +894,7 @@ impl FalkorDbIndex {
         has_entities: bool,
     ) {
         let state = if has_entities {
-            BuildState::building(())
+            BuildState::building(BuildCursor::new(entity))
         } else {
             BuildState::Ready
         };
@@ -900,6 +907,22 @@ impl FalkorDbIndex {
         let label = key.0.clone();
         if self.vector_indexes.insert((entity, key), entry).is_none() {
             *self.labels_mut(entity).entry(label).or_default() += 1;
+        }
+    }
+
+    /// The vector index on `key` for a query to read, or `None` if there is none. While that index
+    /// builds it is an error, whatever the label's other indexes do.
+    #[cfg(any(test, feature = "vector-index"))]
+    pub(crate) fn vector_index(
+        &self,
+        entity: EntityType,
+        key: &IndexKey,
+    ) -> Result<Option<&VectorIndexVersion>, VectorQueryError> {
+        match self.vector_indexes.get(&(entity, key.clone())) {
+            Some(entry) if entry.is_building() => Err(VectorQueryError::UnderConstruction {
+                label: key.0.clone(),
+            }),
+            entry => Ok(entry.map(|entry| &entry.index)),
         }
     }
 
@@ -1515,10 +1538,9 @@ mod tests {
             }
         };
         let next = BuildCursor::Node(NodeId::from(3));
-        assert!(idx.apply_indexer_batch(&mut batch(
-            vec![(key(30), 2), (key(10), 0), (key(25), 1)],
-            Some(next),
-        )));
+        let workers = Workers::none();
+        let mut first = batch(vec![(key(30), 2), (key(10), 0), (key(25), 1)], Some(next));
+        assert_eq!(idx.apply_indexer_batch(&mut first, &workers), Ok(true));
         assert_eq!(idx.next_building(), Some((Node, column.clone(), next)));
         assert!(building(&idx, 10), "still Building after a partial batch");
 
@@ -1540,7 +1562,8 @@ mod tests {
         );
 
         // The last batch reaches the end, reading nodes 3 and 5 as they are now.
-        assert!(idx.apply_indexer_batch(&mut batch(vec![(key(45), 3), (key(50), 5)], None)));
+        let mut last = batch(vec![(key(45), 3), (key(50), 5)], None);
+        assert_eq!(idx.apply_indexer_batch(&mut last, &workers), Ok(true));
         assert!(!idx.has_building_columns());
         assert_eq!(
             idx.column_state(Node, &label, &attr),
@@ -1559,11 +1582,10 @@ mod tests {
         assert_eq!(all(&idx), vec![0, 1, 2, 3, 5]);
 
         // A batch on a `Ready` column, or on a column that is gone, changes nothing.
-        assert!(!idx.apply_indexer_batch(&mut batch(vec![(key(99), 9)], None)));
-        assert!(!idx.apply_indexer_batch(&mut IndexerBatch {
-            name: (Node, (label.clone(), arc("gone"))),
-            ..batch(vec![(key(99), 9)], None)
-        }));
+        let mut late = batch(vec![(key(99), 9)], None);
+        assert_eq!(idx.apply_indexer_batch(&mut late, &workers), Ok(false));
+        late.name = (Node, (label.clone(), arc("gone")));
+        assert_eq!(idx.apply_indexer_batch(&mut late, &workers), Ok(false));
         assert_eq!(hits(&idx, 99), [] as [u64; 0]);
         assert_eq!(all(&idx), vec![0, 1, 2, 3, 5]);
     }
@@ -1608,7 +1630,7 @@ mod tests {
     /// A column built from `tuples`, as an indexer batch builds one.
     fn column_of(mut tuples: EncodedTuples) -> IndexColumn {
         let mut column = IndexColumn::Range(RangeIndex::new());
-        column.indexer_add(&mut tuples);
+        column.add_encoded(&mut tuples);
         column
     }
 
@@ -1641,6 +1663,44 @@ mod tests {
         assert_eq!(state(&idx), Some((2, 0, 8)));
         assert_eq!(state(&older), Some((1, 1, 16)));
         Ok(())
+    }
+
+    /// L5, Constraint 13: a query finds the index on its own key, and is refused only while that
+    /// one builds. A node label and a relationship type of one name are two keys.
+    #[test]
+    fn a_query_finds_only_the_built_index_on_its_key() {
+        let mut idx = FalkorDbIndex::new();
+        let key = |label: &str, attr: &str| -> IndexKey { (label.into(), attr.into()) };
+        for (entity, attr, dimension, building) in [
+            (Node, "v", 1, true),
+            (Node, "w", 2, false),
+            (Relationship, "v", 3, false),
+        ] {
+            let options = VectorIndexOptions {
+                dimension,
+                ..VectorIndexOptions::default()
+            };
+            idx.create_vector_index(entity, key("L", attr), &options, building);
+        }
+        let dimension = |idx: &FalkorDbIndex, entity, label, attr| {
+            let found = idx.vector_index(entity, &key(label, attr));
+            found.map(|index| index.map(|index| index.options().dimension))
+        };
+        let refused = VectorQueryError::UnderConstruction { label: "L".into() };
+        let text = "The vector index on 'L' is under construction";
+        assert_eq!(refused.to_string(), text);
+        assert_eq!(dimension(&idx, Node, "L", "v"), Err(refused));
+        assert_eq!(dimension(&idx, Node, "L", "w"), Ok(Some(2)));
+        assert_eq!(dimension(&idx, Relationship, "L", "v"), Ok(Some(3)));
+        for (entity, label, attr) in [(Node, "L", "x"), (Node, "M", "v"), (Relationship, "L", "w")]
+        {
+            assert_eq!(dimension(&idx, entity, label, attr), Ok(None));
+        }
+        for attr in ["v", "w"] {
+            idx.drop_index(&IndexType::Vector, Node, &"L".into(), &[attr.into()]);
+            assert_eq!(dimension(&idx, Node, "L", attr), Ok(None));
+        }
+        assert_eq!(dimension(&idx, Relationship, "L", "v"), Ok(Some(3)));
     }
 
     /// A column reports its pages, at sizes from empty to several levels of branches.
@@ -2191,13 +2251,15 @@ mod tests {
         idx.create_building(Node, &label, &attr);
         let mut work = EncodedTuples::scalars(vec![(encode_numeric(&Value::Int(1)).unwrap(), 10)]);
         work.sort_dedup();
-        assert!(idx.apply_indexer_batch(&mut IndexerBatch::<IndexColumn> {
+        let mut batch = IndexerBatch::<IndexColumn> {
             name: (Node, (label.clone(), attr.clone())),
             work,
             next: Some(BuildCursor::Node(NodeId::from(11))),
             read: 11,
             catch_up_limit: None,
-        }));
+        };
+        let applied = idx.apply_indexer_batch(&mut batch, &Workers::none());
+        assert_eq!(applied, Ok(true));
         assert_eq!(
             idx.column(Node, &label, &attr)
                 .unwrap()

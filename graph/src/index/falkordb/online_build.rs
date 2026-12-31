@@ -1,14 +1,17 @@
 //! The background index builder: builds every `Building` index, in every graph, in batches, on a
 //! pool of its own.
 //!
-//! A commit that brings in a `Building` index starts a [`Job`] for it ([`MvccGraph::commit`]). A
-//! job builds one generation of one index ([`IndexEntry::generation`]): it runs one batch on the
-//! pool, and submits itself again while that generation is `Building`, unless the batch's version
-//! was refused ([`Step::Failed`]). An index dropped, or dropped and created again, is another
-//! generation, so its job ends, and the commit that created the new one started a job of its own.
-//! Each generation is started once, so no two jobs build one index. A job holds its graph weakly:
-//! once the graph is gone, so is the job. Nothing here knows about Redis: a batch publishes
-//! through the builder's [`BuildHost`].
+//! A commit that brings in a `Building` index starts a [`Job`] for it ([`MvccGraph::commit`]), and
+//! so does a load that leaves one ([`MvccGraph::from_graph`]). A job builds one generation of one
+//! index ([`IndexEntry::generation`]): it runs one batch on the pool, and submits itself again
+//! while that generation is `Building`, unless the batch's version was refused ([`Step::Failed`]).
+//! An index dropped, or dropped and created again, is another generation, so its job ends, and the
+//! commit that created the new one started a job of its own. Each generation is started once, so no
+//! two jobs build one index. A job holds its graph weakly: once the graph is gone, so is the job.
+//! Nothing here knows about Redis: a batch publishes through the builder's [`BuildHost`].
+//!
+//! A batch of a vector index is long, so it shares its work with the pool's other workers
+//! ([`fan_out`]), and stops partway once its index is no longer wanted ([`Workers::is_wanted`]).
 //!
 //! **A batch holds no lock while it reads.** It reads on a new build version of the published one
 //! ([`Graph::new_build_version`]), which only it holds, and then publishes through the host
@@ -24,27 +27,27 @@
 //! still free what it holds. A batch checks for the stop before it reads and again once it holds
 //! what publishing needs: after the stop, one that has not started reading does not, and one that
 //! waited to publish publishes nothing. One already reading goes on, inside the stop's wait or
-//! left behind by it. The stop is for good.
+//! left behind by it, but a vector index's stops at its next round. The stop is for good.
 //!
 //! [`IndexEntry::generation`]: super::versioned::IndexEntry::generation
 //! [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
 //! [`MvccGraph::commit_indexer_batch`]: crate::graph::mvcc_graph::MvccGraph::commit_indexer_batch
+//! [`MvccGraph::from_graph`]: crate::graph::mvcc_graph::MvccGraph::from_graph
 
-use std::iter;
+use std::fmt::Display;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use super::versioned::CatchUp;
-use super::versioned::{Discarded, IndexId, IndexerCommit, PreparedBatch};
+use super::versioned::{BatchError, CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch};
 use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
 use crate::mvcc_stats::{self, Event};
 use crate::threadpool::ThreadPool;
-use parking_lot::Mutex;
 #[cfg(test)]
-use parking_lot::{FairMutex, FairMutexGuard};
+use parking_lot::{FairMutex, FairMutexGuard, Mutex};
 
 /// What the builder needs of the host its graphs live in: one for every graph, given to the builder
 /// as it starts ([`start`]). The Redis module's takes the GIL; this crate's tests have one of
@@ -57,8 +60,9 @@ pub trait BuildHost: Send + Sync {
         f: &mut dyn FnMut(),
     );
 
-    /// Report what an operator should see: a batch whose version was refused, after which its
-    /// index's build stops. The default writes to stderr; the Redis host logs it.
+    /// Report what an operator should see: a batch that could not be made, or whose version was
+    /// refused, after which its index's build stops. The default writes to stderr; the Redis host
+    /// logs it.
     fn warn(
         &self,
         message: &str,
@@ -127,7 +131,8 @@ pub(crate) struct Sizing {
 /// entities as the column holds: 1,472, 1,488 and 1,499 at 1M, 4M and 8M.
 /// - `floor`: 10,000 entities, the earlier online build's step (0742bcefb).
 /// - `cap`: 4M entities. A batch holds its tuples until it commits, 16 bytes each, so 64 MB. At
-///   8M it costs 1,499 per entity against 1,501 uncapped; a cap of 1M cost 1,736.
+///   8M it costs 1,499 per entity against 1,501 uncapped; a cap of 1M cost 1,736. For a vector
+///   index it bounds how long a batch runs, and holds the version it reads: minutes at 4M.
 /// - `catch_up_max`: 10,000. Inserting 10,000 scattered tuples into an 8M-entity column holds
 ///   the locks for about 13 ms, and a batch at the floor never does more than that.
 pub(crate) const SIZING: Sizing = Sizing {
@@ -191,14 +196,15 @@ pub(crate) enum Step {
     /// The batch published nothing: writers changed more of its index while it was read than its
     /// commit may catch up on ([`Sizing::catch_up_max`]). The next batch is half its size.
     TooLarge,
-    /// The batch's version was refused, which only a bug makes happen, and the job ends, leaving
-    /// its generation `Building`. Reads on the index keep scanning, as they do while it is built,
-    /// and never reach another index. Writers keep adding the entities they write in it to the set
-    /// a batch clears, and no batch comes any more: the set grows until the index is dropped, or
-    /// the graph is deleted or loaded again, and each writer's commit that writes the index copies
-    /// it. An RDB load builds the index without the builder. A `CREATE INDEX` after a drop, or
-    /// replayed from an AOF or a replication stream, starts another job, which the same bug may
-    /// refuse too. A job that ran again instead could fail forever, reading a batch and logging a
+    /// The batch could not be made ([`BatchError`]), or its version was refused, which only a bug
+    /// makes happen, and the job ends, leaving its generation `Building`: reads on the index go on
+    /// as while it is built, and never reach another index. Writers keep adding the entities they
+    /// write in a Range column to the set a batch clears, and no batch comes any more: the set
+    /// grows until the index is dropped, or the graph is deleted or loaded again, and each writer's
+    /// commit that writes the index copies it. A load builds a Range column without the builder,
+    /// and starts another job for a vector index. So does a `CREATE INDEX` after a drop, or
+    /// replayed from an AOF or a replication stream, of either kind; the same bug may refuse that
+    /// job too. A job that ran again instead could fail forever, reading a batch and logging a
     /// warning each time.
     Failed,
     /// The job's generation is `Ready`: its build is over.
@@ -213,7 +219,7 @@ pub(crate) enum Step {
 /// make their own.
 pub(crate) struct Builder {
     sizing: Sizing,
-    host: Arc<dyn BuildHost>,
+    pub(crate) host: Arc<dyn BuildHost>,
     pool: OnceLock<ThreadPool>,
     /// Set by the stop, for good. A batch checks it before it reads and again before it publishes:
     /// one that has not started reading does not, and one that waited to publish publishes
@@ -227,6 +233,13 @@ pub(crate) struct Builder {
     /// what a job does then ([`Step::Failed`]).
     #[cfg(test)]
     pub(crate) refuse_publish: AtomicBool,
+    /// Run each time a batch asks whether it is still wanted, before the answer: for a test that
+    /// acts in the middle of a vector index's batch.
+    #[cfg(test)]
+    pub(crate) before_wanted: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// How many helpers the rounds of vector indexes' batches queued on the pool ([`fan_out`]).
+    #[cfg(test)]
+    pub(crate) helpers: AtomicUsize,
 }
 
 impl Builder {
@@ -243,6 +256,10 @@ impl Builder {
             while_reading: Mutex::new(None),
             #[cfg(test)]
             refuse_publish: AtomicBool::new(false),
+            #[cfg(test)]
+            before_wanted: Mutex::new(None),
+            #[cfg(test)]
+            helpers: AtomicUsize::new(0),
         })
     }
 
@@ -279,8 +296,8 @@ impl Builder {
             .is_none_or(|pool| pool.shutdown_within(wait))
     }
 
-    /// Start the job that builds generation `generation` of index `id` of `graph`. Never blocks:
-    /// the builder's is called from [`MvccGraph::commit`], under the host's global lock.
+    /// Start the [`Job`] that builds generation `generation` of index `id` of `graph`. Never
+    /// blocks: [`MvccGraph::commit`] calls it under the host's global lock.
     ///
     /// [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
     pub(crate) fn enqueue(
@@ -292,23 +309,31 @@ impl Builder {
         self.submit(Job::new(Arc::clone(self), graph, id, generation));
     }
 
-    /// Run `job`'s next batch on the pool. A builder takes jobs once started: the module's is
-    /// started before any graph exists ([`start`]), and a test starts its own.
+    /// Run `job`'s next batch on the pool.
     fn submit(
         &self,
         job: Job,
+    ) {
+        self.spawn(move || job.run());
+    }
+
+    /// Run `task` on the pool. A builder takes tasks once started: the module's is
+    /// started before any graph exists ([`start`]), and a test starts its own.
+    pub(crate) fn spawn(
+        &self,
+        task: impl FnOnce() + Send + 'static,
     ) {
         debug_assert!(
             self.pool.get().is_some(),
             "a job was submitted before the builder started"
         );
         if let Some(pool) = self.pool.get() {
-            pool.spawn(move || job.run(), None);
+            pool.spawn(task, None);
         }
     }
 
     /// Whether the builder was stopped ([`Self::stop_within`]).
-    fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
 
@@ -328,63 +353,111 @@ impl Builder {
     }
 }
 
-/// Runs a task on the build pool (`Builder::spawn`, #4321). It must not wait for the task.
+/// Runs a task on the build pool (`Builder::spawn`, #4321), some time later or never.
 pub type Spawn = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+/// What work that is shared with the build pool gets from its caller.
+pub struct Workers<'job> {
+    pub spawn: Spawn,
+    /// Whether the work is still wanted. Work in rounds asks before each one.
+    pub is_wanted: &'job dyn Fn() -> bool,
+}
+
+impl Workers<'_> {
+    /// No other worker: the caller's thread does all of the work.
+    pub fn none() -> Self {
+        Self::on(Arc::new(drop))
+    }
+
+    /// The pool `spawn` runs tasks on, for work that stays wanted.
+    pub fn on(spawn: Spawn) -> Self {
+        Self {
+            spawn,
+            is_wanted: &|| true,
+        }
+    }
+}
 
 /// How many items one [`fan_out`] task takes.
 pub const TASK_ITEMS: usize = 16;
 
-/// What one fan-out's tasks share besides the work.
-struct FanOut<R> {
-    /// Each task's result, by task, until the last task takes them all.
-    results: Box<[Mutex<Option<R>>]>,
-    /// Tasks not finished.
-    left: AtomicUsize,
-    then: Mutex<Option<Box<dyn FnOnce(Vec<R>) + Send>>>,
+/// What the threads of one [`fan_out`] share. A helper holds it only while it does its task.
+struct FanOut<S, R, W> {
+    /// What the work reads. Fields drop in this order, so the state is let go of before `results`:
+    /// once that channel closes, only the caller holds the state.
+    state: Arc<S>,
+    work: W,
+    items: usize,
+    /// The first task that nobody has taken.
+    next: AtomicUsize,
+    /// Where each task sends its number and what it returned.
+    results: Sender<(usize, R)>,
 }
 
-/// Runs `work` on the pool over `0..items`, then `then` with what each task returned.
-///
-/// One task takes [`TASK_ITEMS`] items, and the task that finishes last runs `then` on its thread,
-/// as a [`Job`] submits its next batch. The pool has `spawn` and no join, and no task waits for
-/// another, so a pool of one thread finishes. With no items, `then` runs at once, with none.
-///
-/// `then` gets the results in task order (the task over the first items first), whatever order
-/// the tasks finish in. The work, and what it captured, is freed before `then` runs. A task that
-/// panics stops the fan-out, and `then` is dropped, never run.
-pub fn fan_out<R: Send + 'static>(
-    spawn: &Spawn,
-    items: usize,
-    work: impl Fn(Range<usize>) -> R + Send + Sync + 'static,
-    then: impl FnOnce(Vec<R>) + Send + 'static,
-) {
-    let tasks = items.div_ceil(TASK_ITEMS);
-    if tasks == 0 {
-        then(Vec::new());
-        return;
+impl<S, R, W: Fn(&S, Range<usize>) -> R> FanOut<S, R, W> {
+    /// Takes the next task and does it. `false` if none is left, or if the caller is gone.
+    fn do_next(&self) -> bool {
+        let task = self.next.fetch_add(1, Ordering::Relaxed);
+        let start = task * TASK_ITEMS;
+        if start >= self.items {
+            return false;
+        }
+        let result = (self.work)(&self.state, start..self.items.min(start + TASK_ITEMS));
+        self.results.send((task, result)).is_ok()
     }
+}
+
+/// Runs `work` over `0..items`, on this thread and on the pool, and returns `state`, which the work
+/// reads, with what each task returned, in task order (the task over the first items first).
+///
+/// The items are split into tasks of [`TASK_ITEMS`]. No task is given to a thread: whoever is free
+/// takes the next one. This thread takes tasks until none is left. It also queues helpers on the
+/// pool: a helper takes one task, if one is left when a pool thread gets to it.
+///
+/// The helpers may never run: this thread may be the pool's only one, or the others may be busy. So
+/// this thread does every task they have not taken, and then waits only for the helpers at work.
+/// `None` if a helper panicked; a panic on this thread goes on to the caller.
+///
+/// A helper still queued once this returns holds neither `state` nor `work`, and does nothing.
+pub fn fan_out<S, R>(
+    spawn: &Spawn,
+    state: S,
+    items: usize,
+    work: impl Fn(&S, Range<usize>) -> R + Send + Sync + 'static,
+) -> Option<(S, Vec<R>)>
+where
+    S: Send + Sync + 'static,
+    R: Send + 'static,
+{
+    let tasks = items.div_ceil(TASK_ITEMS);
+    let state = Arc::new(state);
+    let (sender, receiver) = channel();
     let fan_out = Arc::new(FanOut {
-        results: (0..tasks).map(|_| Mutex::new(None)).collect(),
-        left: AtomicUsize::new(tasks),
-        then: Mutex::new(Some(Box::new(then))),
+        state: Arc::clone(&state),
+        work,
+        items,
+        next: AtomicUsize::new(0),
+        results: sender,
     });
-    for (task, work) in iter::repeat_n(Arc::new(work), tasks).enumerate() {
-        let fan_out = Arc::clone(&fan_out);
-        let range = task * TASK_ITEMS..items.min((task + 1) * TASK_ITEMS);
+    // The helpers: one fewer than the tasks, as this thread does one at least.
+    for _ in 1..tasks {
+        let fan_out = Arc::downgrade(&fan_out);
         spawn(Box::new(move || {
-            let result = work(range);
-            // Dropped before the count, so by the last count every task has let go of the work.
-            drop(work);
-            *fan_out.results[task].lock() = Some(result);
-            // AcqRel: the last task sees every other task's result.
-            if fan_out.left.fetch_sub(1, Ordering::AcqRel) == 1 {
-                let take = |result: &Mutex<Option<R>>| result.lock().take().expect("a result");
-                let results = fan_out.results.iter().map(take).collect();
-                let then = fan_out.then.lock().take();
-                then.expect("the last task runs `then` once")(results);
+            if let Some(fan_out) = fan_out.upgrade() {
+                fan_out.do_next();
             }
         }));
     }
+    // This thread works too, as the helpers may never run.
+    while fan_out.do_next() {}
+    drop(fan_out);
+    // Tasks end in any order. The channel closes once the last helper at work lets go.
+    let mut results: Vec<Option<R>> = (0..tasks).map(|_| None).collect();
+    for (task, result) in receiver {
+        results[task] = Some(result);
+    }
+    let results = results.into_iter().collect::<Option<_>>()?;
+    Some((Arc::into_inner(state)?, results))
 }
 
 /// A pool of `threads` threads, as the builder's.
@@ -400,9 +473,9 @@ pub fn test_spawn(threads: usize) -> Spawn {
 pub(crate) struct Job {
     builder: Arc<Builder>,
     /// Held weakly, so the job does not keep a deleted graph alive: once the key is deleted and no
-    /// query or batch still holds the graph, it is freed, and the job's next batch finds it gone
-    /// and ends. A strong handle would keep the whole graph in memory, and the job building it,
-    /// until its index is `Ready`.
+    /// query still holds the graph, it is freed, and the job's batch, or its next one, finds it
+    /// gone and ends. A strong handle would keep the whole graph in memory, and the job building
+    /// it, until its index is `Ready`.
     graph: Weak<MvccGraph>,
     id: IndexId,
     generation: u64,
@@ -446,7 +519,7 @@ impl Job {
     pub(crate) fn step(&mut self) -> Step {
         let sizing = self.builder.sizing();
         let Read {
-            mvcc,
+            version: _read,
             prepared,
             batch,
             entities,
@@ -454,17 +527,22 @@ impl Job {
             Ok(read) => read,
             Err(step) => return step,
         };
+        let Some(mvcc) = self.graph.upgrade() else {
+            return Step::Cancelled;
+        };
         let mut step = Step::Cancelled;
         // Kept until the batch is over, so that what only they hold is freed with no lock of the
-        // host's held. A batch of scattered values copies most of its column:
+        // host's held:
+        // - `_read`, the version the batch read, with whatever writers replaced since: much, after
+        //   a vector index's long batch.
         // - `_built`, the batch's index: the commit takes `prepared` and frees it under the lock
         //   unless it publishes it as it is, and with it the pages the batch copied. A clone of an
         //   index shares its pages, so they are freed with this instead.
         // - `_replaced`, the version published when the batch commits: the one its commit replaces,
-        //   and with it the column's old pages, or the one still published if nothing is.
-        // On an 8M-entity column, a large batch's publish held the GIL for about 1.6 ms with the
-        // replaced version's pages freed inside it, and 0.01 ms with them kept (a log of each
-        // publish's hold, release build).
+        //   and with it the column's old pages, or the one still published if nothing is. A batch
+        //   of scattered values copies most of its column. On an 8M-entity column, a large batch's
+        //   publish held the GIL for about 1.6 ms with the replaced version's pages freed inside
+        //   it, and 0.01 ms with them kept (a log of each publish's hold, release build).
         let _built = prepared.falkordb_index.clone();
         let mut prepared = Some(prepared);
         #[allow(
@@ -501,11 +579,7 @@ impl Job {
                 // Validation refused the version, or another was published while this commit ran,
                 // which only a host publishing without its global lock allows.
                 Err(e) => {
-                    host.warn(&format!(
-                        "native index: an indexer batch of {id:?} was not published ({e}); its \
-                         build has stopped, and the index is left under construction, so reads \
-                         on it scan. Loading the graph from an RDB builds it."
-                    ));
+                    self.warn(&e);
                     Step::Failed
                 }
             };
@@ -528,7 +602,10 @@ impl Job {
         let Some(mvcc) = self.graph.upgrade() else {
             return Err(Step::Cancelled);
         };
-        let mut prepared = mvcc.read().new_build_version();
+        let version = mvcc.read();
+        let mut prepared = version.new_build_version();
+        // Not held while the batch reads: a batch of a deleted graph is not wanted.
+        drop(mvcc);
         if let Some(step) = standing(&prepared, &self.id, self.generation) {
             return Err(step);
         }
@@ -536,9 +613,23 @@ impl Job {
         // The cap too: a test's sizing ([`set_test_sizing`]) can be smaller than the limit the job
         // grew to under another.
         let entities = sizing.batch(read, self.limit.min(sizing.cap));
-        // Never `None`: the index is `Building` in this version.
-        let Some(mut batch) = prepared.indexer_prepare(&self.id, entities) else {
-            return Err(Step::Cancelled);
+        let builder = Arc::clone(&self.builder);
+        let workers = Workers {
+            spawn: Arc::new(move |task| {
+                #[cfg(test)]
+                builder.helpers.fetch_add(1, Ordering::Relaxed);
+                builder.spawn(task);
+            }),
+            is_wanted: &|| self.is_wanted(),
+        };
+        let mut batch = match prepared.indexer_prepare_with(&self.id, entities, &workers) {
+            Ok(Some(batch)) => batch,
+            // Never `Ok(None)`: the index is `Building` in this version.
+            Ok(None) | Err(BatchError::NotWanted) => return Err(Step::Cancelled),
+            Err(error) => {
+                self.warn(&error);
+                return Err(Step::Failed);
+            }
         };
         // A batch at the floor catches up on whatever writers changed: none can be smaller.
         if entities > sizing.floor {
@@ -555,19 +646,44 @@ impl Job {
             hold(&prepared);
         }
         Ok(Read {
-            mvcc,
+            version,
             prepared,
             batch,
             entities,
         })
     }
+
+    /// Whether the published version still waits for this build, and the builder runs.
+    fn is_wanted(&self) -> bool {
+        #[cfg(test)]
+        let before = self.builder.before_wanted.lock().clone();
+        #[cfg(test)]
+        if let Some(before) = before {
+            before();
+        }
+        let graph = self.graph.upgrade().filter(|_| !self.builder.stopped());
+        graph.is_some_and(|mvcc| standing(&mvcc.read(), &self.id, self.generation).is_none())
+    }
+
+    /// Reports `why` the job ends with its index still under construction.
+    fn warn(
+        &self,
+        why: &dyn Display,
+    ) {
+        let id = &self.id;
+        self.builder.host.warn(&format!(
+            "native index: a batch of {id:?} was not published ({why}), so its build has stopped \
+             and the index is left under construction. Drop it and create it again, or load the \
+             graph again, to start another build."
+        ));
+    }
 }
 
 /// What a batch's read hands its publish ([`Job::read`]).
 struct Read {
-    /// The job's graph, held until the batch is over.
-    mvcc: Arc<MvccGraph>,
-    /// A new build version of the graph's published one, with the batch applied.
+    /// The published version the batch read.
+    version: Arc<Graph>,
+    /// A new build version of it, with the batch applied.
     prepared: Graph,
     batch: PreparedBatch,
     /// How many entities the batch was to read ([`Sizing::batch`]): the last batch reads fewer.
@@ -632,6 +748,15 @@ pub(crate) fn enqueue(
     }
 }
 
+/// Start the builds a load left to do in `graph` ([`enqueue`]): those of its vector indexes whose
+/// label has entities. A load leaves them empty and `Building`, where it fills the Range columns
+/// itself.
+pub(crate) fn enqueue_loaded(graph: &Arc<MvccGraph>) {
+    for (id, generation) in graph.read().indexes_to_build_since(None) {
+        enqueue(Arc::downgrade(graph), id, generation);
+    }
+}
+
 impl Sizing {
     /// A test's sizing ([`set_test_sizing`]): batches of `batch` entities. Up to the builder's
     /// floor that is [`Self::fixed`], as a test wants: a batch at the floor never limits its
@@ -662,40 +787,104 @@ impl Sizing {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::channel;
-    use std::thread;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Barrier;
+    use std::time::Instant;
+    use std::{hint, thread};
 
     use super::*;
 
-    /// Each item once, and `then` after all of them, with the tasks' results in task order and the
-    /// work freed (its `counted` handle dropped). It starts the next fan-out, which a pool of one
-    /// thread runs once the last task returns. The first starts from a task on the pool, as a build
-    /// job's does: a fan-out that waited for its tasks would hold the only thread.
+    /// Each item once, the results in task order, and the state back, held by nobody else. The
+    /// fan-out runs on a thread of its own, or as a task of the pool, as a build's batch does.
+    /// None waits for a task that has not started: one pool never runs any, one has every thread
+    /// busy until the fan-out is over, and one has a single thread, the fan-out's own.
     #[test]
-    fn the_last_task_runs_what_comes_next() {
-        for threads in [1, 2, 4] {
-            let spawn = test_spawn(threads);
-            let (sender, receiver) = channel();
-            let runs: Arc<Vec<AtomicUsize>> =
-                Arc::new((0..33).map(|_| AtomicUsize::new(0)).collect());
-            let (counted, next) = (Arc::clone(&runs), Arc::clone(&spawn));
-            let work = move |range: Range<usize>| {
-                let start = range.start;
-                range.for_each(|item| _ = counted[item].fetch_add(1, Ordering::Relaxed));
-                start
-            };
-            let first = Arc::clone(&spawn);
-            spawn(Box::new(move || {
-                fan_out(&first, 33, work, move |starts| {
-                    let seen: Vec<usize> =
-                        runs.iter().map(|run| run.load(Ordering::Relaxed)).collect();
-                    let seen = (seen, starts, Arc::strong_count(&runs));
-                    fan_out(&next, 16, |_| {}, move |_| sender.send(seen).unwrap());
-                });
+    fn a_fan_out_ends_on_any_pool() {
+        let (sender, receiver) = channel();
+        let start = |on: &Spawn, spawn: &Spawn| {
+            let (sender, spawn) = (sender.clone(), Arc::clone(spawn));
+            on(Box::new(move || {
+                let runs: Vec<AtomicUsize> = (0..100).map(|_| AtomicUsize::new(0)).collect();
+                let work = |runs: &Arc<Vec<AtomicUsize>>, range: Range<usize>| {
+                    let start = range.start;
+                    range.for_each(|item| _ = runs[item].fetch_add(1, Ordering::Relaxed));
+                    start
+                };
+                let (runs, starts) = fan_out(&spawn, Arc::new(runs), 100, work).unwrap();
+                let runs = Arc::into_inner(runs).unwrap();
+                let runs: Vec<usize> = runs.into_iter().map(AtomicUsize::into_inner).collect();
+                let none = fan_out(&spawn, (), 0, |(), _| {}).unwrap();
+                sender.send((runs, starts, none)).unwrap();
             }));
-            let seen = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
-            assert_eq!(seen, (vec![1; 33], vec![0, 16, 32], 1), "{threads} threads");
+        };
+        let check = |pool: &str| {
+            let seen = receiver.recv_timeout(Duration::from_secs(10)).expect(pool);
+            let starts = (0..7).map(|task| task * TASK_ITEMS).collect();
+            assert_eq!(seen, (vec![1; 100], starts, ((), vec![])), "{pool}");
+        };
+        let own_thread = test_spawn(1);
+        start(&own_thread, &Workers::none().spawn);
+        check("a pool that runs nothing");
+
+        let busy = test_spawn(2);
+        let until_over = Arc::new(Mutex::new(()));
+        let not_over = until_over.lock();
+        for _ in 0..2 {
+            let until_over = Arc::clone(&until_over);
+            busy(Box::new(move || drop(until_over.lock())));
         }
+        start(&own_thread, &busy);
+        check("a busy pool");
+        drop(not_over);
+
+        for threads in [1, 2, 4] {
+            let pool = test_spawn(threads);
+            start(&pool, &pool);
+            check(&format!("a pool of {threads}"));
+        }
+    }
+
+    /// Two tasks start together, one on this thread and one on the pool's, whose result comes
+    /// later: the fan-out waits for it.
+    #[test]
+    fn a_fan_out_waits_for_the_tasks_at_work() {
+        let this = thread::current().id();
+        let work = move |both: &Barrier, range: Range<usize>| {
+            both.wait();
+            if thread::current().id() != this {
+                thread::sleep(Duration::from_millis(100));
+            }
+            range.start
+        };
+        let starts = fan_out(&test_spawn(1), Barrier::new(2), 2 * TASK_ITEMS, work);
+        assert_eq!(starts.map(|(_, starts)| starts), Some(vec![0, TASK_ITEMS]));
+    }
+
+    /// The state comes back every time, also when a worker lets go last. That needs [`FanOut`] to
+    /// drop its state before its sender.
+    #[test]
+    fn a_fan_out_gives_its_state_back_every_time() {
+        let pool = test_spawn(4);
+        for round in 0..2_000 {
+            let work = |(): &(), _: Range<usize>| {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_micros(2) {
+                    hint::spin_loop();
+                }
+            };
+            let done = fan_out(&pool, (), 5 * TASK_ITEMS, work);
+            assert!(done.is_some(), "round {round}");
+        }
+    }
+
+    /// A task that panics on a worker leaves no result: the fan-out ends with none.
+    #[test]
+    fn a_fan_out_that_loses_a_task_gives_nothing() {
+        let spawn: Spawn = Arc::new(|task| {
+            _ = catch_unwind(AssertUnwindSafe(task));
+        });
+        let lost = fan_out(&spawn, (), 33, |(), range| assert_ne!(range.start, 0));
+        assert!(lost.is_none());
     }
 
     /// A test's batch up to the builder's floor is fixed; above it, the builder's own sizing

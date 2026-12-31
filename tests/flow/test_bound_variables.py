@@ -115,3 +115,55 @@ class testBoundVariables(FlowTestsBase):
 
         # make sure no nodes were returned
         assert len(res.result_set) == 0
+
+    def test07_untyped_incoming_hop(self):
+        """An incoming hop without a type returns the same pairs as the typed
+        hops together, through creates, deletes and a reload"""
+
+        # clear the db
+        self.graph.delete()
+
+        n_types = 20
+        self.graph.query("UNWIND range(0, 59) AS i CREATE (:N {v: i})")
+        for k in range(n_types):
+            self.graph.query(
+                f"""MATCH (a:N), (b:N)
+                    WHERE b.v = (a.v * 7 + {k * 5 + 1}) % 60 AND a.v % {n_types} = {k}
+                    CREATE (a)-[:R{k}]->(b)"""
+            )
+        # parallel edges of one type, a pair shared by two types, a self-loop
+        self.graph.query(
+            """MATCH (a:N {v: 7}), (b:N {v: 0})
+               CREATE (a)-[:R2]->(b), (a)-[:R2]->(b), (a)-[:R1]->(b), (b)-[:R0]->(b)"""
+        )
+
+        def check():
+            typed = []
+            for k in range(n_types):
+                typed += self.graph.query(
+                    f"MATCH (a:N)-[e:R{k}]->(b:N) RETURN b.v, a.v, id(e)"
+                ).result_set
+            for v in range(60):
+                expected = sorted([a, e] for b, a, e in typed if b == v)
+                actual = self.graph.query(
+                    f"MATCH (b:N {{v: {v}}})<-[e]-(a) RETURN a.v, id(e)"
+                ).result_set
+                assert sorted(actual) == expected
+
+                # an anonymous edge yields one row per pair of nodes
+                pairs = self.graph.query(
+                    f"MATCH (b:N {{v: {v}}})<-[]-(a) RETURN a.v ORDER BY a.v"
+                ).result_set
+                assert pairs == [[a] for a in sorted({a for a, _ in expected})]
+
+        check()
+
+        # one of two parallel edges, the only edge of some pairs, and a node
+        self.graph.query("MATCH (:N {v: 7})-[e:R2]->(:N {v: 0}) WITH e LIMIT 1 DELETE e")
+        self.graph.query("MATCH (a:N)-[e]->() WHERE a.v % 9 = 1 DELETE e")
+        self.graph.query("MATCH (a:N {v: 12}) DELETE a")
+        check()
+
+        # the transpose is not saved: a load rebuilds it
+        self.env.getConnection().execute_command("DEBUG", "RELOAD")
+        check()

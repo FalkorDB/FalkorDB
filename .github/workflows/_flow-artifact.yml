@@ -183,8 +183,11 @@ jobs:
           mkdir -p ledger-results ledger-logs
           : > "$RUNNER_TEMP/suites.txt"
           while IFS= read -r file; do
+            # A pull request's entry can be part of a file (file::Class::test); upload-artifact
+            # refuses a colon in a file name.
             slug=${file//\//_}
             slug=${slug%.py}
+            slug=${slug//:/-}
             status=0
             echo "::group::$file"
             # No FAIL_FAST: a ledgered failure must not hide the results after it. Its stdin is

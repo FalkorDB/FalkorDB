@@ -62,10 +62,10 @@ pub static CONFIGURATION_THREAD_COUNT: LazyLock<ValkeyGILGuard<i64>> =
 pub static CONFIGURATION_INDEX_WORKER_THREADS: LazyLock<ValkeyGILGuard<i64>> =
     LazyLock::new(|| ValkeyGILGuard::new(0));
 /// Workers in the native index's background build pool, which runs
-/// the indexer batches of every index `CREATE INDEX` leaves `Building`. Load-time only. Not
+/// the builds of every index `CREATE INDEX` leaves `Building`. Load-time only. Not
 /// listed by `GRAPH.CONFIG`, whose list mirrors the C engine's.
 pub static CONFIGURATION_INDEX_BUILD_THREAD_COUNT: LazyLock<ValkeyGILGuard<i64>> =
-    LazyLock::new(|| ValkeyGILGuard::new(1));
+    LazyLock::new(|| ValkeyGILGuard::new(4));
 pub static CONFIGURATION_NODE_CREATION_BUFFER: LazyLock<ValkeyGILGuard<i64>> =
     LazyLock::new(|| ValkeyGILGuard::new(graph::graph::graph::DEFAULT_NODE_CREATION_BUFFER as i64));
 pub static CONFIGURATION_VKEY_MAX_ENTITY_COUNT: LazyLock<ValkeyGILGuard<i64>> =

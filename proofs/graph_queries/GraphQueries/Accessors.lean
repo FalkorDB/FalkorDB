@@ -123,6 +123,7 @@ theorem getNodeAttribute_spec (g : G V) (n : Nat) (s : String) (h : g.attrs.leng
 -- RUST graph/src/graph/graph.rs `Graph::get_relationship_attribute_id` [PROVEN] Accessors.getRelAttribute_spec
 -- RUST graph/src/graph/graph.rs `Graph::get_relationship_attribute` [PROVEN] Accessors.getRelAttribute_spec
 -- RUST graph/src/graph/graph.rs `Graph::get_relationship_attribute_by_idx` [PROVEN] Accessors.getRelAttribute_spec (byIdx)
+-- RUST graph/src/graph/graph.rs `Graph::node_attrs` [PROVEN] Accessors (nodeAttrs projection) getNodeAttribute_spec
 -- RUST graph/src/graph/graph.rs `Graph::relationship_attrs` [PROVEN] Accessors (relAttrs projection) getRelAttribute_spec
 theorem getRelAttribute_spec (g : G V) (e : Nat) (s : String) (h : g.attrs.length ≤ MAXA) :
     getRelAttribute g e s = (getGlobalAttributeId g s).bind (getRelAttributeByIdx g e) :=

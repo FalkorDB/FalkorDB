@@ -176,12 +176,10 @@ impl NeighborIter {
         let mut bwd = Vec::new();
         if rel_types.is_empty() {
             // The adjacency matrix is the pair-level union of all relationship
-            // types, so a single forward iterator suffices.
+            // types, so it and its transpose suffice.
             fwd.push(g.adjacency_matrix().iter(0, 0));
             if !directed {
-                for t in g.relationship_matrices_iter() {
-                    bwd.push(t.matrix_t().iter(0, 0));
-                }
+                bwd.push(g.adjacency_matrix_t().iter(0, 0));
             }
         } else {
             for t in rel_types
@@ -205,7 +203,7 @@ impl NeighborIter {
 
     /// Iterator over *incoming* neighbours (predecessors) for a directed
     /// traversal, used as the backward side of the bidirectional BFS.
-    /// Scans the transposed relationship matrices: row `n` of `matrix_t`
+    /// Scans the transposed adjacency / relationship matrices, whose row `n`
     /// holds the sources of edges pointing at `n`.
     fn new_reversed(
         g: &crate::graph::graph::Graph,
@@ -213,9 +211,7 @@ impl NeighborIter {
     ) -> Self {
         let mut fwd = Vec::new();
         if rel_types.is_empty() {
-            for t in g.relationship_matrices_iter() {
-                fwd.push(t.matrix_t().iter(0, 0));
-            }
+            fwd.push(g.adjacency_matrix_t().iter(0, 0));
         } else {
             for t in rel_types
                 .iter()
@@ -1912,8 +1908,8 @@ impl<'a> ExprEval<'a> {
         // materializing a merged adjacency matrix per call (a full duplicate
         // of the base matrix) and keeps the per-query cost proportional to
         // the edges actually traversed by the search. For undirected
-        // traversal the backward (transposed) tensor matrices supply incoming
-        // neighbours; duplicates are removed in NeighborIter.
+        // traversal the transposed matrices supply incoming neighbours;
+        // duplicates are removed in NeighborIter.
         let max_level = max_hops.map_or(u64::MAX, |m| m as u64);
         let node_cap = g.node_cap();
 

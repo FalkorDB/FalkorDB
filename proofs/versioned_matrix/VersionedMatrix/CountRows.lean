@@ -1,13 +1,12 @@
 import VersionedMatrix.VMOps
 import VersionedMatrix.TensorResize
 /-
-# `VersionedMatrix::count_in_rows` and `Tensor::count_pairs_into` (#3022)
+# `VersionedMatrix::count_in_rows` (#3022)
 
 | here | there |
 | --- | --- |
 | `LayerCount` | `Matrix::count_in_rows` (`matrix.rs`): hypothesis here (global: `LayerCount`; for well-formed layers only: `LayerCountOn`), proved from `GrB_mxv` + `GrB_Vector_reduce` in `proofs/graphblas_wrappers` (`countInRows_spec`, linked by `CountLink.vmCountInRows_linked`) |
 | `vmCountInRows` | `VersionedMatrix::count_in_rows` (`versioned_matrix.rs`, fn `count_in_rows`) |
-| `countPairsInto` | `Tensor::count_pairs_into` (`tensor.rs`, fn `count_pairs_into`) = `self.mt.count_in_rows(dsts)` |
 
 `count_in_rows` counts per layer and combines `|m| + |dp| − |dm|`; the doc says
 this is exact on a bool matrix because `dm ⊆ m`, `dp ∩ m = ∅` and `dp` is duplicate-free
@@ -18,8 +17,6 @@ It needs `dm ⊆ m` and duplicate-free `m` and `dm`. `vmCountInRows_spec` alone 
 `vmCountInRows_distinct` closes the gap to "number of distinct effective entries": given the layer invariants
 `dp` duplicate-free and `dp ∩ m = ∅` (both in `VMDelta.Inv`), `effKeys` is duplicate-free (`effKeys_nodup`), so the
 count is the number of distinct effective coordinates in the selected rows.
-Likewise `countPairsInto_spec` counts the list `t.ps`; `countPairsInto_distinct` adds that, for a duplicate-free
-pair list `t.ps`, the counted `mt` coordinates are pairwise distinct.
 -/
 namespace VMCount
 open VMMat VMOps
@@ -160,57 +157,5 @@ theorem vmCountInRowsOn_spec {P : Mat Unit → List Nat → Prop} (C : LayerCoun
   rw [layerOn_eq C _ _ hPdm, layerOn_eq C _ _ hPm]
   have := h.2
   simpa only [layer_eq] using this
-
-/-! ## `Tensor::count_pairs_into` -/
-
-open VMTensor VMTensorOps
-
-/-- The backward matrix `mt`'s logical keys: `(dst, src)` for every pair whose `mt` bit is set. -/
-def mtKeys (t : TT) : List VMMat.Pair := (t.ps.filter (fun p => (t.st p).mt)).map (fun p => (p.2, p.1))
-
--- RUST graph/src/graph/graphblas/tensor.rs `Tensor::count_pairs_into` [PROVEN] VMCount.countPairsInto: countPairsInto_spec (pairs with dst in the set; positive iff a live pair ends there, under AllInv mt_eff) (#3022)
-/-- `count_pairs_into` (tensor.rs, fn `count_pairs_into`): `self.mt.count_in_rows(dsts)`, with
-`count_in_rows` exact on `mt` (`vmCountInRows_spec`). -/
-def countPairsInto (vmCount : List VMMat.Pair → List Nat → Nat) (t : TT) (dsts : List Nat) : Nat :=
-  vmCount (mtKeys t) dsts
-
-/-- **Pairs, not edges, ending at one of `dsts`**; with the tensor invariant (`mt`
-mirrors the effective forward structure), positive iff some live pair ends there. -/
-theorem countPairsInto_spec (vmCount : List VMMat.Pair → List Nat → Nat)
-    (hc : ∀ ks S, vmCount ks S = ks.countP (inRows S)) (t : TT) (dsts : List Nat) :
-    countPairsInto vmCount t dsts = (t.ps.filter (fun p => (t.st p).mt && decide (p.2 ∈ dsts))).length ∧
-    (AllInv t → (0 < countPairsInto vmCount t dsts ↔
-      ∃ p ∈ t.ps, (effV (t.st p)).isSome = true ∧ p.2 ∈ dsts)) := by
-  have heq : countPairsInto vmCount t dsts = (t.ps.filter (fun p => (t.st p).mt && decide (p.2 ∈ dsts))).length := by
-    unfold countPairsInto mtKeys
-    rw [hc, List.countP_map, List.countP_filter, List.countP_eq_length_filter]
-    congr 1; apply List.filter_congr; intro p _; simp [inRows, Function.comp, Bool.and_comm]
-  refine ⟨heq, fun hi => ?_⟩
-  rw [heq, List.length_pos_iff]
-  constructor
-  · intro hne
-    obtain ⟨p, hp⟩ := List.exists_mem_of_ne_nil _ hne
-    rw [List.mem_filter, Bool.and_eq_true, decide_eq_true_eq] at hp
-    exact ⟨p, hp.1, (hi p).mt_eff ▸ hp.2.1, hp.2.2⟩
-  · rintro ⟨p, hp, he, hd⟩ hnil
-    have : p ∈ t.ps.filter (fun p => (t.st p).mt && decide (p.2 ∈ dsts)) := by
-      rw [List.mem_filter, Bool.and_eq_true, decide_eq_true_eq]
-      exact ⟨hp, (hi p).mt_eff ▸ he, hd⟩
-    rw [hnil] at this; cases this
-
-/-- With a duplicate-free pair list `t.ps`, the `mt` coordinates counted by `count_pairs_into` are
-pairwise distinct: the result is a count of distinct `(dst, src)` coordinates, not of list occurrences. -/
-theorem countPairsInto_distinct (vmCount : List VMMat.Pair → List Nat → Nat)
-    (hc : ∀ ks S, vmCount ks S = ks.countP (inRows S)) (t : TT) (dsts : List Nat)
-    (hnd : t.ps.Nodup) :
-    ((mtKeys t).filter (inRows dsts)).Nodup ∧
-    countPairsInto vmCount t dsts = ((mtKeys t).filter (inRows dsts)).length := by
-  have hk : (mtKeys t).Nodup := by
-    unfold mtKeys
-    refine List.Pairwise.map _ (fun a b hab h => hab ?_) (hnd.sublist List.filter_sublist)
-    exact Prod.ext (congrArg Prod.snd h) (congrArg Prod.fst h)
-  refine ⟨hk.sublist List.filter_sublist, ?_⟩
-  unfold countPairsInto
-  rw [hc, List.countP_eq_length_filter]
 
 end VMCount

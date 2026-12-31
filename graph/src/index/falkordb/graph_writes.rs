@@ -41,6 +41,7 @@ use crate::index::{Field, IndexType};
 use crate::runtime::value::Value;
 
 use super::falkordb_index::{BuildCursor, IndexColumn, IndexKey};
+use super::online_build::Workers;
 use super::pending_writes::IndexChanges;
 use super::tuples::EncodedTuples;
 use super::versioned::IndexId;
@@ -644,10 +645,8 @@ pub(crate) fn finish_build(
     attr: &ArcStr,
 ) {
     // Applied to `g` itself: a writer's version, published with the writer's changes.
-    let _ = g.indexer_prepare(
-        &IndexId::Column(entity, (label.clone(), attr.clone())),
-        usize::MAX,
-    );
+    let id = IndexId::Column(entity, (label.clone(), attr.clone()));
+    let _ = g.indexer_prepare_with(&id, usize::MAX, &Workers::none());
 }
 
 // ---- Indexer batches ----
@@ -796,46 +795,60 @@ pub(super) fn scan(
     column: &IndexColumn,
 ) -> (EncodedTuples, Option<BuildCursor>) {
     let mut tuples = EncodedTuples::default();
+    // An attribute no entity ever had: nothing to index. A later write that gives one the attribute
+    // is indexed by the write path.
     let next = match from {
-        BuildCursor::Node(from) => {
-            scan_nodes(g, label, attr, from, entities, column, &mut tuples).map(BuildCursor::Node)
-        }
-        BuildCursor::Edge { src, dst } => {
-            scan_edges(g, label, attr, (src, dst), entities, column, &mut tuples)
-                .map(|(src, dst)| BuildCursor::Edge { src, dst })
-        }
+        BuildCursor::Node(_) => g.get_node_attribute_id(attr).and_then(|attr| {
+            scan_entities(g, label, from, entities, |id| {
+                if let Some(value) = g.get_node_attribute_by_idx(NodeId::from(id), attr as u16) {
+                    column.push_encoded(&value, id, &mut tuples);
+                }
+            })
+        }),
+        BuildCursor::Edge { .. } => g.get_relationship_attribute_id(attr).and_then(|attr| {
+            scan_entities(g, label, from, entities, |id| {
+                let id = RelationshipId::from(id);
+                if let Some(value) = g.get_relationship_attribute_by_idx(id, attr as u16) {
+                    column.push_encoded(&value, u64::from(id), &mut tuples);
+                }
+            })
+        }),
     };
     tuples.sort_dedup();
     (tuples, next)
 }
 
-/// Append to `out` the tuples of node column `(label, attr)` for up to `budget` `label` nodes from
-/// node `from` on, in id order: what each node's current `attr` value takes in `column`. Unsorted.
-/// Returns the node to resume from, or `None` when no `label` node is left.
+/// Visit the ids of up to `budget` `label` nodes, or `label`-typed edges, from `from` on, in the
+/// cursor's order. Returns where the next batch resumes, or `None` when the scan reached the end.
+pub(super) fn scan_entities(
+    g: &Graph,
+    label: &ArcStr,
+    from: BuildCursor,
+    budget: usize,
+    visit: impl FnMut(u64),
+) -> Option<BuildCursor> {
+    match from {
+        BuildCursor::Node(from) => scan_nodes(g, label, from, budget, visit).map(BuildCursor::Node),
+        BuildCursor::Edge { src, dst } => scan_edges(g, label, (src, dst), budget, visit)
+            .map(|(src, dst)| BuildCursor::Edge { src, dst }),
+    }
+}
+
+/// [`scan_entities`] over nodes, in id order. Returns the node to resume from, or `None` when no
+/// `label` node is left.
 fn scan_nodes(
     g: &Graph,
     label: &ArcStr,
-    attr: &ArcStr,
     from: NodeId,
     budget: usize,
-    column: &IndexColumn,
-    out: &mut EncodedTuples,
+    visit: impl FnMut(u64),
 ) -> Option<NodeId> {
-    // No such label, or no entity ever had the attribute: nothing to index. A later write that
-    // gives one the attribute is indexed by the write path.
-    let (Some(lm), Some(idx)) = (g.get_label_matrix(label), g.get_node_attribute_id(attr)) else {
-        return None;
-    };
-    let idx = idx as u16;
-    let mut nodes = lm
+    let mut nodes = g
+        .get_label_matrix(label)?
         .iter(u64::from(from), u64::MAX)
         .map(|(n, _)| n)
         .peekable();
-    for n in nodes.by_ref().take(budget) {
-        if let Some(value) = g.get_node_attribute_by_idx(NodeId::from(n), idx) {
-            column.push_encoded(&value, n, out);
-        }
-    }
+    nodes.by_ref().take(budget).for_each(visit);
     nodes.peek().copied().map(NodeId::from)
 }
 
@@ -851,24 +864,11 @@ fn scan_nodes(
 fn scan_edges(
     g: &Graph,
     label: &ArcStr,
-    attr: &ArcStr,
     (from_src, from_dst): (NodeId, NodeId),
     budget: usize,
-    column: &IndexColumn,
-    out: &mut EncodedTuples,
+    mut visit: impl FnMut(u64),
 ) -> Option<(NodeId, NodeId)> {
-    let (Some(t), Some(idx)) = (
-        g.get_relationship_matrix(label),
-        g.get_relationship_attribute_id(attr),
-    ) else {
-        return None;
-    };
-    let idx = idx as u16;
-    let mut index = |eid: u64| {
-        if let Some(value) = g.get_relationship_attribute_by_idx(RelationshipId::from(eid), idx) {
-            column.push_encoded(&value, eid, out);
-        }
-    };
+    let t = g.get_relationship_matrix(label)?;
     let (from_src, from_dst) = (u64::from(from_src), u64::from(from_dst));
     let mut edges = t.iter(from_src, u64::MAX, false).peekable();
     while edges
@@ -880,11 +880,11 @@ fn scan_edges(
         let Some((src, dst, eid)) = edges.next() else {
             break;
         };
-        index(eid);
+        visit(eid);
         read += 1;
         if read == budget {
             while let Some((_, _, eid)) = edges.next_if(|&(s, d, _)| s == src && d == dst) {
-                index(eid);
+                visit(eid);
             }
         }
     }

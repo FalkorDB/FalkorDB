@@ -1,5 +1,5 @@
 //! Why the vector index's code cannot go on: something it keeps true does not hold. That is a bug,
-//! never a user's input.
+//! never a user's input. Only [`WriteError::NotWanted`] is no bug.
 
 #[cfg(test)]
 use std::{error, fmt, panic::Location};
@@ -7,7 +7,7 @@ use std::{error, fmt, panic::Location};
 use thiserror::Error;
 
 /// Why a graph cannot be written any further. The graph may be half written, so the caller drops
-/// it, publishes nothing and reports the error.
+/// it, publishes nothing and reports the error, unless it is [`Self::NotWanted`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum WriteError {
     #[error("id {0} has no vector of the index's dimension")]
@@ -32,8 +32,11 @@ pub enum WriteError {
     MainHasTombstone,
     #[error("the linkers given are not those of the deleted id {0}")]
     OtherLinkers(u64),
-    #[error("a task still holds the round that ended")]
-    RoundHeld,
+    #[error("a task of the build pool did not end")]
+    TaskLost,
+    /// Not a bug, so nothing to report: the index was dropped, the graph is gone, or the builder has stopped.
+    #[error("the work is no longer wanted")]
+    NotWanted,
 }
 
 /// Why a search gives no rows.

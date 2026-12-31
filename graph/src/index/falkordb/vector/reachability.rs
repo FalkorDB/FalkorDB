@@ -1,5 +1,5 @@
-//! The end of a merge: the entry point and the reachability walk (#4318; #4030, "The merge", steps
-//! 3 and 4).
+//! The end of a merge, and of each batch of the CREATE build: the entry point and the reachability
+//! walk (#4318; #4030, "The merge", steps 3 and 4).
 //!
 //! A search starts at the entry point and follows links, so it can only find records that links
 //! lead to. After a merge's inserts, some records may have no such path. For example, records with
@@ -253,7 +253,6 @@ impl Walk {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
-    use std::sync::mpsc::channel;
 
     use rand::rngs::StdRng;
     use rand::{RngExt, SeedableRng};
@@ -265,7 +264,7 @@ mod tests {
     use super::super::search_graph::VectorSearchGraph;
     use super::*;
     use crate::graph::shared_vector::{SharedVector, counting_allocator};
-    use crate::index::falkordb::online_build::test_spawn;
+    use crate::index::falkordb::online_build::{Workers, test_spawn};
     use crate::runtime::value::Value;
     use crate::vector_kernels::Metric::Euclidean;
 
@@ -538,27 +537,11 @@ mod tests {
 
             deleted |= pending.record_set();
             let (step, linkers) = DeleteStep::new(&main, options, deleted, newer_ids)?;
-            let (sender, receiver) = channel();
-            let (spawn, merge_attributes) = (test_spawn(4), attributes.clone());
-            let rounds_spawn = Arc::clone(&spawn);
-            let insert = move |next: Result<_, _>| {
-                let newer = [Arc::new(newer)];
-                let done = move |main| _ = sender.send(main);
-                match next.and_then(|next| GraphWriter::over_main(next, options, &newer)) {
-                    Ok(main) => {
-                        main.insert_pending(
-                            pending,
-                            merge_attributes,
-                            rounds_spawn,
-                            Box::new(done),
-                        );
-                    }
-                    Err(error) => done(Err(error)),
-                }
-            };
+            let workers = Workers::on(test_spawn(4));
             let main = Arc::new(main);
-            step.run(linkers, &spawn, main, attributes.clone(), CHUNK, insert);
-            let mut main = receiver.recv()??;
+            let next = step.run(linkers, &workers.spawn, main, attributes.clone(), CHUNK)?;
+            let main = GraphWriter::over_main(next, options, &[Arc::new(newer)])?;
+            let mut main = main.insert_pending(pending, &attributes, &workers)?;
 
             assert!(main.live_ids().eq(vectors.keys().copied()));
             stranded += missed(&main, &attributes)?.len();

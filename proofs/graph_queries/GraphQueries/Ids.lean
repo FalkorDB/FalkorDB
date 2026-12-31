@@ -434,12 +434,12 @@ theorem createNodes_ok (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g : G V)
 
 def newG (n e version : Nat) (name : String) : G V :=
   { name, nodeCap := n, relCap := e, nodeCount := 0, relCount := 0, delNodes := [], delRels := [],
-    zero := Mat.empty 0 0, adj := Mat.empty n n, nodeLabels := Mat.empty 0 0,
+    zero := Mat.empty 0 0, adj := Mat.empty n n, adjT := Mat.empty n n, nodeLabels := Mat.empty 0 0,
     relTypes := fun _ => none, labelMs := [], relMs := [], endpoints := fun _ => none, attrs := [],
     nodeAttrs := fun _ => [], relAttrs := fun _ => [], labels := [], labelsIndex := fun _ => none,
     types := [], constraints := [], version, schemaVersion := 0 }
 
--- RUST graph/src/graph/graph.rs `Graph::new` [PROVEN] Ids.newG_spec; chains (#3757): SchemaHash.newGC_inv (falkordb_index = FalkorDbIndex::new(): proofs/native_index)
+-- RUST graph/src/graph/graph.rs `Graph::new` [PROVEN] Ids.newG_spec; adjacency transpose: AdjInv.AdjT_newG; chains (#3757): SchemaHash.newGC_inv (falkordb_index = FalkorDbIndex::new(): proofs/native_index)
 /-- `Graph::new` (:818): both id spaces are `IdSpace::new()` (id_space.rs). -/
 theorem newG_spec (n e v : Nat) (name : String) :
     let g : G V := newG n e v name
@@ -558,7 +558,7 @@ id space cloned with a fresh batch (`IdSpace::new_version`). -/
 def newVersion (g : G V) : G V :=
   setRelIds (setNodeIds { g with version := g.version + 1 } (nodeIds g).newVersion) (relIds g).newVersion
 
--- RUST graph/src/graph/graph.rs `Graph::new_version` [PROVEN] Ids.newVersion_spec (fresh batch per version); chains copied (#3757): SchemaHash.newVersionGC_inv, newVersionGC_model (falkordb_index cloned: proofs/native_index)
+-- RUST graph/src/graph/graph.rs `Graph::new_version` [PROVEN] Ids.newVersion_spec (fresh batch per version; the adjacency transpose dup'd with the rest: AdjInv.AdjT_newVersion); chains copied (#3757): SchemaHash.newVersionGC_inv, newVersionGC_model (falkordb_index cloned: proofs/native_index)
 /-- The fork has the same live ids and free sets, a batch opened at the
 current boundary, and an empty ledger — the previous batch's `taken` never
 reaches a published version. -/
@@ -590,8 +590,12 @@ theorem le_maxL : ∀ {l : List Nat} {x : Nat}, x ∈ l → x ≤ maxL l
 def savedDim (g : G V) : Nat :=
   maxL (g.adj.nr :: g.adj.nc :: g.nodeLabels.nr :: g.labelMs.map (·.nr))
 
-/-- `self.node_cap = self.node_cap.max(saved); self.resize_node_matrices()`. -/
-def rebuildNodeMs (g : G V) : G V := resizeNodeMs { g with nodeCap := max g.nodeCap (savedDim g) }
+/-- `self.node_cap = self.node_cap.max(saved); self.resize_node_matrices()`, then the adjacency
+transpose rebuilt from the resized adjacency matrix (`adjacency_matrix_t = from_matrix(
+adjacancy_matrix.extract().transpose())`: the RDB does not carry it, `restore` leaves it `0 × 0`). -/
+def rebuildNodeMs (g : G V) : G V :=
+  let r := resizeNodeMs { g with nodeCap := max g.nodeCap (savedDim g) }
+  { r with adjT := r.adj.transpose }
 
 /-- **A load never shrinks a node matrix**: the node cap only grows, and
 the adjacency matrix, `node_labels` and every label matrix end at least as large as
@@ -614,7 +618,7 @@ theorem rebuild_never_shrinks (g : G V) :
   obtain ⟨m', _, rfl⟩ := hm
   rfl
 
--- RUST graph/src/graph/graph.rs `Graph::rebuild_derived_matrices` [PROVEN] Ids.rebuild_keeps_relTypes (the type column lives in the endpoint index since #3967; restored by endpoint_index EndpointGraph.restoreT); #3250 node half Ids.rebuildNodeMs (node_cap = max(node_cap, saved)): rebuild_never_shrinks, rebuild_keeps_entries (tensor rebuild_backward = GraphBLAS transpose; tensor dims not on Ten; Tensor::resize in versioned_matrix)
+-- RUST graph/src/graph/graph.rs `Graph::rebuild_derived_matrices` [PROVEN] Ids.rebuild_keeps_relTypes; the adjacency transpose rebuilt from the resized adjacency (#3591): AdjInv.AdjT_rebuildNodeMs (no hypothesis on the decoded graph) (the type column lives in the endpoint index since #3967; restored by endpoint_index EndpointGraph.restoreT); #3250 node half Ids.rebuildNodeMs (node_cap = max(node_cap, saved)): rebuild_never_shrinks, rebuild_keeps_entries (tensor rebuild_backward = GraphBLAS transpose; tensor dims not on Ten; Tensor::resize in versioned_matrix)
 /-- **#3967: `rebuild_derived_matrices` has no type half.** Every edge's type is recorded by
 `restore` with its endpoints (`EndpointGraph.restoreT_getType` in `endpoint_index`), and the
 rebuild leaves the type column and the endpoints as they were. -/

@@ -111,13 +111,18 @@ impl MvccGraph {
         Self::from_graph(Graph::new(n, e, cache_size, 0, name))
     }
 
-    /// Create an `MvccGraph` from an already-constructed `Graph`.
-    /// Used by the RDB load path.
+    /// Create an `MvccGraph` from an already-constructed `Graph`. No commit published it, so what a
+    /// commit does for the version it publishes happens here: the indexers get the graph, and the
+    /// builder starts the builds a load left to do.
     #[must_use]
     pub fn from_graph(graph: Graph) -> Arc<Self> {
-        Arc::new(Self {
+        let mvcc = Arc::new(Self {
             graph: ArcSwap::from_pointee(graph),
-        })
+        });
+        let version = mvcc.read();
+        version.set_indexer_graph(Arc::clone(&version));
+        online_build::enqueue_loaded(&mvcc);
+        mvcc
     }
 
     /// The published version. Takes no lock.
@@ -237,7 +242,7 @@ impl MvccGraph {
         let published = self.graph.load_full();
         Self::prepare(&published, &mut fork, true)?;
         // The indexes to build, asked of the version this one replaces before it is replaced.
-        let to_build = fork.indexes_to_build_since(&published);
+        let to_build = fork.indexes_to_build_since(Some(&published));
         let version = self.publish(&published, Arc::new(fork))?;
         // Each `Building` index this version brings in, new or created again, starts its build: a
         // job per generation, started only by the commit that brings it in, so a commit made during
@@ -250,15 +255,16 @@ impl MvccGraph {
 
     /// Commit an indexer batch. `prepared` is a build version of a published one
     /// ([`Graph::new_build_version`]) with `batch` already applied
-    /// ([`Graph::indexer_prepare`]), made with no lock held. How it goes in depends on what
+    /// ([`Graph::indexer_prepare_with`]), made with no lock held. How it goes in depends on what
     /// committed since ([`Graph::indexer_fit`]):
     /// - nothing: `prepared` is published as it is;
     /// - only other indexes' batches: `batch`'s index is put into a new build version of the
     ///   published one, which is published ([`Graph::with_batch_index`]);
     /// - writers, and no other batch on `batch`'s index: the index is caught up with what the
-    ///   writers changed, whichever way is cheaper. Either the changed entities are refreshed in
-    ///   `prepared`'s copy, or the batch, without them, is inserted into the published copy. The
-    ///   result goes into a new build version of the published one, which is published
+    ///   writers changed. For a column, whichever way is cheaper: either the changed entities are
+    ///   refreshed in `prepared`'s copy, or the batch, without them, is inserted into the published
+    ///   copy. For a vector index, `prepared`'s copy takes the writers' graphs. The result goes
+    ///   into a new build version of the published one, which is published
     ///   ([`Graph::caught_up_onto`]);
     /// - writers, and catching up would do more than `batch`'s limit allows
     ///   ([`PreparedBatch::limit_catch_up`]): nothing is published

@@ -31,7 +31,8 @@ use std::sync::Arc;
 use roaring::RoaringTreemap;
 
 use super::falkordb_index::FalkorDbIndex;
-use super::versioned::{BuildState, IndexEntry, VersionedIndex};
+use super::online_build::Workers;
+use super::versioned::{BatchError, BuildState, IndexEntry, VersionedIndex};
 use crate::graph::graph::{Graph, TypeId};
 use crate::graph::graphblas::tensor::GrB_INDEX_MAX;
 use customize::Metric;
@@ -407,26 +408,6 @@ impl VersionedIndex for CchIndex {
     }
 
     /// Never called: `IndexId` has no CCH variant until the background build, so no indexer
-    /// batch commits on one.
-    fn indexer_insert(
-        &mut self,
-        _def: &CchIndexDef,
-        _batch: &Arc<Cch>,
-        _written: &RoaringTreemap,
-        _from: (),
-        _next: Option<()>,
-        _published: &Graph,
-    ) {
-        unreachable!("CCH is not dispatched through IndexId until the background build")
-    }
-
-    /// Never called: `IndexId` has no CCH variant until the background build, so no indexer
-    /// batch commits on one.
-    fn batch_len(_batch: &Arc<Cch>) -> usize {
-        unreachable!("CCH is not dispatched through IndexId until the background build")
-    }
-
-    /// Never called: `IndexId` has no CCH variant until the background build, so no indexer
     /// batch is read for one.
     fn indexer_read(
         &self,
@@ -443,7 +424,8 @@ impl VersionedIndex for CchIndex {
     fn indexer_add(
         &mut self,
         _batch: &mut Arc<Cch>,
-    ) {
+        _workers: &Workers<'_>,
+    ) -> Result<(), BatchError> {
         unreachable!("CCH is not dispatched through IndexId until the background build")
     }
 

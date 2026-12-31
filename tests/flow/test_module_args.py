@@ -3,7 +3,7 @@ import subprocess
 import tempfile
 import time
 from common import *
-from infra.local import module_path, server_binary
+from infra.local import module_path, self_started, server_binary, server_env
 from infra.ports import reserve_port
 
 # Module-load arguments (`--loadmodule falkordb.so NAME VALUE ...`) are parsed
@@ -104,8 +104,9 @@ REGISTERED_MAXIMA = [
 def _serve_from_config(conf, port, log):
     """Start a server from the config file `conf` and return (process,
     connection), or raise with its log if it exits before answering."""
-    proc = subprocess.Popen([server_binary(), conf],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = self_started(subprocess.Popen([server_binary(), conf],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         env=server_env()))
     conn = redis.Redis(port=port, decode_responses=True)
     deadline = time.monotonic() + 30
     while True:
@@ -193,12 +194,13 @@ class testModuleArgs():
     def test05_index_build_thread_count(self):
         """INDEX_BUILD_THREAD_COUNT, a load-time setting of this engine's own,
         takes effect whatever the case of its name. GRAPH.CONFIG does not list
-        it (its list mirrors C's), so it is read through Redis's CONFIG."""
-        env, _ = Env(moduleArgs="index_build_thread_count 3")
-        conn = env.getConnection()
-        reply = conn.config_get("graph.INDEX_BUILD_THREAD_COUNT")
+        it (its list mirrors C's), so it is read through Redis's CONFIG. Its
+        default is 4."""
         text = lambda s: s if isinstance(s, str) else s.decode()
-        assert {text(k): text(v) for k, v in reply.items()} == {"graph.INDEX_BUILD_THREAD_COUNT": "3"}
+        for args, expected in (("index_build_thread_count 3", "3"), (None, "4")):
+            env, _ = Env(moduleArgs=args)
+            reply = env.getConnection().config_get("graph.INDEX_BUILD_THREAD_COUNT")
+            assert {text(k): text(v) for k, v in reply.items()} == {"graph.INDEX_BUILD_THREAD_COUNT": expected}
 
     def test06_rewritten_config_loads_again(self):
         """The largest value a module argument can give a config registered

@@ -20,8 +20,8 @@ published version.
 | `V.createEntry` | `FalkorDbIndex::insert_column` (`falkordb_index.rs`): `indexes_created += 1`, that is the generation |
 | `V.setBatchesPublished`, `V.batchPublishedSince` | `falkordb_index.rs` |
 | `V.applyBatch` | `FalkorDbIndex::apply_indexer_batch` (`versioned.rs`) |
-| `indexerFit`, `catchUpBy`, `catchUpWork`, `CatchUp` | `Graph::indexer_fit` (`versioned.rs`), `catch_up_by`, `CatchUp`: since #3568 the fit picks Refresh or Insert (`fit_catchUp_how`); since #2355 a catch-up past the batch's limit is discarded (`fit_after_writer_too_large`); the fit reads `SE.written` (the published copy's `since_last_indexer_step.len()`, `SE.since`) and `batchLen work` (`batch_len(&work)`) |
-| `V.caughtUp`, `V.insertedOnto` | `Graph::caught_up_onto`, `Graph::insert_index` |
+| `indexerFit`, `catchUpBy`, `catchUpWork`, `CatchUp` | `Graph::indexer_fit` (`versioned.rs`), `catch_up_by`, `CatchUp`: since #3568 the fit picks Refresh or Insert (`fit_catchUp_how`); since #2355 a catch-up past the batch's limit is discarded (`fit_after_writer_too_large`); the fit reads `SE.written` (the published copy's `since_last_indexer_step.len()`, `SE.since`) and `batchLen work` (`work.len()`) |
+| `V.caughtUp`, `V.insertedOnto` | `Graph::caught_up_onto`, `Graph::insert_batch_into_column` |
 | `V.withBatchIndex` | `Graph::with_batch_index` with `take_index` |
 | `commitIndexerBatch` | `MvccGraph::commit_indexer_batch` (`mvcc_graph.rs`) and `commit_version(_, false)`, up to the swap |
 | `commitIndexerBatchE`, `CommitError` | the same with its `compare_and_swap` (#3545, `mvcc_graph.rs`) and `Err(Invalid)` / `Err(Stale)` |
@@ -203,8 +203,8 @@ def withBatchIndex (ours pub : V R) : V R :=
   | some t, some _ => { pub.newBuildVersion with entry := some t }
   | _, _ => pub.newBuildVersion
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::insert_index` [PROVEN] Batch.V.insertedOnto: Rebase.insertedOnto_eq_caughtUpOnto, Batch.commit_catchUp_insert (published's copy with the batch inserted, the batch's state and commit count; same entry shape as the refresh catch-up); column: indexerInsert_mem; the path's invariant: Rebase.insert_inv (given Frame) (#3568)
-/-- `Graph::insert_index` (`versioned.rs`) on a `V`: `published`'s copy of the index (generation
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::insert_batch_into_column` [PROVEN] Batch.V.insertedOnto: Rebase.insertedOnto_eq_caughtUpOnto, Batch.commit_catchUp_insert (published's copy with the batch inserted, the batch's state and commit count; same entry shape as the refresh catch-up); column: indexerInsert_mem; the path's invariant: Rebase.insert_inv (given Frame) (#3568)
+/-- `Graph::insert_batch_into_column` (`versioned.rs`) on a `V`: `published`'s copy of the index (generation
 included) with the batch inserted (`g o p` is the column `indexer_insert` leaves), carrying the batch's state
 and commit count. An index that is no longer `Building` in `published` is left as it is. -/
 def insertedOnto (ours pub : V R) (g : SE → SE → IndexColumn) : V R :=
@@ -233,8 +233,7 @@ def caughtUp (how : CatchUp) (ours pub : V R) (f : CatchUp → SE → SE → Ind
   | .insert => insertedOnto ours pub (f .insert)
 end V
 
--- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::batch_len` [PROVEN] Memory.IndexColumn.batchLen: batchLen_spec (= EncodedTuples::len)
-/-- `VersionedIndex::batch_len` for `IndexColumn` (`falkordb_index.rs`) = `EncodedTuples::len`. -/
+/-- The tuples in a column's batch, as `Graph::indexer_fit` (`versioned.rs`) counts them: `EncodedTuples::len`. -/
 def IndexColumn.batchLen (b : EncodedTuples) : Nat := b.len
 
 /-- What a catch-up the way `how` does, as `indexer_fit` counts it (`versioned.rs`): a refresh reads
@@ -245,13 +244,14 @@ def catchUpWork (how : CatchUp) (written batchLen read : Nat) : Nat :=
   | .refresh => written
   | .insert => batchLen + min written read
 
--- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_fit` [PROVEN] Batch.indexerFit: fit_fresh (Same), fit_after_other_batch (Swap), fit_after_writer (CatchUp how since #3567; it was Discarded Writers), fit_after_writer_within / fit_after_writer_too_large (the catch-up limit, CatchUpTooLarge, #2355), fit_after_same_batch (AnotherBatch), fit_after_drop, fit_after_recreate (Gone), fit_same_version; #3568: the Refresh/Insert choice is in the fit: indexerFit returns CatchUp (catchUpBy since-count batch_len), the two read off the model: SE.written (the published copy's since_last_indexer_step.len(), 0 when Ready) and IndexColumn.batchLen work (batch_len(&work)); fit_catchUp_how, fit_after_writer; catchUpBy_refresh_iff, catchUpBy_saturating
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::batch_fit` [PROVEN] indexer_fit for one kind (#4321): Batch.indexerFit, the row below, with a column's `catch_up`; a vector index's always refreshes, and counts no work for the limit
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_fit` [PROVEN] Batch.indexerFit: fit_fresh (Same), fit_after_other_batch (Swap), fit_after_writer (CatchUp how since #3567; it was Discarded Writers), fit_after_writer_within / fit_after_writer_too_large (the catch-up limit, CatchUpTooLarge, #2355), fit_after_same_batch (AnotherBatch), fit_after_drop, fit_after_recreate (Gone), fit_same_version; #3568: the Refresh/Insert choice is in the fit: indexerFit returns CatchUp (catchUpBy since-count batchLen), the two read off the model: SE.written (the published copy's since_last_indexer_step.len(), 0 when Ready) and IndexColumn.batchLen work (work.len()); fit_catchUp_how, fit_after_writer; catchUpBy_refresh_iff, catchUpBy_saturating
 -- RUST graph/src/index/falkordb/versioned.rs `PreparedBatch::limit_catch_up` [PROVEN] stores the batch's catch-up limit: the `limit` argument of Batch.indexerFit (fit_after_writer_within, fit_after_writer_too_large)
 /-- `Graph::indexer_fit` (`versioned.rs`). `ours` is the batch's version, `pub` the published one, `work` the
 batch's tuples (`column.work`), `limit` its catch-up limit (`catch_up_limit`, `none` for a batch at the floor) and
 `read` what it read (`column.read`). The two numbers `catch_up_by` weighs when writers committed are read off them
 as Rust reads them: the published copy's `since_last_indexer_step.len()` (`SE.written`, `0` for a `Ready` index
-or no entry) and `batch_len(&work)`. A catch-up that would do more than `limit` is discarded. -/
+or no entry) and `work.len()`. A catch-up that would do more than `limit` is discarded. -/
 def indexerFit {R : Type} (work : EncodedTuples) (ours pub : V R) (limit : Option Nat := none) (read : Nat := 0) :
     IndexerCommit :=
   match ours.entry with

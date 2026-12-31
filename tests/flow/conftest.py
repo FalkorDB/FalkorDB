@@ -1,7 +1,8 @@
 """Pytest wiring for the flow suite.
 
-Two things happen here: reclaiming the servers a test class started, and
-making `from common import *` resolve.
+Three things happen here: reclaiming the servers a test class started,
+making `from common import *` resolve, and, when FLOW_COVERAGE_PER_TEST is
+set, keeping each test's coverage apart (tests/infra/per_test_coverage.py).
 """
 
 import os
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from infra.env import teardown_all  # noqa: E402  (needs the sys.path above)
+from infra.local import coverage_after_call, coverage_after_test, coverage_before_call  # noqa: E402
 
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 
@@ -40,3 +42,21 @@ def _reclaim_environments():
 
 def pytest_sessionstart(session):
     os.makedirs(LOG_DIR, exist_ok=True)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    """Around a test's body: what the servers ran during it is the test's own.
+    A skip or an xfail inside the body leaves the rest of it unrecorded."""
+    coverage_before_call(item.nodeid)
+    outcome = yield
+    excinfo = outcome.excinfo
+    cut_short = None
+    if excinfo is not None and issubclass(excinfo[0], (pytest.skip.Exception, pytest.xfail.Exception)):
+        cut_short = f"{excinfo[0].__name__} inside its body"
+    coverage_after_call(item.nodeid, cut_short)
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    """After a test's tear-down: what the servers ran since its body is its class's."""
+    coverage_after_test(nodeid)

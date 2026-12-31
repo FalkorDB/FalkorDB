@@ -60,7 +60,7 @@ theorem relationshipTensors_some {T Ty : Type} (get : Ty → Option T) (types : 
     exact ⟨t, ht, hg⟩
 
 -- RUST graph/src/runtime/ops/cond_traverse.rs `build_unrestricted_iter` [PROVEN] UnionGlue.buildUnrestricted: buildUnrestricted_spec (untyped = adjacency iterator, single type = its structural iterator, none when the type is absent; several types never reach it, debug_assert)
--- RUST graph/src/runtime/ops/cond_traverse.rs `build_transposed_iter` [PROVEN] UnionGlue.buildUnrestricted over the transposed sources (adjacency transpose / tensor matrix_t): buildUnrestricted_spec
+-- RUST graph/src/runtime/ops/cond_traverse.rs `build_transposed_iter` [PROVEN] UnionGlue.buildUnrestricted over the transposed sources (adjacency transpose / tensor matrix_t): buildUnrestricted_spec; #3591 reads the maintained adjacency_matrix_t, which is the adjacency's transpose (graph_queries AdjInv.adjT_mem, Built_adjT); every consumer seeks before reading, so opening at iter(0,0) is unobservable
 /-- `build_unrestricted_iter` / `build_transposed_iter`: untyped is the adjacency (transposed) iterator,
 a single type is that type's iterator (`None` when the type does not exist). The other types of a
 longer list are never read: `debug_assert!(types.len() <= 1)` (:307, :342), several types go

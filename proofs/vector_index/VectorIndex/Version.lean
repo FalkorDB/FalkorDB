@@ -61,6 +61,8 @@ structure Index where
 structure Version where
   /-- The label's entities. -/
   ids : List EntityId
+  /-- An id is a `u64`. -/
+  fits : ∀ x ∈ ids, x < 2 ^ 64
   prop : EntityId → Option Val
   index : Option Index
 
@@ -94,6 +96,7 @@ def heldFrom (decided : EntityId → Bool) : List Listed → List EntityId
 -- RUST graph/src/index/falkordb/vector/search_graph.rs `VectorSearchGraph::entry_count` [MODELLED] g.ids.length: `Listed.once` and `Listed.complete` say that each id with an entry counts once, a record its own graph's tombstone hides included; tested by held_ids_and_the_counts_follow_the_newest_entry and entries_count_each_id_once
 def Listed.hasEntry (g : Listed) : Bool := !g.ids.isEmpty
 
+-- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::searched_graphs` [CONDITIONAL] Index.searched: createDrop (graphCount_eq: as many as `graph_count` says; newest_filter: a graph with no entry decides no id); on entry_count and graphs_not_in_main, whose rows are MODELLED
 /-- The graphs a query searches, newest first. -/
 def Index.searched (i : Index) : List Listed := i.newer.filter Listed.hasEntry ++ [i.main]
 
@@ -102,7 +105,7 @@ def stack (v : Version) : Stack :=
   | none => []
   | some i => i.searched.map (·.graph.toGraph)
 
--- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::graph_count` [CONDITIONAL] Index.graphCount: createDrop (graphCount_eq), on entry_count, whose row is MODELLED
+/-- The test-only `graph_count`. -/
 def Index.graphCount (i : Index) : Nat := 1 + (i.newer.filter Listed.hasEntry).length
 
 /-- #4030's operations that later Tasks add. -/
@@ -230,14 +233,9 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/version.rs `VectorIndexVersion::entries_not_in_main` [NOT COVERED] the sum of entry_count, which no claim reads; tested by held_ids_and_the_counts_follow_the_newest_entry
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::memory_usage` [NOT COVERED] allocated bytes are outside the model; tested by memory_usage_is_what_every_graph_allocated
 -- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::entry` [NOT COVERED] a map lookup; tested by a_vector_index_created_again_is_a_new_index
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::entry_mut` [NOT COVERED] a map lookup, with no caller until #4321
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_record` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_rebase` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_catch_up` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_insert` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::batch_len` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_read` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
--- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::indexer_add` [NOT COVERED] unreachable!: no indexer batch and no writer reaches a vector index through it
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::entry_mut` [NOT COVERED] a map lookup; tested by a_writer_from_before_a_vector_build_ended_keeps_the_built_index
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_record` [NOT COVERED] does nothing: no write reaches a vector index before #4324; #4324 tests it
+-- RUST graph/src/index/falkordb/vector/version.rs `<VectorIndexVersion as VersionedIndex>::writer_rebase` [NOT COVERED] does nothing: no write reaches a vector index before #4324, so the published copy is right as it is; tested by a_writer_from_before_a_vector_build_ended_keeps_the_built_index
 -- RUST graph/src/graph/graph.rs `Graph::vector_index_options` [NOT COVERED] `Indexer::vector_options` of the entity's `Indexer`; tested by vector_ddl_takes_the_range_route
 
 end VectorIndex.Version

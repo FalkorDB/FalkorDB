@@ -280,8 +280,10 @@ jobs:
           # dependencies, so an entry from here would lack them.
           save-if: false
       - name: Build with coverage
+        # coverage-dump: GRAPH.DEBUG COVERAGE_DUMP, which coverage-flow calls
+        # around each test to keep what each test ran.
         run: |
-          RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
+          RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build --features coverage-dump
       - name: Upload coverage binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -315,8 +317,14 @@ jobs:
           CODE_COVERAGE: '1'
         run: |
           . /data/venv/bin/activate
+          # what each test ran, in a folder of its own (tests/infra/per_test_coverage.py),
+          # each batch merged into a sparse .profdata as it is filed; under the
+          # workspace, so the merge below still finds every profile
+          export FLOW_COVERAGE_PER_TEST="$GITHUB_WORKSPACE/target/per-test"
+          export LLVM_PROFDATA=llvm-profdata-23
           TEST="$TEST_FILE" FAIL_FAST=1 ./flow.sh
-          llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
+          llvm-profdata-23 merge --sparse `find . -name "*.profraw"` \
+            `find "$FLOW_COVERAGE_PER_TEST" -name "*.profdata" 2>/dev/null` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so > codecov.txt.all
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
       # This file's coverage, for auryn-record below: only the engine's own
@@ -338,6 +346,14 @@ jobs:
             keep { print }
             /^end_of_record/ { keep = 0 }
           ' codecov.txt > "auryn-lcov/$name.info"
+          # and each test's (tests/flow/per_test_lcov.py). If that fails, the
+          # file keeps only its whole-file LCOV, which Auryn records as one
+          # test, and the Codecov upload below still runs.
+          if ! python3 tests/flow/per_test_lcov.py "$GITHUB_WORKSPACE/target/per-test" \
+              target/debug/libfalkordb.so "auryn-lcov/$name"; then
+            echo "::warning title=$TEST_FILE::the per-test coverage export failed; Auryn records the file whole"
+            rm -rf "auryn-lcov/$name"
+          fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Upload the coverage for Auryn
         if: ${{ steps.auryn-lcov.outcome == 'success' }}

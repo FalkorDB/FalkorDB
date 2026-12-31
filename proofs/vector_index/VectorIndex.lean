@@ -15,3 +15,5 @@ import VectorIndex.Rounds
 import VectorIndex.Reachability
 import VectorIndex.Version
 import VectorIndex.Staging
+import VectorIndex.Build
+import VectorIndex.Query
