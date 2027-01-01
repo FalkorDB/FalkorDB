@@ -346,6 +346,90 @@ theorem replaceRow_links {b : Block} {f : Lists} (h : Represents b f) (slot othe
     (b.replaceRow slot links).links other = if other = slot then links else b.links other := by
   rw [links_spec (replaceRow_spec h slot hs links) other ho, links_spec h other ho, update]
 
+/-! ## A page's copy of a block's `present`
+
+A page keeps each block's `present` beside the block, and `LinkBlocks::contains` reads it there.
+Here one block's place in a page: the copied bits and the block, `none` for no block.
+-/
+
+/-- `Block::EMPTY`: no row. -/
+def Block.empty : Block := { present := fun _ => false, offsets := fun _ => 0, data := [] }
+
+/-- The bits agree with the lists the block holds, and a missing block holds none. -/
+structure PageHolds (present : Nat → Bool) (block : Option Block) (f : Lists) : Prop where
+  present : ∀ slot, slot < 32 → present slot = (f slot).isSome
+  block : match block with
+    | none => ∀ slot, slot < 32 → f slot = none
+    | some b => Represents b f
+
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `Page::empty` [PROVEN] empty_holds
+def pageEmpty : (Nat → Bool) × Option Block := (fun _ => false, none)
+
+theorem empty_holds : PageHolds pageEmpty.1 pageEmpty.2 (fun _ => none) :=
+  ⟨fun _ _ => rfl, fun _ _ => rfl⟩
+
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `Page::contains` [PROVEN] pageContains_spec
+def pageContains (present : Nat → Bool) (slot : Nat) : Bool := present slot
+
+/-- `Page::replace_row`: a remove that leaves no other bit drops the block; otherwise the block,
+    or an empty one, takes the edit and its bits are copied. -/
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `Page::replace_row` [PROVEN] pageReplaceRow_spec, for the block Block::replace_row's replaceRow_spec; Block::replace_row's refusal changes neither the block nor the bits (tested by a_page_says_which_ids_its_blocks_hold)
+def pageReplaceRow (present : Nat → Bool) (block : Option Block) (slot : Nat)
+    (links : Option (List Nat)) : (Nat → Bool) × Option Block :=
+  if links.isNone && (List.range 32).all (fun s => s == slot || !present s) then
+    (fun _ => false, none)
+  else
+    let b := (block.getD Block.empty).replaceRow slot links
+    (b.present, some b)
+
+theorem empty_represents {f : Lists} (h : ∀ slot, slot < 32 → f slot = none) :
+    Represents Block.empty f := by
+  have hnil : rowsIn f 0 32 = [] := by
+    have := countP_eq_rows (fun _ => false) f 0 32 (fun s _ h2 => by simp [h s (by omega)])
+    simp at this
+    exact List.eq_nil_of_length_eq_zero this.symm
+  refine ⟨fun s hs => by simp [Block.empty, h s hs], by simp [Block.empty, hnil], ?_⟩
+  intro i _
+  simp [Block.empty, hnil]
+
+/-- The page reads what its block holds: whether a slot has a record. -/
+theorem pageContains_spec {present : Nat → Bool} {block : Option Block} {f : Lists}
+    (h : PageHolds present block f) (slot : Nat) (hs : slot < 32) :
+    pageContains present slot = (f slot).isSome := h.present slot hs
+
+/-- After an edit, the bits still agree with the block, which holds the lists with one slot
+    changed. -/
+theorem pageReplaceRow_spec {present : Nat → Bool} {block : Option Block} {f : Lists}
+    (h : PageHolds present block f) (slot : Nat) (hs : slot < 32) (links : Option (List Nat)) :
+    PageHolds (pageReplaceRow present block slot links).1 (pageReplaceRow present block slot links).2
+      (update f slot links) := by
+  unfold pageReplaceRow
+  split
+  · next hc =>
+    simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, List.all_eq_true, List.mem_range,
+      Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at hc
+    obtain ⟨rfl, hall⟩ := hc
+    have hnone : ∀ s, s < 32 → update f slot none s = none := by
+      intro s hs'
+      by_cases e : s = slot
+      · simp [update, e]
+      · rcases hall s hs' with e' | hp
+        · exact absurd e' e
+        · have := h.present s hs'
+          rw [hp] at this
+          simp only [update, if_neg e]
+          cases hf : f s with
+          | none => rfl
+          | some _ => rw [hf] at this; simp at this
+    exact ⟨fun s hs' => by show false = _; rw [hnone s hs']; rfl, hnone⟩
+  · have hb : Represents (block.getD Block.empty) f := by
+      have hblock := h.block
+      cases block with
+      | none => exact empty_represents hblock
+      | some b => exact hblock
+    have hr := replaceRow_spec hb slot hs links
+    exact ⟨hr.present, hr⟩
+
 /-! ## Where an id is -/
 
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `locate` [PROVEN] locate_injective
@@ -367,7 +451,7 @@ Each row names the test that checks it.
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `Block::reserve` [NOT COVERED] allocated bytes are outside the model; tested by an_edit_of_a_clone_copies_only_its_own_block
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::new` [NOT COVERED] an empty root; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::root_index` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
--- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::block` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
+-- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::page` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled (one block's place in a page is, as PageHolds); tested by a_graph_reads_back_what_its_edits_wrote and a_page_says_which_ids_its_blocks_hold
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::contains` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::links` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote
 -- RUST graph/src/index/falkordb/vector/link_blocks.rs `LinkBlocks::set` [NOT COVERED] the pages above the blocks, and their sharing, are not modelled; tested by a_graph_reads_back_what_its_edits_wrote and an_edit_of_a_clone_changes_nothing_the_older_graph_reaches, its error by a_broken_block_is_refused
