@@ -511,3 +511,8 @@ class testProcedures(FlowTestsBase):
             assert not True
         except redis.ResponseError as e:
             assert str(e) == "Unable to drop index on :NoSuchLabel: no such index."
+
+    def test16_standalone_call_with_where_returns_rows(self):
+        # the yielded columns are the result columns, with or without a WHERE
+        q = "CALL db.labels() YIELD label WHERE label = 'fruit'"
+        assert self.graph.query(q).result_set == [["fruit"]]

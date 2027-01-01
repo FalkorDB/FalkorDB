@@ -440,9 +440,12 @@ impl ReturnNames for DynNode<'_, IR> {
                 }
                 child.get_return_names()
             }
-            IR::Skip(_) | IR::Limit(_) | IR::Distinct | IR::Union | IR::NestedPlans => {
-                self.child(0).get_return_names()
-            }
+            IR::Filter(_)
+            | IR::Skip(_)
+            | IR::Limit(_)
+            | IR::Distinct
+            | IR::Union
+            | IR::NestedPlans => self.child(0).get_return_names(),
             IR::Aggregate { names, .. } => names.clone(),
             _ => vec![],
         }
