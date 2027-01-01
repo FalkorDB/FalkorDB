@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "check": "soak-s10",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:ee616b8994245c171ac56a469cdd8a7d8586c067cdd123cd7a7b855ea257ab0d",
+    "commit": "d0e62e5d6bb7b85e259b6e96bdc0654c77e4dcca",
+    "label": "main@d0e62e5"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:3429167b0188e2b0d610d99f23d75de22f36fa0b394ac2ca8a075d3a4e783d30",
+    "commit": "0afbf037b17238254389f3e25073b253d8c51728",
+    "label": "6.4.2"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2027-01-01T00:46:37Z",
+  "finished": "2027-01-01T00:57:10Z",
+  "findings": [
+    {
+      "name": "s10 order_path",
+      "metric": "p50_ms",
+      "candidate": 0.548472,
+      "baseline": 2.570207,
+      "ratio": 0.213396,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s10_schema_under_load",
+    "raw/servers.json"
+  ]
+}

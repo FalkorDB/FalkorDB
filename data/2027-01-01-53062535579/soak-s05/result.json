@@ -1,0 +1,146 @@
+{
+  "schema": 1,
+  "check": "soak-s05",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; 13 p99 shift(s) reported, not gated (largest s05 memory_usage 0.07x)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:ee616b8994245c171ac56a469cdd8a7d8586c067cdd123cd7a7b855ea257ab0d",
+    "commit": "d0e62e5d6bb7b85e259b6e96bdc0654c77e4dcca",
+    "label": "main@d0e62e5"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:3429167b0188e2b0d610d99f23d75de22f36fa0b394ac2ca8a075d3a4e783d30",
+    "commit": "0afbf037b17238254389f3e25073b253d8c51728",
+    "label": "6.4.2"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2027-01-01T00:47:36Z",
+  "finished": "2027-01-01T01:00:01Z",
+  "findings": [
+    {
+      "name": "s05 graph_copy",
+      "metric": "p50_ms",
+      "candidate": 2.894471,
+      "baseline": 24.569012,
+      "ratio": 0.11781,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s05 memory_usage (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 2.327916,
+      "baseline": 31.782636,
+      "ratio": 0.073245,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s05 tenant_write_create (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 2.519811,
+      "baseline": 33.066655,
+      "ratio": 0.076204,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s05 tenant_read_2hop (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 2.894471,
+      "baseline": 35.792411,
+      "ratio": 0.080868,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s05 config_get (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 2.23752,
+      "baseline": 27.668697,
+      "ratio": 0.080868,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s05 tenant_read_1hop (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 3.071635,
+      "baseline": 35.792411,
+      "ratio": 0.085818,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s05 keyspace_info (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 3.071635,
+      "baseline": 33.066655,
+      "ratio": 0.092892,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s05 explain (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 2.95236,
+      "baseline": 30.548478,
+      "ratio": 0.096645,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s05 tenant_write_set (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 3.45916,
+      "baseline": 35.792411,
+      "ratio": 0.096645,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s05 profile (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 4.474793,
+      "baseline": 34.402548,
+      "ratio": 0.130072,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s05 graph_list (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 3.324837,
+      "baseline": 25.060392,
+      "ratio": 0.132673,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s05_multitenant_churn",
+    "raw/servers.json"
+  ]
+}
