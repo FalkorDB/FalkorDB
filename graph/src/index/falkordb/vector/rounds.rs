@@ -484,23 +484,27 @@ mod tests {
         let ids: Vec<u64> = vectors.iter().map(|v| v.0).collect();
         let options = options(Euclidean, 4, 2, 8);
         let (tasks, rounds) = (Arc::new(AtomicUsize::new(0)), Cell::new(0));
-        let (counted, pool) = (Arc::clone(&tasks), test_spawn(2));
+        let counted = Arc::clone(&tasks);
         let workers = Workers {
-            spawn: Arc::new(move |task| {
+            // Run at once, a runner leaves no task to this thread.
+            spawn: Arc::new(move |runner| {
                 counted.fetch_add(1, Ordering::Relaxed);
-                pool(task);
+                runner();
             }),
             is_wanted: &|| {
                 rounds.set(rounds.get() + 1);
                 true
             },
         };
-        // The rounds, and the tasks given to the pool: this thread has one of each round's.
+        // The rounds, and the tasks that runners do: this thread does a round's only task.
         let expected = |mut count: usize, batch: usize, largest: usize| {
             let (end, mut rounds, mut tasks) = (count + batch, 0, 0);
             while count < end {
                 let size = (count / 50).min(largest).max(1).min(end - count);
-                (rounds, tasks) = (rounds + 1, tasks + size.div_ceil(TASK_ITEMS) - 1);
+                rounds += 1;
+                if size > TASK_ITEMS {
+                    tasks += size.div_ceil(TASK_ITEMS);
+                }
                 count += size;
             }
             (rounds, tasks)
