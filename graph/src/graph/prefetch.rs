@@ -1,7 +1,7 @@
 //! Prefetch hints: start loading a cache line before the read that needs it,
 //! so that the misses of a batch of reads overlap instead of following one
 //! another. The attribute store's batch read of vectors uses these
-//! (`AttributeStore::prefetch_vectors`), and so does the vector search (#4314).
+//! (`AttributeStore::get_vector_attrs_prefetched_into`).
 //!
 //! A hint never faults, whatever the address, and changes nothing a program
 //! can observe but timing: callers may hint at addresses past an allocation's

@@ -164,9 +164,8 @@ impl WriteOptions {
         let mut kept = 0;
         for first in (0..ids.len()).step_by(VECTOR_READ_BATCH) {
             let batch = first..ids.len().min(first + VECTOR_READ_BATCH);
-            attributes.prefetch_vectors(&ids[batch.clone()], attribute, dimension);
             vectors.clear();
-            attributes.get_vector_attrs_by_idx_batch_into(
+            attributes.get_vector_attrs_prefetched_into(
                 &ids[batch.clone()],
                 attribute,
                 dimension,
@@ -328,6 +327,7 @@ mod tests {
     use super::super::search::{SearchOptions, search};
     use super::super::search_graph::Entry;
     use super::*;
+    use crate::graph::prefetch::recording::prefetched;
     use crate::graph::shared_vector::SharedVector;
     use crate::graph::shared_vector::counting_allocator;
     use crate::index::falkordb::online_build::{Spawn, TASK_ITEMS, test_spawn};
@@ -792,6 +792,24 @@ mod tests {
         let main = build_on(test_spawn(1), options(Euclidean, 0, 2, 8), &[0], &empty)?;
         assert_eq!(main.graph().record_count(), 0);
         Ok(())
+    }
+
+    /// Checking the vectors of more ids than one buffer holds asks for each vector's lines once.
+    #[test]
+    fn checked_vectors_are_prefetched_once() {
+        let vectors = subspace(&mut StdRng::seed_from_u64(8), 0, 300, 4, 0.0);
+        let attributes = store(&vectors);
+        let ids: Vec<u64> = (0..300).collect();
+        let mut kept = ids.clone();
+        let asked = prefetched(|| {
+            options(Euclidean, 4, 2, 8).retain_valid_vectors(&attributes, &mut kept);
+        });
+        assert_eq!(kept, ids);
+        let once = prefetched(|| {
+            attributes.get_vector_attrs_prefetched_into(&ids, ATTRIBUTE, 4, &mut Vec::new());
+        });
+        assert_ne!(once.len(), 0);
+        assert_eq!(asked, once);
     }
 
     /// An ip index links as a euclidean one: its search uses the metric links are chosen by.

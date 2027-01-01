@@ -14,7 +14,7 @@
 //! from its newest graph with an entry, and only if that entry is a record.
 //!
 //! **Distances.** Candidates are ordered by the kernels' distance ([`Kernel::many`]), from vectors
-//! read only through the attribute store's borrowing batch read, at the index's dimension. A
+//! read only through the attribute store's borrowing batch reads, at the index's dimension. A
 //! row's score is `vec_distance::distance`, recomputed: never the kernel's.
 
 use std::borrow::Borrow;
@@ -449,28 +449,19 @@ impl<'version> Scorer<'version> {
         id: u64,
         scoring: &mut Scoring<'version>,
     ) -> Option<&'version SharedVector> {
-        self.read(&[id], scoring);
-        scoring.vectors.first().copied().flatten()
-    }
-
-    /// The vectors of `ids`, in order, into `scoring`.
-    fn read(
-        self,
-        ids: &[u64],
-        scoring: &mut Scoring<'version>,
-    ) {
         scoring.vectors.clear();
         self.attributes.get_vector_attrs_by_idx_batch_into(
-            ids,
+            &[id],
             self.attribute,
             self.dimension,
             &mut scoring.vectors,
         );
+        scoring.vectors.first().copied().flatten()
     }
 
     /// Gives `take` each of `ids`, in order, with its distance from `from`, which is of the index's
     /// dimension and whose squared norm is `norm`. One with no vector of the index's dimension is
-    /// left out. The vectors are prefetched, then read.
+    /// left out.
     pub(super) fn score(
         self,
         (from, norm): (&[f32], f32),
@@ -478,9 +469,6 @@ impl<'version> Scorer<'version> {
         scoring: &mut Scoring<'version>,
         mut take: impl FnMut(Candidate<'version>),
     ) {
-        self.attributes
-            .prefetch_vectors(ids, self.attribute, self.dimension);
-        self.read(ids, scoring);
         let Scoring {
             vectors,
             scored,
@@ -488,6 +476,13 @@ impl<'version> Scorer<'version> {
             norms,
             distances,
         } = scoring;
+        vectors.clear();
+        self.attributes.get_vector_attrs_prefetched_into(
+            ids,
+            self.attribute,
+            self.dimension,
+            vectors,
+        );
         scored.clear();
         floats.clear();
         norms.clear();
@@ -595,6 +590,7 @@ pub mod tests {
 
     use super::super::error::TestResult;
     use super::*;
+    use crate::graph::prefetch::recording::prefetched;
     use crate::runtime::value::Value;
 
     const ATTRIBUTE: u16 = 3;
@@ -1243,6 +1239,33 @@ pub mod tests {
         vectors.remove(&3);
         vectors.insert(4, vec![4.0, 0.0, 0.0]);
         assert_eq!(line_rows(vec![main], &vectors)?, [2, 1, 0]);
+        Ok(())
+    }
+
+    /// Scoring a batch asks for each vector's lines once. Reading one vector asks for none.
+    #[test]
+    fn a_scored_batch_is_prefetched_once() -> TestResult {
+        let (main, vectors) = line_of(40)?;
+        let store = Version::new(vec![main], vectors).store;
+        let scorer = Scorer::new(&store, Metric::Euclidean, ATTRIBUTE, 2);
+        let (ids, mut scoring) = ((0..40).collect::<Vec<_>>(), Scoring::default());
+
+        let mut scored = Vec::new();
+        let asked = prefetched(|| {
+            let from = (&[0.0, 0.0][..], 0.0);
+            scorer.score(from, &ids, &mut scoring, |candidate| {
+                scored.push(candidate.id);
+            });
+        });
+        assert_eq!(scored, ids);
+        let once = prefetched(|| {
+            store.get_vector_attrs_prefetched_into(&ids, ATTRIBUTE, 2, &mut Vec::new());
+        });
+        assert_ne!(once.len(), 0);
+        assert_eq!(asked, once);
+
+        let asked = prefetched(|| assert!(scorer.vector(7, &mut scoring).is_some()));
+        assert_eq!(asked.len(), 0);
         Ok(())
     }
 }
