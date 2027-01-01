@@ -648,7 +648,6 @@ theorem search_complete (ef : Nat) (score rescore : Array Float → EntityId →
 -- RUST graph/src/index/falkordb/vector/search.rs `Searcher::new` [NOT COVERED] the query, its norm and the buffers; tested by any_ef_runtime_and_k_are_searched
 -- RUST graph/src/index/falkordb/vector/search.rs `Scorer::new` [NOT COVERED] the store, the kernel and what to read; tested by the_expanded_ids_hold_the_closest_found
 -- RUST graph/src/index/falkordb/vector/search.rs `Scorer::vector` [NOT COVERED] a read of the attribute store; tested by a_repair_links_each_side_to_its_3_closest_on_the_other
--- RUST graph/src/index/falkordb/vector/search.rs `Scorer::read` [NOT COVERED] a read of the attribute store; tested by the_expanded_ids_hold_the_closest_found
 -- RUST graph/src/index/falkordb/vector/search.rs `Scorer::score` [NOT COVERED] the kernels' f32 distances of the ids that have a vector, in order; what a search does with them is `Searcher::score_batch`'s row; tested by the_expanded_ids_hold_the_closest_found and a_record_without_a_vector_is_skipped
 -- RUST graph/src/index/falkordb/vector/search.rs `Buffers::take_candidates` [NOT COVERED] an empty list; tested by an_insert_allocates_only_for_what_is_kept and the_expanded_ids_hold_the_closest_found
 -- RUST graph/src/index/falkordb/vector/search.rs `Buffers::keep_candidates` [NOT COVERED] a field write; tested by an_insert_allocates_only_for_what_is_kept

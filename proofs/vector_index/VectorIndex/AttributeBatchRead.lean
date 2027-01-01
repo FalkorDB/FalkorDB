@@ -20,6 +20,7 @@ which lines it asks for is modelled here. A hint changes nothing a program obser
 | `look id` | `self.data.get(id)?.heap_value(attr_idx)` |
 | `readOne` | the read's match on one id: the vector if its length is `dimension` |
 | `batchRead` | `get_vector_attrs_by_idx_batch_into`, which appends to `out` |
+| `prefetchedRead` | `get_vector_attrs_prefetched_into`: the same answers (`prefetchedRead_eq_batchRead`) |
 | `linesFrom`, `prefetchLines` | `prefetch_lines`' loop, over addresses that do not wrap |
 -/
 
@@ -84,6 +85,69 @@ theorem readOne_valid (o : Options) (e : Option Held) (xs : Array Float)
     · cases h
   | some .other, h => simp [Option.map, Held.toVal, valid] at h
   | none, h => simp [Option.map, valid] at h
+
+/-! ## The prefetching read
+
+`get_vector_attrs_prefetched_into` reads the same values in batches of `PREFETCH_BATCH` (32) ids,
+stage by stage for hints, appends each id's vecf32 whatever its length, and checks the lengths
+last, over the answers it appended. Its hints are outside the model; its answers are
+`batchRead`'s. -/
+
+/-- The ids in batches of 32: `ids.chunks(PREFETCH_BATCH)`. -/
+def batches : List Nat → List (List Nat)
+  | [] => []
+  | x :: xs => (x :: xs).take 32 :: batches ((x :: xs).drop 32)
+termination_by l => l.length
+decreasing_by simp; omega
+
+theorem batches_flatten (ids : List Nat) : (batches ids).flatten = ids := by
+  induction ids using batches.induct with
+  | case1 => simp [batches]
+  | case2 x xs ih => rw [batches, List.flatten_cons, ih, List.take_append_drop]
+
+/-- What a batch appends for one id, before the length check: `Some(Value::VecF32(vector))`. -/
+def stagedOne : Option Held → Option (Array Float)
+  | some (.vecf32 xs) => some xs
+  | _ => none
+
+/-- The check run last over each appended answer: `answer.filter(|v| v.len() == dimension)`. -/
+def keepLength (dimension : Nat) (a : Option (Array Float)) : Option (Array Float) :=
+  a.filter fun xs => xs.size == dimension
+
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::get_vector_attrs_prefetched_into` [PROVEN] AttributeBatchRead.prefetchedRead over look = data.get(id)?.heap_value(attr_idx), read as prefetch_blocks_and_slots and the entries stage read it: prefetchedRead_eq_batchRead (the same answers as get_vector_attrs_by_idx_batch_into, so batchRead_length, batchRead_getElem, readOne_sound, readOne_valid hold for it); the hints and borrowing tested by a_prefetched_read_agrees_with_the_unprefetched_one and a_prefetched_read_asks_for_its_lines_in_stages
+/-- `get_vector_attrs_prefetched_into`: each batch's values appended to `out`, then the length check
+    over the answers past `first_answer`. -/
+def prefetchedRead (look : Nat → Option Held) (dimension : Nat) (ids : List Nat)
+    (out : List (Option (Array Float))) : List (Option (Array Float)) :=
+  let firstAnswer := out.length
+  let staged := (batches ids).foldl (fun acc batch => acc ++ batch.map fun id => stagedOne (look id)) out
+  staged.take firstAnswer ++ (staged.drop firstAnswer).map (keepLength dimension)
+
+theorem keepLength_stagedOne (dimension : Nat) (e : Option Held) :
+    keepLength dimension (stagedOne e) = readOne dimension e := by
+  match e with
+  | some (.vecf32 xs) =>
+    by_cases h : xs.size = dimension <;> simp [keepLength, stagedOne, readOne, Option.filter, h]
+  | some .other => rfl
+  | none => rfl
+
+theorem foldl_append_map (f : Nat → Option (Array Float)) (bs : List (List Nat))
+    (acc : List (Option (Array Float))) :
+    bs.foldl (fun acc batch => acc ++ batch.map f) acc = acc ++ bs.flatten.map f := by
+  induction bs generalizing acc with
+  | nil => simp
+  | cons b bs ih => simp [ih, List.append_assoc]
+
+/-- The prefetching read answers exactly as `get_vector_attrs_by_idx_batch_into` does. -/
+theorem prefetchedRead_eq_batchRead (look : Nat → Option Held) (dimension : Nat) (ids : List Nat)
+    (out : List (Option (Array Float))) :
+    prefetchedRead look dimension ids out = batchRead look dimension ids out := by
+  simp only [prefetchedRead, batchRead, foldl_append_map, batches_flatten, List.take_left',
+    List.drop_left', List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro id _
+  exact keepLength_stagedOne dimension (look id)
 
 /-! ## Which lines `prefetch_lines` asks for -/
 
@@ -159,7 +223,6 @@ A hint changes nothing a program observes but timing, so these have no result to
 tests check that they change nothing and ask for the lines the batch read reads. -/
 
 -- RUST graph/src/graph/prefetch.rs `prefetch_line` [NOT COVERED] one prefetch instruction (prfm, prefetcht0/1), a hint with no result; tested through prefetch_lines_asks_for_every_line_its_range_touches
--- RUST graph/src/graph/attribute_store.rs `AttributeStore::prefetch_vectors` [NOT COVERED] hints only, no result; tested by a_prefetch_changes_nothing_any_version_reads (every version reads the same, no count change, no allocation) and a_prefetch_asks_for_the_lines_a_read_reads
--- RUST graph/src/graph/attribute_store.rs `AttributeStore::prefetch_blocks_and_slots` [NOT COVERED] hints only; its result is each id's block and slot, read as DataBlock::get reads them; tested through prefetch_vectors by a_prefetch_asks_for_the_lines_a_read_reads
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::prefetch_blocks_and_slots` [NOT COVERED] hints only; its result is each id's block and slot, read as DataBlock::get reads them (prefetchedRead models the read over that); tested through get_vector_attrs_prefetched_into by a_prefetched_read_asks_for_its_lines_in_stages
 
 end VectorIndex.AttributeBatchRead
