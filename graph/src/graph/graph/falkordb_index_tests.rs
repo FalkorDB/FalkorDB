@@ -4797,7 +4797,7 @@ fn a_vector_index_builds_in_batches_the_same_on_any_number_of_threads() {
         let builder = builder_on(&host, Sizing::fixed(1_000));
         start_vector_builds(&builder, &host, threads);
         wait_for_jobs(&builder);
-        assert!(builder.helpers.load(Ordering::Relaxed) > 0);
+        assert!(builder.runners.load(Ordering::Relaxed) > 0);
         assert!(host.warnings.lock().is_empty());
         host.mvcc.read()
     });
@@ -7015,7 +7015,7 @@ mod vector_writes {
             });
             merging.store(false, Ordering::Release);
             wait_for_jobs(&builder);
-            assert!(builder.helpers.load(Ordering::Relaxed) > 0, "{what}");
+            assert!(builder.runners.load(Ordering::Relaxed) > 0, "{what}");
             assert_eq!(*host.warnings.lock(), [] as [String; 0], "{what}");
             let g = host.mvcc.read();
             assert_eq!(g.version, start.version, "a merge changes no data");

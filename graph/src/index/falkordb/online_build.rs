@@ -253,9 +253,9 @@ pub(crate) struct Builder {
     /// test that acts in the middle of one.
     #[cfg(test)]
     pub(crate) before_wanted: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// How many helpers vector indexes' batches and merges queued on the pool ([`fan_out`]).
+    /// How many runners vector indexes' batches and merges queued on the pool ([`fan_out`]).
     #[cfg(test)]
-    pub(crate) helpers: AtomicUsize,
+    pub(crate) runners: AtomicUsize,
 }
 
 impl Builder {
@@ -276,7 +276,7 @@ impl Builder {
             #[cfg(test)]
             before_wanted: Mutex::new(None),
             #[cfg(test)]
-            helpers: AtomicUsize::new(0),
+            runners: AtomicUsize::new(0),
         })
     }
 
@@ -388,7 +388,7 @@ impl Builder {
         Workers {
             spawn: Arc::new(move |task| {
                 #[cfg(test)]
-                builder.helpers.fetch_add(1, Ordering::Relaxed);
+                builder.runners.fetch_add(1, Ordering::Relaxed);
                 builder.spawn(task);
             }),
             is_wanted,
@@ -448,7 +448,8 @@ impl Workers<'_> {
 /// How many items one [`fan_out`] task takes.
 pub const TASK_ITEMS: usize = 16;
 
-/// What the threads of one [`fan_out`] share. A helper holds it only while it does its task.
+/// What the threads of one [`fan_out`] share. A runner, a job on the pool that does one task, holds
+/// it only while it does so.
 struct FanOut<S, R, W> {
     /// What the work reads. Fields drop in this order, so the state is let go of before `results`:
     /// once that channel closes, only the caller holds the state.
@@ -457,20 +458,55 @@ struct FanOut<S, R, W> {
     items: usize,
     /// The first task that nobody has taken.
     next: AtomicUsize,
+    /// Queues a runner on the pool.
+    spawn: Spawn,
     /// Where each task sends its number and what it returned.
     results: Sender<(usize, R)>,
 }
 
-impl<S, R, W: Fn(&S, Range<usize>) -> R> FanOut<S, R, W> {
-    /// Takes the next task and does it. `false` if none is left, or if the caller is gone.
-    fn do_next(&self) -> bool {
+impl<S, R, W> FanOut<S, R, W>
+where
+    S: Send + Sync + 'static,
+    R: Send + 'static,
+    W: Fn(&S, Range<usize>) -> R + Send + Sync + 'static,
+{
+    /// Takes the next task, if one is left.
+    fn take_task(&self) -> Option<usize> {
         let task = self.next.fetch_add(1, Ordering::Relaxed);
+        (task * TASK_ITEMS < self.items).then_some(task)
+    }
+
+    /// Does `task` and sends what it returned.
+    fn do_task(
+        &self,
+        task: usize,
+    ) {
         let start = task * TASK_ITEMS;
-        if start >= self.items {
-            return false;
-        }
         let result = (self.work)(&self.state, start..self.items.min(start + TASK_ITEMS));
-        self.results.send((task, result)).is_ok()
+        // Nobody receives it if the caller panicked.
+        _ = self.results.send((task, result));
+    }
+
+    /// Queues a runner on the pool, if a task is left. Once a pool thread gets to it, it takes a
+    /// task, queues the next runner, and then does its task. So one runner at most waits in the
+    /// queue, and the runners fill the free threads, however many there are.
+    ///
+    /// The runner takes its task before it queues the next one, so this ends on a pool that runs a
+    /// job at once too: each runner leaves one task fewer.
+    fn queue_runner(self: &Arc<Self>) {
+        if self.next.load(Ordering::Relaxed) * TASK_ITEMS >= self.items {
+            return;
+        }
+        let fan_out = Arc::downgrade(self);
+        (self.spawn)(Box::new(move || {
+            let Some(fan_out) = fan_out.upgrade() else {
+                return;
+            };
+            if let Some(task) = fan_out.take_task() {
+                fan_out.queue_runner();
+                fan_out.do_task(task);
+            }
+        }));
     }
 }
 
@@ -478,14 +514,15 @@ impl<S, R, W: Fn(&S, Range<usize>) -> R> FanOut<S, R, W> {
 /// reads, with what each task returned, in task order (the task over the first items first).
 ///
 /// The items are split into tasks of [`TASK_ITEMS`]. No task is given to a thread: whoever is free
-/// takes the next one. This thread takes tasks until none is left. It also queues helpers on the
-/// pool: a helper takes one task, if one is left when a pool thread gets to it.
+/// takes the next one. This thread takes tasks until none is left. The pool's threads help: a
+/// runner does one task, if one is left when a pool thread gets to it. Each queues the next one when
+/// it starts, so a job queued meanwhile, such as a fold, has one of its runners at most ahead of it.
 ///
-/// The helpers may never run: this thread may be the pool's only one, or the others may be busy. So
-/// this thread does every task they have not taken, and then waits only for the helpers at work.
-/// `None` if a helper panicked; a panic on this thread goes on to the caller.
+/// The runners may never run: this thread may be the pool's only one, or the others may be busy. So
+/// this thread does every task they have not taken, and then waits only for the runners at work.
+/// `None` if a runner panicked; a panic on this thread goes on to the caller.
 ///
-/// A helper still queued once this returns holds neither `state` nor `work`, and does nothing.
+/// A runner still queued once this returns holds neither `state` nor `work`, and does nothing.
 pub fn fan_out<S, R>(
     spawn: &Spawn,
     state: S,
@@ -504,21 +541,18 @@ where
         work,
         items,
         next: AtomicUsize::new(0),
+        spawn: Arc::clone(spawn),
         results: sender,
     });
-    // The helpers: one fewer than the tasks, as this thread does one at least.
-    for _ in 1..tasks {
-        let fan_out = Arc::downgrade(&fan_out);
-        spawn(Box::new(move || {
-            if let Some(fan_out) = fan_out.upgrade() {
-                fan_out.do_next();
-            }
-        }));
+    // This thread does a single task itself.
+    if tasks > 1 {
+        fan_out.queue_runner();
     }
-    // This thread works too, as the helpers may never run.
-    while fan_out.do_next() {}
+    while let Some(task) = fan_out.take_task() {
+        fan_out.do_task(task);
+    }
     drop(fan_out);
-    // Tasks end in any order. The channel closes once the last helper at work lets go.
+    // Tasks end in any order. The channel closes once the last runner at work lets go.
     let mut results: Vec<Option<R>> = (0..tasks).map(|_| None).collect();
     for (task, result) in receiver {
         results[task] = Some(result);
@@ -908,7 +942,8 @@ mod tests {
     /// Each item once, the results in task order, and the state back, held by nobody else. The
     /// fan-out runs on a thread of its own, or as a task of the pool, as a build's batch does.
     /// None waits for a task that has not started: one pool never runs any, one has every thread
-    /// busy until the fan-out is over, and one has a single thread, the fan-out's own.
+    /// busy until the fan-out is over, and one has a single thread, the fan-out's own. One runs a
+    /// job at once, on the thread that queues it.
     #[test]
     fn a_fan_out_ends_on_any_pool() {
         let (sender, receiver) = channel();
@@ -936,6 +971,9 @@ mod tests {
         let own_thread = test_spawn(1);
         start(&own_thread, &Workers::none().spawn);
         check("a pool that runs nothing");
+        let at_once: Spawn = Arc::new(|task| task());
+        start(&own_thread, &at_once);
+        check("a pool that runs a job at once");
 
         let busy = test_spawn(2);
         let until_over = Arc::new(Mutex::new(()));
@@ -969,6 +1007,78 @@ mod tests {
         };
         let starts = fan_out(&test_spawn(1), Barrier::new(2), 2 * TASK_ITEMS, work);
         assert_eq!(starts.map(|(_, starts)| starts), Some(vec![0, TASK_ITEMS]));
+    }
+
+    /// One runner at most waits in the pool's queue, and every pool thread helps: each task here
+    /// waits until all four threads have one.
+    #[test]
+    fn a_fan_out_queues_one_runner_at_a_time() {
+        let (waiting, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (most_seen, pool) = (Arc::clone(&most), test_spawn(3));
+        let spawn: Spawn = Arc::new(move |runner| {
+            most_seen.fetch_max(waiting.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            let waiting = Arc::clone(&waiting);
+            pool(Box::new(move || {
+                waiting.fetch_sub(1, Ordering::SeqCst);
+                runner();
+            }));
+        });
+        let (sender, receiver) = channel();
+        thread::spawn(move || {
+            let work = |all: &Barrier, range: Range<usize>| {
+                all.wait();
+                range.start
+            };
+            let done = fan_out(&spawn, Barrier::new(4), 32 * TASK_ITEMS, work);
+            sender.send(done.map(|(_, starts)| starts))
+        });
+        let starts = receiver.recv_timeout(Duration::from_secs(10));
+        let expected = (0..32).map(|task| task * TASK_ITEMS).collect();
+        assert_eq!(starts, Ok(Some(expected)));
+        assert_eq!(most.load(Ordering::SeqCst), 1, "runners waited at once");
+    }
+
+    /// A job queued during a fan-out starts before its last task is taken. Task 0 queues the job,
+    /// tasks 1 and 2 end once it is queued, and the others once it has started. One runner at most
+    /// is ahead of the job, so those others hold one of the pool's two threads at most, and the
+    /// other thread starts the job.
+    #[test]
+    fn a_job_queued_during_a_fan_out_starts_before_its_last_task() {
+        const TASKS: usize = 6;
+        #[derive(Default)]
+        struct Seen {
+            is_queued: AtomicBool,
+            taken: AtomicUsize,
+            taken_at_start: OnceLock<usize>,
+        }
+        let wait_until = |is_so: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !is_so() && start.elapsed() < Duration::from_secs(10) {
+                thread::yield_now();
+            }
+        };
+        let pool = test_spawn(2);
+        let queue = Arc::clone(&pool);
+        let work = move |seen: &Arc<Seen>, range: Range<usize>| {
+            seen.taken.fetch_add(1, Ordering::SeqCst);
+            match range.start / TASK_ITEMS {
+                0 => {
+                    let job = Arc::clone(seen);
+                    queue(Box::new(move || {
+                        _ = job.taken_at_start.set(job.taken.load(Ordering::SeqCst));
+                    }));
+                    seen.is_queued.store(true, Ordering::SeqCst);
+                }
+                1 | 2 => wait_until(&|| seen.is_queued.load(Ordering::SeqCst)),
+                _ => wait_until(&|| seen.taken_at_start.get().is_some()),
+            }
+        };
+        let done = fan_out(&pool, Arc::new(Seen::default()), TASKS * TASK_ITEMS, work);
+        let taken = done.and_then(|(seen, _)| seen.taken_at_start.get().copied());
+        assert!(
+            taken.is_some_and(|taken| taken < TASKS),
+            "{taken:?} of {TASKS} tasks were taken"
+        );
     }
 
     /// The state comes back every time, also when a worker lets go last. That needs [`FanOut`] to
