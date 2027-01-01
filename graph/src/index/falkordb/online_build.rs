@@ -516,7 +516,7 @@ where
 /// The items are split into tasks of [`TASK_ITEMS`]. No task is given to a thread: whoever is free
 /// takes the next one. This thread takes tasks until none is left. The pool's threads help: a
 /// runner does one task, if one is left when a pool thread gets to it. Each queues the next one when
-/// it starts, so a job queued meanwhile, such as a fold, has one runner at most ahead of it.
+/// it starts, so a job queued meanwhile, such as a fold, has one of its runners at most ahead of it.
 ///
 /// The runners may never run: this thread may be the pool's only one, or the others may be busy. So
 /// this thread does every task they have not taken, and then waits only for the runners at work.
@@ -548,7 +548,6 @@ where
     if tasks > 1 {
         fan_out.queue_runner();
     }
-    // This thread works too, as the runners may never run.
     while let Some(task) = fan_out.take_task() {
         fan_out.do_task(task);
     }
@@ -1014,15 +1013,13 @@ mod tests {
     /// waits until all four threads have one.
     #[test]
     fn a_fan_out_queues_one_runner_at_a_time() {
-        let (waiting, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let queue = Arc::new((waiting, most));
-        let (counted, pool) = (Arc::clone(&queue), test_spawn(3));
+        let (waiting, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (most_seen, pool) = (Arc::clone(&most), test_spawn(3));
         let spawn: Spawn = Arc::new(move |runner| {
-            let (waiting, most) = &*counted;
-            most.fetch_max(waiting.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            let counted = Arc::clone(&counted);
+            most_seen.fetch_max(waiting.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            let waiting = Arc::clone(&waiting);
             pool(Box::new(move || {
-                counted.0.fetch_sub(1, Ordering::SeqCst);
+                waiting.fetch_sub(1, Ordering::SeqCst);
                 runner();
             }));
         });
@@ -1038,12 +1035,13 @@ mod tests {
         let starts = receiver.recv_timeout(Duration::from_secs(10));
         let expected = (0..32).map(|task| task * TASK_ITEMS).collect();
         assert_eq!(starts, Ok(Some(expected)));
-        assert_eq!(queue.1.load(Ordering::SeqCst), 1, "runners waited at once");
+        assert_eq!(most.load(Ordering::SeqCst), 1, "runners waited at once");
     }
 
     /// A job queued during a fan-out starts before its last task is taken. Task 0 queues the job,
     /// tasks 1 and 2 end once it is queued, and the others once it has started. One runner at most
-    /// is ahead of the job, so one of the pool's two threads at most is held by the others.
+    /// is ahead of the job, so those others hold one of the pool's two threads at most, and the
+    /// other thread starts the job.
     #[test]
     fn a_job_queued_during_a_fan_out_starts_before_its_last_task() {
         const TASKS: usize = 6;

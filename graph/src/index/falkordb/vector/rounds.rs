@@ -486,7 +486,7 @@ mod tests {
         let (tasks, rounds) = (Arc::new(AtomicUsize::new(0)), Cell::new(0));
         let counted = Arc::clone(&tasks);
         let workers = Workers {
-            // Run at once, a runner leaves no task to this thread.
+            // Each runner runs at once, so runners do every task of a round that has more than one.
             spawn: Arc::new(move |runner| {
                 counted.fetch_add(1, Ordering::Relaxed);
                 runner();
@@ -496,7 +496,7 @@ mod tests {
                 true
             },
         };
-        // The rounds, and the tasks that runners do: this thread does a round's only task.
+        // The rounds, and the runners: one per task of a round that has more than one.
         let expected = |mut count: usize, batch: usize, largest: usize| {
             let (end, mut rounds, mut tasks) = (count + batch, 0, 0);
             while count < end {
@@ -689,7 +689,7 @@ mod tests {
         Ok(())
     }
 
-    /// A task's ids share its buffers: 1,000 ids make 5,206 allocations, for their links, their
+    /// A task's ids share its buffers: 1,000 ids make 5,176 allocations, for their links, their
     /// tasks and what main' keeps. The bound leaves no room for one more an id.
     #[test]
     fn a_rounds_ids_share_their_tasks_buffers() -> TestResult {
