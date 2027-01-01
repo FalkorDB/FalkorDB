@@ -571,9 +571,9 @@ mod tests {
         let root = live_bytes(&count);
         new.set_links(5_000, &[1; 33])?;
         let copied = live_bytes(&count) - root;
-        // A page is 64 pointers. A block's 32 rows of 32 links are 4 KiB, plus its offsets, and
-        // the block grows by an eighth to take the new link.
-        assert!((5_120..5_376).contains(&copied), "copied {copied} bytes");
+        // A page is 64 pointers and 64 words of 4 bytes. A block's 32 rows of 32 links are 4 KiB,
+        // plus its offsets, and the block grows by an eighth to take the new link.
+        assert!((5_376..5_632).contains(&copied), "copied {copied} bytes");
         Ok(())
     }
 
@@ -610,8 +610,8 @@ mod tests {
     fn a_graph_holds_links_and_no_vector_payload() -> TestResult {
         const RECORDS: u64 = 100_000;
         // The overhead per vector: with every id taken, the offsets and the vector's share of a
-        // block and a page; at 1 id in 100, a whole block and 100/32 of its pointers.
-        for (stride, most_overhead) in [(1, 5.0), (100, 80.0)] {
+        // block and a page; at 1 id in 100, a whole block and 100/32 of its pointers and words.
+        for (stride, most_overhead) in [(1, 5.0), (100, 92.0)] {
             let count = counting_allocator::start();
             let mut graph = VectorSearchGraph::new(16);
             for index in 0..RECORDS {

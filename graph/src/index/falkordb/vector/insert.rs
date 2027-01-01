@@ -66,13 +66,134 @@ impl VectorSearchGraph {
     }
 }
 
+/// Whether the ids from one to `distance` past it are few enough for an array of counts: at most 4
+/// for each of `records`, and for 65,536 more, as a small graph's may lie further apart.
+const fn are_dense(
+    distance: u64,
+    records: u64,
+) -> bool {
+    distance < records.saturating_add(65_536).saturating_mul(4)
+}
+
+/// How many live records link to each id, where the ids lie close together: an array.
+#[derive(Clone, Default)]
+struct DenseCounts {
+    /// The id of `counts[0]`.
+    first: u64,
+    counts: Vec<u32>,
+}
+
+impl DenseCounts {
+    /// `id`'s place in `counts`: past the end if it has none, on either side.
+    const fn index(
+        &self,
+        id: u64,
+    ) -> usize {
+        id.wrapping_sub(self.first) as usize
+    }
+
+    /// Grows to have a place for `id`, if the ids are dense still. Whether it has one now.
+    fn reach(
+        &mut self,
+        id: u64,
+        records: u64,
+    ) -> bool {
+        let len = self.counts.len();
+        if len == 0 {
+            self.first = id;
+        }
+        let first = self.first.min(id);
+        let last = id.max(self.first + len.saturating_sub(1) as u64);
+        if !are_dense(last - first, records) {
+            return false;
+        }
+        let wanted = (last - first) as usize + 1;
+        if wanted > self.counts.capacity() {
+            // An eighth to spare: `Vec`'s own growth doubles.
+            self.counts.reserve_exact((wanted - len).max(len / 8));
+        }
+        self.counts.resize(wanted, 0);
+        if first < self.first {
+            // The new places go in front.
+            self.counts.rotate_right(wanted - len);
+            self.first = first;
+        }
+        true
+    }
+}
+
+/// How many live records link to each id.
+#[derive(Clone)]
+enum LinkCounts {
+    Dense(DenseCounts),
+    /// Ids too far apart for an array. Counts that came here stay.
+    Sparse(FxHashMap<u64, u32>),
+}
+
+impl LinkCounts {
+    /// An empty map with room for `records` ids.
+    fn map_for(records: u64) -> FxHashMap<u64, u32> {
+        FxHashMap::with_capacity_and_hasher(records as usize, FxBuildHasher)
+    }
+
+    fn get(
+        &self,
+        id: u64,
+    ) -> u32 {
+        let count = match self {
+            Self::Dense(dense) => dense.counts.get(dense.index(id)),
+            Self::Sparse(counts) => counts.get(&id),
+        };
+        count.copied().unwrap_or_default()
+    }
+
+    /// One more record links to `id`, in a graph of `records`.
+    fn increment(
+        &mut self,
+        id: u64,
+        records: u64,
+    ) {
+        if let Self::Dense(dense) = self
+            && dense.index(id) >= dense.counts.len()
+            && !dense.reach(id, records)
+        {
+            let mut counts = Self::map_for(records);
+            let places = mem::take(&mut dense.counts).into_iter().enumerate();
+            let linked = places.filter(|&(_, count)| count > 0);
+            counts.extend(linked.map(|(at, count)| (dense.first + at as u64, count)));
+            *self = Self::Sparse(counts);
+        }
+        match self {
+            Self::Dense(dense) => {
+                let at = dense.index(id);
+                dense.counts[at] += 1;
+            }
+            Self::Sparse(counts) => *counts.entry(id).or_default() += 1,
+        }
+    }
+
+    /// The count of `id`, if it has a place here.
+    fn get_mut(
+        &mut self,
+        id: u64,
+    ) -> Option<&mut u32> {
+        match self {
+            Self::Dense(dense) => {
+                let at = dense.index(id);
+                dense.counts.get_mut(at)
+            }
+            Self::Sparse(counts) => counts.get_mut(&id),
+        }
+    }
+}
+
 /// The live records that link to each id.
 #[derive(Clone)]
 enum InLinks {
     /// Which ones, in no order that matters.
     Lists(FxHashMap<u64, Vec<u64>>),
-    /// How many, and which ones for the ids of the second map alone.
-    Counts(FxHashMap<u64, u32>, FxHashMap<u64, Vec<u64>>),
+    /// How many, and for the ids that have a list, which ones.
+    Counts(LinkCounts, FxHashMap<u64, Vec<u64>>),
 }
 
 impl InLinks {
@@ -82,21 +203,22 @@ impl InLinks {
     ) -> usize {
         match self {
             Self::Lists(lists) => lists.get(&id).map_or(0, Vec::len),
-            Self::Counts(counts, _) => counts.get(&id).map_or(0, |&count| count as usize),
+            Self::Counts(counts, _) => counts.get(id) as usize,
         }
     }
 
-    /// The live `id` links to each of `links` from now on.
+    /// The live `id` links to each of `links` from now on, in a graph of `records`.
     fn add(
         &mut self,
         id: u64,
         links: &[u64],
+        records: u64,
     ) {
         for &link in links {
             let list = match self {
                 Self::Lists(lists) => Some(lists.entry(link).or_default()),
                 Self::Counts(counts, lists) => {
-                    *counts.entry(link).or_default() += 1;
+                    counts.increment(link, records);
                     lists.get_mut(&link)
                 }
             };
@@ -117,7 +239,7 @@ impl InLinks {
             let list = match self {
                 Self::Lists(lists) => Some(lists.get_mut(&link).ok_or(not_linked)?),
                 Self::Counts(counts, lists) => {
-                    let count = counts.get_mut(&link).filter(|count| **count > 0);
+                    let count = counts.get_mut(link).filter(|count| **count > 0);
                     *count.ok_or(not_linked)? -= 1;
                     lists.get_mut(&link)
                 }
@@ -168,8 +290,12 @@ impl GraphWriter {
         options: WriteOptions,
         newer: &[Arc<VectorSearchGraph>],
     ) -> Result<Self, WriteError> {
-        let none = RoaringTreemap::new();
-        Self::rewriting(graph, options, newer, &none, &none)
+        let counts = LinkCounts::Dense(DenseCounts {
+            first: 0,
+            counts: Vec::with_capacity(graph.record_count() as usize),
+        });
+        let in_links = InLinks::Counts(counts, FxHashMap::default());
+        Self::with(graph, options, newer, in_links)
     }
 
     /// Goes on writing a large graph that first takes `tombstones`, and then replaces the records of
@@ -190,8 +316,7 @@ impl GraphWriter {
         iter_ids(rewritten).for_each(|id| {
             lists.insert(id, Vec::new());
         });
-        let records = usize::try_from(graph.record_count()).unwrap_or_default();
-        let counts = FxHashMap::with_capacity_and_hasher(records, FxBuildHasher);
+        let counts = LinkCounts::Sparse(LinkCounts::map_for(graph.record_count()));
         Self::with(graph, options, newer, InLinks::Counts(counts, lists))
     }
 
@@ -220,7 +345,7 @@ impl GraphWriter {
         for id in graph.live_ids(newer) {
             links.clear();
             links.extend(graph.links(id).into_iter().flat_map(Links::iter));
-            in_links.add(id, &links);
+            in_links.add(id, &links, graph.record_count());
         }
         // A newer graph may decide the entry point. No list takes it, as a newer id is never
         // added: the new one links instead to what the old one led to, through one more dead
@@ -352,7 +477,7 @@ impl GraphWriter {
     ) -> Result<(), WriteError> {
         for (id, links) in round {
             self.graph.insert_record(*id, links)?;
-            self.in_links.add(*id, links);
+            self.in_links.add(*id, links, self.graph.record_count());
         }
         if !self.graph.entry_point().is_some_and(|e| self.is_live(e))
             && let Some(&(id, _)) = round.first()
@@ -485,7 +610,7 @@ impl GraphWriter {
         gone.retain(|link| !links.contains(link));
         self.in_links.remove(id, &gone)?;
         self.graph.set_links(id, links)?;
-        self.in_links.add(id, &new);
+        self.in_links.add(id, &new, self.graph.record_count());
         Ok(())
     }
 
@@ -599,7 +724,7 @@ impl GraphWriter {
         if room {
             links.push(id);
             self.graph.set_links(host, &links)?;
-            self.in_links.add(host, &[id]);
+            self.in_links.add(host, &[id], self.graph.record_count());
         }
         Ok(room)
     }
@@ -1012,6 +1137,89 @@ mod tests {
             })
     }
 
+    impl GraphWriter {
+        const fn has_dense_counts(&self) -> bool {
+            matches!(self.in_links, InLinks::Counts(LinkCounts::Dense(_), _))
+        }
+
+        /// Each record's count is the number of live records whose list has it.
+        fn check_counts(&self) {
+            let mut expected: BTreeMap<u64, usize> = BTreeMap::new();
+            for link in self.live_ids().flat_map(|id| self.links(id)) {
+                *expected.entry(link).or_default() += 1;
+            }
+            for id in self.graph.record_ids() {
+                let expected = expected.get(&id).copied().unwrap_or_default();
+                assert_eq!(self.in_links.count(id), expected, "{id}");
+            }
+        }
+    }
+
+    /// The fingerprints of [`the_lists_are_the_same_in_every_version`]: a row for each M and metric,
+    /// layout by layout.
+    const LISTS: [[u64; 3]; 12] = [
+        [
+            0xBFA3_D3A0_7104_1880,
+            0xAF5A_37A3_73E5_EFB6,
+            0xF923_5467_E4C5_CBA6,
+        ],
+        [
+            0x09DB_EF98_9887_5A4A,
+            0xEB68_8418_5245_8142,
+            0xCD62_A731_F78E_D259,
+        ],
+        [
+            0x8379_A515_38FF_81CA,
+            0x7ED4_DBFF_DBE2_3973,
+            0x5C57_B1F7_867A_B6C0,
+        ],
+        [
+            0x4DEF_4C4A_8ECB_CA6D,
+            0x9DEF_9DA3_DD48_EA65,
+            0xDD8F_A694_64CF_AF44,
+        ],
+        [
+            0x3FF0_EF06_12E0_9610,
+            0x2587_C1EE_F97D_FAC7,
+            0x56B4_F753_E10B_F344,
+        ],
+        [
+            0xA83E_D32E_47B3_1BBE,
+            0xF923_E842_F23E_96B6,
+            0x6B14_E389_7992_054C,
+        ],
+        [
+            0x216C_A6A4_9D65_F7E4,
+            0xF8B5_8190_3C53_16A5,
+            0x1563_4083_B8B8_B0FE,
+        ],
+        [
+            0x12DA_CFAB_E6E3_4DFC,
+            0x614F_CE07_89A9_BA8F,
+            0x385E_BF9F_7465_BFCD,
+        ],
+        [
+            0x3D85_CDB5_02D6_7AB0,
+            0xC796_B7CD_A00F_6B07,
+            0xEBE5_CA5C_024D_0FF6,
+        ],
+        [
+            0xF770_9702_D532_BBE0,
+            0xF7A9_2FB5_EB1D_BE02,
+            0xFD16_7681_0F94_7541,
+        ],
+        [
+            0xFD3C_CBED_CFFC_297D,
+            0xC2AD_412A_F922_DADC,
+            0x5470_2B82_7A0E_9A8C,
+        ],
+        [
+            0x91E9_2B62_2302_52BC,
+            0x4729_F12F_5D25_898D,
+            0x9F3D_67C0_F058_A4C0,
+        ],
+    ];
+
     /// Constraint 18 across versions of this code: the same writes give these lists, in this order,
     /// and this entry point. Only a change of the rules that choose links moves the numbers.
     ///
@@ -1021,11 +1229,26 @@ mod tests {
     /// 300 ids take 1,200 writes, 1 in 5 a delete. A writer opens over that graph with tombstones
     /// and a newer graph, and rewrites 60 ids. Then it merges into a main built from ids 200 to
     /// 1,200: the delete step, the rounds and the walk, on 1, 2 and 4 threads, this one included.
+    ///
+    /// The ids are as above, or 1,000 times as far apart, or those only the small graph has are past
+    /// 2³². So the merge counts main's in-links in an array, in a map, or in an array that turns into
+    /// a map on the way.
     #[test]
     fn the_lists_are_the_same_in_every_version() -> TestResult {
-        let fingerprints = [(1, Euclidean), (2, Cosine), (8, Ip), (16, Euclidean)]
+        // Whether the merge's counts are an array when it opens main, and at its end.
+        let layouts: [(fn(u64) -> u64, [bool; 2]); 3] = [
+            (|id| id, [true, true]),
+            (|id| id * 1_000, [false, false]),
+            (
+                |id| if id < 200 { (1 << 32) + id } else { id },
+                [true, false],
+            ),
+        ];
+        let cases = [(1, Euclidean), (2, Cosine), (8, Ip), (16, Euclidean)];
+        let fingerprints = layouts
             .into_iter()
-            .map(|(m, metric)| -> TestResult<_> {
+            .flat_map(|layout| cases.map(|(m, metric)| (layout, m, metric)))
+            .map(|((layout, dense), m, metric)| -> TestResult<_> {
                 let mut state = m as u64;
                 // splitmix64, as `rand`'s generators may change with its version.
                 let mut random = |below: u64| {
@@ -1040,7 +1263,7 @@ mod tests {
                 let options = options(metric, 8, m);
                 let mut written = Written::new(options)?;
                 for _ in 0..1_200 {
-                    let id = random(300);
+                    let id = layout(random(300));
                     if random(5) == 0 {
                         written.delete(id)?;
                     } else {
@@ -1049,12 +1272,12 @@ mod tests {
                 }
                 let first = fingerprint(written.writer.graph());
 
-                let decided: RoaringTreemap = (0..300).step_by(10).collect();
+                let decided: RoaringTreemap = (0..300).step_by(10).map(layout).collect();
                 let mut newer = VectorSearchGraph::new(m as u64);
                 newer.insert_tombstones(&decided);
                 let newer = [Arc::new(newer)];
-                let tombstones = (5..300).step_by(10).collect();
-                let rewritten: RoaringTreemap = (1..300).step_by(5).collect();
+                let tombstones = (5..300).step_by(10).map(layout).collect();
+                let rewritten: RoaringTreemap = (1..300).step_by(5).map(layout).collect();
                 written.writer = GraphWriter::rewriting(
                     written.writer.into_graph(),
                     options,
@@ -1066,21 +1289,25 @@ mod tests {
                     written.insert(id, vector(&mut random))?;
                 }
 
-                (300..1_200).for_each(|id| written.set_vector(id, vector(&mut random)));
+                (300..1_200).for_each(|id| written.set_vector(layout(id), vector(&mut random)));
                 let (pending, attributes) = (written.writer.into_graph(), &written.attributes);
                 let deleted = pending.record_set() | pending.tombstones();
                 let merge = |pool| -> TestResult<_> {
                     let workers = Workers::on(pool);
                     let empty = VectorSearchGraph::new(m as u64);
                     let main = GraphWriter::over_main(empty, options, &[])?;
-                    let main = main.insert_new((200..1_200).collect(), attributes, &workers)?;
+                    let ids = (200..1_200).map(layout).collect();
+                    let main = main.insert_new(ids, attributes, &workers)?;
                     let main = Arc::new(main.into_graph());
                     let (step, linkers) =
                         DeleteStep::new(&main, options, deleted.clone(), decided.clone())?;
                     let next = step.run(linkers, &workers, main, attributes.clone(), 100)?;
                     let main = GraphWriter::over_main(next, options, &newer)?;
+                    let opened = main.has_dense_counts();
                     let mut main = main.insert_pending(pending.clone(), attributes, &workers)?;
                     main.connect(attributes, true)?;
+                    assert_eq!([opened, main.has_dense_counts()], dense);
+                    main.check_counts();
                     Ok(fingerprint(main.graph()))
                 };
                 let merged = [
@@ -1092,29 +1319,7 @@ mod tests {
                 Ok([first, fingerprint(&pending), merged[0]])
             })
             .collect::<TestResult<Vec<_>>>()?;
-        let expected = [
-            [
-                0xBFA3_D3A0_7104_1880,
-                0xAF5A_37A3_73E5_EFB6,
-                0xF923_5467_E4C5_CBA6,
-            ],
-            [
-                0x09DB_EF98_9887_5A4A,
-                0xEB68_8418_5245_8142,
-                0xCD62_A731_F78E_D259,
-            ],
-            [
-                0x8379_A515_38FF_81CA,
-                0x7ED4_DBFF_DBE2_3973,
-                0x5C57_B1F7_867A_B6C0,
-            ],
-            [
-                0x4DEF_4C4A_8ECB_CA6D,
-                0x9DEF_9DA3_DD48_EA65,
-                0xDD8F_A694_64CF_AF44,
-            ],
-        ];
-        assert_eq!(fingerprints, expected, "{fingerprints:#018X?}");
+        assert_eq!(fingerprints, LISTS, "{fingerprints:#018X?}");
         Ok(())
     }
 
@@ -1645,6 +1850,143 @@ mod tests {
         Ok(())
     }
 
+    /// The counts are the same as a plain map's after random links and unlinks, in ids that start in
+    /// the middle and grow both ways: 3,000 ids, which stay an array, and 400,000, which turn into a
+    /// map on the way.
+    #[test]
+    fn link_counts_are_a_plain_maps() {
+        // Where the array is, if there is one.
+        let place = |in_links: &InLinks| match in_links {
+            InLinks::Counts(LinkCounts::Dense(dense), _) => Some((dense.first, dense.counts.len())),
+            _ => None,
+        };
+        for (ids, dense) in [(3_000, true), (400_000, false)] {
+            let mut rng = StdRng::seed_from_u64(ids);
+            let middle = (1 << 32) + ids / 2;
+            let counts = LinkCounts::Dense(DenseCounts::default());
+            let mut in_links = InLinks::Counts(counts, FxHashMap::default());
+            let mut expected: BTreeMap<u64, usize> = BTreeMap::new();
+            let (mut low, mut high, mut turned) = (0, 0, 0);
+            for step in 1..=10_000 {
+                // Further and further from the middle.
+                let reach = (ids * step / 10_000).max(2);
+                let id = middle - reach / 2 + rng.random_range(0..reach);
+                let count = expected.entry(id).or_default();
+                if rng.random_range(0..3) == 0 {
+                    assert_eq!(in_links.remove(0, &[id]).is_ok(), *count > 0);
+                    *count = count.saturating_sub(1);
+                    continue;
+                }
+                let before = place(&in_links);
+                in_links.add(0, &[id], 10);
+                *count += 1;
+                match (before, place(&in_links)) {
+                    (Some((old_first, old_len)), Some((first, len))) if old_len > 0 => {
+                        low += usize::from(first < old_first);
+                        high += usize::from(first == old_first && len > old_len);
+                    }
+                    (Some(_), None) => turned += 1,
+                    _ => {}
+                }
+            }
+            assert!(low > 5 && high > 5, "grew {low} times down, {high} up");
+            assert_eq!(turned, u32::from(!dense));
+            for id in middle - ids..middle + ids {
+                let expected = expected.get(&id).copied().unwrap_or_default();
+                assert_eq!(in_links.count(id), expected, "{id}");
+            }
+            assert_eq!([0, u64::MAX].map(|id| in_links.count(id)), [0, 0]);
+        }
+    }
+
+    /// An array holds at most 4 ids for each record and for 65,536 more, from one end to the other. Past
+    /// that, either way, the counts turn into a map.
+    #[test]
+    fn link_counts_are_an_array_while_the_ids_are_dense() {
+        let is_dense = |counts: &LinkCounts| matches!(counts, LinkCounts::Dense(_));
+        let most = 4 * (10 + 65_536);
+        let last = u64::MAX;
+        for [from, to, past] in [
+            [5, 4 + most, 5 + most],
+            [last, last - most + 1, last - most],
+        ] {
+            let mut counts = LinkCounts::Dense(DenseCounts::default());
+            counts.increment(from, 10);
+            counts.increment(to, 10);
+            assert!(is_dense(&counts));
+            counts.increment(past, 10);
+            counts.increment(from, 10);
+            assert!(!is_dense(&counts));
+            assert_eq!([from, to, past].map(|id| counts.get(id)), [2, 1, 1]);
+        }
+    }
+
+    /// The counts of two ids 2³² apart are a map's, not an array from one to the other. A dense
+    /// array's are 4 bytes an id, and an eighth to spare once it grows, up or down.
+    #[test]
+    fn link_counts_take_the_bytes_of_their_ids() {
+        let bytes = counting_allocator::start();
+        let mut counts = LinkCounts::Dense(DenseCounts::default());
+        counts.increment(0, 2);
+        counts.increment(1 << 32, 2);
+        assert!(bytes.live_bytes() < 200, "{}", bytes.live_bytes());
+        drop(counts);
+        for outside in [0, 10_001] {
+            let counts = Vec::with_capacity(10_000);
+            let mut counts = LinkCounts::Dense(DenseCounts { first: 0, counts });
+            (1..=10_000).for_each(|id| counts.increment(id, 10_000));
+            assert_eq!(bytes.live_bytes(), 40_000);
+            counts.increment(outside, 10_001);
+            assert_eq!(bytes.live_bytes(), 45_000);
+        }
+    }
+
+    /// The first links of an empty main go to high ids, and then one goes to a low one, as when a
+    /// deleted node's id is taken again: the array grows down to it.
+    #[test]
+    fn an_empty_mains_array_grows_down() -> TestResult {
+        let attributes = AttributeStore::new();
+        let options = options(Euclidean, 1, 1);
+        let mut main = GraphWriter::over_main(VectorSearchGraph::new(1), options, &[])?;
+        let high = [(9_000, vec![9_001]), (9_001, vec![9_000])];
+        main.insert_round(&attributes, &high)?;
+        main.insert_round(&attributes, &[(5, vec![9_000])])?;
+        let counts = [4, 5, 6, 8_999, 9_000, 9_001, 9_002].map(|id| main.in_links.count(id));
+        assert_eq!(counts, [0, 1, 0, 0, 2, 1, 0]);
+        let InLinks::Counts(LinkCounts::Dense(dense), _) = &main.in_links else {
+            return Err(WriteError::NoRecord(5).into());
+        };
+        assert_eq!((dense.first, dense.counts.len()), (5, 8_997));
+        Ok(())
+    }
+
+    /// Opening main tells its array how many records there are, and so does each of the three writes that
+    /// can give an id its first link. Ids 0 to 300,000 stay an array because there are 300,000 records: in
+    /// a graph of none they would turn into a map.
+    #[test]
+    fn a_large_mains_array_grows_with_its_records() -> TestResult {
+        let mut graph = VectorSearchGraph::new(1);
+        (0..300_000).try_for_each(|id| graph.insert_record(id, &[]))?;
+        graph.set_links(1, &[0])?;
+        graph.set_links(2, &[299_999])?;
+        graph.set_entry_point(0)?;
+        let writes: [fn(&mut GraphWriter) -> Result<(), WriteError>; 3] = [
+            |main| {
+                let round = [(300_000, vec![300_001]), (300_001, vec![0])];
+                main.insert_round(&AttributeStore::new(), &round)
+            },
+            |main| main.insert_round(&AttributeStore::new(), &[(300_000, vec![0])]),
+            |main| main.set_links(0, &[300_000]),
+        ];
+        for write in writes {
+            let mut main = GraphWriter::over_main(graph.clone(), options(Euclidean, 1, 1), &[])?;
+            write(&mut main)?;
+            assert!(main.has_dense_counts());
+            assert_eq!(main.in_links.count(300_000), 1);
+        }
+        Ok(())
+    }
+
     /// A writer that keeps counts opens with as many allocations over 8,000 live records as over
     /// 1,000: it reads the records where they are, and lists none of them.
     #[test]
@@ -1823,10 +2165,22 @@ mod tests {
     fn a_writer_that_cannot_go_on_says_why() -> TestResult {
         let counts = |counts: &[(u64, u32)], lists: &[u64]| {
             let lists = lists.iter().map(|&id| (id, Vec::new()));
-            InLinks::Counts(counts.iter().copied().collect(), lists.collect())
+            let counts = LinkCounts::Sparse(counts.iter().copied().collect());
+            InLinks::Counts(counts, lists.collect())
         };
-        let lists = InLinks::Lists(FxHashMap::default());
-        for in_links in [lists, counts(&[], &[]), counts(&[(2, 1)], &[2])] {
+        let dense = |first, counts| {
+            let counts = LinkCounts::Dense(DenseCounts { first, counts });
+            InLinks::Counts(counts, FxHashMap::default())
+        };
+        for in_links in [
+            InLinks::Lists(FxHashMap::default()),
+            counts(&[], &[]),
+            counts(&[(2, 1)], &[2]),
+            // No place for 2, above and below, and a count of 0.
+            dense(1, vec![1]),
+            dense(3, vec![1]),
+            dense(1, vec![1, 0, 1]),
+        ] {
             let mut written = line(1, &[(0, &[]), (1, &[2]), (2, &[])], &[])?;
             let gone = RoaringTreemap::from_iter([1, 2]);
             written.attributes.remove_all(&gone);
