@@ -114,7 +114,7 @@ def stagedOne : Option Held → Option (Array Float)
 def keepLength (dimension : Nat) (a : Option (Array Float)) : Option (Array Float) :=
   a.filter fun xs => xs.size == dimension
 
--- RUST graph/src/graph/attribute_store.rs `AttributeStore::get_vector_attrs_prefetched_into` [PROVEN] AttributeBatchRead.prefetchedRead over look = data.get(id)?.heap_value(attr_idx), read as prefetch_blocks_and_slots and the entries stage read it: prefetchedRead_eq_batchRead (the same answers as get_vector_attrs_by_idx_batch_into, so batchRead_length, batchRead_getElem, readOne_sound, readOne_valid hold for it); the hints and borrowing tested by a_prefetched_read_agrees_with_the_unprefetched_one and a_prefetched_read_asks_for_its_lines_in_stages
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::get_vector_attrs_prefetched_into` [CONDITIONAL] AttributeBatchRead.prefetchedRead, given that prefetch_blocks_and_slots and the entries stage find what data.get(id)?.heap_value(attr_idx) finds (not proved; tested by a_prefetched_read_agrees_with_the_unprefetched_one): prefetchedRead_eq_batchRead (the same answers as get_vector_attrs_by_idx_batch_into, so batchRead_length, batchRead_getElem, readOne_sound, readOne_valid hold for it); the hints and borrowing tested by a_prefetched_read_agrees_with_the_unprefetched_one and a_prefetched_read_asks_for_its_lines_in_stages
 /-- `get_vector_attrs_prefetched_into`: each batch's values appended to `out`, then the length check
     over the answers past `first_answer`. -/
 def prefetchedRead (look : Nat → Option Held) (dimension : Nat) (ids : List Nat)
