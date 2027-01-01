@@ -2,9 +2,13 @@
 //!
 //! ```text
 //! LinkBlocks.root --> Page (64 blocks) --> Block (32 consecutive ids)
-//!                                            present: which of the 32 ids have a record
-//!                                            data:    row offsets | row 0 | row 1 | ...
+//!                     present, of each       present: which of the 32 ids have a record
+//!                     of its blocks          data:    row offsets | row 0 | row 1 | ...
 //! ```
+//!
+//! A page repeats its blocks' `present`, so whether an id has a record is read from the page alone.
+//! A search asks that of every id it meets, and each block is an allocation of its own: on ARM,
+//! over 1M records, that read took 142 ns an id from the block (#4633).
 //!
 //! A block holds one row per record, in id order, so a record's row is the number of present ids
 //! below it. `data` starts with one offset per row plus one, packed into link-sized words; then
@@ -255,8 +259,53 @@ impl<L: LinkWidth> Block<L> {
     }
 }
 
-/// 64 consecutive blocks; `None` for a block with no record.
-type Page<L> = [Option<Arc<Block<L>>>; PAGE_BLOCKS as usize];
+/// 64 consecutive blocks.
+#[derive(Clone)]
+struct Page<L> {
+    /// Each block's `present`: 0 for a block with no record.
+    present: [u32; PAGE_BLOCKS as usize],
+    /// `None` for a block with no record.
+    blocks: [Option<Arc<Block<L>>>; PAGE_BLOCKS as usize],
+}
+
+impl<L: LinkWidth> Page<L> {
+    fn empty() -> Self {
+        Self {
+            present: [0; PAGE_BLOCKS as usize],
+            blocks: from_fn(|_| None),
+        }
+    }
+
+    const fn contains(
+        &self,
+        block: usize,
+        slot: u32,
+    ) -> bool {
+        (self.present[block] >> slot) & 1 == 1
+    }
+
+    /// [`Block::replace_row`] in block `block`, and the only edit of `present`. A block left with no
+    /// row goes.
+    fn replace_row(
+        &mut self,
+        offset_width: OffsetWidth,
+        block: usize,
+        slot: u32,
+        links: Option<&[u64]>,
+    ) -> Option<()> {
+        let present = &mut self.present[block];
+        let block = &mut self.blocks[block];
+        if links.is_none() && *present & !(1 << slot) == 0 {
+            *present = 0;
+            *block = None;
+            return Some(());
+        }
+        let block = Arc::make_mut(block.get_or_insert_with(|| Arc::new(Block::EMPTY)));
+        block.replace_row(offset_width, slot, links)?;
+        *present = block.present;
+        Some(())
+    }
+}
 
 /// Adds to `bitmaps`, a set's bitmaps of 2³² ids each so far, ascending, the ids from `start` on
 /// that `bits` holds, one bit each, least significant first, all in one 65,536-id container.
@@ -312,12 +361,11 @@ impl<L: LinkWidth> LinkBlocks<L> {
         page.wrapping_sub(self.first_page) as usize
     }
 
-    fn block(
+    fn page(
         &self,
         page: u64,
-        block: usize,
-    ) -> Option<&Block<L>> {
-        self.root.get(self.root_index(page))?.as_ref()?[block].as_deref()
+    ) -> Option<&Page<L>> {
+        self.root.get(self.root_index(page))?.as_deref()
     }
 
     pub fn contains(
@@ -325,8 +373,8 @@ impl<L: LinkWidth> LinkBlocks<L> {
         id: u64,
     ) -> bool {
         let (page, block, slot) = locate(id);
-        self.block(page, block)
-            .is_some_and(|block| block.contains(slot))
+        self.page(page)
+            .is_some_and(|page| page.contains(block, slot))
     }
 
     /// `id`'s links, if it has a record.
@@ -335,7 +383,8 @@ impl<L: LinkWidth> LinkBlocks<L> {
         id: u64,
     ) -> Option<&[L]> {
         let (page, block, slot) = locate(id);
-        self.block(page, block)?.links(self.offset_width, slot)
+        let block = self.page(page)?.blocks[block].as_deref()?;
+        block.links(self.offset_width, slot)
     }
 
     /// Writes `id`'s record: `links` replace the ones it had. Whether the record is new.
@@ -348,10 +397,10 @@ impl<L: LinkWidth> LinkBlocks<L> {
         let offset_width = self.offset_width;
         let page = self
             .reach_page(page)
-            .get_or_insert_with(|| Arc::new(from_fn(|_| None)));
-        let block = Arc::make_mut(page)[block].get_or_insert_with(|| Arc::new(Block::EMPTY));
-        let is_new = !block.contains(slot);
-        let replaced = Arc::make_mut(block).replace_row(offset_width, slot, Some(links));
+            .get_or_insert_with(|| Arc::new(Page::empty()));
+        let page = Arc::make_mut(page);
+        let is_new = !page.contains(block, slot);
+        let replaced = page.replace_row(offset_width, block, slot, Some(links));
         replaced.ok_or(WriteError::BrokenBlock(id))?;
         Ok(is_new)
     }
@@ -370,16 +419,8 @@ impl<L: LinkWidth> LinkBlocks<L> {
         let Some(Some(page)) = self.root.get_mut(index) else {
             return Ok(false);
         };
-        let entry = &mut Arc::make_mut(page)[block];
-        let Some(block) = entry else {
-            return Ok(false);
-        };
-        if block.rows() == 1 {
-            *entry = None;
-        } else {
-            let replaced = Arc::make_mut(block).replace_row(self.offset_width, slot, None);
-            replaced.ok_or(WriteError::BrokenBlock(id))?;
-        }
+        let replaced = Arc::make_mut(page).replace_row(self.offset_width, block, slot, None);
+        replaced.ok_or(WriteError::BrokenBlock(id))?;
         Ok(true)
     }
 
@@ -411,7 +452,7 @@ impl<L: LinkWidth> LinkBlocks<L> {
             .flat_map(|(page, entry)| {
                 let first_ids =
                     (0..PAGE_BLOCKS).map(move |block| page * PAGE_IDS + block * BLOCK_IDS);
-                first_ids.zip(entry.iter())
+                first_ids.zip(entry.blocks.iter())
             })
             .filter_map(|(first_id, block)| Some((first_id, block.as_deref()?)))
     }
@@ -471,7 +512,7 @@ impl<L: LinkWidth> LinkBlocks<L> {
             .iter_mut()
             .flatten()
             .filter_map(Arc::get_mut)
-            .flat_map(|page| page.iter_mut().flatten())
+            .flat_map(|page| page.blocks.iter_mut().flatten())
             .filter_map(Arc::get_mut)
             .for_each(|block| block.data.shrink_to_fit());
     }
@@ -502,7 +543,7 @@ impl<L: LinkWidth> LinkBlocks<L> {
     ) -> Option<()> {
         let (page, block, slot) = locate(id);
         let page = self.root[self.root_index(page)].as_ref()?;
-        let block = Arc::as_ptr(page[block].as_ref()?).cast_mut();
+        let block = Arc::as_ptr(page.blocks[block].as_ref()?).cast_mut();
         // SAFETY: the test runs on one thread and holds no reference into the block.
         unsafe { (*block).replace_row(self.offset_width, slot, Some(links)) }
     }
@@ -510,8 +551,88 @@ impl<L: LinkWidth> LinkBlocks<L> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use rand::rngs::StdRng;
+    use rand::{RngExt, SeedableRng};
+
     use super::super::error::TestResult;
     use super::*;
+
+    /// Whether `contains` and the blocks both say that `blocks` holds `ids` and no other id, in the
+    /// pages from 4 to 8 and past either end.
+    fn holds<L: LinkWidth>(
+        blocks: &LinkBlocks<L>,
+        ids: &BTreeSet<u64>,
+    ) -> bool {
+        let in_block = |id| {
+            let (page, block, slot) = locate(id);
+            let block = blocks.page(page)?.blocks[block].as_deref()?;
+            Some(block.contains(slot))
+        };
+        let mut all = [0, u64::MAX].into_iter().chain(4 * PAGE_IDS..9 * PAGE_IDS);
+        all.all(|id| {
+            let held = ids.contains(&id);
+            blocks.contains(id) == held && in_block(id).unwrap_or_default() == held
+        })
+    }
+
+    /// A page says of every id what its block says, in each of 30 clones: after new records, rewrites,
+    /// refused lists and removes, that of a block's last record included. Each clone's edits are all
+    /// in one page, so it copies that page and shares the others.
+    #[test]
+    fn a_page_says_which_ids_its_blocks_hold() -> TestResult {
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut blocks = LinkBlocks::<u32>::new(OffsetWidth::BITS_16);
+        let mut ids = BTreeSet::new();
+        let mut versions = Vec::new();
+        let (mut emptied, mut refused) = (0, 0);
+        for round in 0..30 {
+            versions.push((blocks.clone(), ids.clone()));
+            let page = [6, 5, 7][round % 3];
+            for _ in 0..200 {
+                // Three ids to a block, so that many a remove takes a block's last.
+                let block = page * PAGE_BLOCKS + rng.random_range(0..PAGE_BLOCKS);
+                let id = block * BLOCK_IDS + [0, 9, 31][rng.random_range(0..3)];
+                match rng.random_range(0..9) {
+                    0..4 => assert_eq!(blocks.set(id, &[id, 1]), Ok(ids.insert(id))),
+                    4 => {
+                        let too_long = blocks.set(id, &vec![0; 1 << 16]);
+                        assert_eq!(too_long, Err(WriteError::BrokenBlock(id)));
+                        refused += 1;
+                    }
+                    _ => {
+                        let removed = ids.remove(&id);
+                        assert_eq!(blocks.remove(id), Ok(removed));
+                        let mut rest = ids.range(block * BLOCK_IDS..(block + 1) * BLOCK_IDS);
+                        emptied += usize::from(removed && rest.next().is_none());
+                    }
+                }
+            }
+            if round >= 3 {
+                let (old, _) = &versions[round];
+                for other in 5..8 {
+                    let pages = [old, &blocks].map(|blocks| &blocks.root[other - 5]);
+                    let [Some(before), Some(after)] = pages else {
+                        return Err(WriteError::NoRecord(0).into());
+                    };
+                    assert_eq!(Arc::ptr_eq(before, after), other as u64 != page);
+                }
+            }
+        }
+        assert!(emptied > 100 && refused > 100, "{emptied}, {refused}");
+        assert!(versions.iter().all(|(blocks, ids)| holds(blocks, ids)));
+        assert!(holds(&blocks, &ids) && holds(&blocks.widen()?, &ids));
+
+        // The page alone is asked: a block that lost its bits changes no answer.
+        for page in blocks.root.iter_mut().flatten() {
+            for block in Arc::make_mut(page).blocks.iter_mut().flatten() {
+                Arc::make_mut(block).present = 0;
+            }
+        }
+        assert!(!ids.is_empty() && ids.iter().all(|&id| blocks.contains(id)));
+        Ok(())
+    }
 
     /// A block whose offsets do not lie in its links, as no edit leaves one: a list they do not
     /// give reads as no links, and each edit is refused. So is a row that ends past what the
@@ -534,7 +655,7 @@ mod tests {
             }
             let no_block = WriteError::NoRecord(1);
             let page = blocks.reach_page(0).as_mut().ok_or(no_block)?;
-            let block = Arc::make_mut(page)[0].as_mut().ok_or(no_block)?;
+            let block = Arc::make_mut(page).blocks[0].as_mut().ok_or(no_block)?;
             break_block(&mut Arc::make_mut(block).data);
             let widened = blocks.widen().err();
             assert_eq!(widened, unread.map(WriteError::BrokenBlock));
